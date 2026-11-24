@@ -24,7 +24,7 @@ export const toolRef = z.union([
 	z.templateLiteral(["mcp:", agentId]),
 ]);
 
-// strict: an Agent Definition only says who the Agent is (ADR 0012); the Model, thinking level and memory are the User's to pick,
+// strict: an Agent Definition only says who the Agent is; the Model, thinking level and memory are the User's to pick,
 // though it may name the Model and level it runs on as a Subagent
 /** An Agent Definition as stored in the database (and edited in /console/agents), without its id. */
 export const agentDefinition = z.strictObject({

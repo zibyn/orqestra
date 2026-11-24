@@ -1,5 +1,5 @@
-// Object storage, required like Postgres: Attachments' originals (ADR 0007), keyed under their top-level Conversation's id,
-// and Skill files (ADR 0017), keyed under their Skill's name.
+// Object storage, required like Postgres: Attachments' originals, keyed under their top-level Conversation's id,
+// and Skill files, keyed under their Skill's name.
 
 /** S3-compatible object storage; `s3Store` (in @orqestra/integrations/s3) speaks to the real one, `memoryStore` keeps objects in memory. */
 export interface ObjectStore {

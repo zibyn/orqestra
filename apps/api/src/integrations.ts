@@ -30,7 +30,7 @@ import { adminOnly, signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 import { saved } from "./saved.ts";
 
-// Each WorkSource Orqestra serves (ADR 0018, 0020) at /api/<kind>: Orqestra's app, an Integration Installation an Admin installs in
+// Each WorkSource Orqestra serves at /api/<kind>: Orqestra's app, an Integration Installation an Admin installs in
 // /console/<kind> by OAuth or by entering the credentials the Integration gave them, its secrets and tokens only going in; and each
 // User's Integration Account, linked from the Connections page by authorizing as themselves or by opening the link the app sent them.
 

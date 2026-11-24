@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-// A chat's app (ADR 0020), installed by credentials and taking its events down a held connection, kept in a migrated, throwaway
+// A chat's app, installed by credentials and taking its events down a held connection, kept in a migrated, throwaway
 // Postgres: TEST_DATABASE_URL is wiped before every test. The chat is a fake in memory.
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;

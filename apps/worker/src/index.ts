@@ -11,7 +11,7 @@ if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set");
 // throws on missing S3_* variables
 const store = s3Store();
 
-// files from before ADR 0017, moved before a Run reads them; the api does the same, whichever starts first
+// Skill files kept in Postgres before object storage, moved before a Run reads them; the api does the same, whichever starts first
 const moved = await backfillSkillFiles(db, store);
 if (moved) console.log(`moved ${moved} Skill file(s) to object storage`);
 

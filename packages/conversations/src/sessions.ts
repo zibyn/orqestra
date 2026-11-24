@@ -1,4 +1,4 @@
-// Integration Sessions (ADR 0018, 0020): a WorkSource's session (Linear's Agent Session, a chat, a mail thread) is one Conversation,
+// Integration Sessions: a WorkSource's session (Linear's Agent Session, a chat, a mail thread) is one Conversation,
 // and each of its Runs closes the session's turn once, with its reply, its Question, its failure or the stop the session asked for.
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { db } from "@orqestra/db";

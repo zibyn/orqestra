@@ -460,7 +460,7 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 	});
 });
 
-// A chat's sessions (ADR 0020): its app installed by credentials, people proving themselves by a private link, its group chats
+// A chat's sessions: its app installed by credentials, people proving themselves by a private link, its group chats
 // answered only once the Admin opened them. The chat is a fake in memory.
 describe.skipIf(!url)("a chat's sessions", () => {
 	let chat = fakeChannel();

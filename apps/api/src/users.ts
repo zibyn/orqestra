@@ -9,7 +9,7 @@ import { z } from "zod";
 import { adminOnly } from "./admin.ts";
 import type { Session, SignedIn } from "./app.ts";
 
-/** session, also remembering whoever it reads (ADR 0008); see rememberUser. */
+/** session, also remembering whoever it reads; see rememberUser. */
 export const rememberUsers =
 	(session: Session): Session =>
 	async (request) => {

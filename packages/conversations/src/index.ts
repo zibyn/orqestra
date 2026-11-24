@@ -516,7 +516,7 @@ export function createConversations({
 				/** Sent on the User's behalf from elsewhere: its Runs are Unattended Runs until the User's next message here. */
 				origin?: InputOrigin;
 				/**
-				 * The Integration Session the Conversation it starts is for (ADR 0018); refused with `session_open`, starting nothing,
+				 * The Integration Session the Conversation it starts is for; refused with `session_open`, starting nothing,
 				 * when that session already has one.
 				 */
 				session?: { kind: IntegrationKind; id: string };

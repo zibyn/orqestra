@@ -20,10 +20,10 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 | 组件 | 说明 |
 | --- | --- |
 | `apps/web` | TanStack Start 应用（Node，Nitro 构建），渲染界面 |
-| `apps/api` | Elysia 服务（Bun），登录（`/auth/*`）与 `/api/*`，见 [ADR 0006](docs/adr/0006-api-owns-server-logic.md) |
+| `apps/api` | Elysia 服务（Bun），登录（`/auth/*`）与 `/api/*` |
 | `apps/worker` | BullMQ worker（Bun），执行 Agent 的 Run；队列存在 Postgres 的 `bullmq` schema |
 | `packages/db` | Drizzle schema、client、迁移、secret 与 live 加载机制 |
-| `packages/integrations` | 各外部系统的客户端，一个系统一个目录（Linear、orrery、MinerU、Tavily、Firecrawl、DeepSeek、S3），以及 Integration Installation，见 [ADR 0018](docs/adr/0018-integrations-hold-every-outside-systems-client.md) |
+| `packages/integrations` | 各外部系统的客户端，一个系统一个目录（Linear、orrery、MinerU、Tavily、Firecrawl、DeepSeek、S3），以及 Integration Installation |
 | `packages/models` | Provider、Model、Catalog、价格与 Model 运行时 |
 | `packages/tools` | 内置 Tool 及 Search / Sandbox Provider、Document Parser 的配置与规则 |
 | `packages/mcp` | MCP Server 配置、Connection、OAuth 与协议 |
@@ -32,7 +32,7 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 | `packages/agents` | Agent Definition 与 Turn 解析 |
 | `packages/conversations` | Conversation 生命周期（Run、Inbox、Subagent、Notification、Integration Session）与 Limits，唯一写这些表的代码 |
 
-api 和 worker 共用一个 PostgreSQL；web 只渲染界面，经 api 读写数据，不连数据库、不持有密钥。领域术语见 [`GLOSSARY.md`](GLOSSARY.md)，架构决策见 [`docs/adr/`](docs/adr/)。
+api 和 worker 共用一个 PostgreSQL；web 只渲染界面，经 api 读写数据，不连数据库、不持有密钥。领域术语见 [`GLOSSARY.md`](GLOSSARY.md)。
 
 ## 使用 Docker Compose 部署
 
@@ -96,7 +96,7 @@ pnpm dev                     # 同时启动 web（http://localhost:3000，`/api/
 
 ### 配置 Polaris 登录
 
-Orqestra 不保存自己的用户：Polaris 管理 User 池并负责登录（见 [ADR 0003](docs/adr/0003-polaris-owns-the-user-pool.md)）。在 Polaris 控制台中：
+Orqestra 不保存自己的用户：Polaris 管理 User 池并负责登录。在 Polaris 控制台中：
 
 1. 为 Orqestra 创建一个 API（标识如 `orqestra`，填入 `POLARIS_AUDIENCE`，即 access token 的 `aud`）、一个 Permission `orqestra:admin`，以及 Role，如 `admin`（带该 Permission）和 `member`（不带）。
 2. 创建一个 Web Application：`client_secret_basic`，开启 refresh token，redirect URI 为 `{ORQESTRA_URL}/auth/callback`，post logout redirect URI 为 `{ORQESTRA_URL}`，默认 API 选上面那个，并开启 `requireRole`，只让在该 API 上有 Role 的 User 登录。

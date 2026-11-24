@@ -1,4 +1,4 @@
-// Integration Accounts (ADR 0019, 0020): which Orqestra User each person of an Integration's workspace is, learned by their authorizing
+// Integration Accounts: which Orqestra User each person of an Integration's workspace is, learned by their authorizing
 // as themselves through the app's OAuth client, or by their opening, signed in to Orqestra, a link the app sent them where only they
 // read it; never by matching emails. Orqestra keeps none of their tokens.
 import { db } from "@orqestra/db";
@@ -175,7 +175,7 @@ export async function finishAccount(
 
 /**
  * Links the User to the person a token of their MCP Connection names, when the source's own OAuth client got it: GitHub's MCP Server
- * takes the GitHub App's user token (ADR 0016), so connecting it is the proof and nobody authorizes that App twice. Only a token of
+ * takes the GitHub App's user token, so connecting it is the proof and nobody authorizes that App twice. Only a token of
  * that client is known to be one `account` can read at the Integration itself, such as Linear's MCP token may not be. True when it linked.
  */
 export async function linkByConnection(

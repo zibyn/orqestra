@@ -1,4 +1,4 @@
-// Fails when a workspace package depends against the layers of ADR 0010, web imports server code, or an app reads or writes tables.
+// Fails when a workspace package depends against the layers below, web imports server code, or an app reads or writes tables.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 // dependencies fail, so a cycle (which needs one upward edge) fails too.
 const LAYERS = {
 	"@orqestra/db": 0,
-	// the outside systems' clients, below every capability that uses them (ADR 0018)
+	// the outside systems' clients, below every capability that uses them
 	"@orqestra/integrations": 1,
 	"@orqestra/mcp": 2,
 	"@orqestra/memory": 2,
@@ -20,9 +20,9 @@ const LAYERS = {
 	"@orqestra/worker": 5,
 };
 const WEB = "@orqestra/web";
-// the outside systems' clients (ADR 0018): below every capability, reached only through its entries, one per adapter directory and one for the list of WorkSources
+// the outside systems' clients: below every capability, reached only through its entries, one per adapter directory and one for the list of WorkSources
 const INTEGRATIONS = "@orqestra/integrations";
-// assembly only (ADR 0010): their tables are read and written by the capability packages, so their runtime code needs no drizzle-orm
+// assembly only: their tables are read and written by the capability packages, so their runtime code needs no drizzle-orm
 const APPS = ["@orqestra/api", "@orqestra/worker"];
 
 /**

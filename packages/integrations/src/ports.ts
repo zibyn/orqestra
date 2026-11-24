@@ -1,4 +1,4 @@
-// What each kind of outside system offers Orqestra, which the capability packages type against (ADR 0018); each adapter directory
+// What each kind of outside system offers Orqestra, which the capability packages type against; each adapter directory
 // implements one of these for its system. Clients only: no capability's rules.
 
 import type { IntegrationKind } from "@orqestra/db/schema";
@@ -278,7 +278,7 @@ export type OAuthProof = {
 	revoke(accessToken: string, client: OAuthClient, fetch: Fetch): Promise<void>;
 };
 
-/** A person proves who they are by opening a link the app sent where only they read it (a direct message, a reply mail): ADR 0020. */
+/** A person proves who they are by opening a link the app sent where only they read it (a direct message, a reply mail). */
 export type PrivateLinkProof = {
 	mode: "private-link";
 	/** Sends `body` to the person alone, as the app. */
@@ -292,7 +292,7 @@ export type PrivateLinkProof = {
 
 /**
  * A system where people hand work to Orqestra's app: it installs the app, pushes sessions in, and takes the app's activities back.
- * Each kind's directory implements it; the Integration Installation and Integration Session are generic (ADR 0018, 0020).
+ * Each kind's directory implements it; the Integration Installation and Integration Session are generic.
  */
 export interface WorkSource {
 	kind: IntegrationKind;

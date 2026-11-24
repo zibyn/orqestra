@@ -6,7 +6,7 @@ import type { UserSpendingLimit } from "./shared.ts";
 import { spendingMonth, spentSince } from "./spending.ts";
 
 /**
- * Remembers a signed-in User (ADR 0008): their name and email, written only when they change,
+ * Remembers a signed-in User: their name and email, written only when they change,
  * and their last-active time, moved at most hourly. Never whether they are an Admin.
  */
 export async function rememberUser({

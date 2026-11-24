@@ -1,6 +1,6 @@
 // GitHub as an Integration: a GitHub App the Admin registers and installs on an account, mentioned as `@<slug>` in an issue or a pull
 // request, which answers there in a comment. https://docs.github.com/en/apps, https://docs.github.com/en/webhooks
-// Only how work is handed in and answered: the Agent's own git and GitHub tools are the GitHub MCP Server (ADR 0016).
+// Only how work is handed in and answered: the Agent's own git and GitHub tools are the GitHub MCP Server.
 // The App's repository permissions: Issues and Pull requests read and write (comments, reactions), Metadata read (who may write), and
 // Contents read, or write when the Agent's GitHub MCP Connection, a user token of this app, pushes branches. Its webhook events: Issues,
 // Issue comment (a pull request's too), Pull request review, and Pull request review comment.

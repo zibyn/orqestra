@@ -201,7 +201,7 @@ export const message = pgTable(
 	],
 );
 
-// A file that goes with a message; its bytes are in object storage at `key` (ADR 0007)
+// A file that goes with a message; its bytes are in object storage at `key`
 export const attachment = pgTable(
 	"attachment",
 	{
@@ -366,7 +366,7 @@ export const subagent = pgTable("subagent", {
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-// A User's Memories (ADR 0005); like Conversations, visible only to their owner, Admins included
+// A User's Memories; like Conversations, visible only to their owner, Admins included
 export const memory = pgTable(
 	"memory",
 	{
@@ -387,7 +387,7 @@ export const memory = pgTable(
 	(table) => [unique().on(table.userId, table.path)],
 );
 
-// One change an Agent's Memory Tool call made (ADR 0011), written with it, so the User can undo it from the Conversation; goes with the Conversation, the Memory stays
+// One change an Agent's Memory Tool call made, written with it, so the User can undo it from the Conversation; goes with the Conversation, the Memory stays
 export const memoryChange = pgTable(
 	"memory_change",
 	{
@@ -413,7 +413,7 @@ export const memoryChange = pgTable(
 	(table) => [unique().on(table.conversationId, table.toolCallId)],
 );
 
-// A User who has used Orqestra (ADR 0008), written when a signed-in request reads the session; kept when Polaris removes them.
+// A User who has used Orqestra, written when a signed-in request reads the session; kept when Polaris removes them.
 // Roles and Entitlements stay in Polaris: whether a User is an Admin is read from the access token on every request
 export const user = pgTable("user", {
 	// their Polaris `sub`
@@ -719,7 +719,7 @@ export const skill = pgTable("skill", {
 		.notNull(),
 });
 
-// A full snapshot of a Skill per upload or edit, never changed afterwards (ADR 0004)
+// A full snapshot of a Skill per upload or edit, never changed afterwards
 export const skillVersion = pgTable(
 	"skill_version",
 	{
@@ -745,11 +745,11 @@ export const skillFile = pgTable(
 			.references(() => skillVersion.id, { onDelete: "cascade" }),
 		// relative to the Skill's folder: SKILL.md, scripts/…
 		path: text("path").notNull(),
-		// hex; the bytes are the object at skills/<Skill name>/<sha256> (ADR 0017), which the Skill's versions share.
+		// hex; the bytes are the object at skills/<Skill name>/<sha256>, which the Skill's versions share.
 		// Null only for a file from before, until backfillSkillFiles has moved its content there.
 		sha256: text("sha256"),
 		size: integer("size"),
-		// shortcut: files from before ADR 0017 keep their bytes here, read only while sha256 is null; a later migration drops it
+		// shortcut: files from before object storage keep their bytes here, read only while sha256 is null; a later migration drops it
 		content: bytea("content"),
 	},
 	(table) => [primaryKey({ columns: [table.versionId, table.path] })],
@@ -786,7 +786,7 @@ export const usage = pgTable(
 	(table) => [index().on(table.userId, table.createdAt)],
 );
 
-/** The kinds of Integration (ADR 0018): each has its adapter in @orqestra/integrations. */
+/** The kinds of Integration: each has its adapter in @orqestra/integrations. */
 export type IntegrationKind =
 	| "linear"
 	| "feishu"
@@ -854,7 +854,7 @@ export const integrationAccount = pgTable(
 	],
 );
 
-// When the app last sent a person of an Integration a private link to link their account (ADR 0020), by the Integration's own id: it
+// When the app last sent a person of an Integration a private link to link their account, by the Integration's own id: it
 // sends one at most every 10 minutes, the time a link lasts, however many workers are asked
 export const integrationLinkSent = pgTable(
 	"integration_link_sent",
@@ -866,7 +866,7 @@ export const integrationLinkSent = pgTable(
 	(table) => [primaryKey({ columns: [table.kind, table.externalId] })],
 );
 
-// The Conversation an Integration Session (a Linear Agent Session) opened (ADR 0018): the session's later prompts go to it; gone with it
+// The Conversation an Integration Session (a Linear Agent Session) opened: the session's later prompts go to it; gone with it
 export const integrationSession = pgTable(
 	"integration_session",
 	{

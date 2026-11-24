@@ -57,7 +57,7 @@ try {
 	process.exit(1);
 }
 
-// files from before ADR 0017, moved before anything reads them; the worker does the same, whichever starts first
+// Skill files kept in Postgres before object storage, moved before anything reads them; the worker does the same, whichever starts first
 const moved = await backfillSkillFiles(db, store).catch((error) => {
 	console.error("could not move Skill files to object storage:", error);
 	process.exit(1);

@@ -221,7 +221,7 @@ export async function connectedUsers() {
 	for (const { serverId, userId, name, tokens, status, connectedAt } of rows) {
 		byServer[serverId] ??= [];
 		byServer[serverId].push({
-			// shortcut: a User with no local record yet shows by their `sub`; every signed-in User gets one (ADR 0008)
+			// shortcut: a User with no local record yet shows by their `sub`; every signed-in User gets one
 			name: name ?? userId,
 			connectedAt,
 			status: connectionStatus({ status, tokens: decryptSecret(tokens) }),

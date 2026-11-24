@@ -54,7 +54,7 @@ export class SkillNotFound extends Error {
 	}
 }
 
-// A Skill's files are objects named by their bytes under its name (ADR 0017): its versions share those they have in common,
+// A Skill's files are objects named by their bytes under its name: its versions share those they have in common,
 // and deleting the Skill deletes them all
 const skillPrefix = (name: string) => `skills/${name}/`;
 const objectKey = (name: string, sha256: string) =>
@@ -124,7 +124,7 @@ export async function skillFiles(
 		.select({
 			path: skillFile.path,
 			sha256: skillFile.sha256,
-			// only a file not moved yet, as one an api of the release before saves while this one starts (ADR 0017)
+			// only a file not moved yet, as one an api of the release before saves while this one starts
 			content:
 				sql<Uint8Array | null>`case when ${skillFile.sha256} is null then ${skillFile.content} end`.mapWith(
 					skillFile.content,
@@ -156,7 +156,7 @@ export async function skillFiles(
 }
 
 /**
- * Moves the content of the files from before ADR 0017 into object storage, a version at a time, recording each one's
+ * Moves the content of the files kept in Postgres into object storage, a version at a time, recording each one's
  * sha256 and size. The api and worker run it on starting: run again, after an interruption or by both at once, it moves
  * only what is left. Resolves to how many files it moved.
  */

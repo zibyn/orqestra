@@ -1,4 +1,4 @@
-// Every WorkSource Orqestra serves (ADR 0020): the api routes, and the worker serves, each of them in turn.
+// Every WorkSource Orqestra serves: the api routes, and the worker serves, each of them in turn.
 import { email } from "./email/index.ts";
 import { feishu } from "./feishu/index.ts";
 import { github } from "./github/index.ts";

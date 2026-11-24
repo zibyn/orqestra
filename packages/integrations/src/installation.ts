@@ -1,4 +1,4 @@
-// An Integration Installation (ADR 0018, 0020): Orqestra's app installed by an Admin into one workspace of a WorkSource, acting as
+// An Integration Installation: Orqestra's app installed by an Admin into one workspace of a WorkSource, acting as
 // itself, by OAuth (actor=app), its tokens kept fresh, or by the credentials the Integration gave the Admin, traded for a token when the
 // source needs one; the queue its events wait in for the worker, and the connection the worker holds for a source that pushes them down
 // one. One per kind.
