@@ -3,6 +3,7 @@ import type { Conversations } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import { memorySetting } from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
+import { InvalidMemory, type MemoryService } from "@orqestra/memory";
 import { testMemoryService } from "@orqestra/memory/testing";
 import { inArray } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
@@ -24,20 +25,20 @@ const conversations = {
 	list: async (userId: string) => (userId === ada.id ? [chat] : []),
 } as unknown as Conversations;
 
-/** A request to the api as user, or signed out with null; without the Memory Service with `service` false. */
+/** A request to the api as user, or signed out with null; without the Memory Service with `service` false, or through another. */
 function call(
 	user: User | null,
 	method: string,
 	path: string,
 	body?: unknown,
-	service = true,
+	service: boolean | MemoryService = true,
 ) {
 	const api = createApp({
 		config: createCapabilities(db, memoryStore().store),
 		session: async () => ({ user, cookies: [] }),
 		auth: () => new Response(null, { status: 404 }),
 		conversations,
-		memoryService: service ? memories.service : undefined,
+		memoryService: service === true ? memories.service : service || undefined,
 	});
 	return api.handle(
 		new Request(`http://localhost/api${path}`, {
@@ -235,6 +236,31 @@ describe.skipIf(!url)("/api/memories", () => {
 		expect(all.status).toBe(204);
 		expect(await paths(ada)).toEqual([]);
 		expect(await paths(bob)).toEqual(["bob/pets"]);
+	});
+
+	it("refuses a delete with 422 when the Memory changed meanwhile", async () => {
+		const raced: MemoryService = {
+			...memories.service,
+			forUser: (userId) => ({
+				...memories.service.forUser(userId),
+				delete: async () => {
+					throw new InvalidMemory("The memory changed meanwhile.");
+				},
+			}),
+		};
+		const response = await call(
+			ada,
+			"DELETE",
+			`/memories/${encodeURIComponent("ada/pets")}`,
+			undefined,
+			raced,
+		);
+		expect(response.status).toBe(422);
+		expect(await response.json()).toEqual({
+			errors: {
+				"": { code: "invalid", detail: "The memory changed meanwhile." },
+			},
+		});
 	});
 
 	it("turns memory off and on", async () => {

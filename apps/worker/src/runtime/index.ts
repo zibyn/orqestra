@@ -350,13 +350,15 @@ async function reply(
 				compaction.tokensBefore,
 			);
 		// the Memory goes into the Conversation, not the system prompt, so a write elsewhere leaves the prompt's cache alone: a snapshot
-		// when the context holds none (the first Run, or compaction cut it off), then only what changed since, ahead of each new input.
-		// A Memory Service that cannot be reached leaves the Run without memory, as an unavailable MCP Server leaves it without its Tools
+		// when the context holds none (the first Run, or compaction cut it off), then only what changed since, after each new input:
+		// the input is saved as it arrives, so the database holds the context in the order the model saw it.
+		// A Memory Service that cannot be reached, or does not answer in time, leaves the Run without memory, as an unavailable MCP Server
+		// leaves it without its Tools
 		let latest = lastMemory(messages);
 		const [memoryTools, first] = memory
 			? await Promise.all([
 					memory.tools(signal),
-					memoryMessage(memory, latest),
+					memoryMessage(memory, latest, signal),
 				]).catch((error) => {
 					console.error(
 						"The Memory Service is unavailable for this Run",
@@ -377,7 +379,7 @@ async function reply(
 		const changes = async () =>
 			memory && memoryTools
 				? shown(
-						await memoryMessage(memory, latest).catch((error) => {
+						await memoryMessage(memory, latest, signal).catch((error) => {
 							console.error("The Memory Service failed this Run", error);
 							return undefined;
 						}),

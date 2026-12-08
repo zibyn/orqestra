@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exec, git } from "./git.ts";
@@ -147,6 +147,29 @@ test("of two writes at once to a new path, one is made and the other conflicts w
 		rev: made.rev,
 		current: expect.objectContaining({ path: "deploy", body: "a" }),
 	});
+});
+
+test("a git index.lock left by a process killed mid-write does not refuse the next write", async () => {
+	const first = changed(await store.write(agent, "a", lang));
+	await writeFile(join(repo(), ".git", "index.lock"), "");
+	const next = changed(await store.write(agent, "b", lang, first.rev));
+	expect(await store.rev("u1")).toBe(next.rev);
+	expect((await store.all("u1")).map((m) => m.path)).toEqual(["a", "b"]);
+});
+
+test("a failed first commit leaves nothing staged for the next one", async () => {
+	// a hook refusing every ref update fails the commit after `add`; --no-verify does not skip it
+	await mkdir(repo(), { recursive: true });
+	await git(repo(), ["init", "-q", "-b", "main"]);
+	const hook = join(repo(), ".git", "hooks", "reference-transaction");
+	await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	await expect(store.write(agent, "a", lang)).rejects.toThrow();
+	await rm(hook);
+	changed(await store.write(agent, "b", lang));
+	expect(await git(repo(), ["ls-tree", "-r", "--name-only", "HEAD"])).toBe(
+		"b.md\n",
+	);
+	expect(existsSync(join(repo(), "a.md"))).toBe(false);
 });
 
 test("write: a Memory changed since seen, or a seen this User has not, conflicts with the current Memory", async () => {

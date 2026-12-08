@@ -64,9 +64,12 @@ export type RunMemory = {
 	/** The Memory Tools, by their names, connected over MCP until `close`. */
 	tools(signal: AbortSignal): Promise<AgentTool[]>;
 	/** The Memory Index, folded to first-level directories past `budget` tokens (the service's default without it). */
-	index(budget?: number): Promise<IndexView>;
+	index(budget?: number, signal?: AbortSignal): Promise<IndexView>;
 	/** What changed since rev `since`; undefined when the service no longer knows that rev. */
-	changes(since: string): Promise<ChangesView | undefined>;
+	changes(
+		since: string,
+		signal?: AbortSignal,
+	): Promise<ChangesView | undefined>;
 	close(): Promise<void>;
 };
 
@@ -86,6 +89,13 @@ export type UserMemory = {
 };
 
 const RUN_TOKEN_SECONDS = 2 * 60 * 60;
+/** How long a Run waits on the Memory Service for its Tools, Index or changes, so one that never answers does not hold the Run up. */
+const RUN_TIMEOUT_MS = 10_000;
+const within = (signal?: AbortSignal) =>
+	AbortSignal.any([
+		...(signal ? [signal] : []),
+		AbortSignal.timeout(RUN_TIMEOUT_MS),
+	]);
 const USER_TOKEN_SECONDS = 5 * 60;
 
 const text = (result: CallToolResult) =>
@@ -121,9 +131,15 @@ export function memoryService({
 	/** Sends a `/v1` request, with `body` as JSON. */
 	const http = (sign: () => Promise<string>) => {
 		const send = authorized(sign);
-		return (method: string, path: string, body?: unknown) =>
+		return (
+			method: string,
+			path: string,
+			body?: unknown,
+			signal?: AbortSignal,
+		) =>
 			send(`${base}${path}`, {
 				method,
+				signal,
 				...(body !== undefined && {
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify(body),
@@ -167,9 +183,12 @@ export function memoryService({
 						new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
 							fetch: authorized(sign),
 						}),
-						{ signal },
+						{ signal, timeout: RUN_TIMEOUT_MS },
 					);
-					const { tools } = await client.listTools(undefined, { signal });
+					const { tools } = await client.listTools(undefined, {
+						signal,
+						timeout: RUN_TIMEOUT_MS,
+					});
 					return tools.map(
 						(t): AgentTool => ({
 							name: t.name,
@@ -199,18 +218,22 @@ export function memoryService({
 						}),
 					);
 				},
-				async index(budget) {
+				async index(budget, signal) {
 					const response = await request(
 						"GET",
 						`/v1/index${budget === undefined ? "" : `?budget=${Math.max(0, Math.floor(budget))}`}`,
+						undefined,
+						within(signal),
 					);
 					if (!response.ok) throw await failed(response);
 					return (await response.json()) as IndexView;
 				},
-				async changes(since) {
+				async changes(since, signal) {
 					const response = await request(
 						"GET",
 						`/v1/changes?since=${encodeURIComponent(since)}`,
+						undefined,
+						within(signal),
 					);
 					if (response.status === 410) return undefined;
 					if (!response.ok) throw await failed(response);

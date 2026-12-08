@@ -80,8 +80,8 @@ describe.skipIf(!url)("Importing the old memory table (Postgres)", () => {
 		]);
 
 		expect(mine(await importMemories(options))).toEqual([
-			{ userId: users[0], imported: 2, skipped: 0, refused: [] },
-			{ userId: users[1], imported: 1, skipped: 0, refused: [] },
+			{ userId: users[0], imported: 2, skipped: 0, differing: [], refused: [] },
+			{ userId: users[1], imported: 1, skipped: 0, differing: [], refused: [] },
 		]);
 		const first = await service.forUser(users[0]).list();
 		expect(
@@ -118,26 +118,30 @@ describe.skipIf(!url)("Importing the old memory table (Postgres)", () => {
 
 		const revs = await Promise.all(users.map(rev));
 		expect(mine(await importMemories(options))).toEqual([
-			{ userId: users[0], imported: 0, skipped: 2, refused: [] },
-			{ userId: users[1], imported: 0, skipped: 1, refused: [] },
+			{ userId: users[0], imported: 0, skipped: 2, differing: [], refused: [] },
+			{ userId: users[1], imported: 0, skipped: 1, differing: [], refused: [] },
 		]);
 		expect(await Promise.all(users.map(rev))).toEqual(revs);
 	});
 
-	it("writes a Memory again when the service's differs, and reports one it refuses", async () => {
+	it("keeps a Memory the service has with other content, the newer, and lists it; reports one it refuses", async () => {
 		await db.insert(memory).values([
-			{ userId: users[0], path: "a", description: "A", body: "new" },
+			{ userId: users[0], path: "a", description: "A", body: "old" },
+			{ userId: users[0], path: "b", description: "B", body: "b" },
 			{ userId: users[0], path: "bad.md", description: "B", body: "b" },
 		]);
 		await service
 			.forUser(users[0])
-			.update("a", { description: "A", body: "old" });
+			.update("a", { description: "A", body: "newer" });
 
 		const [result] = mine(await importMemories(options));
-		expect(result).toMatchObject({ imported: 1, skipped: 0 });
+		expect(result).toMatchObject({ imported: 1, skipped: 0, differing: ["a"] });
 		expect(result.refused.map((r) => r.path)).toEqual(["bad.md"]);
-		expect((await service.forUser(users[0]).list()).map((m) => m.body)).toEqual(
-			["new"],
-		);
+		expect(
+			(await service.forUser(users[0]).list()).map((m) => [m.path, m.body]),
+		).toEqual([
+			["a", "newer"],
+			["b", "b"],
+		]);
 	});
 });

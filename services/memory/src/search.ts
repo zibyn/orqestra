@@ -17,7 +17,7 @@ export type Query = {
 /** A Memory found, with the first line of its body that matched and a line either side. */
 export type Hit = Entry & { snippet?: string };
 
-/** The body lines, from 1, that `git grep -n` matched in each file, as of `rev`. */
+/** The lines, from 1, that `git grep -n` matched in each file, as of `rev`. */
 async function grep(dir: string, rev: string, args: string[], under?: string) {
 	const { code, stdout, stderr } = await exec(dir, [
 		"grep",
@@ -45,9 +45,14 @@ async function grep(dir: string, rev: string, args: string[], under?: string) {
 	return lines;
 }
 
+/** The lines of `m`'s file before its body: the frontmatter. */
+const headOf = (m: Memory) => format(m, "").split("\n").length - 1;
+/** The line of `m`'s file holding its description, as `format` writes it. */
+const DESCRIPTION_LINE = 2;
+
 /** The first line of `m`'s body among the file's matched `lines`, with a line either side. */
 function snippet(m: Memory, lines: number[] = []) {
-	const head = format(m, "").split("\n").length - 1;
+	const head = headOf(m);
 	const first = lines.find((n) => n > head);
 	if (first === undefined) return;
 	const i = first - head - 1;
@@ -96,18 +101,25 @@ export function createSearch(store: Store) {
 				return { rev, hits: memories.slice(0, MAX_HITS).map((m) => hit(m)) };
 			if (rev === "0") return { rev, hits: [] };
 
-			// for each word, the files it matched and on which lines; a path counts as matched, on no line
+			// for each word, the files it matched and on which lines; a path counts as matched, on no line. Of the frontmatter only
+			// the description counts: every Memory's `source: stated` or `confirmed: 2026-…` would match words about anything else
 			const matches = await Promise.all(
 				words.map(async (word) => {
-					const lines = await grep(
+					const grepped = await grep(
 						snap.dir,
 						rev,
 						regex ? ["-P", "-e", word] : ["-F", "-e", word],
 						dir,
 					);
-					for (const m of memories)
-						if (pathMatches(m.path, word, regex) && !lines.has(fileOf(m.path)))
-							lines.set(fileOf(m.path), []);
+					const lines = new Map<string, number[]>();
+					for (const m of memories) {
+						const head = headOf(m);
+						const matched = (grepped.get(fileOf(m.path)) ?? []).filter(
+							(n) => n === DESCRIPTION_LINE || n > head,
+						);
+						if (matched.length || pathMatches(m.path, word, regex))
+							lines.set(fileOf(m.path), matched);
+					}
 					return lines;
 				}),
 			);

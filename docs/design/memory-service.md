@@ -125,9 +125,9 @@ $MEMORY_DATA_DIR/users/<userId>/        一个 git 仓库
    - 已经撤销过的返回 `undone`，所以平台可以安全地重试。
 4. **过时不自动过期。** `source` 和 `confirmed` 就是复核的依据：整理时用 `memory_search({ source: "inferred" })` 和 `memory_search({ confirmedBefore })` 找出需要复核的条目，再对照对话，确认、改写或删除。
 5. **对话进行中的变更**：
-   - 平台在 Run 开始、compaction 之后、每条新输入到达之前，调一次 `GET /v1/changes?since=<rev>`。
-   - 有变化时，在对话里追加一条变更消息（路径、类型、新描述，Overview 变了就附上全文）。
-   - 对话的第一个 Run，或者快照被 compaction 截掉之后，放一条快照消息。
+   - 平台在 Run 开始（compaction 之后）、以及 Run 里每批新输入到达时，调一次 `GET /v1/changes?since=<rev>`。
+   - 有变化时，在对话里追加一条变更消息（路径、类型、新描述，Overview 变了就附上全文），紧跟在这批新输入**之后**：新输入在它到达时已经存进数据库，变更消息要等到下一条回复保存前才存，放在输入后面，数据库里的顺序就和模型看到的上下文顺序一致，下一个 Run 从数据库读回的上下文和这次发给模型的相同，缓存前缀不变。
+   - 对话的第一个 Run，或者快照被 compaction 截掉之后（哪怕后面的变更消息还留着：它只列出快照之后的变化，没有快照就看不懂），放一条快照消息。服务连不上或 10 秒内不应答时，这个 Run 不带 Memory 照常回答。
    - system prompt 只保留固定说明，所以它对所有 User 都一样，可以一直命中缓存。
 6. **后台整理**仍然是平台的 Scheduled Task，所以每一步都发生在 User 看得见的对话里，也都能撤销。起点取 `previous_report` 里的 firedAt，不再搜索提示词。
 

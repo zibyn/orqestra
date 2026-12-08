@@ -1298,7 +1298,73 @@ describe("runAgent with memory", () => {
 		expect(m.saved[0]).toMatchObject({ role: "memory", kind: "snapshot" });
 	});
 
-	it("shows only what changed since the last Memory message, and nothing when nothing did, ahead of each new input", async () => {
+	it("shows a new snapshot once compaction cut the last one off but kept a later changes message", async () => {
+		const old = fauxAssistantMessage("b".repeat(2000));
+		old.usage.totalTokens = 1500;
+		script([
+			fauxAssistantMessage("SUMMARY"),
+			(c) => {
+				context = c;
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const rev = (
+			await memories.service
+				.forRun({ userId: "memory-user", conversationId: "x", readOnly: true })
+				.index()
+		).rev;
+		const m = run("small", {
+			transcript: transcript(
+				user("a".repeat(4000)),
+				{
+					role: "memory",
+					kind: "snapshot",
+					text: "OLD SNAPSHOT",
+					rev: "0",
+					timestamp: 1,
+				},
+				old,
+				user("more"),
+				{
+					role: "memory",
+					kind: "changes",
+					text: "KEPT CHANGES",
+					rev,
+					timestamp: 1,
+				},
+				fauxAssistantMessage("fine"),
+				user("next?"),
+			),
+		});
+		await runAgent(m.run, memDeps);
+		expect(m.compactions).toHaveLength(1);
+		expect(shown(context)).not.toContain("OLD SNAPSHOT");
+		expect(shown(context)).toContain("KEPT CHANGES");
+		expect(shown(context)).toContain("- prefs/language: Replies in English");
+		expect(m.saved[0]).toMatchObject({ role: "memory", kind: "snapshot" });
+	});
+
+	it("replies without memory, its Tools and instructions, when the Memory Service fails the Index", async () => {
+		answer();
+		const failing = {
+			...memories.service,
+			forRun: (options: Parameters<typeof memories.service.forRun>[0]) => ({
+				...memories.service.forRun(options),
+				index: async () => {
+					throw new Error("The Memory Service answered 500");
+				},
+			}),
+		};
+		const m = run("remembers", { memoryService: failing });
+		await runAgent(m.run, memDeps);
+		expect(roles(m.saved)).toEqual(["assistant"]);
+		expect(prompt(context)).toBe("You are a test.");
+		expect(tools(context)).not.toContain("memory_");
+		expect(tools(context)).not.toContain('"recall"');
+		expect(shown(context)).toBe("");
+	});
+
+	it("shows only what changed since the last Memory message, and nothing when nothing did, after each new input", async () => {
 		const first = run("remembers");
 		answer();
 		await runAgent(first.run, memDeps);

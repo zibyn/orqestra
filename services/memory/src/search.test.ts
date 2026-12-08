@@ -132,6 +132,21 @@ test("words must all match one Memory, in any order and case; else any of them, 
 	]);
 });
 
+test("matches the path, description and body, not the rest of the frontmatter", async () => {
+	await seed(repo(), [
+		...FIXTURE,
+		stated("notes/tea", "What the user stated about tea", "Green, no sugar.\n"),
+		stated("notes/plans", "Plans", "Ship the rewrite in 2026.\n"),
+	]);
+	const paths = async (query: string) =>
+		(await search("u1", { query })).hits.map((h) => h.path);
+	expect(await paths("stated")).toEqual(["notes/tea"]);
+	expect(await paths("2026")).toEqual(["notes/plans"]);
+	expect(await paths("source")).toEqual([]);
+	expect(await paths("confirmed")).toEqual([]);
+	expect(await paths("plans")).toEqual(["notes/plans"]);
+});
+
 test("a hit carries its entry and the first matched body line with a line either side", async () => {
 	await seed(repo(), FIXTURE);
 	const { rev, hits } = await search("u1", { query: "checklist" });

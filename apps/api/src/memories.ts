@@ -115,6 +115,13 @@ export const memoryRoutes = (
 							await mine.delete(params.path);
 							return status(204);
 						} catch (e) {
+							// such as a write of the Agent's landing meanwhile
+							if (e instanceof InvalidMemory)
+								return status(422, {
+									errors: {
+										"": { code: "invalid" as const, detail: e.message },
+									},
+								});
 							if (e instanceof MemoryNotFound) return status(404, notFound);
 							throw e;
 						}

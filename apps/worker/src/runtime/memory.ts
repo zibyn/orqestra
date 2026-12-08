@@ -80,16 +80,18 @@ function snapshot(index: IndexView): MemoryMessage {
 }
 
 /**
- * The Memory message a Run adds to its Conversation: a snapshot when the context holds none (`last`, the latest there, is undefined: the
- * Conversation's first, or compaction cut it off) or the Memory Service no longer knows its rev; otherwise what changed since `last`, or
- * undefined when nothing did.
+ * The Memory message a Run adds to its Conversation: a snapshot when the context holds none (`last`, from `lastMemory`, is undefined:
+ * the Conversation's first, or compaction cut it off) or the Memory Service no longer knows its rev; otherwise what changed since
+ * `last`, or undefined when nothing did. `signal` stops the request to the Memory Service.
  */
 export async function memoryMessage(
 	memory: Pick<RunMemory, "index" | "changes">,
 	last?: MemoryMessage,
+	signal?: AbortSignal,
 ): Promise<MemoryMessage | undefined> {
-	const since = last && (await memory.changes(last.rev));
-	if (!last || !since) return snapshot(await memory.index(MAX_INDEX_TOKENS));
+	const since = last && (await memory.changes(last.rev, signal));
+	if (!last || !since)
+		return snapshot(await memory.index(MAX_INDEX_TOKENS, signal));
 	if (!since.changes.length) return undefined;
 	const lines = since.changes.map(
 		(c) =>
@@ -104,9 +106,16 @@ export async function memoryMessage(
 	};
 }
 
-/** The latest Memory message in `messages`, if any. */
-export const lastMemory = (messages: AgentMessage[]) =>
-	messages.filter((m): m is MemoryMessage => m.role === "memory").at(-1);
+/**
+ * The latest Memory message in `messages`; none while they hold no snapshot, as when compaction cut it off but kept a later
+ * changes message, which lists only what changed since a snapshot the model no longer sees.
+ */
+export const lastMemory = (messages: AgentMessage[]) => {
+	const memory = messages.filter(
+		(m): m is MemoryMessage => m.role === "memory",
+	);
+	return memory.some((m) => m.kind === "snapshot") ? memory.at(-1) : undefined;
+};
 
 /** `message` as the model sees it: a Memory message is a user message, its text in a <memory> or <memory_changes> tag at its rev. */
 export const toLlm = (message: Message | MemoryMessage): Message =>

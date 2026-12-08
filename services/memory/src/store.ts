@@ -118,11 +118,15 @@ export function createStore({ dataDir }: { dataDir: string }) {
 		return join(dataDir, "users", userId);
 	};
 
-	// shortcut: single replica, so an in-process lock serializes each User's writes (git's index.lock is the second guard);
-	// with several replicas, shard Users across them by hash, or move to storage that can be locked.
+	// shortcut: single replica, so an in-process lock serializes each User's writes; with several replicas, shard Users across them
+	// by hash, or move to storage that can be locked. Holding it, a git index.lock is stale, left by a process killed mid-write, and
+	// would refuse every later write: it goes first.
 	const queues = new Map<string, Promise<unknown>>();
 	const locked = <T>(userId: string, fn: () => Promise<T>): Promise<T> => {
-		const run = (queues.get(userId) ?? Promise.resolve()).then(fn);
+		const run = (queues.get(userId) ?? Promise.resolve()).then(async () => {
+			await rm(join(dirOf(userId), ".git", "index.lock"), { force: true });
+			return fn();
+		});
 		const tail = run.catch(() => {});
 		queues.set(userId, tail);
 		tail.then(() => {
@@ -243,11 +247,19 @@ export function createStore({ dataDir }: { dataDir: string }) {
 				message,
 			);
 		} catch (error) {
-			// leave no half-made change behind for the next commit to pick up
-			if ((await head(dir)) !== EMPTY) {
+			// leave no half-made change behind for the next commit to pick up; before the first commit, nothing to reset to
+			if ((await head(dir)) !== EMPTY)
 				await exec(dir, ["reset", "-q", "--hard"]);
-				await exec(dir, ["clean", "-q", "-fd"]);
-			}
+			else
+				await exec(dir, [
+					"rm",
+					"-r",
+					"-q",
+					"--cached",
+					"--ignore-unmatch",
+					".",
+				]);
+			await exec(dir, ["clean", "-q", "-fd"]);
 			throw error;
 		}
 		return (await git(dir, ["rev-parse", "HEAD"])).trim();

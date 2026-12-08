@@ -10,17 +10,22 @@ import {
 import { asc } from "drizzle-orm";
 import type { Fetch } from "./index.ts";
 
-/** What the import did for one User: Memories written, ones the service already had as they are, ones it refused and why. */
+/**
+ * What the import did for one User: Memories written, ones the service already had as they are, the paths the service already
+ * had with other content (kept as the service has them), and the ones it refused and why.
+ */
 export type Imported = {
 	userId: string;
 	imported: number;
 	skipped: number;
+	differing: string[];
 	refused: { path: string; message: string }[];
 };
 
 /**
  * Writes each User's rows, oldest first, to the Memory Service at `url` as the User's own (`stated`) writes from the row's
- * Conversation; a Memory the service already has with the same description and body is skipped, so a second run makes no change.
+ * Conversation. A path the service already has is left as it is there, the newer: the same is skipped, one that differs is only
+ * listed, so a second run makes no change and none overwrites what the Agent or the User wrote since.
  */
 export async function importMemories({
 	url,
@@ -81,11 +86,19 @@ export async function importMemories({
 				m,
 			]),
 		);
-		const result: Imported = { userId, imported: 0, skipped: 0, refused: [] };
+		const result: Imported = {
+			userId,
+			imported: 0,
+			skipped: 0,
+			differing: [],
+			refused: [],
+		};
 		for (const row of memories) {
 			const there = existing.get(row.path);
-			if (there?.description === row.description && there.body === row.body) {
-				result.skipped++;
+			if (there) {
+				if (there.description === row.description && there.body === row.body)
+					result.skipped++;
+				else result.differing.push(row.path);
 				continue;
 			}
 			const response = await send(
@@ -118,10 +131,12 @@ if (import.meta.main) {
 	}
 	try {
 		const results = await importMemories({ url, secret });
-		for (const { userId, imported, skipped, refused } of results) {
+		for (const { userId, imported, skipped, differing, refused } of results) {
 			console.log(
-				`${userId}: imported ${imported}, skipped ${skipped}${refused.length ? `, refused ${refused.length}` : ""}`,
+				`${userId}: imported ${imported}, skipped ${skipped}${differing.length ? `, kept the service's ${differing.length}` : ""}${refused.length ? `, refused ${refused.length}` : ""}`,
 			);
+			for (const path of differing)
+				console.log(`  ${path}: the service's differs, kept`);
 			for (const { path, message } of refused)
 				console.log(`  ${path}: ${message}`);
 		}
