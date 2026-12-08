@@ -426,8 +426,8 @@ describe("proof and install", () => {
 		if (install.mode !== "credentials")
 			throw new Error("not a credentials install");
 		expect(install.fields).toEqual([
-			{ name: "botId", secret: false },
-			{ name: "secret", secret: true },
+			{ name: "botId", label: "Bot ID", secret: false },
+			{ name: "secret", label: "Secret", secret: true },
 		]);
 		await expect(install.workspace(auth, noFetch)).resolves.toBe(
 			"WeCom AI bot bot-1",

@@ -73,10 +73,6 @@ export const credentialsInput = z.record(z.string(), z.string().trim());
 export const callbackUrl = (source: WorkSource, orqestraUrl: string) =>
 	new URL(`/api/${source.kind}/callback`, orqestraUrl).href;
 
-/** Where the WorkSource sends the app's webhooks. */
-export const webhookUrl = (source: WorkSource, orqestraUrl: string) =>
-	new URL(`/api/${source.kind}/webhook`, orqestraUrl).href;
-
 const ofKind = (source: WorkSource) => eq(installation.kind, source.kind);
 
 /** The source's OAuth install: a credentials install has no authorization to start, nor tokens to grant or refresh. */
@@ -302,8 +298,10 @@ export async function credentialsStatus(source: WorkSource) {
 	});
 	const stored = opened<Credentials>(row?.credentials);
 	return {
-		fields: fields.map(({ name, secret, optional = false }) => ({
+		fields: fields.map(({ name, label, hint, secret, optional = false }) => ({
 			name,
+			label,
+			hint,
 			secret,
 			optional,
 			value: (!secret && stored?.[name]) || "",

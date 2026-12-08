@@ -62,6 +62,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 			fields: [
 				{
 					name: "appId",
+					label: "App ID",
 					secret: false,
 					optional: false,
 					value: "",
@@ -69,6 +70,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 				},
 				{
 					name: "appSecret",
+					label: "App secret",
 					secret: true,
 					optional: false,
 					value: "",
@@ -76,6 +78,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 				},
 				{
 					name: "region",
+					label: "Region",
 					secret: false,
 					optional: true,
 					value: "",
@@ -95,6 +98,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 			fields: [
 				{
 					name: "appId",
+					label: "App ID",
 					secret: false,
 					optional: false,
 					value: "cli-1",
@@ -102,6 +106,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 				},
 				{
 					name: "appSecret",
+					label: "App secret",
 					secret: true,
 					optional: false,
 					value: "",
@@ -109,6 +114,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 				},
 				{
 					name: "region",
+					label: "Region",
 					secret: false,
 					optional: true,
 					value: "",

@@ -101,8 +101,17 @@ describe.skipIf(!url)("installing the Linear app through the api", () => {
 			installation: null,
 			enabled: true,
 			accounts: 0,
-			callbackUrl: `${orqestraUrl}/api/linear/callback`,
-			webhookUrl: `${orqestraUrl}/api/linear/webhook`,
+			setup: expect.arrayContaining([
+				expect.objectContaining({
+					copy: [
+						`${orqestraUrl}/api/linear/callback`,
+						`${orqestraUrl}/api/connections/callback`,
+					],
+				}),
+				expect.objectContaining({
+					copy: [`${orqestraUrl}/api/linear/webhook`],
+				}),
+			]),
 		});
 
 		const {

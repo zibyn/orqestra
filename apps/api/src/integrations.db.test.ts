@@ -82,6 +82,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 			fields: [
 				{
 					name: "appId",
+					label: "App ID",
 					secret: false,
 					optional: false,
 					value: "",
@@ -89,6 +90,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				},
 				{
 					name: "appSecret",
+					label: "App secret",
 					secret: true,
 					optional: false,
 					value: "",
@@ -96,6 +98,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				},
 				{
 					name: "region",
+					label: "Region",
 					secret: false,
 					optional: true,
 					value: "",
@@ -105,8 +108,13 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 			installation: null,
 			enabled: true,
 			accounts: 0,
-			callbackUrl: null,
-			webhookUrl: null,
+			// a path of Orqestra's, as the URL to paste
+			setup: [
+				{
+					text: "Create an app.",
+					copy: ["https://orqestra.example.com/api/email/webhook"],
+				},
+			],
 		});
 		const missing = await call("PUT", "/email/credentials", {
 			body: { appId: " cli-1 " },
@@ -134,6 +142,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 		expect(after.body.fields).toEqual([
 			{
 				name: "appId",
+				label: "App ID",
 				secret: false,
 				optional: false,
 				value: "cli-1",
@@ -141,6 +150,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 			},
 			{
 				name: "appSecret",
+				label: "App secret",
 				secret: true,
 				optional: false,
 				value: "",
@@ -148,6 +158,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 			},
 			{
 				name: "region",
+				label: "Region",
 				secret: false,
 				optional: true,
 				value: "",

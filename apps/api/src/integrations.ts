@@ -2,7 +2,6 @@ import type { Agents } from "@orqestra/agents/live";
 import {
 	accountOf,
 	accountState,
-	callbackUrl,
 	credentialsInput,
 	credentialsStatus,
 	enabledIn,
@@ -24,10 +23,8 @@ import {
 	unlinkAccount,
 	type WorkSource,
 	webhookEvent,
-	webhookUrl,
 } from "@orqestra/integrations";
 import { sources as served } from "@orqestra/integrations/sources";
-import { callbackUrl as connectionCallbackUrl } from "@orqestra/mcp";
 import { Elysia, status } from "elysia";
 import { z } from "zod";
 import { adminOnly, signedInOnly } from "./admin.ts";
@@ -201,8 +198,7 @@ export const integrationRoutes = (
 							installation: await installationStatus(source),
 							enabled: await enabledIn(source),
 							accounts: await linkedAccounts(source),
-							callbackUrl: callbackUrl(source, orqestraUrl),
-							webhookUrl: webhookUrl(source, orqestraUrl),
+							setup: setup(source, orqestraUrl),
 						},
 				)
 				// once the credentials are saved, the URL to send the Admin to
@@ -222,17 +218,7 @@ export const integrationRoutes = (
 							...(await credentialsStatus(source)),
 							enabled: await enabledIn(source),
 							accounts: await linkedAccounts(source),
-							// where people's authorization comes back to: their Connection's, for a source with its own MCP Server
-							callbackUrl:
-								source.proof.mode !== "oauth"
-									? null
-									: source.mcp
-										? connectionCallbackUrl(orqestraUrl)
-										: callbackUrl(source, orqestraUrl),
-							webhookUrl:
-								source.ingress.mode === "webhook"
-									? webhookUrl(source, orqestraUrl)
-									: null,
+							setup: setup(source, orqestraUrl),
 						},
 				)
 				.put(
@@ -244,6 +230,15 @@ export const integrationRoutes = (
 				),
 		);
 };
+
+/** What the Admin does in the source's Integration, each path of Orqestra's to paste there as its absolute URL. */
+const setup = (source: WorkSource, orqestraUrl: string) =>
+	source.setup.map(({ copy, ...step }) => ({
+		...step,
+		copy: copy?.map((value) =>
+			value.startsWith("/") ? new URL(value, orqestraUrl).href : value,
+		),
+	}));
 
 // Each webhook source's webhook, signed with its webhook secret rather than signed in: it only queues the event for the worker, since
 // Linear counts a delivery that takes over 5 seconds as failed; while the Admin has it disabled, it answers 200 and drops the event

@@ -51,12 +51,13 @@ export function fakeChannel({
 	channel.source = {
 		kind: "email",
 		name: "Fake Chat",
+		setup: [{ text: "Create an app.", copy: ["/api/email/webhook"] }],
 		install: {
 			mode: "credentials",
 			fields: [
-				{ name: "appId", secret: false },
-				{ name: "appSecret", secret: true },
-				{ name: "region", secret: false, optional: true },
+				{ name: "appId", label: "App ID", secret: false },
+				{ name: "appSecret", label: "App secret", secret: true },
+				{ name: "region", label: "Region", secret: false, optional: true },
 			],
 			async token(credentials) {
 				channel.trades.push(credentials);

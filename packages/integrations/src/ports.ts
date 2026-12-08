@@ -213,8 +213,17 @@ export type OAuthInstall = {
 /** The app installs by the Admin entering what the Integration gave them (an app id and secret, a mailbox's account). */
 export type CredentialsInstall = {
 	mode: "credentials";
-	/** What the Admin enters, in order; a secret one is never sent back to the browser, an optional one may be left blank. */
-	fields: { name: string; secret: boolean; optional?: boolean }[];
+	/**
+	 * What the Admin enters, in order, labelled and hinted at in English (the web translates them by key); a secret one is never sent back
+	 * to the browser, an optional one may be left blank.
+	 */
+	fields: {
+		name: string;
+		label: string;
+		hint?: string;
+		secret: boolean;
+		optional?: boolean;
+	}[];
 	/** The fields that are the app's OAuth client, which people authorize as themselves through; omitted: `clientId` and `clientSecret`. */
 	oauthClient?: { id: string; secret: string };
 	/** An access token traded for the credentials, cached until `expiresAt` (ms since the epoch); none for a source that needs no token. */
@@ -309,6 +318,12 @@ export type SourceMcp = {
 };
 
 /**
+ * One step of what the Admin does in the Integration to set Orqestra's app up, in English (the web translates it by key): a page of the
+ * Integration's to do it on, and what to paste there, a path starting with `/` being Orqestra's own, sent as its absolute URL.
+ */
+export type SetupStep = { text: string; url?: string; copy?: string[] };
+
+/**
  * A system where people hand work to Orqestra's app: it installs the app, pushes sessions in, and takes the app's activities back.
  * Each kind's directory implements it; the Integration Installation and Integration Session are generic.
  */
@@ -317,6 +332,8 @@ export interface WorkSource {
 	/** The tool's name, as messages and logs say it. */
 	name: string;
 	install: OAuthInstall | CredentialsInstall;
+	/** What the Admin does in the Integration, in order, before entering what `install` asks for and enabling it. */
+	setup: SetupStep[];
 	ingress: WebhookIngress | StreamIngress;
 	proof: OAuthProof | PrivateLinkProof;
 	/** Its MCP Server, when it has one that `proof`'s OAuth signs in to: then a person links their account by connecting it. */

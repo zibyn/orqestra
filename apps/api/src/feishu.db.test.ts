@@ -84,8 +84,12 @@ describe.skipIf(!url)("Feishu's own MCP Server through the api", () => {
 		expect(saved.status).toBe(200);
 		await reload();
 		// the redirect URL the Admin registers under 安全设置
-		expect((await call("GET", "/feishu/credentials")).body.callbackUrl).toBe(
-			`${orqestraUrl}/api/connections/callback`,
+		expect(
+			(await call("GET", "/feishu/credentials")).body.setup,
+		).toContainEqual(
+			expect.objectContaining({
+				copy: [`${orqestraUrl}/api/connections/callback`],
+			}),
 		);
 		expect(
 			(await call("GET", "/integrations", { user: "u1" })).body,

@@ -75,6 +75,23 @@ export async function linearGraphql(
 export const linear: WorkSource = {
 	kind: "linear",
 	name: "Linear",
+	setup: [
+		{
+			text: "In Linear, under Settings → API → OAuth applications, create a new application.",
+			url: "https://linear.app/settings/api/applications/new",
+		},
+		{
+			text: "Add both of these as its callback URLs: the first is where a Linear workspace admin installs the app, the second where each User connects their Linear account (scope read,write, which also gives the Agent Linear's MCP Tools as them).",
+			copy: ["/api/linear/callback", "/api/connections/callback"],
+		},
+		{
+			text: "Turn on webhooks, set this as the webhook URL and tick Agent session events.",
+			copy: ["/api/linear/webhook"],
+		},
+		{
+			text: "Create it, enter its client ID, client secret and webhook signing secret below, then install it in your Linear workspace.",
+		},
+	],
 	install: {
 		mode: "oauth",
 		authorize: {

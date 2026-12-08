@@ -4,7 +4,7 @@ import { Field, FieldDescription, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { m } from "#/paraglide/messages";
 
-/** A read-only value the Admin copies into the Integration's settings. */
+/** A read-only value the Admin copies into the Integration's settings; unlabelled under the step that says where it goes. */
 export function CopyField({
 	id,
 	label,
@@ -12,13 +12,13 @@ export function CopyField({
 	hint,
 }: {
 	id: string;
-	label: string;
+	label?: string;
 	value: string;
 	hint?: string;
 }) {
 	return (
 		<Field>
-			<FieldLabel htmlFor={id}>{label}</FieldLabel>
+			{label && <FieldLabel htmlFor={id}>{label}</FieldLabel>}
 			<div className="flex gap-2">
 				<Input id={id} readOnly className="font-mono" value={value} />
 				<Button

@@ -132,8 +132,12 @@ describe.skipIf(!url)("GitHub's own MCP Server through the api", () => {
 			body: managed,
 		});
 		// people's authorization comes back as their Connection's
-		expect((await call("GET", "/github/credentials")).body.callbackUrl).toBe(
-			`${orqestraUrl}/api/connections/callback`,
+		expect(
+			(await call("GET", "/github/credentials")).body.setup,
+		).toContainEqual(
+			expect.objectContaining({
+				copy: [`${orqestraUrl}/api/connections/callback`],
+			}),
 		);
 	});
 

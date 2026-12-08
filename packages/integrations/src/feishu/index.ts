@@ -1,18 +1,7 @@
 // Feishu as an Integration: a self-built app's bot, installed by its app id and secret, which people write to one-to-one or @-mention
 // in a group; events come down Feishu's long connection, so Orqestra needs no public address. https://open.feishu.cn/document/
-// What an Admin does at open.feishu.cn/app:
-// 1. Creates a self-built app (企业自建应用) and adds the bot capability (机器人).
-// 2. Under permissions (权限管理) adds im:message.p2p_msg:readonly and im:message.group_at_msg:readonly (to hear it written to),
-//    im:message:send_as_bot (to answer), im:message.reactions:write_only (the OnIt reaction on receipt; im:message also grants it),
-//    and contact:user.base:readonly to name who writes, else they go by their open_id (only people within the app's contacts range).
-// 3. Creates a version and publishes it (创建版本, 发布), then enters the app's App ID and App Secret in Orqestra, which connects.
-// 4. Under events and callbacks (事件与回调) picks receiving events through the long connection (使用长连接接收事件), which saves
-//    only while Orqestra holds one (AstrBot's lark.md), and adds the event im.message.receive_v1.
-// 5. Under security settings (安全设置) adds Orqestra's callback, <orqestra>/api/connections/callback, as a redirect URL (重定向 URL),
-//    and under permissions adds, as user scopes (用户身份权限), offline_access and those of Feishu's MCP Server's Tools (DOC_SCOPES):
-//    a person connects Feishu from Orqestra's Connections page by authorizing the app as themselves, which links their account and
-//    gives the Agent their Feishu Docs.
-// 6. Publishes a new version, so the event and any scope added since take effect.
+// What an Admin does at open.feishu.cn/app is its `setup`; the event subscription through the long connection saves only while
+// Orqestra holds one (AstrBot's lark.md), so its step comes after the credentials are saved.
 // shortcut: open.feishu.cn only; Lark (open.larksuite.com) is the same API on another host, make the host a field if one asks for it.
 
 import { setTimeout as sleep } from "node:timers/promises";
@@ -58,6 +47,17 @@ const DOC_TOOLS = [
 	"list-docs",
 	"get-comments",
 	"add-comments",
+];
+/**
+ * The scopes the bot acts with: to hear it written to one-to-one and @-mentioned in a group, to answer, to react with OnIt on receipt
+ * (im:message also grants it), and to name who writes, else they go by their open_id (only people within the app's contacts range).
+ */
+const BOT_SCOPES = [
+	"im:message.p2p_msg:readonly",
+	"im:message.group_at_msg:readonly",
+	"im:message:send_as_bot",
+	"im:message.reactions:write_only",
+	"contact:user.base:readonly",
 ];
 const DOC_SCOPES = [
 	"contact:user:search",
@@ -346,11 +346,44 @@ function send({ token }: Auth, chatId: string, body: string, fetch: Fetch) {
 export const feishu: WorkSource = {
 	kind: "feishu",
 	name: "Feishu",
+	setup: [
+		{
+			text: "At Feishu's developer console, create a self-built app (企业自建应用) and add the bot capability (机器人).",
+			url: "https://open.feishu.cn/app",
+		},
+		{
+			text: "Under permissions (权限管理), import these through 批量导入/导出权限: the bot's own scopes, and as user scopes (用户身份权限) offline_access and those of Feishu's doc Tools, which a User grants when they connect Feishu.",
+			copy: [
+				JSON.stringify({
+					scopes: {
+						tenant: BOT_SCOPES,
+						user: ["offline_access", ...DOC_SCOPES],
+					},
+				}),
+			],
+		},
+		{
+			text: "Under security settings (安全设置), add this as a redirect URL (重定向 URL): each User connects their Feishu account through it.",
+			copy: ["/api/connections/callback"],
+		},
+		{
+			text: "Create a version and publish it (创建版本, 发布), then enter the app's App ID and App Secret below and save, so Orqestra connects.",
+		},
+		{
+			text: "Under events and callbacks (事件与回调), choose to receive events through the long connection (使用长连接接收事件), which saves only while Orqestra is connected, and add the event im.message.receive_v1.",
+		},
+		{ text: "Publish a new version, so the event takes effect." },
+	],
 	install: {
 		mode: "credentials",
 		fields: [
-			{ name: "appId", secret: false },
-			{ name: "appSecret", secret: true },
+			{
+				name: "appId",
+				label: "App ID",
+				hint: "Under credentials and basic info (凭证与基础信息).",
+				secret: false,
+			},
+			{ name: "appSecret", label: "App Secret", secret: true },
 		],
 		// a self-built app's id and secret are also its OAuth client
 		oauthClient: { id: "appId", secret: "appSecret" },
