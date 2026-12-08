@@ -8,6 +8,7 @@
     "./testing": "./src/testing.ts"
   },
   "scripts": {
+    "import": "bun src/import.ts",
     "test": "vitest run"
   },
   "dependencies": {
