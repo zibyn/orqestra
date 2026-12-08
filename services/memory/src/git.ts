@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+
 // Runs the local `git` with only the environment it needs: a fixed author, no global or system config, no GIT_DIR or hooks leaking in from the caller.
 const env = {
 	PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
@@ -18,20 +20,30 @@ export class GitError extends Error {
 }
 
 /** `git <args>` in `cwd`, with `input` on its stdin; its exit code and output, whatever the code. */
-export async function exec(cwd: string, args: string[], input?: string) {
-	const proc = Bun.spawn(["git", ...args], {
-		cwd,
-		env,
-		stdin: input === undefined ? "ignore" : Buffer.from(input),
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(proc.stdout).arrayBuffer(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	return { code, stdout: Buffer.from(stdout), stderr };
+export function exec(cwd: string, args: string[], input?: string) {
+	// node:child_process rather than Bun.spawn: the platform's tests run the service under Node
+	return new Promise<{ code: number; stdout: Buffer; stderr: string }>(
+		(resolve, reject) => {
+			const child = spawn("git", args, {
+				cwd,
+				env,
+				stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+			});
+			const out: Buffer[] = [];
+			const err: Buffer[] = [];
+			child.stdout?.on("data", (b: Buffer) => out.push(b));
+			child.stderr?.on("data", (b: Buffer) => err.push(b));
+			child.on("error", reject);
+			child.on("close", (code) =>
+				resolve({
+					code: code ?? 1,
+					stdout: Buffer.concat(out),
+					stderr: Buffer.concat(err).toString(),
+				}),
+			);
+			if (input !== undefined) child.stdin?.end(input);
+		},
+	);
 }
 
 /** `git <args>`'s stdout; throws a GitError when it exits non-zero. */

@@ -21,6 +21,8 @@ import { createViews, UnknownRev } from "./views.ts";
 
 /** Tokens of the Memory Index when the caller names no budget. */
 const INDEX_BUDGET = 2000;
+// a body-less 204: Elysia's status(204) sends an empty string, which Node's Response refuses
+const noContent = () => new Response(null, { status: 204 });
 
 const bearer = (header: string | null | undefined) =>
 	/^Bearer (\S+)$/i.exec(header ?? "")?.[1];
@@ -192,9 +194,9 @@ export function createMemoryService({
 					)
 					.delete(
 						"/memories",
-						async ({ claims, status }) => {
+						async ({ claims }) => {
 							await store.deleteAll(claims.sub);
-							return status(204);
+							return noContent();
 						},
 						{ scope: "manage" },
 					)
@@ -205,7 +207,7 @@ export function createMemoryService({
 							if (refused === "not_found")
 								return status(404, { error: refused });
 							if (refused) return status(409, { error: refused });
-							return status(204);
+							return noContent();
 						},
 						{ scope: "manage", body: t.Object({ change: t.String() }) },
 					),

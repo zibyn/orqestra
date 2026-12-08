@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./contract": "./src/contract.ts"
+    "./contract": "./src/contract.ts",
+    "./app": "./src/app.ts"
   },
   "scripts": {
     "dev": "MEMORY_DATA_DIR=../../.data/memory bun --env-file=../../.env.local --watch src/index.ts",
