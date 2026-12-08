@@ -257,6 +257,60 @@ export function createStore({ dataDir }: { dataDir: string }) {
 		Actor: who.actor,
 	});
 
+	const snapshot = async (
+		userId: string,
+	): Promise<{ dir: string; rev: string; memories: Memory[] }> => {
+		const dir = dirOf(userId);
+		const rev = await head(dir);
+		if (rev === EMPTY) return { dir, rev, memories: [] };
+		const names = await files(dir, rev);
+		if (!names.length) return { dir, rev, memories: [] };
+		// each file's last commit: the first commit, newest first, that names it
+		const stamps = new Map<string, ReturnType<typeof stamp>>();
+		const log = await git(dir, [
+			"log",
+			"-z",
+			"--name-only",
+			`--format=%x1e${STAMP}`,
+			rev,
+		]);
+		for (const record of log.split("\x1e").slice(1)) {
+			const end = record.indexOf("\0");
+			const at = stamp(end < 0 ? record : record.slice(0, end));
+			if (end < 0) continue;
+			for (const name of record
+				.slice(end + 1)
+				.replace(/^\n/, "")
+				.split("\0"))
+				if (name && !stamps.has(name)) stamps.set(name, at);
+		}
+		// every file's text, in one `cat-file --batch`: `<oid> blob <size>\n<bytes>\n` each
+		const out = (
+			await exec(
+				dir,
+				["cat-file", "--batch"],
+				names.map((n) => `${rev}:${n}\n`).join(""),
+			)
+		).stdout;
+		const memories: Memory[] = [];
+		let i = 0;
+		for (const name of names) {
+			const eol = out.indexOf(10, i);
+			const size = Number(out.toString("utf8", i, eol).split(" ")[2]);
+			const text = out.toString("utf8", eol + 1, eol + 1 + size);
+			i = eol + 1 + size + 1;
+			const stamped = stamps.get(name);
+			if (!stamped) throw new Error(`No commit names ${name}.`);
+			memories.push({
+				path: name.slice(0, -".md".length),
+				...parse(text),
+				...stamped,
+			});
+		}
+		memories.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+		return { dir, rev, memories };
+	};
+
 	return {
 		/** The Memory at `path`, with the User's rev it was read at. */
 		async read(
@@ -416,62 +470,14 @@ export function createStore({ dataDir }: { dataDir: string }) {
 		},
 
 		/** All the User's Memories, by path. */
-		async all(userId: string): Promise<Memory[]> {
-			const dir = dirOf(userId);
-			const rev = await head(dir);
-			if (rev === EMPTY) return [];
-			const names = await files(dir, rev);
-			if (!names.length) return [];
-			// each file's last commit: the first commit, newest first, that names it
-			const stamps = new Map<string, ReturnType<typeof stamp>>();
-			const log = await git(dir, [
-				"log",
-				"-z",
-				"--name-only",
-				`--format=%x1e${STAMP}`,
-				rev,
-			]);
-			for (const record of log.split("\x1e").slice(1)) {
-				const end = record.indexOf("\0");
-				const at = stamp(end < 0 ? record : record.slice(0, end));
-				if (end < 0) continue;
-				for (const name of record
-					.slice(end + 1)
-					.replace(/^\n/, "")
-					.split("\0"))
-					if (name && !stamps.has(name)) stamps.set(name, at);
-			}
-			// every file's text, in one `cat-file --batch`: `<oid> blob <size>\n<bytes>\n` each
-			const out = (
-				await exec(
-					dir,
-					["cat-file", "--batch"],
-					names.map((n) => `${rev}:${n}\n`).join(""),
-				)
-			).stdout;
-			const memories: Memory[] = [];
-			let i = 0;
-			for (const name of names) {
-				const eol = out.indexOf(10, i);
-				const size = Number(out.toString("utf8", i, eol).split(" ")[2]);
-				const text = out.toString("utf8", eol + 1, eol + 1 + size);
-				i = eol + 1 + size + 1;
-				const stamped = stamps.get(name);
-				if (!stamped) throw new Error(`No commit names ${name}.`);
-				memories.push({
-					path: name.slice(0, -".md".length),
-					...parse(text),
-					...stamped,
-				});
-			}
-			return memories.sort((a, b) =>
-				a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
-			);
-		},
+		all: async (userId: string): Promise<Memory[]> =>
+			(await snapshot(userId)).memories,
+
+		/** The User's rev, their repository's directory, and all their Memories as of that rev, by path: for reads that must agree with one rev. */
+		snapshot,
 
 		/** The User's rev: their repository's HEAD sha, "0" before their first change. */
 		rev: (userId: string) => head(dirOf(userId)),
-
 		/** Deletes the User's repository, history and all. */
 		async deleteAll(userId: string): Promise<void> {
 			const dir = dirOf(userId);
