@@ -3,8 +3,7 @@ import type { ObjectStore } from "@orqestra/db/store";
 import { memoryStore } from "@orqestra/db/store";
 import type { SandboxClient } from "@orqestra/integrations";
 import type { ConnectionStore } from "@orqestra/mcp";
-import type { Memory } from "@orqestra/memory";
-import { inMemoryMemories } from "@orqestra/memory/testing";
+import type { MemoryService } from "@orqestra/memory";
 import type { StreamSimple } from "@orqestra/models";
 import type { SkillFile } from "@orqestra/skills/shared";
 import { readySandbox } from "@orqestra/tools";
@@ -54,7 +53,7 @@ export function memoryRun({
 		? undefined
 		: { start: unavailable, message: unavailable, stop: unavailable },
 	timerRings = Number.POSITIVE_INFINITY,
-	memories = [],
+	memoryService,
 	memoryOff = false,
 	recall = {
 		search: async () => [],
@@ -80,16 +79,16 @@ export function memoryRun({
 	inbox?: Message[];
 	isSubagent?: boolean;
 	unattended?: boolean;
-	/** The Run's top-level Conversation is Incognito: the Run gets no Memories. */
+	/** The Run's top-level Conversation is Incognito: the Run gets no memory. */
 	incognito?: boolean;
 	/** The Conversation has a title, generated or the User's. */
 	titled?: boolean;
 	subagents?: RunHandle["subagents"];
 	/** Timers that may still be set before TimerLimitReached. */
 	timerRings?: number;
-	/** The User's Memories as the Run begins. */
-	memories?: Pick<Memory, "path" | "description" | "body">[];
-	/** The User turned memory off: the Run gets no Memories. */
+	/** Where the User's Memories are kept, such as `testMemoryService()`'s; the Run gets no memory without it. The User is `memory-user`. */
+	memoryService?: MemoryService;
+	/** The User turned memory off: the Run gets no memory. */
 	memoryOff?: boolean;
 	/** The Attachments the Run finds by name, with their object storage keys; none by default. */
 	attachments?: Record<string, string>;
@@ -108,8 +107,6 @@ export function memoryRun({
 	/** The Users' Connections; none by default. */
 	connections?: ConnectionStore;
 }) {
-	const { memories: userMemories, store: memoryPaths } =
-		inMemoryMemories(memories);
 	const usage: Counted[] = [];
 	const pending = [...inbox];
 	const stopper = new AbortController();
@@ -190,7 +187,14 @@ export function memoryRun({
 		connections,
 		attachment: async (name) =>
 			Object.hasOwn(attachments, name) ? { key: attachments[name] } : undefined,
-		memories: memoryOff || incognito ? undefined : userMemories,
+		memory:
+			memoryService && !memoryOff && !incognito
+				? memoryService.forRun({
+						userId: "memory-user",
+						conversationId: "memory",
+						readOnly: isSubagent,
+					})
+				: undefined,
 		recall,
 		timer: isSubagent
 			? undefined
@@ -239,8 +243,6 @@ export function memoryRun({
 		outcomes,
 		/** Whether each `finish` ended on a Question to the User. */
 		questions,
-		/** The User's Memories, by path. */
-		memories: memoryPaths,
 		/** The Usage the Run's Model requests recorded, in order. */
 		usage,
 	};

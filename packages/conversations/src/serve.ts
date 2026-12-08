@@ -19,7 +19,7 @@ import type {
 	ConnectionStore,
 	McpAccess,
 } from "@orqestra/mcp";
-import { type Memories, memoriesOf, memoryOn } from "@orqestra/memory";
+import { type MemoryService, memoryOn, type RunMemory } from "@orqestra/memory";
 import {
 	modelRef,
 	type StreamSimple,
@@ -195,8 +195,11 @@ export type RunHandle = {
 	connections?: ConnectionStore;
 	/** The Attachment `name` of the Conversation, else of the nearest Conversation above it up to the top-level one, with its object storage key; undefined when there is none. */
 	attachment(name: string): Promise<{ key: string } | undefined>;
-	/** The Memories of the Conversation's User; writes record this Conversation. None while the User has memory off or the Conversation is Incognito, and no Recall then either. */
-	memories?: Memories;
+	/**
+	 * The Memories of the Conversation's User, in the Memory Service: writes record this Conversation, a Subagent only reads; `close` when the Run ends.
+	 * None while the User has memory off, the Conversation is Incognito or no Memory Service is configured, and no Recall then either.
+	 */
+	memory?: RunMemory;
 	/** The User's past Conversations, for Recall. */
 	recall: Recall;
 	/** The Conversation's Timer; only a top-level Conversation's Agent has one. */
@@ -282,6 +285,8 @@ export type RunDeps = {
 	skillFiles: (versionId: number) => Promise<SkillFile[]>;
 	/** What Background Calls are polled and cancelled with. */
 	mcp: McpAccess;
+	/** Where the Users' Memories are kept; without it, Runs have no memory. */
+	memoryService?: MemoryService;
 };
 
 /** Runs in this process, by Conversation id, so a stop request can abort them from the start (compaction included). */
@@ -464,6 +469,7 @@ async function open(
 		orrery,
 		skillFiles,
 		mcp,
+		memoryService,
 		limit,
 	}: RunDeps & { limit: (streamSimple: StreamSimple) => StreamSimple },
 	cfg: Snapshots,
@@ -695,9 +701,13 @@ async function open(
 			return rows[0] && { key: rows[0].key };
 		},
 		// an Incognito Conversation's Runs, its Subagents' too, have no memory
-		memories:
-			!incognito && (await memoryOn(conv.userId))
-				? memoriesOf(conv.userId, conversationId)
+		memory:
+			memoryService && !incognito && (await memoryOn(conv.userId))
+				? memoryService.forRun({
+						userId: conv.userId,
+						conversationId,
+						readOnly: !!sub,
+					})
 				: undefined,
 		// a Subagent works within its parent's Conversation, so that is not a past one either
 		recall: recallOf(conv.userId, conv.rootId),

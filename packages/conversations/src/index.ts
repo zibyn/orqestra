@@ -27,7 +27,11 @@ import {
 	type McpServersLive,
 	revokeConnections,
 } from "@orqestra/mcp";
-import { type Undone, undoChange } from "@orqestra/memory";
+import {
+	MEMORY_CHANGES,
+	type MemoryService,
+	type Undone,
+} from "@orqestra/memory";
 import {
 	defaultModelOf,
 	modelRef,
@@ -237,6 +241,7 @@ export function createConversations({
 	store,
 	fetch,
 	connections,
+	memoryService,
 }: {
 	/**
 	 * The capabilities' live configuration. `current` is read per call: a Run keeps the config it started with, the next one
@@ -253,6 +258,8 @@ export function createConversations({
 	fetch?: Fetch;
 	/** The Users' Connections, which per-User OAuth MCP Servers are signed in to with, by Runs and their Background Calls. */
 	connections?: ConnectionStore;
+	/** Where the Users' Memories are kept, from MEMORY_URL and MEMORY_SECRET; without it memory is unavailable: Runs have none, nothing is undone. */
+	memoryService?: MemoryService;
 }) {
 	const { current: config, skillFiles, mcpServers, agents } = capabilities;
 	const mcp = { fetch, connections };
@@ -303,7 +310,11 @@ export function createConversations({
 	return {
 		/** Works on queued Runs in this process, each by `handler`, until the returned function is called. */
 		serveRuns: (handler: RunHandler, options?: ServeOptions) =>
-			serveRuns({ config, store, orrery, skillFiles, mcp }, handler, options),
+			serveRuns(
+				{ config, store, orrery, skillFiles, mcp, memoryService },
+				handler,
+				options,
+			),
 
 		/** Queues again the Runs a crash left without a job: the api does this as it starts, as `serveRuns` does. */
 		requeue,
@@ -875,29 +886,41 @@ export function createConversations({
 		},
 
 		/**
-		 * Reverses the Memory change of the Agent's Tool call `toolCallId` in the user's Conversation (`undoChange`),
-		 * and marks that call's result `undone`. Refuses when the Memory changed since, so a later change is never lost.
+		 * Reverses, in the Memory Service, the Memory change of the Agent's Tool call `toolCallId` in the user's Conversation (the change id
+		 * its result's `details` keep), and marks that call's result `undone`. Refuses when the Memory changed since, so a later change is
+		 * never lost; a result with no change id, as those written before the Memory Service have, is `not_found`.
 		 */
 		async undoMemory(
 			userId: string,
 			id: string,
 			toolCallId: string,
 		): Promise<{ error?: Undone }> {
-			if (!(await owned(userId, id))) return { error: "not_found" };
-			const error = await undoChange(userId, id, toolCallId, (tx) =>
-				tx
-					.update(message)
-					.set({
-						message: sql`jsonb_set(${message.message}, '{details,undone}', 'true')`,
-					})
-					.where(
-						and(
-							eq(message.conversationId, id),
-							sql`${message.message} @> ${JSON.stringify({ role: "toolResult", toolCallId })}::jsonb`,
-						),
-					),
+			if (!memoryService || !(await owned(userId, id)))
+				return { error: "not_found" };
+			const where = and(
+				eq(message.conversationId, id),
+				sql`${message.message} @> ${JSON.stringify({ role: "toolResult", toolCallId })}::jsonb`,
 			);
-			if (error) return { error };
+			const [row] = await db
+				.select({ message: message.message })
+				.from(message)
+				.where(where);
+			const result = row?.message as Message | undefined;
+			const change =
+				result?.role === "toolResult" &&
+				(MEMORY_CHANGES as readonly string[]).includes(result.toolName)
+					? (result.details as { change?: unknown } | undefined)?.change
+					: undefined;
+			if (typeof change !== "string") return { error: "not_found" };
+			const error = await memoryService.forUser(userId).undo(change);
+			// undone already, as when marking it failed after the service undid it: marked now, so retrying is safe
+			if (error && error !== "undone") return { error };
+			await db
+				.update(message)
+				.set({
+					message: sql`jsonb_set(${message.message}, '{details,undone}', 'true')`,
+				})
+				.where(where);
 			await saved(id);
 			return {};
 		},

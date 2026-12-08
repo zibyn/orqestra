@@ -4,6 +4,7 @@ import { keepMcpServers } from "@orqestra/integrations";
 import { s3Store } from "@orqestra/integrations/s3";
 import { sources } from "@orqestra/integrations/sources";
 import { connectionStore } from "@orqestra/mcp";
+import { memoryService } from "@orqestra/memory";
 import { backfillSkillFiles } from "@orqestra/skills";
 import { z } from "zod";
 import { createApp } from "./app.ts";
@@ -80,10 +81,16 @@ await keepMcpServers(sources).catch((error) => {
 });
 
 const { session, auth } = polaris(env.data);
+// without both, memory is unavailable: Runs have none, and no Memory change is undone
+const { MEMORY_URL, MEMORY_SECRET } = process.env;
 const conversations = createConversations({
 	capabilities: config,
 	store,
 	connections: connectionStore,
+	memoryService:
+		MEMORY_URL && MEMORY_SECRET
+			? memoryService({ url: MEMORY_URL, secret: MEMORY_SECRET })
+			: undefined,
 });
 // queues a Run whose start this api saved just before crashing, as a worker's start does
 await conversations.requeue();

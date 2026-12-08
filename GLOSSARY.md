@@ -195,7 +195,7 @@ _Avoid_: Background run, headless run, autonomous run
 ### Memory
 
 **Memory**:
-One note an Agent keeps about a User across Conversations, such as a preference, a fact about them or work in progress, written by the Agent during a Run and shaped like a file: a path, a short description and a Markdown body. Memories belong to the User, not to an Agent: every Agent reads and writes the same ones, unless the User turned memory off or the Conversation is Incognito, while a Subagent can only read them. A Memory never expires; the Agent updates or deletes it when it turns out stale or wrong. Only the User can see, edit and delete their Memories, and Orqestra offers an Admin no view of them; turning memory off leaves them unused until it is turned back on, and they outlive the Conversation that wrote them.
+One note an Agent keeps about a User across Conversations, such as a preference, a fact about them or work in progress, written by the Agent during a Run and kept in the Memory Service, shaped like a file: a path, a short description, a source and a Markdown body. Its source says how the Agent knows it: the User stated it, confirmed what the Agent inferred, or it is only inferred. Memories belong to the User, not to an Agent: every Agent reads and writes the same ones, unless the User turned memory off, the Conversation is Incognito or no Memory Service is configured, while a Subagent can only read them. A Memory never expires; the Agent updates or deletes it when it turns out stale or wrong, and an inferred one waits to be confirmed or dropped. Only the User can see, edit and delete their Memories, and Orqestra offers an Admin no view of them; turning memory off leaves them unused until it is turned back on, and they outlive the Conversation that wrote them.
 _Avoid_: Fact, profile, note, knowledge
 
 **Memory Service**:
@@ -203,11 +203,11 @@ The separate service that keeps every User's Memories, as Markdown files in one 
 _Avoid_: Memory backend, memory store, memory database
 
 **Memory Index**:
-The list of a User's Memories, one line each with its path and description, that an Agent sees as its Run starts, the Memory Overview left out; it reads a Memory's body only when it needs it.
+The list of a User's Memories by path, one line each with its path and description, that an Agent sees as its Run starts, the Memory Overview left out; it reads a Memory's body only when it needs it. Past its budget of about 2,000 tokens it is folded to each top-level directory with how many Memories it holds, for the Agent to list or search. It is taken at one version of the Memories, which the Agent names when it changes one it saw there.
 _Avoid_: Memory file, summary, profile
 
 **Memory Overview**:
-The one Memory at the path `overview`, a short summary of what matters most about the User that names the Memories holding the detail; its whole body is in every Run's prompt, ahead of the Memory Index, which leaves it out. Any Agent that writes memory keeps it, a Memory Tidying above all; until one writes it, a Run has none.
+The one Memory at the path `overview`, a short summary of what matters most about the User that names the Memories holding the detail; its whole body is in every Run's prompt, ahead of the Memory Index, which leaves it out, however far the Index is folded. Any Agent that writes memory keeps it, a Memory Tidying above all; until one writes it, a Run has none.
 _Avoid_: Profile, summary, pinned memory
 
 **Recall**:

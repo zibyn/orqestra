@@ -17,7 +17,7 @@ import {
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
-import { memoryPrompt, memoryTools, OVERVIEW, recallTool } from "./memory.ts";
+import { MAX_INDEX_TOKENS, memoryPrompt, recallTool } from "./memory.ts";
 import { sandboxTools, skillsPrompt } from "./sandbox.ts";
 import { generateTitle } from "./title.ts";
 import type { openToolbox } from "./toolbox.ts";
@@ -321,11 +321,15 @@ async function reply(
 		? sandboxTools(run, skills, { mcpServers: config.mcpServers })
 		: [];
 	// a Subagent only reads; none when the User turned memory off; the Index is a snapshot, so writes during the Run leave the prompt (and its cache) alone
-	const memory = run.memories;
+	const memory = run.memory;
 	try {
-		const memoryBlock = memory
-			? memoryPrompt(await memory.index(), sub, await memory.read(OVERVIEW))
-			: "";
+		const [index, memoryTools] = memory
+			? await Promise.all([
+					memory.index(MAX_INDEX_TOKENS),
+					memory.tools(signal),
+				])
+			: [];
+		const memoryBlock = index ? memoryPrompt(index, sub) : "";
 		const { messages, compaction } = await prepareContext(
 			run.transcript,
 			turn.model,
@@ -366,9 +370,7 @@ async function reply(
 				tools: [
 					...toolbox.tools,
 					...sandbox,
-					...(memory
-						? [...memoryTools(memory, sub), recallTool(run.recall)]
-						: []),
+					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
 					...(run.subagents
 						? subagentTools(config, run.subagents, (id) => carriers.get(id))
 						: []),
@@ -504,6 +506,6 @@ async function reply(
 		throw error;
 	} finally {
 		span.setAttributes({ "orqestra.run.steps": steps });
-		await toolbox.close();
+		await Promise.all([toolbox.close(), memory?.close()]);
 	}
 }

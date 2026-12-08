@@ -30,6 +30,7 @@ export async function startAgentWorker(
 		store,
 		fetch,
 		connections,
+		memoryService,
 		telemetry,
 		captureContent,
 		orqestraUrl,
@@ -52,6 +53,7 @@ export async function startAgentWorker(
 		store,
 		fetch,
 		connections,
+		memoryService,
 	});
 	// Linear's requests go through `fetch` too: tests route each host to its fake
 	const stopRuns = await conversations.serveRuns(
