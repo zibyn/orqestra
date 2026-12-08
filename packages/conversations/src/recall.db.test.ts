@@ -108,6 +108,43 @@ describe.skipIf(!url)("Recall (Postgres)", () => {
 		expect(await mine.search("_")).toHaveLength(0);
 	});
 
+	it("finds a message with every word, in any order, each in it or in its Conversation's title", async () => {
+		await say(past, user("I am flying to Lisbon in March"));
+		await say(past, user("Porto by train"));
+		await say(await newConversation("u2", { title: "Trip" }), user("Lisbon"));
+		const mine = recallOf("u1", current);
+		expect(await mine.search("march  LISBON")).toHaveLength(1);
+		expect(await mine.search("Lisbon Porto")).toHaveLength(0);
+		expect(await mine.search("trip lisbon")).toMatchObject([
+			{ conversationId: past, snippet: "I am flying to Lisbon in March" },
+		]);
+		expect(await mine.search("planning trip")).toHaveLength(2);
+		expect(await mine.search("planning   ")).toHaveLength(2);
+		expect(await mine.search("Lisbon to in")).toHaveLength(1);
+		expect(await mine.search("Lisbon Ma")).toHaveLength(1);
+		expect(await mine.search("Lisbon x")).toHaveLength(0);
+		expect(await mine.search("50%")).toHaveLength(0);
+		await db
+			.update(schema.conversation)
+			.set({ title: "Trip at 50%" })
+			.where(sql`${schema.conversation.id} = ${past}`);
+		expect(await mine.search("50% Porto")).toHaveLength(1);
+		expect(await mine.search("50_ Porto")).toHaveLength(0);
+	});
+
+	it("never finds by an Incognito Conversation's title, nor a message without text", async () => {
+		const incognito = await newConversation("u1", {
+			incognito: true,
+			title: "kiwi",
+		});
+		await say(incognito, user("secret"));
+		await say(await newConversation("u1", { title: "kiwi" }), {
+			role: "toolResult",
+			content: [{ type: "text", text: "from a tool" }],
+		});
+		expect(await recallOf("u1", current).search("kiwi")).toEqual([]);
+	});
+
 	it("filters by time, latest first, and caps results and snippets", async () => {
 		for (let day = 1; day <= MAX_RECALL_RESULTS + 5; day++)
 			await say(
