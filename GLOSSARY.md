@@ -198,6 +198,10 @@ _Avoid_: Background run, headless run, autonomous run
 One note an Agent keeps about a User across Conversations, such as a preference, a fact about them or work in progress, written by the Agent during a Run and shaped like a file: a path, a short description and a Markdown body. Memories belong to the User, not to an Agent: every Agent reads and writes the same ones, unless the User turned memory off or the Conversation is Incognito, while a Subagent can only read them. A Memory never expires; the Agent updates or deletes it when it turns out stale or wrong. Only the User can see, edit and delete their Memories, and Orqestra offers an Admin no view of them; turning memory off leaves them unused until it is turned back on, and they outlive the Conversation that wrote them.
 _Avoid_: Fact, profile, note, knowledge
 
+**Memory Service**:
+The separate service that keeps every User's Memories, as Markdown files in one git repository per User, and serves them: the Agent's memory Tools over MCP, and to Orqestra the Memory Index, what changed since a version, the Memory page and undoing a change. It finds Memories with grep, makes each change a commit Orqestra can undo, and refuses to overwrite a Memory changed since the Agent last saw it. Orqestra decides who uses it and how: the User, memory on or off, Incognito, Subagents reading only.
+_Avoid_: Memory backend, memory store, memory database
+
 **Memory Index**:
 The list of a User's Memories, one line each with its path and description, that an Agent sees as its Run starts, the Memory Overview left out; it reads a Memory's body only when it needs it.
 _Avoid_: Memory file, summary, profile
