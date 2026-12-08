@@ -15,7 +15,7 @@ import {
 	connectedUsers,
 	revokeConnections,
 } from "./connections.ts";
-import type { GitHost, McpServer } from "./index.ts";
+import type { FixedAuthorization, GitHost, McpServer } from "./index.ts";
 import { type McpTestResult, probeMcpServer } from "./mcp.ts";
 import type { OrqestraReach } from "./oauth.ts";
 
@@ -130,6 +130,8 @@ export type McpServerSettings = {
 	} | null;
 	headers: { name: string; value: string | undefined }[];
 	git?: GitHost | null;
+	authorization?: FixedAuthorization | null;
+	tokenHeader?: string | null;
 }[];
 
 /** Every MCP Server, decrypted with `key`. */
@@ -150,6 +152,8 @@ export const loadMcpServers = async (
 				value: decryptSecret(h.value, key),
 			})),
 			git: storedGitHost(s),
+			authorization: s.authorization,
+			tokenHeader: s.tokenHeader,
 		}),
 	);
 
@@ -174,6 +178,8 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 		oauthClient,
 		headers,
 		git,
+		authorization,
+		tokenHeader,
 	} of settings) {
 		const plain = headers.flatMap((h) =>
 			h.value === undefined ? [] : [[h.name, h.value]],
@@ -187,6 +193,8 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 			...(oauthClient && { oauthClient }),
 			headers: Object.fromEntries(plain),
 			...(git && { git }),
+			...(authorization && { authorization }),
+			...(tokenHeader && { tokenHeader }),
 		};
 		if (enabled) mcpServers[id] = allMcpServers[id];
 	}
@@ -219,7 +227,7 @@ export async function deleteMcpServer(tx: Tx, id: string) {
 		.where(eq(mcpServer.id, id))
 		.for("update");
 	const cleared = stored
-		? await clearConnections(tx, id, storedClient(stored))
+		? await clearConnections(tx, id, stored.authorization, storedClient(stored))
 		: [];
 	await tx.delete(mcpServer).where(eq(mcpServer.id, id));
 	return cleared;
@@ -364,7 +372,13 @@ export const mcpServerAdmin = ({
 				.values({ id: input.id, ...values })
 				.onConflictDoUpdate({ target: mcpServer.id, set: values });
 			return reset
-				? clearConnections(tx, input.id, oldClient, storedClient(values))
+				? clearConnections(
+						tx,
+						input.id,
+						stored?.authorization,
+						oldClient,
+						storedClient(values),
+					)
 				: [];
 		});
 		// shortcut: in the background so the save does not wait on authorization servers; lost if the process exits first

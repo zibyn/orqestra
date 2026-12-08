@@ -6,7 +6,7 @@ if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const { mcpServer } = await import("@orqestra/db/schema");
 const { sql } = await import("drizzle-orm");
-const { connectionStore } = await import("./connections.ts");
+const { connectionStore, deleteConnection } = await import("./connections.ts");
 const { connectionToken, finishConnection, openMcpTools, startConnection } =
 	await import("./index.ts");
 const { fakeAuthorizationServer, fakeMcpServer } = await import("./testing.ts");
@@ -121,5 +121,64 @@ describe.skipIf(!url)("Connections in Postgres", () => {
 			saved?.tokens?.access_token,
 		]);
 		expect(as.accessTokens.has(a ?? "")).toBe(true);
+	});
+
+	it("revokes a deleted Connection at the revocation endpoint its server names, without discovering it", async () => {
+		const as = fakeAuthorizationServer();
+		const authorization = {
+			issuer: "https://auth.example.com",
+			authorizationEndpoint: "https://auth.example.com/authorize",
+			tokenEndpoint: "https://auth.example.com/token",
+			revocationEndpoint: "https://auth.example.com/revoke",
+			scope: "read,write",
+		};
+		const linear = {
+			name: "Linear",
+			url: as.resource,
+			headers: {},
+			auth: "oauth" as const,
+			oauthClient: { client_id: "orqestra" },
+			authorization,
+		};
+		await db.insert(mcpServer).values({
+			id: "linear",
+			name: linear.name,
+			url: linear.url,
+			auth: "oauth",
+			oauthClientId: "orqestra",
+			authorization,
+			headers: [],
+		});
+		const fetched: string[] = [];
+		const fetch = (input: string | URL, init?: RequestInit) => {
+			fetched.push(String(input));
+			return as.fetch(input, init);
+		};
+		const context = {
+			userId: "ada",
+			serverId: "linear",
+			server: linear,
+			store: connectionStore,
+			orqestraUrl: "http://localhost:3000",
+			fetch,
+		};
+		const started = await startConnection(context);
+		if (!("url" in started)) throw new Error(started.detail);
+		await finishConnection(
+			{ ...context, server: async () => linear },
+			as.authorize(started.url),
+		);
+		const saved = await connectionStore.connection("ada", "linear");
+		expect(saved?.issuer).toBe(authorization.issuer);
+
+		expect(await deleteConnection("ada", "linear", { fetch })).toBe(true);
+		expect(as.revoked).toEqual([
+			{
+				token: saved?.tokens?.refresh_token,
+				hint: "refresh_token",
+				clientId: "orqestra",
+			},
+		]);
+		expect(fetched.filter((u) => u.includes("/.well-known/"))).toEqual([]);
 	});
 });

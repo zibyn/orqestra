@@ -592,6 +592,17 @@ export const mcpServer = pgTable(
 		gitHost: text("git_host"),
 		gitUsername: text("git_username"),
 		tokenEnv: text("token_env"),
+		// for oauth: the authorization server to use instead of discovering it from the server's metadata, and the scope to ask for;
+		// null: discover. Set by the Integration that manages the server, never by an Admin's form
+		authorization: jsonb("authorization").$type<{
+			issuer: string;
+			authorizationEndpoint: string;
+			tokenEndpoint: string;
+			revocationEndpoint?: string;
+			scope: string;
+		}>(),
+		// for oauth: the header a User's access token goes in, bare (e.g. X-Lark-MCP-UAT); null: Authorization: Bearer
+		tokenHeader: text("token_header"),
 		enabled: boolean("enabled").default(true).notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at")

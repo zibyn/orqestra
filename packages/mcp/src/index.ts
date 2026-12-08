@@ -26,6 +26,22 @@ export interface McpServer {
 	headers: Record<string, string>;
 	/** For oauth: a Git Host, which each User's Connection token signs git in to in their Sandbox commands. */
 	git?: GitHost;
+	/** For oauth: the authorization server to use instead of discovering it from the server's metadata. */
+	authorization?: FixedAuthorization;
+	/** For oauth: the header a User's access token goes in, bare; omitted: `Authorization: Bearer`. */
+	tokenHeader?: string;
+}
+
+/**
+ * An authorization server named rather than discovered, as an Integration names its vendor's own OAuth (`linear.app` for
+ * `mcp.linear.app`), and the scope to ask it for.
+ */
+export interface FixedAuthorization {
+	issuer: string;
+	authorizationEndpoint: string;
+	tokenEndpoint: string;
+	revocationEndpoint?: string;
+	scope: string;
 }
 
 /** A Git Host: git signs in to `host` as `username` with the token in `tokenEnv`, which `gh` and other tools read too. */

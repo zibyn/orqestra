@@ -17,7 +17,7 @@ import {
 	UnauthorizedError,
 	validateAuthorizationResponseIssuer,
 } from "@modelcontextprotocol/client";
-import type { Fetch, McpServer } from "./index.ts";
+import type { Fetch, FixedAuthorization, McpServer } from "./index.ts";
 
 /** The step of finding a per-User OAuth server's authorization server that failed. */
 export type OAuthDiscoveryStep =
@@ -134,7 +134,10 @@ export async function connectionAuth(
 	userId: string,
 	serverId: string,
 	options: {
-		server: Pick<McpServer, "url" | "headers" | "oauthClient">;
+		server: Pick<
+			McpServer,
+			"url" | "headers" | "oauthClient" | "authorization"
+		>;
 		fetch?: Fetch;
 	},
 ): Promise<AuthProvider | undefined> {
@@ -166,7 +169,10 @@ export async function connectionToken(
 		marginMs,
 		...options
 	}: {
-		server: Pick<McpServer, "url" | "headers" | "oauthClient">;
+		server: Pick<
+			McpServer,
+			"url" | "headers" | "oauthClient" | "authorization"
+		>;
 		fetch?: Fetch;
 		marginMs: number;
 	},
@@ -215,7 +221,10 @@ async function refreshConnection(
 		server,
 		fetch = globalThis.fetch,
 	}: {
-		server: Pick<McpServer, "url" | "headers" | "oauthClient">;
+		server: Pick<
+			McpServer,
+			"url" | "headers" | "oauthClient" | "authorization"
+		>;
 		fetch?: Fetch;
 	},
 ): Promise<string | undefined> {
@@ -263,7 +272,10 @@ async function refreshConnection(
 						// the Client ID Metadata Document is a public Client: its client_id is all there is
 						clientInformation: client ?? { client_id },
 						refreshToken: refresh_token,
-						resource: discovery.resourceMetadata?.resource,
+						// a named authorization server is the vendor's own: its tokens are not bound to the MCP Server
+						resource: server.authorization
+							? undefined
+							: discovery.resourceMetadata?.resource,
 						fetchFn: timed,
 					}),
 					client_id,
@@ -295,15 +307,46 @@ async function refreshConnection(
 /** How long a User has to come back from the authorization server. */
 export const PENDING_TTL_MS = 10 * 60_000;
 
+/** A named authorization server's metadata, as discovering it would find it. */
+const fixedMetadata = ({
+	issuer,
+	authorizationEndpoint,
+	tokenEndpoint,
+	revocationEndpoint,
+}: FixedAuthorization): AuthorizationServerMetadata => ({
+	issuer,
+	authorization_endpoint: authorizationEndpoint,
+	token_endpoint: tokenEndpoint,
+	...(revocationEndpoint && { revocation_endpoint: revocationEndpoint }),
+	response_types_supported: ["code"],
+	code_challenge_methods_supported: ["S256"],
+});
+
 /**
  * Protected Resource Metadata, then its authorization server's metadata with its issuer checked (RFC 8414 §3.3), which must list
  * PKCE S256. Never the origin as the authorization server (2025-03-26), which the SDK would fall back to. `at` hears each step begun.
+ * A server that names its authorization server gets it without a request, the scope it names as its metadata's one scope.
  */
 export async function discoverAuthorization(
-	{ url, headers }: Pick<McpServer, "url" | "headers">,
+	{
+		url,
+		headers,
+		authorization,
+	}: Pick<McpServer, "url" | "headers" | "authorization">,
 	fetch: Fetch,
 	at: (step: OAuthDiscoveryStep) => void = () => {},
 ): Promise<OAuthDiscoveryState> {
+	if (authorization)
+		return {
+			authorizationServerUrl: authorization.issuer,
+			// the SDK fetches Protected Resource Metadata when the state has none, and asks for the scopes it lists
+			resourceMetadata: {
+				resource: url,
+				authorization_servers: [authorization.issuer],
+				scopes_supported: [authorization.scope],
+			},
+			authorizationServerMetadata: fixedMetadata(authorization),
+		};
 	// the server may name its metadata in the 401 it answers a request without a token with (RFC 9728 §5.1)
 	const probe = await fetch(url, {
 		method: "POST",
@@ -354,7 +397,7 @@ export async function discoverAuthorization(
 export interface ConnectionContext {
 	userId: string;
 	serverId: string;
-	server: Pick<McpServer, "url" | "headers" | "oauthClient">;
+	server: Pick<McpServer, "url" | "headers" | "oauthClient" | "authorization">;
 	store: ConnectionStore;
 	/** Orqestra's address, `ORQESTRA_URL`: the callback and the Client ID Metadata Document are under it. */
 	orqestraUrl: string;
@@ -409,6 +452,8 @@ function connectionProvider(
 		// the SDK refuses a client_id URL that is not https, even when the authorization server would not use it
 		...(cimd && { clientMetadataUrl: clientMetadataUrl(orqestraUrl) }),
 		state: () => pending.state,
+		// a named authorization server is the vendor's own: no resource indicator binds its tokens to the MCP Server
+		...(server.authorization && { validateResourceURL: async () => undefined }),
 		discoveryState: () => pending.discovery,
 		saveDiscoveryState: (state) => {
 			pending.discovery = state;
@@ -636,25 +681,29 @@ const revokers: Record<
  * tokens were issued to, as a refresh picks it (one that is neither the pre-registered nor the registered one is a public Client, the
  * Client ID Metadata Document or one registered before). Refused as the pre-registered Client, it tries once more with the secret an
  * Admin just changed it to, for theirs may have replaced the old one already. One with no `revocation_endpoint` revokes as
- * `revokers` has it, or not at all; throws when revoking fails, for the caller to log.
+ * `revokers` has it, or not at all; throws when revoking fails, for the caller to log. A named authorization server is not discovered.
  */
 export async function revokeConnection(
 	{ tokens, issuer }: { tokens: ConnectionTokens; issuer: string },
 	{
 		oauthClients = [],
 		registered,
+		authorization,
 	}: {
 		/** The pre-registered Client as the Connection was made with it, then as an Admin changed it. */
 		oauthClients?: McpServer["oauthClient"][];
 		registered?: StoredOAuthClientInformation;
+		/** The authorization server the MCP Server names; its metadata, when it issued these tokens. */
+		authorization?: FixedAuthorization | null;
 	},
 	fetch: Fetch = globalThis.fetch,
 ): Promise<void> {
 	const signal = AbortSignal.timeout(REVOKE_TIMEOUT_MS);
 	const timed: Fetch = (input, init) => fetch(input, { ...init, signal });
-	const metadata = await discoverAuthorizationServerMetadata(issuer, {
-		fetchFn: timed,
-	});
+	const metadata =
+		authorization?.issuer === issuer
+			? fixedMetadata(authorization)
+			: await discoverAuthorizationServerMetadata(issuer, { fetchFn: timed });
 	// RFC 8414 lists it; the SDK's OpenID Connect type does not, though such metadata may carry it too
 	const endpoint = (metadata as { revocation_endpoint?: string } | undefined)
 		?.revocation_endpoint;

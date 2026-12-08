@@ -309,6 +309,13 @@
       "when": 1796716042281,
       "tag": "0043_integration_enabled",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796716572382,
+      "tag": "0044_mcp_fixed_authorization",
+      "breakpoints": true
     }
   ]
 }
