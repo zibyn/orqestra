@@ -12,12 +12,19 @@ import {
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
-const { integrationInstallation } = await import("@orqestra/db/schema");
+const { integrationInstallation, mcpConnection } = await import(
+	"@orqestra/db/schema"
+);
 const { decryptSecret, encryptSecret } = await import("@orqestra/db/secret");
 const { sql } = await import("drizzle-orm");
 const { createPostgresBackend, Queue } = await import("bullmq");
-const { GrantRefused, accessToken, installationStatus, serveTokenRefresh } =
-	await import("./installation.ts");
+const {
+	GrantRefused,
+	accessToken,
+	installationStatus,
+	keepMcpServers,
+	serveTokenRefresh,
+} = await import("./installation.ts");
 const { linear: source } = await import("./linear/index.ts");
 const { fakeLinear } = await import("./testing.ts");
 
@@ -270,6 +277,58 @@ describe.skipIf(!url)(
 			await waitFor(needsReinstall, Boolean);
 			expect(refreshes(linear)).toEqual(["refresh-0"]);
 			expect((await installationStatus(source))?.workspace).toBe("Acme");
+		});
+	},
+);
+
+describe.skipIf(!url)(
+	"keeping the Integrations' MCP Servers at the api's start",
+	() => {
+		const reset = () =>
+			db.execute(sql`truncate integration_installation, mcp_server cascade`);
+		beforeEach(reset);
+		afterAll(reset);
+
+		it("gives an installation saved before its source kept one its MCP Server back, and ends no Connection when run again", async () => {
+			// as before migration 0045: installed, with no mcp_server row of its kind
+			await db.insert(integrationInstallation).values({
+				kind: "linear",
+				clientId: "lin-client",
+				clientSecret: encryptSecret("client-s3cret"),
+				workspace: "Acme",
+			});
+			const fetch = vi.fn<typeof globalThis.fetch>();
+			await keepMcpServers([source], { fetch });
+			const server = async () =>
+				(
+					await db.execute(
+						sql`select id, auth, oauth_client_id, integration_kind, enabled from mcp_server`,
+					)
+				).rows;
+			expect(await server()).toEqual([
+				{
+					id: "linear",
+					auth: "oauth",
+					oauth_client_id: "lin-client",
+					integration_kind: "linear",
+					enabled: true,
+				},
+			]);
+
+			await db.insert(mcpConnection).values({
+				userId: "u1",
+				mcpServerId: "linear",
+				tokens: encryptSecret(JSON.stringify({ access_token: "lin-u1" })),
+				issuer: "https://linear.app",
+				connectedAt: new Date(),
+			});
+			await keepMcpServers([source], { fetch });
+			await keepMcpServers([source], { fetch });
+			expect(
+				(await db.execute(sql`select user_id from mcp_connection`)).rows,
+			).toEqual([{ user_id: "u1" }]);
+			expect(await server()).toHaveLength(1);
+			expect(fetch).not.toHaveBeenCalled();
 		});
 	},
 );

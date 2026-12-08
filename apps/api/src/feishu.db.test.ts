@@ -19,6 +19,8 @@ const users: Record<string, { id: string; name: string; admin: boolean }> = {
 };
 
 let fs = fakeFeishu();
+/** Feishu answering user_info with a 5xx. */
+let userInfoFails = false;
 const orqestraUrl = "https://orqestra.example.com";
 const config = createCapabilities(db, memoryStore().store);
 /** Reloads the MCP Servers here at once, as every process does on the NOTIFY of a change: truncating sends none. */
@@ -33,7 +35,10 @@ const api = createApp({
 	conversations: {} as Conversations,
 	orqestraUrl,
 	// looked up per request, so each test's fake is used
-	fetch: (input, init) => fs.fetch(input, init),
+	fetch: (input, init) =>
+		userInfoFails && String(input).includes("/authen/v1/user_info")
+			? Promise.resolve(new Response("unavailable", { status: 503 }))
+			: fs.fetch(input, init),
 });
 
 async function call(
@@ -67,6 +72,7 @@ describe.skipIf(!url)("Feishu's own MCP Server through the api", () => {
 		);
 		await reload();
 		fs = fakeFeishu();
+		userInfoFails = false;
 	};
 	beforeEach(async () => {
 		await reset();
@@ -152,5 +158,41 @@ describe.skipIf(!url)("Feishu's own MCP Server through the api", () => {
 		expect(after?.refresh_token).not.toBe(before?.refresh_token);
 		expect(fs.refreshTokens.has(after?.refresh_token ?? "")).toBe(true);
 		expect(fs.refreshTokens.has(before?.refresh_token ?? "")).toBe(false);
+	});
+
+	it("ends the Connection and says it failed when Feishu does not say whose account it is, so the User connects again", async () => {
+		await call("PUT", "/feishu/credentials", {
+			body: { appId: fs.appId, appSecret: fs.appSecret },
+		});
+		await reload();
+		userInfoFails = true;
+		const started = await call("POST", "/connections/feishu", { user: "u1" });
+		const back = await call(
+			"GET",
+			`/connections/callback?${fs.authorize(started.body.url)}`,
+			{ user: "u1" },
+		);
+		expect(back.location).toBe("/connections?error=failed");
+		expect(await connectionStore.connection("u1", "feishu")).toBeUndefined();
+		expect(
+			(await db.execute(sql`select user_id from integration_account`)).rows,
+		).toEqual([]);
+
+		// connecting again, Feishu answering, links the account
+		userInfoFails = false;
+		const again = await call("POST", "/connections/feishu", { user: "u1" });
+		expect(again.status).toBe(200);
+		expect(
+			(
+				await call(
+					"GET",
+					`/connections/callback?${fs.authorize(again.body.url)}`,
+					{ user: "u1" },
+				)
+			).location,
+		).toBe("/connections?connected=feishu");
+		expect(
+			(await db.execute(sql`select user_id from integration_account`)).rows,
+		).toEqual([{ user_id: "u1" }]);
 	});
 });

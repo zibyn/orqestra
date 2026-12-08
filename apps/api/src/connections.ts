@@ -55,7 +55,7 @@ export const connectionRoutes = (
 			.use(signedIn)
 			// the popup lands here from the authorization server, then on the Connections page, which tells its opener
 			.get("/callback", async ({ user, request, redirect }) => {
-				const { serverId, error } = user
+				let { serverId, error } = user
 					? await finishConnection(
 							{
 								userId: user.id,
@@ -68,10 +68,20 @@ export const connectionRoutes = (
 							new URL(request.url).searchParams,
 						)
 					: { error: "state_invalid" as const };
-				if (user && serverId && !error)
-					await linkAccounts(user.id, serverId).catch((cause) =>
-						console.error(`Linking accounts by ${serverId} failed`, cause),
+				if (user && serverId && !error) {
+					const linked = await linkAccounts(user.id, serverId).then(
+						() => true,
+						(cause) => {
+							console.error(`Linking accounts by ${serverId} failed`, cause);
+							return false;
+						},
 					);
+					// an Integration's own Server is connected only with its account linked: the User connects again
+					if (!linked && sources.some((s) => s.mcp && s.kind === serverId)) {
+						await deleteConnection(user.id, serverId, { fetch });
+						error = "failed";
+					}
+				}
 				const to = new URLSearchParams(
 					error ? { error } : { connected: serverId ?? "" },
 				);

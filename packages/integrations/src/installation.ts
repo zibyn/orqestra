@@ -270,6 +270,22 @@ function revokeEnded(source: WorkSource, ended: Ended, fetch: Fetch) {
 			);
 }
 
+/**
+ * Keeps each source's own MCP Server in step with its installation (keepMcpServer), one transaction each: run at the api's start, it
+ * gives an installation saved before the source had one its row. A sign-in already in step ends no Connection.
+ */
+export async function keepMcpServers(
+	sources: WorkSource[],
+	{ fetch = globalThis.fetch }: { fetch?: Fetch } = {},
+) {
+	for (const source of sources)
+		revokeEnded(
+			source,
+			await db.transaction((tx) => keepMcpServer(tx, source)),
+			fetch,
+		);
+}
+
 /** The installation as the console shows it, or null; secrets and tokens only go in. `workspace` is null until it is installed. */
 export async function installationStatus(source: WorkSource) {
 	const row = await db.query.integrationInstallation.findFirst({
