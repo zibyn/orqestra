@@ -81,16 +81,17 @@ await keepMcpServers(sources).catch((error) => {
 });
 
 const { session, auth } = polaris(env.data);
-// without both, memory is unavailable: Runs have none, and no Memory change is undone
+// without both, memory is unavailable: Runs have none, no Memory change is undone, and the Memory page has no Memories
 const { MEMORY_URL, MEMORY_SECRET } = process.env;
+const memories =
+	MEMORY_URL && MEMORY_SECRET
+		? memoryService({ url: MEMORY_URL, secret: MEMORY_SECRET })
+		: undefined;
 const conversations = createConversations({
 	capabilities: config,
 	store,
 	connections: connectionStore,
-	memoryService:
-		MEMORY_URL && MEMORY_SECRET
-			? memoryService({ url: MEMORY_URL, secret: MEMORY_SECRET })
-			: undefined,
+	memoryService: memories,
 });
 // queues a Run whose start this api saved just before crashing, as a worker's start does
 await conversations.requeue();
@@ -100,5 +101,6 @@ createApp({
 	orqestraUrl: env.data.ORQESTRA_URL,
 	config,
 	conversations,
+	memoryService: memories,
 }).listen(3001);
 console.log("api listening on 3001");
