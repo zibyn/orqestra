@@ -215,7 +215,7 @@ The Tool that finds a User's past Conversations by keyword, lists those had in a
 _Avoid_: Search (that is the web), history search, chat search
 
 **Memory Tidying**:
-A Scheduled Task the User sets up from their Memory page, by default every night, whose Agent reads the Conversations had since it last ran and holds them against the Memories: recording what lasts, correcting what later Conversations contradict, merging and deleting. It is an ordinary Scheduled Task with an Agent that uses memory, so each Firing is a Conversation the User sees and its changes can be undone there like any other.
+A Scheduled Task the User sets up from their Memory page, by default every night, whose Agent reads the Conversations had since it last ran and holds them against the Memories: recording what lasts, correcting what later Conversations contradict, merging and deleting, and reviewing the Memories it only inferred or that have gone long unconfirmed. It starts from its last Firing's time. It is an ordinary Scheduled Task with an Agent that uses memory, so each Firing is a Conversation the User sees and its changes can be undone there like any other.
 _Avoid_: Dreaming, consolidation job, memory maintenance
 
 **Incognito Conversation**:
