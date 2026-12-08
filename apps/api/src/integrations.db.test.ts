@@ -79,7 +79,6 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 		const before = await call("GET", "/email/credentials");
 		expect(before.body).toEqual({
 			name: "Fake Chat",
-			sharedScopes: "listed",
 			fields: [
 				{
 					name: "appId",
@@ -153,32 +152,8 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				readable: false,
 			},
 		]);
-		expect(after.body.installation).toEqual({
-			workspace: "Acme Chat",
-			defaultAgentId: null,
-			scopeRepos: {},
-			openScopes: [],
-		});
+		expect(after.body.installation).toEqual({ workspace: "Acme Chat" });
 		expect(after.text).not.toContain("app-s3cret");
-
-		const opened = await call("PUT", "/email/conversations", {
-			body: {
-				defaultAgentId: "general",
-				scopeRepos: { "group-1": "acme/web" },
-				openScopes: ["group-1"],
-			},
-		});
-		expect(opened.status).toBe(200);
-		expect(
-			(await call("GET", "/email/credentials")).body.installation.openScopes,
-		).toEqual(["group-1"]);
-		// leaving the opened scopes out keeps them
-		await call("PUT", "/email/conversations", {
-			body: { defaultAgentId: "general", scopeRepos: {} },
-		});
-		expect(
-			(await call("GET", "/email/credentials")).body.installation.openScopes,
-		).toEqual(["group-1"]);
 	});
 
 	it("is for Admins only, answers 404 for another kind of install or a kind it does not serve, and lists what Users connect", async () => {

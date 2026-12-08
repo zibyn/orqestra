@@ -313,7 +313,7 @@ describe("feishu post", () => {
 });
 
 describe("feishu firstMessage", () => {
-	it("says who wrote, where, the repository and the text", () => {
+	it("says who wrote, where, and the text", () => {
 		const event = {
 			...acted(
 				messageEvent({
@@ -332,8 +332,8 @@ describe("feishu firstMessage", () => {
 			),
 			from: { id: "ou_uma", name: "Uma" },
 		};
-		expect(feishu.firstMessage(event, "acme/web")).toBe(
-			"Uma wrote to the bot in Feishu, in the group chat oc_group:\n\nRepository: acme/web\n\nfix it",
+		expect(feishu.firstMessage(event)).toBe(
+			"Uma wrote to the bot in Feishu, in the group chat oc_group:\n\nfix it",
 		);
 	});
 });

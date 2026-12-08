@@ -98,22 +98,33 @@ export async function startAccount(
 	return url.href;
 }
 
-/** Links the User to the person, replacing the account they had linked, and taking that person from any other User, since the proof is theirs. */
+/**
+ * Links the User to the person, replacing the account they had linked but keeping the Agent they picked for it, and taking that person
+ * from any other User, since the proof is theirs.
+ */
 async function linkAccount(
 	kind: IntegrationKind,
 	userId: string,
 	person: { id: string; name: string },
 ) {
 	await db.transaction(async (tx) => {
-		await tx
+		const [replaced] = await tx
 			.delete(account)
-			.where(and(eq(account.kind, kind), eq(account.userId, userId)));
+			.where(and(eq(account.kind, kind), eq(account.userId, userId)))
+			.returning({ agentId: account.agentId });
+		const agentId = replaced?.agentId ?? null;
 		await tx
 			.insert(account)
-			.values({ kind, externalId: person.id, userId, name: person.name })
+			.values({
+				kind,
+				externalId: person.id,
+				userId,
+				name: person.name,
+				agentId,
+			})
 			.onConflictDoUpdate({
 				target: [account.kind, account.externalId],
-				set: { userId, name: person.name, createdAt: new Date() },
+				set: { userId, name: person.name, agentId, createdAt: new Date() },
 			});
 	});
 }
@@ -275,13 +286,41 @@ export async function finishLink(userId: string, link: string) {
 	return kind;
 }
 
-/** The account the User linked, as the Connections page shows it; null when none. */
+/** The account the User linked, as the Connections page shows it, with the Agent they picked for its work (null: the default); null when none. */
 export async function accountOf(source: WorkSource, userId: string) {
 	const [row] = await db
-		.select({ name: account.name, createdAt: account.createdAt })
+		.select({
+			name: account.name,
+			createdAt: account.createdAt,
+			agentId: account.agentId,
+		})
 		.from(account)
 		.where(and(eq(account.kind, source.kind), eq(account.userId, userId)));
 	return row ?? null;
+}
+
+/**
+ * Sets the Agent that opens the Conversations of the work the User hands in through their account, null for the default Agent; the
+ * caller checks the User may pick it. `account_missing` when they linked none, `agent_missing` when no such Agent exists.
+ */
+export async function setAccountAgent(
+	source: WorkSource,
+	userId: string,
+	agentId: string | null,
+): Promise<"account_missing" | "agent_missing" | undefined> {
+	try {
+		const [row] = await db
+			.update(account)
+			.set({ agentId })
+			.where(and(eq(account.kind, source.kind), eq(account.userId, userId)))
+			.returning({ userId: account.userId });
+		return row ? undefined : "account_missing";
+	} catch (error) {
+		// Postgres' foreign_key_violation, as drizzle passes it on: the Agent's row is agents' to read
+		if ((error as { cause?: { code?: string } }).cause?.code === "23503")
+			return "agent_missing";
+		throw error;
+	}
 }
 
 /** Forgets the account the User linked. */

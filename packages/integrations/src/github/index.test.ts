@@ -504,14 +504,13 @@ describe("github firstMessage", () => {
 			issueComment({ body: "@orqestra-bot fix it" }),
 		);
 		if (!e) throw new Error("no event");
-		expect(github.firstMessage(e, "acme/web-mono")).toBe(
+		expect(github.firstMessage(e)).toBe(
 			[
 				"GitHub acme/web#7: Fix the login button\nhttps://github.com/acme/web/issues/7",
-				"Repository: acme/web-mono",
+				"Repository: acme/web",
 				"It does nothing on Safari.",
 				"fix it",
 			].join("\n\n"),
 		);
-		expect(github.firstMessage(e, undefined)).toContain("Repository: acme/web");
 	});
 });

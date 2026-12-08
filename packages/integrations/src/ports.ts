@@ -301,8 +301,6 @@ export interface WorkSource {
 	install: OAuthInstall | CredentialsInstall;
 	ingress: WebhookIngress | StreamIngress;
 	proof: OAuthProof | PrivateLinkProof;
-	/** A shared session (a group chat) reaches the Agent only in a scope the Admin opened: `listed`; or anywhere: `all` (an issue tracker). */
-	sharedScopes: "all" | "listed";
 	/**
 	 * Checks, as the app, that the Integration lets the sender hand this work in (GitHub: write access to the repository) and
 	 * acknowledges it where it was asked (a 👀 reaction); a refusal's reason, posted as the session's error, else undefined.
@@ -319,6 +317,6 @@ export interface WorkSource {
 		activity: Activity,
 		fetch: Fetch,
 	): Promise<void>;
-	/** The first message of the Conversation a session opens, `repo` the repository the Admin mapped its scope to. */
-	firstMessage(event: SessionEvent, repo: string | undefined): string;
+	/** The first message of the Conversation a session opens. */
+	firstMessage(event: SessionEvent): string;
 }

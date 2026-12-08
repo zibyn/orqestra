@@ -125,9 +125,6 @@ export const linear: WorkSource = {
 		},
 	},
 
-	// an issue's session is read by its whole workspace
-	sharedScopes: "all",
-
 	ingress: {
 		mode: "webhook",
 		// `Linear-Signature` is the hex HMAC-SHA256 of the raw body with the webhook secret
@@ -201,12 +198,11 @@ export const linear: WorkSource = {
 		);
 	},
 
-	// its issue, the repository its team works in, and what it was started with
-	firstMessage: (event: SessionEvent, repo) =>
+	// its issue and what it was started with
+	firstMessage: (event: SessionEvent) =>
 		[
 			event.issue &&
 				`Linear issue ${event.issue.identifier}: ${event.issue.title}\n${event.issue.url}`,
-			repo && `Repository: ${repo}`,
 			event.issue?.description,
 			event.text,
 		]

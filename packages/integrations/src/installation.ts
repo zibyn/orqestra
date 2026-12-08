@@ -66,19 +66,6 @@ export const callbackUrl = (source: WorkSource, orqestraUrl: string) =>
 export const webhookUrl = (source: WorkSource, orqestraUrl: string) =>
 	new URL(`/api/${source.kind}/webhook`, orqestraUrl).href;
 
-export const conversationsInput = z.object({
-	defaultAgentId: z.string().min(1),
-	scopeRepos: z.record(
-		z.string().trim().min(1),
-		z
-			.string()
-			.trim()
-			.regex(/^[\w.-]+\/[\w.-]+$/, "must be owner/repo"),
-	),
-	// left out keeps the stored ones
-	openScopes: z.array(z.string().trim().min(1)).optional(),
-});
-
 const ofKind = (source: WorkSource) => eq(installation.kind, source.kind);
 
 /** The source's OAuth install: a credentials install has no authorization to start, nor tokens to grant or refresh. */
@@ -93,32 +80,6 @@ const credentialsOf = (source: WorkSource) => {
 		throw new Error(`${source.name} installs by OAuth, not credentials`);
 	return source.install;
 };
-
-/** Postgres' foreign_key_violation, as drizzle passes it on. */
-const missingReference = (error: unknown) =>
-	(error as { cause?: { code?: string } }).cause?.code === "23503";
-
-/** Saves the Agent of the Conversations the app opens, the repository each scope's work is done in and the scopes opened to shared sessions; refused until the app's credentials are saved. */
-export async function saveConversations(
-	source: WorkSource,
-	input: z.infer<typeof conversationsInput>,
-): Promise<{
-	errors: Partial<Record<"defaultAgentId" | "", { code: "not_found" }>>;
-}> {
-	try {
-		const [row] = await db
-			.update(installation)
-			.set(input)
-			.where(ofKind(source))
-			.returning({ kind: installation.kind });
-		return { errors: row ? {} : { "": { code: "not_found" } } };
-	} catch (error) {
-		// the Agent's row is agents' to read: its foreign key says it is gone
-		if (missingReference(error))
-			return { errors: { defaultAgentId: { code: "not_found" } } };
-		throw error;
-	}
-}
 
 type Tokens = {
 	accessToken: string;
@@ -149,8 +110,6 @@ export async function installationStatus(source: WorkSource) {
 	return row
 		? {
 				clientId: row.clientId,
-				defaultAgentId: row.defaultAgentId,
-				scopeRepos: row.scopeRepos,
 				clientSecretReadable: readable(row.clientSecret),
 				webhookSecretReadable: readable(row.webhookSecret),
 				// tokens that no longer decrypt need installing again
@@ -162,7 +121,7 @@ export async function installationStatus(source: WorkSource) {
 
 /**
  * A credentials install as the console shows it: each field the Admin enters, a secret one only as whether one is stored that still
- * decrypts; and once it is saved, its workspace (null when its credentials no longer decrypt) and the Conversations it opens.
+ * decrypts; and once it is saved, its workspace (null when its credentials no longer decrypt).
  */
 export async function credentialsStatus(source: WorkSource) {
 	const { fields } = credentialsOf(source);
@@ -178,14 +137,7 @@ export async function credentialsStatus(source: WorkSource) {
 			value: (!secret && stored?.[name]) || "",
 			readable: !!stored?.[name],
 		})),
-		installation: row
-			? {
-					workspace: stored ? row.workspace : null,
-					defaultAgentId: row.defaultAgentId,
-					scopeRepos: row.scopeRepos,
-					openScopes: row.openScopes,
-				}
-			: null,
+		installation: row ? { workspace: stored ? row.workspace : null } : null,
 	};
 }
 
@@ -197,14 +149,6 @@ export async function installedIn(source: WorkSource) {
 	});
 	const kept = source.install.mode === "oauth" ? row?.tokens : row?.credentials;
 	return row && readable(kept ?? null) ? row.workspace : null;
-}
-
-/** The Agent, the repository of each scope and the scopes opened to shared sessions, for the Conversations the app opens. */
-export async function conversationSettings(source: WorkSource) {
-	return db.query.integrationInstallation.findFirst({
-		where: ofKind(source),
-		columns: { defaultAgentId: true, scopeRepos: true, openScopes: true },
-	});
 }
 
 export type CredentialsError =

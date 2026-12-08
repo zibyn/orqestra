@@ -1,8 +1,8 @@
+import type { Agents } from "@orqestra/agents/live";
 import {
 	accountOf,
 	accountState,
 	callbackUrl,
-	conversationsInput,
 	credentialsInput,
 	credentialsStatus,
 	type Fetch,
@@ -14,8 +14,8 @@ import {
 	installedIn,
 	linkedBy,
 	queueEvent,
-	saveConversations,
 	saveCredentials,
+	setAccountAgent,
 	startAccount,
 	startInstallation,
 	unlinkAccount,
@@ -32,7 +32,8 @@ import { saved } from "./saved.ts";
 
 // Each WorkSource Orqestra serves at /api/<kind>: Orqestra's app, an Integration Installation an Admin installs in
 // /console/<kind> by OAuth or by entering the credentials the Integration gave them, its secrets and tokens only going in; and each
-// User's Integration Account, linked from the Connections page by authorizing as themselves or by opening the link the app sent them.
+// User's Integration Account, linked from the Connections page by authorizing as themselves or by opening the link the app sent them,
+// and the Agent they pick there for the work they hand in through it.
 
 const notFound = { errors: { "": { code: "not_found" as const } } };
 
@@ -42,6 +43,7 @@ const only = (applies: boolean) =>
 
 export const integrationRoutes = (
 	signedIn: SignedIn,
+	agents: Pick<Agents, "current">,
 	{
 		orqestraUrl,
 		fetch,
@@ -143,6 +145,27 @@ export const integrationRoutes = (
 					const url = await startAccount(source, user.id, orqestraUrl);
 					return url ? { url } : status(404, notFound);
 				})
+				// the Agent that opens the Conversations of the work the User hands in through their account; null for the default Agent
+				.put(
+					"/account",
+					async ({ source, user, body: { agentId } }) => {
+						const notPickable = status(422, {
+							errors: { agentId: { code: "not_found" as const } },
+						});
+						if (
+							agentId !== null &&
+							!(await agents.current()).agents.some(
+								(a) => a.id === agentId && a.pickable,
+							)
+						)
+							return notPickable;
+						const refused = await setAccountAgent(source, user.id, agentId);
+						if (refused === "account_missing") return status(404, notFound);
+						if (refused === "agent_missing") return notPickable;
+						return { agentId };
+					},
+					{ body: z.object({ agentId: z.string().min(1).nullable() }) },
+				)
 				.delete("/account", async ({ source, user }) => {
 					await unlinkAccount(source, user.id);
 					return null;
@@ -174,7 +197,6 @@ export const integrationRoutes = (
 					async ({ source }) =>
 						only(source.install.mode === "credentials") ?? {
 							name: source.name,
-							sharedScopes: source.sharedScopes,
 							...(await credentialsStatus(source)),
 							callbackUrl:
 								source.proof.mode === "oauth"
@@ -192,13 +214,6 @@ export const integrationRoutes = (
 						only(source.install.mode === "credentials") ??
 						saved(await saveCredentials(source, body, { fetch })),
 					{ body: credentialsInput },
-				)
-				// the Agent, repositories and opened scopes of the Conversations the Integration opens
-				.put(
-					"/conversations",
-					async ({ source, body }) =>
-						saved(await saveConversations(source, body)),
-					{ body: conversationsInput },
 				),
 		);
 };

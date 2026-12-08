@@ -114,7 +114,13 @@ export function createApp({
 						sources,
 					}),
 				)
-				.use(integrationRoutes(user, { orqestraUrl, fetch, sources }))
+				.use(
+					integrationRoutes(user, config.agents, {
+						orqestraUrl,
+						fetch,
+						sources,
+					}),
+				)
 				.use(sandboxProvider(user, config.tools))
 				.use(documentParser(user, config.tools))
 				.use(limits(user, config.limits))

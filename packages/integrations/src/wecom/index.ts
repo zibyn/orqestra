@@ -354,7 +354,6 @@ export function wecomSource(
 				await push(held(botId).client, botId, person.id, 1, body);
 			},
 		},
-		sharedScopes: "listed",
 
 		// Pushed, as Qwen Code does: a reply on the incoming frame takes updates for 6 minutes (WeCom answers 846608 past it, not at the
 		// documented 10) and a Run takes minutes to hours. So the `thought` answers the frame at once with a finished line, leaving no
@@ -377,13 +376,12 @@ export function wecomSource(
 			await push(held(botId).client, botId, chatid, chat_type, body);
 		},
 
-		// who wrote, where, the repository the chat works in, and what they wrote
-		firstMessage: (event: SessionEvent, repo) =>
+		// who wrote, where, and what they wrote
+		firstMessage: (event: SessionEvent) =>
 			[
 				event.shared
 					? `WeCom message from ${event.from?.name} in group chat ${event.scope}`
 					: `WeCom message from ${event.from?.name}`,
-				repo && `Repository: ${repo}`,
 				event.text,
 			]
 				.filter(Boolean)

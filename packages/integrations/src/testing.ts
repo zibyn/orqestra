@@ -95,12 +95,10 @@ export function fakeChannel({
 				channel.told.push({ person, body });
 			},
 		},
-		sharedScopes: "listed",
 		async post({ token }, sessionId, activity) {
 			channel.posted.push({ token, sessionId, activity });
 		},
-		firstMessage: (event, repo) =>
-			[repo && `Repository: ${repo}`, event.text].filter(Boolean).join("\n\n"),
+		firstMessage: (event) => event.text ?? "",
 	};
 	return channel;
 }

@@ -442,17 +442,17 @@ describe("proof and install", () => {
 	});
 });
 
-it("the first message says who wrote, where, the repository and the text", () => {
+it("the first message says who wrote, where, and the text", () => {
 	const source = wecomSource(fakeWecom().create);
 	const group = sessionEvent(
 		messageFrame({ chatid: "chat-1", text: "@RobotA fix it" }),
 	);
 	const single = sessionEvent(messageFrame({ text: "fix it" }));
 	if (!group || !single) throw new Error("no events");
-	expect(source.firstMessage(group, "acme/web")).toBe(
-		"WeCom message from zhangsan in group chat chat-1\n\nRepository: acme/web\n\nfix it",
+	expect(source.firstMessage(group)).toBe(
+		"WeCom message from zhangsan in group chat chat-1\n\nfix it",
 	);
-	expect(source.firstMessage(single, undefined)).toBe(
+	expect(source.firstMessage(single)).toBe(
 		"WeCom message from zhangsan\n\nfix it",
 	);
 });

@@ -113,12 +113,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 					readable: false,
 				},
 			],
-			installation: {
-				workspace: "Acme Chat",
-				defaultAgentId: null,
-				scopeRepos: {},
-				openScopes: [],
-			},
+			installation: { workspace: "Acme Chat" },
 		});
 		const [row] = await db.select().from(integrationInstallation);
 		expect(JSON.stringify(row)).not.toMatch(/app-s3cret|tenant-1|cli-1/);

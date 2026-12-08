@@ -2,10 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { CheckCircle2Icon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 import { ConsolePage } from "#/components/ConsolePage";
-import {
-	CopyField,
-	IntegrationConversations,
-} from "#/components/IntegrationConversations";
+import { CopyField } from "#/components/CopyField";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
 import { Card, CardContent } from "#/components/ui/card";
@@ -25,13 +22,7 @@ export const Route = createFileRoute("/console/linear")({
 	// where the api's callback sends the Admin back from Linear
 	validateSearch: (search): { error?: string } =>
 		typeof search.error === "string" ? { error: search.error } : {},
-	loader: async () => {
-		const [linear, agents] = await Promise.all([
-			ok(api().api({ kind: "linear" }).get()),
-			ok(api().api["agent-options"].get()),
-		]);
-		return { ...linear, agents };
-	},
+	loader: () => ok(api().api({ kind: "linear" }).get()),
 	component: Linear,
 });
 
@@ -43,8 +34,7 @@ const callbackErrors: Record<string, () => string> = {
 
 /** Orqestra's Linear app: its credentials, write-only secrets, and the workspace it is installed in. */
 function Linear() {
-	const { installation, callbackUrl, webhookUrl, agents } =
-		Route.useLoaderData();
+	const { installation, callbackUrl, webhookUrl } = Route.useLoaderData();
 	const search = Route.useSearch();
 	const [clientId, setClientId] = useState(installation?.clientId ?? "");
 	const [clientSecret, setClientSecret] = useState("");
@@ -196,21 +186,6 @@ function Linear() {
 					</form>
 				</CardContent>
 			</Card>
-			{workspace && installation && (
-				<IntegrationConversations
-					kind="linear"
-					installation={installation}
-					agents={agents}
-					openScopes={false}
-					texts={{
-						hint: m.linear_conversations_hint(),
-						repos: m.linear_team_repos(),
-						reposHint: m.linear_team_repos_hint(),
-						placeholder: "ENG acme/web",
-						saved: m.linear_conversations_saved(),
-					}}
-				/>
-			)}
 		</ConsolePage>
 	);
 }

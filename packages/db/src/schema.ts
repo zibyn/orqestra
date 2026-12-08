@@ -811,17 +811,6 @@ export const integrationInstallation = pgTable("integration_installation", {
 	workspace: text("workspace"),
 	// the Integration refused the last refresh of the tokens, so the app must be installed again; cleared by any grant that succeeds
 	needsReinstall: boolean("needs_reinstall").default(false).notNull(),
-	// the Agent of a Conversation the app opens; null: none picked
-	defaultAgentId: text("default_agent_id").references(() => agent.id, {
-		onDelete: "set null",
-	}),
-	// a scope's key (a Linear team's key) to the repository the work handed in there is done in, "owner/repo"
-	scopeRepos: jsonb("scope_repos")
-		.$type<Record<string, string>>()
-		.default({})
-		.notNull(),
-	// the scopes (group chats) a shared session reaches the Agent in, for a kind whose shared sessions answer only where the Admin opened
-	openScopes: jsonb("open_scopes").$type<string[]>().default([]).notNull(),
 	// what the held connection last got to (an IMAP cursor), as its adapter writes it; cleared when the credentials change
 	streamState: text("stream_state"),
 	// the authorization an Admin started, sent as its `state`, and when; its callback takes it, so it is used once
@@ -846,6 +835,10 @@ export const integrationAccount = pgTable(
 			.references(() => user.id, { onDelete: "cascade" }),
 		// their name in the Integration, as the Connections page shows it
 		name: text("name").notNull(),
+		// the Agent the User picked for the Conversations their work handed in here opens; null: the default Agent
+		agentId: text("agent_id").references(() => agent.id, {
+			onDelete: "set null",
+		}),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 	},
 	(table) => [

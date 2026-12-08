@@ -464,7 +464,6 @@ export function emailSource({
 				);
 			},
 		},
-		sharedScopes: "all",
 
 		// a thought would be a mail per step, so only what closes the turn is sent
 		async post({ credentials }, sessionId, { type, body }) {
@@ -482,11 +481,10 @@ export function emailSource({
 			);
 		},
 
-		firstMessage(event, repo) {
+		firstMessage(event) {
 			const { subject } = JSON.parse(event.sessionId) as Thread;
 			return [
 				`Email from ${event.from?.name} <${event.from?.id}>: ${subject || "(no subject)"}`,
-				repo && `Repository: ${repo}`,
 				event.text,
 			]
 				.filter(Boolean)

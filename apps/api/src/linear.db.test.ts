@@ -124,8 +124,6 @@ describe.skipIf(!url)("installing the Linear app through the api", () => {
 		const after = await call("GET", "/linear");
 		expect(after.body.installation).toEqual({
 			clientId: "lin-client",
-			defaultAgentId: null,
-			scopeRepos: {},
 			clientSecretReadable: true,
 			webhookSecretReadable: true,
 			workspace: "Acme",
@@ -268,46 +266,16 @@ describe.skipIf(!url)("installing the Linear app through the api", () => {
 		expect(await workspace()).toBeNull();
 	});
 
-	it("saves the Agent of the Conversations Linear opens and each team's repository, once the app's credentials are", async () => {
-		const settings = {
-			defaultAgentId: "general",
-			scopeRepos: { ENG: "acme/web" },
-		};
-		const put = (body: unknown) =>
-			call("PUT", "/linear/conversations", { body });
-		expect((await put(settings)).body.errors).toEqual({
-			"": { code: "not_found" },
-		});
-
-		await start();
-		expect((await put(settings)).status).toBe(200);
-		expect((await call("GET", "/linear")).body.installation).toMatchObject(
-			settings,
-		);
-		expect(
-			(await put({ ...settings, defaultAgentId: "gone" })).body.errors,
-		).toEqual({ defaultAgentId: { code: "not_found" } });
-		const bad = await put({ ...settings, scopeRepos: { ENG: "not a repo" } });
-		expect(bad.status).toBe(422);
-		expect(Object.keys(bad.body.errors)).toEqual(["scopeRepos.ENG"]);
-	});
-
 	it("is for Admins only, the callback too", async () => {
 		await start();
 		for (const [method, path] of [
 			["GET", "/linear"],
 			["POST", "/linear"],
-			["PUT", "/linear/conversations"],
 			["GET", "/linear/callback?code=c&state=s"],
 		] as const) {
 			const { status } = await call(method, path, {
 				user: "u1",
-				body:
-					method === "POST"
-						? credentials
-						: method === "PUT"
-							? { defaultAgentId: "general", scopeRepos: {} }
-							: undefined,
+				body: method === "POST" ? credentials : undefined,
 			});
 			expect(status).toBe(403);
 		}
@@ -378,6 +346,35 @@ describe.skipIf(!url)("linking a User's Linear account through the api", () => {
 			(await call("DELETE", "/linear/account", { user: "u1" })).status,
 		).toBe(200);
 		expect(await accounts()).toEqual([]);
+	});
+
+	it("lets the User pick an Agent they may pick for the work they hand in, or the default, and keeps it when they link again", async () => {
+		const pick = (agentId: string | null) =>
+			call("PUT", "/linear/account", { user: "u1", body: { agentId } });
+		await install();
+		expect((await pick("general")).status).toBe(404);
+
+		await linkBack(linear.authorize(await startLink()));
+		expect(
+			(await call("GET", "/linear/account", { user: "u1" })).body.account,
+		).toMatchObject({ name: "Uma", agentId: null });
+		const gone = await pick("gone");
+		expect(gone.status).toBe(422);
+		expect(gone.body.errors).toEqual({ agentId: { code: "not_found" } });
+		expect(await pick("general")).toMatchObject({
+			status: 200,
+			body: { agentId: "general" },
+		});
+		// authorizing again replaces the account, not what its User picked
+		await linkBack(linear.authorize(await startLink()));
+		expect(
+			(await call("GET", "/linear/account", { user: "u1" })).body.account,
+		).toMatchObject({ agentId: "general" });
+		expect((await pick(null)).body).toEqual({ agentId: null });
+		expect(
+			(await call("GET", "/linear/account", { user: "u1" })).body.account
+				.agentId,
+		).toBeNull();
 	});
 
 	it("never links on a state started by another User, or with none signed in, and tells the console's callback apart", async () => {

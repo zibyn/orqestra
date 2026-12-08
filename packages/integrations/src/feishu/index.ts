@@ -415,7 +415,6 @@ export const feishu: WorkSource = {
 			await send(auth, "open_id", person.id, body, fetch);
 		},
 	},
-	sharedScopes: "listed",
 
 	// a thought shows nothing: the OnIt reaction connect adds on receipt already says the bot is at work
 	async post(auth, sessionId, { type, body }: Activity, fetch) {
@@ -434,11 +433,10 @@ export const feishu: WorkSource = {
 		});
 	},
 
-	// who wrote, where, the repository the chat is mapped to, and what they wrote
-	firstMessage: (event: SessionEvent, repo) =>
+	// who wrote, where, and what they wrote
+	firstMessage: (event: SessionEvent) =>
 		[
 			`${event.from?.name ?? "Someone"} wrote to the bot in Feishu, ${event.shared ? `in the group chat ${event.scope}` : "one-to-one"}:`,
-			repo && `Repository: ${repo}`,
 			event.text,
 		]
 			.filter(Boolean)

@@ -284,9 +284,6 @@ export const github: WorkSource = {
 		},
 	},
 
-	// a public repository's comments are world-readable, so the Admin opens each repository the app answers in
-	sharedScopes: "listed",
-
 	async post({ token }, sessionId, { type, body }, fetch) {
 		// GitHub has no status to show work under way, and a comment per thought buries the thread: `accept`'s 👀 says it heard
 		if (type === "thought") return;
@@ -311,11 +308,11 @@ export const github: WorkSource = {
 	},
 
 	// its issue or pull request, the repository it works in, and the comment that asked
-	firstMessage: (event, repo) =>
+	firstMessage: (event) =>
 		[
 			event.issue &&
 				`GitHub ${event.issue.identifier}: ${event.issue.title}\n${event.issue.url}`,
-			`Repository: ${repo ?? event.scope}`,
+			`Repository: ${event.scope}`,
 			event.issue?.description,
 			event.text,
 		]

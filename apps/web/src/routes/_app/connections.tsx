@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ConsolePage, Item, ItemList } from "#/components/ConsolePage";
+import { Picker } from "#/components/Picker";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -24,14 +25,16 @@ const linkInfo = async (link: string) => {
 };
 
 const getConnections = async (link?: string) => {
-	const [rows, integrations, pending] = await Promise.all([
+	const [rows, integrations, agents, pending] = await Promise.all([
 		ok(api().api.connections.get()),
 		ok(api().api.integrations.get()),
+		ok(api().api["agent-options"].get()),
 		link ? linkInfo(link) : undefined,
 	]);
 	return {
 		rows,
 		integrations: integrations.filter((i) => i.workspace),
+		agents: agents.filter((a) => a.pickable),
 		pending,
 	};
 };
@@ -78,10 +81,13 @@ const kindOf = (key: string) =>
 
 /**
  * 「连接」: every per-User OAuth MCP Server, with the signed-in User's own Connection to it; and their account in each Integration
- * whose app is installed, linked by authorizing as themselves or by a link the app sends them, which is confirmed here.
+ * whose app is installed, linked by authorizing as themselves or by a link the app sends them, which is confirmed here, with the Agent
+ * they pick for the work they hand in through it.
  */
 function ConnectionsPage() {
-	const { rows, integrations, pending } = Route.useLoaderData();
+	const { rows, integrations, agents, pending } = Route.useLoaderData();
+	// what handles their work when they picked none, or theirs is no longer pickable
+	const defaultAgent = agents.find((a) => a.default)?.id ?? "";
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	const router = useRouter();
@@ -163,6 +169,26 @@ function ConnectionsPage() {
 			const kind = kindOf(serverId);
 			if (kind) await ok(api().api({ kind }).account.delete());
 			else await ok(api().api.connections({ serverId }).delete());
+			setError("");
+			await router.invalidate();
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setBusy(undefined);
+		}
+	}
+
+	async function pickAgent(kind: string, agentId: string) {
+		setBusy(integrationKey(kind));
+		try {
+			// the default picked is none picked: their work follows the default Agent wherever the Admin moves it
+			await ok(
+				api()
+					.api({ kind })
+					.account.put({
+						agentId: agentId === defaultAgent ? null : agentId,
+					}),
+			);
 			setError("");
 			await router.invalidate();
 		} catch (e) {
@@ -303,7 +329,25 @@ function ConnectionsPage() {
 									)
 								)
 							}
-						/>
+						>
+							{i.account && !!agents.length && (
+								<div className="max-w-xs">
+									<Picker
+										label={m.connections_integration_agent()}
+										hint={m.connections_integration_agent_hint({
+											name: i.name,
+										})}
+										value={
+											agents.some((a) => a.id === i.account?.agentId)
+												? (i.account.agentId ?? defaultAgent)
+												: defaultAgent
+										}
+										onChange={(agentId) => void pickAgent(i.kind, agentId)}
+										items={agents.map((a) => ({ value: a.id, label: a.name }))}
+									/>
+								</div>
+							)}
+						</Item>
 					))}
 					{rows.map((r) => (
 						<Item

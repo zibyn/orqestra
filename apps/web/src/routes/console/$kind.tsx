@@ -2,10 +2,7 @@ import { createFileRoute, notFound, useRouter } from "@tanstack/react-router";
 import { CheckCircle2Icon, Loader2Icon } from "lucide-react";
 import { useState } from "react";
 import { ConsolePage } from "#/components/ConsolePage";
-import {
-	CopyField,
-	IntegrationConversations,
-} from "#/components/IntegrationConversations";
+import { CopyField } from "#/components/CopyField";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
 import { Card, CardContent } from "#/components/ui/card";
@@ -16,21 +13,20 @@ import {
 	FieldLabel,
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
-import { api, ok } from "#/lib/api";
+import { api } from "#/lib/api";
 import { errorText, saved, saveErrorTexts } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
 // An Integration whose app installs by the credentials it gave the Admin (Feishu, WeCom, GitHub, email); Linear has its own page
 export const Route = createFileRoute("/console/$kind")({
 	loader: async ({ params }) => {
-		const [{ data, error }, agents] = await Promise.all([
-			api().api({ kind: params.kind }).credentials.get(),
-			ok(api().api["agent-options"].get()),
-		]);
+		const { data, error } = await api()
+			.api({ kind: params.kind })
+			.credentials.get();
 		// no Integration of that kind, or one installed by OAuth
 		if (error?.status === 404) throw notFound();
 		if (error) throw error;
-		return { ...data, agents };
+		return data;
 	},
 	component: Integration,
 });
@@ -44,15 +40,8 @@ const label = (name: string) => {
 /** Orqestra's app in an Integration: what the Admin enters, secrets write-only, and the workspace they connect to. */
 function Integration() {
 	const { kind } = Route.useParams();
-	const {
-		name,
-		fields,
-		installation,
-		callbackUrl,
-		webhookUrl,
-		sharedScopes,
-		agents,
-	} = Route.useLoaderData();
+	const { name, fields, installation, callbackUrl, webhookUrl } =
+		Route.useLoaderData();
 	const router = useRouter();
 	const [values, setValues] = useState<Record<string, string>>(() =>
 		Object.fromEntries(fields.map((f) => [f.name, f.value])),
@@ -166,21 +155,6 @@ function Integration() {
 					</form>
 				</CardContent>
 			</Card>
-			{workspace && installation && (
-				<IntegrationConversations
-					kind={kind}
-					installation={installation}
-					agents={agents}
-					openScopes={sharedScopes === "listed"}
-					texts={{
-						hint: m.integration_conversations_hint({ name }),
-						repos: m.integration_scope_repos(),
-						reposHint: m.integration_scope_repos_hint(),
-						placeholder: "oc_5ad11d72b830411d acme/web",
-						saved: m.integration_conversations_saved({ name }),
-					}}
-				/>
-			)}
 		</ConsolePage>
 	);
 }
