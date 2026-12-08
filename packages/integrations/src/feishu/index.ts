@@ -8,7 +8,11 @@
 // 3. Creates a version and publishes it (创建版本, 发布), then enters the app's App ID and App Secret in Orqestra, which connects.
 // 4. Under events and callbacks (事件与回调) picks receiving events through the long connection (使用长连接接收事件), which saves
 //    only while Orqestra holds one (AstrBot's lark.md), and adds the event im.message.receive_v1.
-// 5. Publishes a new version, so the event and any scope added since take effect.
+// 5. Under security settings (安全设置) adds Orqestra's callback, <orqestra>/api/connections/callback, as a redirect URL (重定向 URL),
+//    and under permissions adds, as user scopes (用户身份权限), offline_access and those of Feishu's MCP Server's Tools (DOC_SCOPES):
+//    a person connects Feishu from Orqestra's Connections page by authorizing the app as themselves, which links their account and
+//    gives the Agent their Feishu Docs.
+// 6. Publishes a new version, so the event and any scope added since take effect.
 // shortcut: open.feishu.cn only; Lark (open.larksuite.com) is the same API on another host, make the host a field if one asks for it.
 
 import { setTimeout as sleep } from "node:timers/promises";
@@ -38,6 +42,43 @@ const TRUNCATED =
 
 /** What a person sends the bot in a one-to-one chat to leave its session and start another. */
 const RESET = "/new";
+
+/**
+ * The Tools of Feishu's MCP Server, docs and people, which it exposes only once named in X-Lark-MCP-Allowed-Tools, and the user scopes
+ * they need: https://open.feishu.cn/document/mcp_open_tools/developers-call-remote-mcp-server
+ */
+const DOC_TOOLS = [
+	"search-user",
+	"get-user",
+	"fetch-file",
+	"search-doc",
+	"create-doc",
+	"fetch-doc",
+	"update-doc",
+	"list-docs",
+	"get-comments",
+	"add-comments",
+];
+const DOC_SCOPES = [
+	"contact:user:search",
+	"contact:contact.base:readonly",
+	"contact:user.base:readonly",
+	"docs:document.media:download",
+	"board:whiteboard:node:read",
+	"search:docs:read",
+	"wiki:wiki:readonly",
+	"docx:document:create",
+	"wiki:node:read",
+	"wiki:node:create",
+	"docs:document.media:upload",
+	"board:whiteboard:node:create",
+	"docx:document:write_only",
+	"docx:document:readonly",
+	"task:task:read",
+	"im:chat:read",
+	"docs:document.comment:read",
+	"docs:document.comment:create",
+];
 
 const ids = z.object({ open_id: z.string() });
 // only the fields Orqestra reads; the WSClient hands a handler the event's header and body merged into one object
@@ -293,17 +334,11 @@ const postMessage = (body: string) => ({
 	content: postContent(body),
 });
 
-/** Sends `body` as the bot to a chat or a person, by `receiveIdType`. */
-function send(
-	{ token }: Auth,
-	receiveIdType: "chat_id" | "open_id",
-	receiveId: string,
-	body: string,
-	fetch: Fetch,
-) {
-	return feishuApi(`/im/v1/messages?receive_id_type=${receiveIdType}`, {
+/** Sends `body` as the bot to a chat. */
+function send({ token }: Auth, chatId: string, body: string, fetch: Fetch) {
+	return feishuApi("/im/v1/messages?receive_id_type=chat_id", {
 		token,
-		body: { receive_id: receiveId, ...postMessage(body) },
+		body: { receive_id: chatId, ...postMessage(body) },
 		fetch,
 	});
 }
@@ -317,6 +352,8 @@ export const feishu: WorkSource = {
 			{ name: "appId", secret: false },
 			{ name: "appSecret", secret: true },
 		],
+		// a self-built app's id and secret are also its OAuth client
+		oauthClient: { id: "appId", secret: "appSecret" },
 
 		// Feishu answers the token it issued while over 30 minutes of it remain, a new one after
 		async token(credentials, fetch) {
@@ -408,19 +445,45 @@ export const feishu: WorkSource = {
 		},
 	},
 
-	// a one-to-one chat with the bot is read by the person alone
+	// a person authorizes the self-built app as themselves, with PKCE; its v2 token endpoint takes a form as well as JSON, answers
+	// RFC 6749's fields at the top level, and rotates the refresh token offline_access gives on each use:
+	// https://open.feishu.cn/document/authentication-management/access-token/get-user-access-token
 	proof: {
-		mode: "private-link",
-		async tell(auth, person, body, fetch) {
-			await send(auth, "open_id", person.id, body, fetch);
+		mode: "oauth",
+		authorizeUrl: "https://accounts.feishu.cn/open-apis/authen/v1/authorize",
+		tokenUrl: `${API}/authen/v2/oauth/token`,
+		scope: ["offline_access", ...DOC_SCOPES].join(" "),
+
+		// the open_id Feishu's events name the sender by; user_info needs no scope
+		async account(accessToken, fetch) {
+			const { data } = z
+				.object({ data: z.object({ open_id: z.string(), name: z.string() }) })
+				.parse(
+					await feishuApi("/authen/v1/user_info", {
+						token: accessToken,
+						method: "GET",
+						fetch,
+					}),
+				);
+			return { id: data.open_id, name: data.name };
 		},
+
+		// Feishu has no endpoint that revokes a user token: it lapses within hours, its refresh token unused within days
+		async revoke() {},
+	},
+
+	// Feishu's MCP Server, its docs and people as the person: their token goes in its own header, and only the Tools named are exposed
+	mcp: {
+		url: "https://mcp.feishu.cn/mcp",
+		tokenHeader: "X-Lark-MCP-UAT",
+		headers: { "X-Lark-MCP-Allowed-Tools": DOC_TOOLS.join(",") },
 	},
 
 	// a thought shows nothing: the OnIt reaction connect adds on receipt already says the bot is at work
 	async post(auth, sessionId, { type, body }: Activity, fetch) {
 		if (type === "thought") return;
 		if (sessionId.startsWith("chat:")) {
-			await send(auth, "chat_id", sessionId.slice("chat:".length), body, fetch);
+			await send(auth, sessionId.slice("chat:".length), body, fetch);
 			return;
 		}
 		// a group session's every answer quotes the message that opened it, a follow-up's too: the session is all post knows. Not

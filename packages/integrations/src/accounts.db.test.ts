@@ -20,6 +20,8 @@ const {
 const { github } = await import("./github/index.ts");
 const { linear } = await import("./linear/index.ts");
 const { fakeGitHub } = await import("./github/testing.ts");
+const { feishu } = await import("./feishu/index.ts");
+const { fakeFeishu } = await import("./feishu/testing.ts");
 
 const reset = () =>
 	db.execute(
@@ -182,5 +184,68 @@ describe.skipIf(!url)("an Integration's own MCP Server", () => {
 				scope: "read,write",
 			},
 		});
+	});
+
+	it("is Feishu's, through the self-built app's id and secret as its client, its token in Feishu's own header and its doc Tools allowed", async () => {
+		const fs = fakeFeishu();
+		expect(
+			await saveCredentials(
+				feishu,
+				{ appId: fs.appId, appSecret: fs.appSecret },
+				{ fetch: fs.fetch },
+			),
+		).toEqual({ errors: {} });
+		const row = await server("feishu");
+		expect(row).toMatchObject({
+			name: "Feishu",
+			url: "https://mcp.feishu.cn/mcp",
+			auth: "oauth",
+			integrationKind: "feishu",
+			enabled: true,
+			oauthClientId: "cli_app",
+			oauthClientSecret: "app-s3cret",
+			tokenHeader: "X-Lark-MCP-UAT",
+			gitHost: null,
+			authorization: {
+				issuer: "https://accounts.feishu.cn/open-apis/authen/v1",
+				authorizationEndpoint:
+					"https://accounts.feishu.cn/open-apis/authen/v1/authorize",
+				tokenEndpoint: "https://open.feishu.cn/open-apis/authen/v2/oauth/token",
+			},
+		});
+		expect(row?.authorization?.revocationEndpoint).toBeUndefined();
+		expect(row?.authorization?.scope.split(" ")).toEqual(
+			expect.arrayContaining([
+				"offline_access",
+				"docx:document:readonly",
+				"task:task:read",
+				"im:chat:read",
+			]),
+		);
+		const [allowed] = row?.headers ?? [];
+		expect(allowed?.name).toBe("X-Lark-MCP-Allowed-Tools");
+		expect(decryptSecret(allowed?.value ?? "")?.split(",")).toEqual(
+			expect.arrayContaining(["fetch-doc", "create-doc", "get-user"]),
+		);
+		// a token of the app's client links the person its user_info names
+		fs.userTokens.set("u-person", "ou_uma");
+		await db.execute(
+			sql`insert into "user" (id, name, email, last_active_at) values ('u1', 'Uma', 'u1@example.com', now())`,
+		);
+		expect(
+			await linkByConnection(
+				feishu,
+				"u1",
+				{ clientId: "cli_app", accessToken: "u-person" },
+				fs.fetch,
+			),
+		).toBe(true);
+		expect(
+			(
+				await db.execute(
+					sql`select external_id, user_id from integration_account`,
+				)
+			).rows,
+		).toEqual([{ external_id: "ou_uma", user_id: "u1" }]);
 	});
 });

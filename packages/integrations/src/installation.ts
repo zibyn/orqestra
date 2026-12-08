@@ -113,7 +113,7 @@ const readable = (stored: string | null) => !!stored && secretReadable(stored);
 const plainSecret = (stored: string | null) =>
 	(stored ? decryptSecret(stored) : undefined) ?? "";
 
-/** The OAuth client people authorize as themselves through: the installation's own, or its credentials' `clientId` and `clientSecret`. */
+/** The OAuth client people authorize as themselves through: the installation's own, or the credentials fields `source` names. */
 export function oauthClientOf(
 	row:
 		| Pick<
@@ -121,12 +121,17 @@ export function oauthClientOf(
 				"clientId" | "clientSecret" | "credentials"
 		  >
 		| undefined,
+	source?: WorkSource,
 ): OAuthClient | undefined {
 	if (row?.clientId)
 		return { id: row.clientId, secret: plainSecret(row.clientSecret) };
 	const credentials = opened<Credentials>(row?.credentials) ?? {};
-	return credentials.clientId
-		? { id: credentials.clientId, secret: credentials.clientSecret ?? "" }
+	const { id = "clientId", secret = "clientSecret" } =
+		(source?.install.mode === "credentials" && source.install.oauthClient) ||
+		{};
+	const clientId = credentials[id];
+	return clientId
+		? { id: clientId, secret: credentials[secret] ?? "" }
 		: undefined;
 }
 
@@ -180,7 +185,7 @@ async function keepMcpServer(tx: Tx, source: WorkSource): Promise<Ended> {
 	const none: Ended = { accessTokens: [], client: undefined };
 	if (!mcp || proof.mode !== "oauth") return none;
 	const [row] = await tx.select().from(installation).where(ofKind(source));
-	const client = oauthClientOf(row);
+	const client = oauthClientOf(row, source);
 	const [stored] = await tx
 		.select()
 		.from(mcpServer)

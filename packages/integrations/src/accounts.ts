@@ -64,6 +64,7 @@ const oauthClient = async (source: WorkSource) =>
 			where: eq(installation.kind, source.kind),
 			columns: { clientId: true, clientSecret: true, credentials: true },
 		}),
+		source,
 	);
 
 /**

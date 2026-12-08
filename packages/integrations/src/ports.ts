@@ -196,7 +196,7 @@ export type Credentials = Record<string, string>;
 /** What a source acts as the app with: its access token (empty when it has none) and the installation's Credentials ({} for OAuth). */
 export type Auth = { token: string; credentials: Credentials };
 
-/** An OAuth client's id and secret: the installation's own, or for a credentials install its `clientId` and `clientSecret` fields. */
+/** An OAuth client's id and secret: the installation's own, or for a credentials install the fields its `oauthClient` names. */
 export type OAuthClient = { id: string; secret: string };
 
 /** The app installs by the workspace admin approving it through OAuth as the app (Linear). */
@@ -215,6 +215,8 @@ export type CredentialsInstall = {
 	mode: "credentials";
 	/** What the Admin enters, in order; a secret one is never sent back to the browser, an optional one may be left blank. */
 	fields: { name: string; secret: boolean; optional?: boolean }[];
+	/** The fields that are the app's OAuth client, which people authorize as themselves through; omitted: `clientId` and `clientSecret`. */
+	oauthClient?: { id: string; secret: string };
 	/** An access token traded for the credentials, cached until `expiresAt` (ms since the epoch); none for a source that needs no token. */
 	token?(
 		credentials: Credentials,

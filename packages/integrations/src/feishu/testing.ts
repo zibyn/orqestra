@@ -1,9 +1,13 @@
 // A scripted Feishu, its open API reachable through `fetch`, and the events its long connection pushes, for testing the app without it.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+
+const AUTHORIZE = "https://accounts.feishu.cn/open-apis/authen/v1/authorize";
 
 /**
  * Tenant tokens are issued for `appId` and `appSecret`; the bot is `bot`; `users` the people whose names the app may read.
  * `messages` holds each message the bot sent: to a chat or a person (`receiveIdType` and `receiveId`), or as a reply to `replyTo`.
+ * `authorize` plays a person authorizing the app as themselves; its v2 token endpoint, as Feishu's, takes a form or JSON, checks the
+ * PKCE verifier and redirect URL, and uses a refresh token once, answering a new one. `tokenRequests` holds each request's parameters.
  */
 export function fakeFeishu({
 	appId = "cli_app",
@@ -20,12 +24,67 @@ export function fakeFeishu({
 	const uuids = new Map<string, string>();
 	const ok = (rest: Record<string, unknown>) =>
 		Response.json({ code: 0, msg: "ok", ...rest });
+	/** Authorization codes not yet used: who authorized, and what the token request must match. */
+	const codes = new Map<
+		string,
+		{ openId: string; redirectUri: string; challenge: string; scope: string }
+	>();
+	/** A person's tokens, by token: whose they are. */
+	const issue = (openId: string, scope: string) => {
+		n++;
+		feishu.userTokens.set(`u-${n}`, openId);
+		feishu.refreshTokens.set(`ur-${n}`, openId);
+		return Response.json({
+			code: 0,
+			access_token: `u-${n}`,
+			expires_in: 7200,
+			refresh_token: `ur-${n}`,
+			refresh_token_expires_in: 604800,
+			scope,
+			token_type: "Bearer",
+		});
+	};
+	const refused = (code: number, error: string) =>
+		Response.json(
+			{ code, error, error_description: `${error} (fake)` },
+			{ status: 400 },
+		);
 	const feishu = {
 		appId,
 		appSecret,
 		bot,
 		users,
 		tenantTokens: new Set<string>(),
+		userTokens: new Map<string, string>(),
+		refreshTokens: new Map<string, string>(),
+		tokenRequests: [] as Record<string, string>[],
+		/**
+		 * `openId` authorizing the app as themselves at `url`, the authorization URL Orqestra sent them to: the redirect's query. It
+		 * must name the app as its client, a redirect URL and an S256 challenge.
+		 */
+		authorize(url: string, openId = "ou_uma") {
+			const u = new URL(url);
+			const q = u.searchParams;
+			const redirectUri = q.get("redirect_uri");
+			const challenge = q.get("code_challenge");
+			if (
+				`${u.origin}${u.pathname}` !== AUTHORIZE ||
+				q.get("client_id") !== feishu.appId ||
+				q.get("response_type") !== "code" ||
+				q.get("code_challenge_method") !== "S256" ||
+				!redirectUri ||
+				!challenge
+			)
+				throw new Error(`Feishu refuses to authorize ${url}`);
+			const code = `code-${randomUUID()}`;
+			codes.set(code, {
+				openId,
+				redirectUri,
+				challenge,
+				scope: q.get("scope") ?? "",
+			});
+			return new URLSearchParams({ code, state: q.get("state") ?? "" });
+		},
 		/** The reactions the bot added, to which message. */
 		reactions: [] as { messageId: string; emojiType: string }[],
 		messages: [] as {
@@ -40,7 +99,42 @@ export function fakeFeishu({
 		async fetch(input: string | URL, init?: RequestInit): Promise<Response> {
 			const url = new URL(String(input));
 			const path = url.pathname.replace(/^\/open-apis/, "");
-			const body = init?.body ? JSON.parse(String(init.body)) : {};
+			const body =
+				init?.body instanceof URLSearchParams
+					? Object.fromEntries(init.body)
+					: init?.body
+						? JSON.parse(String(init.body))
+						: {};
+			if (path === "/authen/v2/oauth/token") {
+				feishu.tokenRequests.push(body);
+				if (
+					body.client_id !== feishu.appId ||
+					body.client_secret !== feishu.appSecret
+				)
+					return refused(20002, "invalid_client");
+				if (body.grant_type === "refresh_token") {
+					const openId = feishu.refreshTokens.get(body.refresh_token);
+					// used once
+					if (!openId || !feishu.refreshTokens.delete(body.refresh_token))
+						return refused(20026, "invalid_grant");
+					return issue(openId, "");
+				}
+				const granted = codes.get(body.code);
+				codes.delete(body.code);
+				const verified =
+					body.code_verifier &&
+					createHash("sha256")
+						.update(body.code_verifier)
+						.digest("base64url") === granted?.challenge;
+				if (
+					body.grant_type !== "authorization_code" ||
+					!granted ||
+					!verified ||
+					body.redirect_uri !== granted.redirectUri
+				)
+					return refused(20003, "invalid_grant");
+				return issue(granted.openId, granted.scope);
+			}
 			if (path === "/auth/v3/tenant_access_token/internal") {
 				if (
 					body.app_id !== feishu.appId ||
@@ -54,6 +148,12 @@ export function fakeFeishu({
 			const token = new Headers(init?.headers)
 				.get("authorization")
 				?.replace(/^Bearer /, "");
+			// a person's own token
+			const person = feishu.userTokens.get(token ?? "");
+			if (path === "/authen/v1/user_info" && person)
+				return ok({
+					data: { open_id: person, name: feishu.users[person] ?? person },
+				});
 			if (!token || !feishu.tenantTokens.has(token))
 				return Response.json(
 					{ code: 99991663, msg: "Invalid access token for authorization." },
