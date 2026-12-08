@@ -203,11 +203,11 @@ The separate service that keeps every User's Memories, as Markdown files in one 
 _Avoid_: Memory backend, memory store, memory database
 
 **Memory Index**:
-The list of a User's Memories by path, one line each with its path and description, that an Agent sees as its Run starts, the Memory Overview left out; it reads a Memory's body only when it needs it. Past its budget of about 2,000 tokens it is folded to each top-level directory with how many Memories it holds, for the Agent to list or search. It is taken at one version of the Memories, which the Agent names when it changes one it saw there.
+The list of a User's Memories by path, one line each with its path and description, the Memory Overview left out, that an Agent sees in its Conversation rather than its prompt, so a Memory written elsewhere leaves the prompt's cache alone: a snapshot of it, with the Overview's body, the first time and once compaction cut the last one off, then only what changed since, each added as a Run starts and ahead of each new input, and kept in the Conversation, though no User sees it as a message and Recall never finds it. The Agent reads a Memory's body only when it needs it. Past its budget of about 2,000 tokens a snapshot is folded to each top-level directory with how many Memories it holds, for the Agent to list or search. Each snapshot and change is taken at one version of the Memories, which the Agent names when it changes one it saw there.
 _Avoid_: Memory file, summary, profile
 
 **Memory Overview**:
-The one Memory at the path `overview`, a short summary of what matters most about the User that names the Memories holding the detail; its whole body is in every Run's prompt, ahead of the Memory Index, which leaves it out, however far the Index is folded. Any Agent that writes memory keeps it, a Memory Tidying above all; until one writes it, a Run has none.
+The one Memory at the path `overview`, a short summary of what matters most about the User that names the Memories holding the detail; its whole body is in every snapshot of the Memory Index, and in a change once it changed, ahead of the list, which leaves it out, however far the Index is folded. Any Agent that writes memory keeps it, a Memory Tidying above all; until one writes it, a Run has none.
 _Avoid_: Profile, summary, pinned memory
 
 **Recall**:

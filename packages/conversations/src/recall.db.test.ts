@@ -85,8 +85,19 @@ describe.skipIf(!url)("Recall (Postgres)", () => {
 			role: "toolResult",
 			content: [{ type: "text", text: "kiwi from a tool" }],
 		});
+		// what the Agent was shown of the Memory
+		await say(past, {
+			role: "memory",
+			kind: "snapshot",
+			text: "- food/kiwi: Likes kiwi",
+			rev: "r",
+			timestamp: 0,
+		});
 		const mine = recallOf("u1", current);
 		expect(await mine.search("kiwi")).toEqual([]);
+		expect((await mine.open(past))?.messages).toEqual([
+			expect.objectContaining({ role: "assistant", text: "no fruit" }),
+		]);
 		expect(await mine.search("hidden")).toEqual([]);
 		expect(await mine.search("text")).toEqual([]);
 	});

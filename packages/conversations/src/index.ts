@@ -112,6 +112,7 @@ export {
 } from "./runs.ts";
 export { ensureSandbox } from "./sandbox.ts";
 export {
+	type MemoryMessage,
 	NoSuchSubagent,
 	NoSuchTemplate,
 	type RunConfig,

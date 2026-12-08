@@ -194,7 +194,8 @@ let override: ((run: RunHandle) => Promise<void>) | undefined;
 
 async function scripted(run: RunHandle) {
 	if (override) return override(run);
-	const seen = run.transcript.messages.map((m) => m.message);
+	// a scripted Run shows no Memory messages
+	const seen = run.transcript.messages.map((m) => m.message as Message);
 	for (;;) {
 		const step = (
 			!run.isSubagent ? queues.parent : run.subagents ? queues.sub : queues.deep
@@ -2943,7 +2944,7 @@ describe.skipIf(!url)(
 						const delivered = text(await run.deliver());
 						await reply(run);
 						return [
-							text(run.transcript.messages.map((m) => m.message)),
+							text(run.transcript.messages.map((m) => m.message as Message)),
 							delivered,
 							text(await run.finish()),
 						];

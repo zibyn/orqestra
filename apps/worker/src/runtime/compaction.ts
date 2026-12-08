@@ -8,7 +8,8 @@ import {
 	estimateTokens,
 	shouldCompact,
 } from "@earendil-works/pi-coding-agent";
-import type { Transcript } from "@orqestra/conversations";
+import type { Transcript, TranscriptMessage } from "@orqestra/conversations";
+import { toLlm } from "./memory.ts";
 
 /**
  * The messages the model sees: everything, or the latest summary plus what it kept; compacts first when needed,
@@ -38,7 +39,10 @@ export async function prepareContext(
 	const trusted = kept.filter(
 		(r) => !previous || r.createdAt > previous.createdAt,
 	);
-	const tokens = contextTokens(visible(previous?.summary), trusted.length);
+	const tokens = contextTokens(
+		visible(previous?.summary).map(toLlm),
+		trusted.length,
+	);
 	if (!shouldCompact(tokens, model.contextWindow, settings))
 		return { messages: visible(previous?.summary) };
 	const cut = cutIndex(kept, settings.keepRecentTokens);
@@ -46,7 +50,10 @@ export async function prepareContext(
 	const result = await compact(
 		{
 			firstKeptEntryId: String(kept[cut].id),
-			messagesToSummarize: kept.slice(0, cut).map((r) => r.message),
+			// a Memory message is the Memory Service's to show again, not the Conversation's to hand off
+			messagesToSummarize: kept
+				.slice(0, cut)
+				.flatMap((r) => (r.message.role === "memory" ? [] : [r.message])),
 			turnPrefixMessages: [],
 			isSplitTurn: false,
 			tokensBefore: tokens,
@@ -110,10 +117,10 @@ function contextTokens(messages: Message[], trustedTail: number) {
 }
 
 /** First kept row: keeps about `keepRecentTokens`, cut at a user message so no turn is split; 0 when nothing can go. */
-function cutIndex(rows: { message: Message }[], keepRecentTokens: number) {
+function cutIndex(rows: TranscriptMessage[], keepRecentTokens: number) {
 	let kept = 0;
 	for (let i = rows.length - 1; i > 0; i--) {
-		kept += estimateTokens(rows[i].message);
+		kept += estimateTokens(toLlm(rows[i].message));
 		if (kept < keepRecentTokens) continue;
 		const user = rows.findIndex((r, j) => j >= i && r.message.role === "user");
 		return Math.max(user, 0);

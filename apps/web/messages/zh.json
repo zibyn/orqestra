@@ -45,6 +45,7 @@
   "retry": "重试",
   "agent_offline": "该 Agent 已下线，此会话只读。",
   "compacted_divider": "更早的内容已为 Agent 总结",
+  "memory_changed_marker": "记忆已更新",
   "untitled_conversation": "新会话",
   "more": "更多",
   "rename": "重命名",

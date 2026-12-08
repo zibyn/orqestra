@@ -11,6 +11,7 @@ import { type Counted, metered } from "./metered.ts";
 import type { Recall } from "./recall.ts";
 import type { Ended } from "./runs.ts";
 import {
+	type MemoryMessage,
 	type RunHandle,
 	RunTimedOut,
 	type StreamEvent,
@@ -110,7 +111,7 @@ export function memoryRun({
 	const usage: Counted[] = [];
 	const pending = [...inbox];
 	const stopper = new AbortController();
-	const saved: Message[] = [];
+	const saved: (Message | MemoryMessage)[] = [];
 	const streamed: StreamEvent[] = [];
 	const compactions: {
 		summary: string;

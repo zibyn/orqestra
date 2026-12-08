@@ -224,6 +224,12 @@ const Working = () => (
 	</TraceLine>
 );
 
+/** A Memory message's kind, `snapshot` or `changes`: what the Agent was shown of the User's Memory; undefined for any other message. */
+const memoryKind = (message: object) =>
+	(message as { role: string }).role === "memory"
+		? (message as { kind: "snapshot" | "changes" }).kind
+		: undefined;
+
 function ConversationView() {
 	const conversation = Route.useLoaderData();
 	const { agents } = app.useLoaderData();
@@ -243,11 +249,13 @@ function ConversationView() {
 		.at(-1);
 	const results = toolResults(conversation.messages.map((row) => row.message));
 	const delivered = conversation.messages.filter(
-		// Tool results show under their call; one keeps its row only for the divider before it
+		// Tool results show under their call; one keeps its row only for the divider before it.
+		// What the Agent was shown of the Memory is no message: a snapshot shows nothing, a change a marker
 		(row) =>
 			!row.queued &&
 			(row.message.role !== "toolResult" ||
-				conversation.compactedBefore.includes(row.id)),
+				conversation.compactedBefore.includes(row.id)) &&
+			memoryKind(row.message) !== "snapshot",
 	);
 	// still in the inbox: shown after the reply that is generating, and after a failure that awaits Retry
 	const queued = conversation.messages.filter((row) => row.queued);
@@ -318,7 +326,11 @@ function ConversationView() {
 									<MarkerContent>{m.compacted_divider()}</MarkerContent>
 								</Marker>
 							)}
-							{row.origin === "timer" ? (
+							{memoryKind(row.message) === "changes" ? (
+								<Marker variant="separator" className="text-xs">
+									<MarkerContent>{m.memory_changed_marker()}</MarkerContent>
+								</Marker>
+							) : row.origin === "timer" ? (
 								<TimerRang />
 							) : row.backgroundCallId ? (
 								<BackgroundCallLine id={row.backgroundCallId} />

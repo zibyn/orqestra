@@ -45,6 +45,7 @@
   "retry": "Retry",
   "agent_offline": "This Agent is offline; the conversation is read-only.",
   "compacted_divider": "Earlier messages were summarized for the Agent",
+  "memory_changed_marker": "Memory updated",
   "untitled_conversation": "New conversation",
   "more": "More",
   "rename": "Rename",
