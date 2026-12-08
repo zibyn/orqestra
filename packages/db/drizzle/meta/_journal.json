@@ -302,6 +302,13 @@
       "when": 1796715287688,
       "tag": "0042_user_picks_agent",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796716042281,
+      "tag": "0043_integration_enabled",
+      "breakpoints": true
     }
   ]
 }

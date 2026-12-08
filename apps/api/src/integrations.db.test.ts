@@ -103,6 +103,8 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				},
 			],
 			installation: null,
+			enabled: true,
+			accounts: 0,
 			callbackUrl: null,
 			webhookUrl: null,
 		});
@@ -180,6 +182,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				name: "Linear",
 				install: "oauth",
 				proof: "oauth",
+				enabled: true,
 				workspace: null,
 				account: null,
 			},
@@ -188,6 +191,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				name: "Fake Chat",
 				install: "credentials",
 				proof: "private-link",
+				enabled: true,
 				workspace: "Acme Chat",
 				account: null,
 			},
@@ -195,6 +199,71 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 		expect(
 			(await call("GET", "/integrations", { user: "nobody" })).status,
 		).toBe(401);
+	});
+
+	it("lets the Admin disable it, keeping its credentials and accounts, hidden from Members and marked for the Admin until it is enabled", async () => {
+		await call("PUT", "/email/credentials", {
+			body: { appId: "cli-1", appSecret: "app-s3cret" },
+		});
+		const link =
+			new URL(
+				privateLink(
+					chat.source,
+					{ id: "chat-user-1", name: "Uma C." },
+					"https://o.example",
+				),
+			).searchParams.get("link") ?? "";
+		await call("POST", "/integrations/link", { user: "u1", body: { link } });
+		const listed = async (user: string) =>
+			(await call("GET", "/integrations", { user })).body.map(
+				(i: { kind: string; enabled: boolean }) => [i.kind, i.enabled],
+			);
+		expect(
+			(
+				await call("PUT", "/email/enabled", {
+					user: "u1",
+					body: { enabled: false },
+				})
+			).status,
+		).toBe(403);
+
+		const off = await call("PUT", "/email/enabled", {
+			body: { enabled: false },
+		});
+		expect(off.body).toEqual({ enabled: false });
+		expect(await listed("u1")).toEqual([["linear", true]]);
+		expect(await listed("a1")).toEqual([
+			["linear", true],
+			["email", false],
+		]);
+		const page = (await call("GET", "/email/credentials")).body;
+		expect(page).toMatchObject({
+			enabled: false,
+			accounts: 1,
+			installation: { workspace: "Acme Chat" },
+		});
+		expect(page.fields[0]).toMatchObject({ value: "cli-1" });
+		expect(
+			(await call("GET", "/email/account", { user: "u1" })).body,
+		).toMatchObject({ installed: false, account: { name: "Uma C." } });
+
+		await call("PUT", "/email/enabled", { body: { enabled: true } });
+		const back = (await call("GET", "/integrations", { user: "u1" })).body;
+		expect(back[1]).toMatchObject({
+			kind: "email",
+			enabled: true,
+			workspace: "Acme Chat",
+			account: { name: "Uma C." },
+		});
+		// one never set up can be disabled before its credentials are entered
+		expect(
+			(await call("PUT", "/linear/enabled", { body: { enabled: false } })).body,
+		).toEqual({ enabled: false });
+		expect(await listed("u1")).toEqual([["email", true]]);
+		expect((await call("GET", "/linear")).body).toMatchObject({
+			enabled: false,
+			accounts: 0,
+		});
 	});
 
 	it("links the User who confirms a private link, never on opening it, and unlinks them", async () => {

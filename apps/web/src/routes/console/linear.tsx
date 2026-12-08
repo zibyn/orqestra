@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { CheckCircle2Icon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 import { ConsolePage } from "#/components/ConsolePage";
@@ -8,12 +8,14 @@ import { Button } from "#/components/ui/button";
 import { Card, CardContent } from "#/components/ui/card";
 import {
 	Field,
+	FieldContent,
 	FieldDescription,
 	FieldError,
 	FieldGroup,
 	FieldLabel,
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import { Switch } from "#/components/ui/switch";
 import { api, ok } from "#/lib/api";
 import { errorText, saved, saveErrorTexts } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
@@ -32,10 +34,15 @@ const callbackErrors: Record<string, () => string> = {
 	failed: m.linear_failed,
 };
 
-/** Orqestra's Linear app: its credentials, write-only secrets, and the workspace it is installed in. */
+/**
+ * Orqestra's Linear app: whether it is enabled and how many Users linked an account, its credentials, write-only secrets, and the
+ * workspace it is installed in.
+ */
 function Linear() {
-	const { installation, callbackUrl, webhookUrl } = Route.useLoaderData();
+	const { installation, enabled, accounts, callbackUrl, webhookUrl } =
+		Route.useLoaderData();
 	const search = Route.useSearch();
+	const router = useRouter();
 	const [clientId, setClientId] = useState(installation?.clientId ?? "");
 	const [clientSecret, setClientSecret] = useState("");
 	const [webhookSecret, setWebhookSecret] = useState("");
@@ -60,10 +67,40 @@ function Linear() {
 		setBusy(false);
 	}
 
+	async function enable(on: boolean) {
+		setBusy(true);
+		try {
+			await ok(api().api({ kind: "linear" }).enabled.put({ enabled: on }));
+			setErrors({});
+			await router.invalidate();
+		} catch (e) {
+			setErrors({ "": errorText(e) });
+		} finally {
+			setBusy(false);
+		}
+	}
+
 	return (
 		<ConsolePage title={m.linear()} description={m.linear_hint()}>
 			<Card>
 				<CardContent className="flex flex-col gap-5">
+					<Field orientation="horizontal">
+						<FieldContent>
+							<FieldLabel htmlFor="linear-enabled">
+								{m.integration_enabled()}
+							</FieldLabel>
+							<FieldDescription>
+								{m.integration_linked_users({ count: accounts })} ·{" "}
+								{m.integration_enabled_hint()}
+							</FieldDescription>
+						</FieldContent>
+						<Switch
+							id="linear-enabled"
+							checked={enabled}
+							disabled={busy}
+							onCheckedChange={(on) => void enable(on)}
+						/>
+					</Field>
 					{workspace &&
 						(installation?.needsReinstall ? (
 							<Alert variant="destructive">

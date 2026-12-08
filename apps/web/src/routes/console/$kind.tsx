@@ -8,12 +8,15 @@ import { Button } from "#/components/ui/button";
 import { Card, CardContent } from "#/components/ui/card";
 import {
 	Field,
+	FieldContent,
+	FieldDescription,
 	FieldError,
 	FieldGroup,
 	FieldLabel,
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
-import { api } from "#/lib/api";
+import { Switch } from "#/components/ui/switch";
+import { api, ok } from "#/lib/api";
 import { errorText, saved, saveErrorTexts } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
@@ -37,11 +40,21 @@ const label = (name: string) => {
 	return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
-/** Orqestra's app in an Integration: what the Admin enters, secrets write-only, and the workspace they connect to. */
+/**
+ * Orqestra's app in an Integration: whether it is enabled and how many Users linked an account, what the Admin enters, secrets
+ * write-only, and the workspace they connect to.
+ */
 function Integration() {
 	const { kind } = Route.useParams();
-	const { name, fields, installation, callbackUrl, webhookUrl } =
-		Route.useLoaderData();
+	const {
+		name,
+		fields,
+		installation,
+		enabled,
+		accounts,
+		callbackUrl,
+		webhookUrl,
+	} = Route.useLoaderData();
 	const router = useRouter();
 	const [values, setValues] = useState<Record<string, string>>(() =>
 		Object.fromEntries(fields.map((f) => [f.name, f.value])),
@@ -71,10 +84,40 @@ function Integration() {
 		}
 	}
 
+	async function enable(on: boolean) {
+		setBusy(true);
+		try {
+			await ok(api().api({ kind }).enabled.put({ enabled: on }));
+			setErrors({});
+			await router.invalidate();
+		} catch (e) {
+			setErrors({ "": errorText(e) });
+		} finally {
+			setBusy(false);
+		}
+	}
+
 	return (
 		<ConsolePage title={name} description={m.integration_hint({ name })}>
 			<Card>
 				<CardContent className="flex flex-col gap-5">
+					<Field orientation="horizontal">
+						<FieldContent>
+							<FieldLabel htmlFor={`${kind}-enabled`}>
+								{m.integration_enabled()}
+							</FieldLabel>
+							<FieldDescription>
+								{m.integration_linked_users({ count: accounts })} ·{" "}
+								{m.integration_enabled_hint()}
+							</FieldDescription>
+						</FieldContent>
+						<Switch
+							id={`${kind}-enabled`}
+							checked={enabled}
+							disabled={busy}
+							onCheckedChange={(on) => void enable(on)}
+						/>
+					</Field>
 					{workspace && (
 						<Alert>
 							<CheckCircle2Icon />

@@ -12,7 +12,11 @@ import { db } from "@orqestra/db";
 import { integrationInstallation } from "@orqestra/db/schema";
 import { encryptSecret } from "@orqestra/db/secret";
 import { memoryStore } from "@orqestra/db/store";
-import { type SessionEvent, serveEvents } from "@orqestra/integrations";
+import {
+	type SessionEvent,
+	serveEvents,
+	setEnabled,
+} from "@orqestra/integrations";
 import { linear } from "@orqestra/integrations/linear";
 import { agentSessionEvent, signed } from "@orqestra/integrations/testing";
 import { sql } from "drizzle-orm";
@@ -129,6 +133,22 @@ describe.skipIf(!url)("Linear's webhook", () => {
 				stop: false,
 			},
 		]);
+	});
+
+	it("answers 200 to a signed event while the Admin has Linear disabled but drops it, and queues the next once it is enabled", async () => {
+		const dropped = signed(
+			agentSessionEvent({ sessionId: randomUUID() }),
+			secret,
+		);
+		await setEnabled(linear, false);
+		expect((await deliver(dropped.body, dropped.signature)).status).toBe(200);
+		expect(await taken(0)).toEqual([]);
+
+		await setEnabled(linear, true);
+		const sessionId = randomUUID();
+		const next = signed(agentSessionEvent({ sessionId }), secret);
+		expect((await deliver(next.body, next.signature)).status).toBe(200);
+		expect(await taken(1)).toMatchObject([{ sessionId, action: "created" }]);
 	});
 
 	it("queues a prompt with its body, and answers 200 to an event of another kind without queueing it", async () => {

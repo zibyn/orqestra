@@ -32,8 +32,9 @@ const getConnections = async (link?: string) => {
 		link ? linkInfo(link) : undefined,
 	]);
 	return {
-		rows,
-		integrations: integrations.filter((i) => i.workspace),
+		// one disabled is not the User's to connect, nor to see
+		rows: rows.filter((r) => !r.disabled),
+		integrations: integrations.filter((i) => i.enabled && i.workspace),
 		agents: agents.filter((a) => a.pickable),
 		pending,
 	};
@@ -80,9 +81,9 @@ const kindOf = (key: string) =>
 	key.startsWith("\0") ? key.slice(1) : undefined;
 
 /**
- * 「连接」: every per-User OAuth MCP Server, with the signed-in User's own Connection to it; and their account in each Integration
- * whose app is installed, linked by authorizing as themselves or by a link the app sends them, which is confirmed here, with the Agent
- * they pick for the work they hand in through it.
+ * 「连接」: every enabled per-User OAuth MCP Server, with the signed-in User's own Connection to it; and their account in each enabled
+ * Integration whose app is installed, linked by authorizing as themselves or by a link the app sends them, which is confirmed here,
+ * with the Agent they pick for the work they hand in through it.
  */
 function ConnectionsPage() {
 	const { rows, integrations, agents, pending } = Route.useLoaderData();
@@ -181,7 +182,7 @@ function ConnectionsPage() {
 	async function pickAgent(kind: string, agentId: string) {
 		setBusy(integrationKey(kind));
 		try {
-			// the default picked is none picked: their work follows the default Agent wherever the Admin moves it
+			// the default picked is none picked: their work follows the default Agent wherever it moves
 			await ok(
 				api()
 					.api({ kind })
@@ -373,9 +374,6 @@ function ConnectionsPage() {
 											{m.connection_none()}
 										</Badge>
 									)}
-									{r.disabled && (
-										<Badge variant="outline">{m.connections_disabled()}</Badge>
-									)}
 								</>
 							}
 							description={
@@ -408,7 +406,7 @@ function ConnectionsPage() {
 											{m.connections_disconnect()}
 										</Button>
 									)}
-									{r.status !== "connected" && !r.disabled && (
+									{r.status !== "connected" && (
 										<Button
 											size="sm"
 											disabled={!!busy}
@@ -426,11 +424,6 @@ function ConnectionsPage() {
 							{r.status === "needs_reconnect" && (
 								<p className="text-xs text-muted-foreground">
 									{m.connections_reconnect_hint({ server: r.name })}
-								</p>
-							)}
-							{r.disabled && (
-								<p className="text-xs text-muted-foreground">
-									{m.connections_disabled_hint({ server: r.name })}
 								</p>
 							)}
 						</Item>

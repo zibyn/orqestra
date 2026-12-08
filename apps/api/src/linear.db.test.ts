@@ -93,6 +93,8 @@ describe.skipIf(!url)("installing the Linear app through the api", () => {
 		const before = await call("GET", "/linear");
 		expect(before.body).toEqual({
 			installation: null,
+			enabled: true,
+			accounts: 0,
 			callbackUrl: `${orqestraUrl}/api/linear/callback`,
 			webhookUrl: `${orqestraUrl}/api/linear/webhook`,
 		});

@@ -117,7 +117,7 @@ An outside system Orqestra talks to, such as Linear, orrery, MinerU, Tavily or a
 _Avoid_: Connector, plugin, Connection
 
 **Integration Installation**:
-Orqestra's app installed by an Admin into one workspace of an Integration where people hand it work, such as a Linear workspace. There it acts as itself rather than as the Admin who installed it, so people can assign issues to it and mention it. The Admin registers the app with the Integration and enters its credentials in the console; installing one that installs by OAuth needs that workspace's admin to approve. At most one exists per Integration, and installing again, for a new app or the same one, replaces it.
+Orqestra's app installed by an Admin into one workspace of an Integration where people hand it work, such as a Linear workspace. There it acts as itself rather than as the Admin who installed it, so people can assign issues to it and mention it. The Admin registers the app with the Integration and enters its credentials in the console; installing one that installs by OAuth needs that workspace's admin to approve. At most one exists per Integration, and installing again, for a new app or the same one, replaces it. One the Admin has disabled keeps its credentials and every Integration Account, but is hidden from Users and drops the events it is sent until it is enabled again.
 _Avoid_: Linear connection, Linear account, Linear Installation
 
 **Integration Account**:

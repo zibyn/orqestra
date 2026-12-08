@@ -1,0 +1,1 @@
+ALTER TABLE "integration_installation" ADD COLUMN "enabled" boolean DEFAULT true NOT NULL;

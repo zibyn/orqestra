@@ -5,6 +5,7 @@ import {
 	callbackUrl,
 	credentialsInput,
 	credentialsStatus,
+	enabledIn,
 	type Fetch,
 	finishAccount,
 	finishInstallation,
@@ -12,10 +13,12 @@ import {
 	installationInput,
 	installationStatus,
 	installedIn,
+	linkedAccounts,
 	linkedBy,
 	queueEvent,
 	saveCredentials,
 	setAccountAgent,
+	setEnabled,
 	startAccount,
 	startInstallation,
 	unlinkAccount,
@@ -61,18 +64,22 @@ export const integrationRoutes = (
 			new Elysia({ prefix: "/integrations" })
 				.use(signedIn)
 				.derive(signedInOnly)
-				// every source, whether its app is installed, and the account the User linked in it: the Connections page's and the console's
-				.get("/", ({ user }) =>
-					Promise.all(
-						sources.map(async (source) => ({
-							kind: source.kind,
-							name: source.name,
-							install: source.install.mode,
-							proof: source.proof.mode,
-							workspace: await installedIn(source),
-							account: await accountOf(source, user.id),
-						})),
-					),
+				// every source the Admin has enabled, whether its app is installed, and the account the User linked in it: the Connections
+				// page's; an Admin's console also gets the disabled ones, marked
+				.get("/", async ({ user }) =>
+					(
+						await Promise.all(
+							sources.map(async (source) => ({
+								kind: source.kind,
+								name: source.name,
+								install: source.install.mode,
+								proof: source.proof.mode,
+								enabled: await enabledIn(source),
+								workspace: await installedIn(source),
+								account: await accountOf(source, user.id),
+							})),
+						)
+					).filter((i) => i.enabled || user.admin),
 				)
 				// whom a private link the app sent links, for the User to confirm: opening it links nobody, since a mail's link scanner opens it first
 				.get(
@@ -174,11 +181,22 @@ export const integrationRoutes = (
 		.use(
 			ofKind()
 				.derive(adminOnly)
+				// whether Users see it and its events are taken; disabling it keeps its credentials and every account
+				.put(
+					"/enabled",
+					async ({ source, body: { enabled } }) => {
+						await setEnabled(source, enabled);
+						return { enabled };
+					},
+					{ body: z.object({ enabled: z.boolean() }) },
+				)
 				.get(
 					"/",
 					async ({ source }) =>
 						only(source.install.mode === "oauth") ?? {
 							installation: await installationStatus(source),
+							enabled: await enabledIn(source),
+							accounts: await linkedAccounts(source),
 							callbackUrl: callbackUrl(source, orqestraUrl),
 							webhookUrl: webhookUrl(source, orqestraUrl),
 						},
@@ -198,6 +216,8 @@ export const integrationRoutes = (
 						only(source.install.mode === "credentials") ?? {
 							name: source.name,
 							...(await credentialsStatus(source)),
+							enabled: await enabledIn(source),
+							accounts: await linkedAccounts(source),
 							callbackUrl:
 								source.proof.mode === "oauth"
 									? callbackUrl(source, orqestraUrl)
@@ -219,7 +239,7 @@ export const integrationRoutes = (
 };
 
 // Each webhook source's webhook, signed with its webhook secret rather than signed in: it only queues the event for the worker, since
-// Linear counts a delivery that takes over 5 seconds as failed
+// Linear counts a delivery that takes over 5 seconds as failed; while the Admin has it disabled, it answers 200 and drops the event
 export const integrationWebhooks = (sources = served) =>
 	new Elysia().post(
 		"/:kind/webhook",

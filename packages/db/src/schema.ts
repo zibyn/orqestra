@@ -811,6 +811,8 @@ export const integrationInstallation = pgTable("integration_installation", {
 	workspace: text("workspace"),
 	// the Integration refused the last refresh of the tokens, so the app must be installed again; cleared by any grant that succeeds
 	needsReinstall: boolean("needs_reinstall").default(false).notNull(),
+	// switched off by the Admin: kept, with its accounts, but hidden from Users, its events dropped and its held connection let go
+	enabled: boolean("enabled").default(true).notNull(),
 	// what the held connection last got to (an IMAP cursor), as its adapter writes it; cleared when the credentials change
 	streamState: text("stream_state"),
 	// the authorization an Admin started, sent as its `state`, and when; its callback takes it, so it is used once

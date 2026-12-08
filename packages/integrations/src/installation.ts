@@ -5,7 +5,10 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { db } from "@orqestra/db";
-import { integrationInstallation as installation } from "@orqestra/db/schema";
+import {
+	integrationInstallation as installation,
+	integrationAccount,
+} from "@orqestra/db/schema";
 import {
 	decryptSecret,
 	encryptSecret,
@@ -35,7 +38,10 @@ const REFRESH_MARGIN_MS = 60_000;
  */
 const TOKEN_CHECK_EVERY_MS = 24 * 3_600_000;
 
-/** How often a held connection looks for the Admin saving other credentials, the app being installed, or its lock coming free. */
+/**
+ * How often a held connection looks for the Admin saving other credentials or disabling the app, the app being installed, or its lock
+ * coming free.
+ */
 const STREAM_CHECK_EVERY_MS = 15_000;
 
 /**
@@ -141,15 +147,47 @@ export async function credentialsStatus(source: WorkSource) {
 	};
 }
 
-/** The name of the workspace the app is installed in; null until it is, or once what it stored no longer decrypts. */
+/**
+ * The name of the workspace the app is installed in; null until it is, once what it stored no longer decrypts, and while the Admin has
+ * it disabled.
+ */
 export async function installedIn(source: WorkSource) {
 	const row = await db.query.integrationInstallation.findFirst({
 		where: ofKind(source),
-		columns: { tokens: true, credentials: true, workspace: true },
+		columns: {
+			tokens: true,
+			credentials: true,
+			workspace: true,
+			enabled: true,
+		},
 	});
 	const kept = source.install.mode === "oauth" ? row?.tokens : row?.credentials;
-	return row && readable(kept ?? null) ? row.workspace : null;
+	return row?.enabled && readable(kept ?? null) ? row.workspace : null;
 }
+
+/** Whether the Admin has the Integration enabled: one never set up is. */
+export async function enabledIn(source: WorkSource) {
+	const row = await db.query.integrationInstallation.findFirst({
+		where: ofKind(source),
+		columns: { enabled: true },
+	});
+	return row?.enabled ?? true;
+}
+
+/**
+ * Enables or disables the Integration, whether or not it is set up yet. Disabled, it keeps its credentials and every account, but Users
+ * do not see it, its events are dropped and its held connection is let go, until it is enabled again.
+ */
+export async function setEnabled(source: WorkSource, enabled: boolean) {
+	await db
+		.insert(installation)
+		.values({ kind: source.kind, enabled })
+		.onConflictDoUpdate({ target: installation.kind, set: { enabled } });
+}
+
+/** How many Users have linked an account in the Integration, for the console. */
+export const linkedAccounts = (source: WorkSource) =>
+	db.$count(integrationAccount, eq(integrationAccount.kind, source.kind));
 
 export type CredentialsError =
 	| { code: "secret_required" | "required" }
@@ -570,8 +608,12 @@ const queueOf = (name: string) => {
 	queues.set(name, queue);
 	return queue;
 };
-/** Queues an event for the worker; one already queued in the last day, or that failed, is not queued again. */
+/**
+ * Queues an event for the worker; one already queued in the last day, or that failed, is not queued again, and none while the Admin has
+ * the Integration disabled.
+ */
 export async function queueEvent(source: WorkSource, event: SessionEvent) {
+	if (!(await enabledIn(source))) return;
 	await queueOf(`${source.kind}-events`).add("event", event, {
 		// BullMQ refuses a job id that holds a colon (a Message-ID's) or is an integer; Linear's ids are left as they are, and no
 		// encoded id holds a "#"
@@ -657,11 +699,11 @@ export async function serveTokenRefresh(
 
 /**
  * Holds the app's connection for a source that pushes its events down one, handing each to `onEvent`: connects once the app is
- * installed, again with the new credentials as soon as the Admin saves them (looking every `every` ms), and again after the connection
- * throws, waiting out a backoff from `backoff` ms that new credentials cut short. An exclusive source connects only while this worker
- * holds its lock, a Postgres session's, which a worker that dies or loses its database gives up, the others trying for it every `every`
- * ms; while connected it also sends what the app posts or tells there. Until the returned function is called, which resolves once it is
- * closed.
+ * installed and enabled, again with the new credentials as soon as the Admin saves them (looking every `every` ms), letting go of it
+ * and its lock while the Admin has it disabled, and again after the connection throws, waiting out a backoff from `backoff` ms that
+ * new credentials cut short. An exclusive source connects only while this worker holds its lock, a Postgres session's, which a worker
+ * that dies or loses its database gives up, the others trying for it every `every` ms; while connected it also sends what the app posts
+ * or tells there. Until the returned function is called, which resolves once it is closed.
  */
 export function serveStream(
 	source: WorkSource,
@@ -678,11 +720,14 @@ export function serveStream(
 	const closed = new AbortController();
 	const wait = (ms: number) =>
 		sleep(ms, undefined, { signal: closed.signal }).catch(() => {});
-	// the credentials as stored: each save encrypts them afresh, so this changes with every save, and only with one
+	// the credentials as stored, none while disabled: each save encrypts them afresh, so this changes with every save, and only with one
 	const stored = (): Promise<string | null> =>
 		db.query.integrationInstallation
-			.findFirst({ where: ofKind(source), columns: { credentials: true } })
-			.then((row) => row?.credentials ?? null);
+			.findFirst({
+				where: ofKind(source),
+				columns: { credentials: true, enabled: true },
+			})
+			.then((row) => (row?.enabled && row.credentials) || null);
 	// a database that cannot be read changes nothing
 	const changed = async (from: string) =>
 		(await stored().catch(() => from)) !== from;
