@@ -14,4 +14,5 @@ todos.json
 .migration
 .claude/
 scripts/orchestration-smoke/results/
+.data/
 .scratch/
