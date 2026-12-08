@@ -27,6 +27,7 @@ import {
 	webhookUrl,
 } from "@orqestra/integrations";
 import { sources as served } from "@orqestra/integrations/sources";
+import { callbackUrl as connectionCallbackUrl } from "@orqestra/mcp";
 import { Elysia, status } from "elysia";
 import { z } from "zod";
 import { adminOnly, signedInOnly } from "./admin.ts";
@@ -36,7 +37,8 @@ import { saved } from "./saved.ts";
 // Each WorkSource Orqestra serves at /api/<kind>: Orqestra's app, an Integration Installation an Admin installs in
 // /console/<kind> by OAuth or by entering the credentials the Integration gave them, its secrets and tokens only going in; and each
 // User's Integration Account, linked from the Connections page by authorizing as themselves or by opening the link the app sent them,
-// and the Agent they pick there for the work they hand in through it.
+// and the Agent they pick there for the work they hand in through it. For a source with its own MCP Server, Orqestra keeps that server,
+// and the User's Connection to it links the account instead (/api/connections).
 
 const notFound = { errors: { "": { code: "not_found" as const } } };
 
@@ -74,6 +76,8 @@ export const integrationRoutes = (
 								name: source.name,
 								install: source.install.mode,
 								proof: source.proof.mode,
+								// its own MCP Server's id, whose Connection is the account's proof
+								mcp: source.mcp ? source.kind : null,
 								enabled: await enabledIn(source),
 								workspace: await installedIn(source),
 								account: await accountOf(source, user.id),
@@ -147,7 +151,7 @@ export const integrationRoutes = (
 					installed: !!(await installedIn(source)),
 					account: await accountOf(source, user.id),
 				}))
-				// the URL to send the User to, to authorize as themselves; none for a source whose people prove themselves by a link
+				// the URL to send the User to, to authorize as themselves; none for a source whose people prove themselves by a link, or by connecting its own MCP Server
 				.post("/account", async ({ source, user }) => {
 					const url = await startAccount(source, user.id, orqestraUrl);
 					return url ? { url } : status(404, notFound);
@@ -206,7 +210,7 @@ export const integrationRoutes = (
 					"/",
 					async ({ source, body }) =>
 						only(source.install.mode === "oauth") ??
-						saved(await startInstallation(source, body, orqestraUrl)),
+						saved(await startInstallation(source, body, orqestraUrl, fetch)),
 					{ body: installationInput },
 				)
 				// a credentials install: the fields the Admin enters, a secret one only as whether it is set, and the workspace they are for
@@ -218,10 +222,13 @@ export const integrationRoutes = (
 							...(await credentialsStatus(source)),
 							enabled: await enabledIn(source),
 							accounts: await linkedAccounts(source),
+							// where people's authorization comes back to: their Connection's, for a source with its own MCP Server
 							callbackUrl:
-								source.proof.mode === "oauth"
-									? callbackUrl(source, orqestraUrl)
-									: null,
+								source.proof.mode !== "oauth"
+									? null
+									: source.mcp
+										? connectionCallbackUrl(orqestraUrl)
+										: callbackUrl(source, orqestraUrl),
 							webhookUrl:
 								source.ingress.mode === "webhook"
 									? webhookUrl(source, orqestraUrl)

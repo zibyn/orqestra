@@ -267,14 +267,16 @@ export type OAuthProof = {
 	mode: "oauth";
 	authorizeUrl: string;
 	tokenUrl: string;
-	/** The scope a person authorizes as themselves with, so Orqestra learns which of the tool's users they are. */
+	/** The scope a person authorizes as themselves with, so Orqestra learns which of the tool's users they are, and the Tools of its MCP Server work. */
 	scope: string;
+	/** Its token revocation endpoint (RFC 7009), which revokes a Connection to its MCP Server; none: it has none. */
+	revocationUrl?: string;
 	/** The user an access token a person authorized is for, by the id the tool's events name them with. */
 	account(
 		accessToken: string,
 		fetch: Fetch,
 	): Promise<{ id: string; name: string }>;
-	/** Revokes an access token, once its account is known: Orqestra keeps none of a person's. */
+	/** Revokes an access token: one only authorized to learn its account, once that is known, or an ended Connection's. */
 	revoke(accessToken: string, client: OAuthClient, fetch: Fetch): Promise<void>;
 };
 
@@ -291,6 +293,20 @@ export type PrivateLinkProof = {
 };
 
 /**
+ * An MCP Server of the Integration's own, which its app's OAuth client authorizes a person for: Orqestra keeps it as the `mcp_server`
+ * row of id = kind, signed in to through `proof`, so the person's one Connection to it is also their Integration Account's proof.
+ */
+export type SourceMcp = {
+	url: string;
+	/** Sent by every User, beside their token. */
+	headers?: Record<string, string>;
+	/** The header a person's token goes in, bare; omitted: `Authorization: Bearer`. */
+	tokenHeader?: string;
+	/** A Git Host: git signs in to `host` as `username` with the person's token, which their Sandbox commands find in `tokenEnv`. */
+	git?: { host: string; username: string; tokenEnv: string };
+};
+
+/**
  * A system where people hand work to Orqestra's app: it installs the app, pushes sessions in, and takes the app's activities back.
  * Each kind's directory implements it; the Integration Installation and Integration Session are generic.
  */
@@ -301,6 +317,8 @@ export interface WorkSource {
 	install: OAuthInstall | CredentialsInstall;
 	ingress: WebhookIngress | StreamIngress;
 	proof: OAuthProof | PrivateLinkProof;
+	/** Its MCP Server, when it has one that `proof`'s OAuth signs in to: then a person links their account by connecting it. */
+	mcp?: SourceMcp;
 	/**
 	 * Checks, as the app, that the Integration lets the sender hand this work in (GitHub: write access to the repository) and
 	 * acknowledges it where it was asked (a 👀 reaction); a refusal's reason, posted as the session's error, else undefined.

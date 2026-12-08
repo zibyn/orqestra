@@ -4,10 +4,14 @@
 // one. One per kind.
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { db } from "@orqestra/db";
+import { db, type Tx } from "@orqestra/db";
 import {
 	integrationInstallation as installation,
 	integrationAccount,
+	mcpConnection,
+	mcpPendingAuthorization,
+	mcpRegisteredClient,
+	mcpServer,
 } from "@orqestra/db/schema";
 import {
 	decryptSecret,
@@ -15,13 +19,14 @@ import {
 	secretReadable,
 } from "@orqestra/db/secret";
 import { createPostgresBackend, Queue, Worker } from "bullmq";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type {
 	Activity,
 	Auth,
 	Credentials,
 	Fetch,
+	OAuthClient,
 	SessionEvent,
 	WorkSource,
 } from "./ports.ts";
@@ -108,6 +113,162 @@ const readable = (stored: string | null) => !!stored && secretReadable(stored);
 const plainSecret = (stored: string | null) =>
 	(stored ? decryptSecret(stored) : undefined) ?? "";
 
+/** The OAuth client people authorize as themselves through: the installation's own, or its credentials' `clientId` and `clientSecret`. */
+export function oauthClientOf(
+	row:
+		| Pick<
+				typeof installation.$inferSelect,
+				"clientId" | "clientSecret" | "credentials"
+		  >
+		| undefined,
+): OAuthClient | undefined {
+	if (row?.clientId)
+		return { id: row.clientId, secret: plainSecret(row.clientSecret) };
+	const credentials = opened<Credentials>(row?.credentials) ?? {};
+	return credentials.clientId
+		? { id: credentials.clientId, secret: credentials.clientSecret ?? "" }
+		: undefined;
+}
+
+/** @orqestra/mcp's NOTIFY channel: every process reloads its MCP Servers once the transaction that sends it commits. */
+const MCP_CHANGED = "mcp_changed";
+
+/** What a Connection is made with: one made otherwise must never reach the server. */
+const signIn = (s: {
+	url: string;
+	auth: string;
+	oauthClientId: string | null;
+	secret: string | undefined;
+	authorization: (typeof mcpServer.$inferSelect)["authorization"];
+	tokenHeader: string | null;
+	gitHost: string | null;
+	gitUsername: string | null;
+	tokenEnv: string | null;
+}) =>
+	JSON.stringify([
+		s.url,
+		s.auth,
+		s.oauthClientId,
+		s.secret,
+		// jsonb keeps no key order
+		...(
+			[
+				"issuer",
+				"authorizationEndpoint",
+				"tokenEndpoint",
+				"revocationEndpoint",
+				"scope",
+			] as const
+		).map((k) => s.authorization?.[k] ?? null),
+		s.tokenHeader,
+		s.gitHost,
+		s.gitUsername,
+		s.tokenEnv,
+	]);
+
+/** Connections ended in a transaction, to revoke once it commits: their access tokens, and the client they were made through. */
+type Ended = { accessTokens: string[]; client: OAuthClient | undefined };
+
+/**
+ * In `tx`, keeps the source's MCP Server in step with its installation, as the row of id = kind: signed in to through the app's OAuth
+ * client and `proof`'s endpoints, its Git Host the source's, enabled while the Integration is. Without a client, the row it keeps is
+ * deleted. Another client, authorization server, address or Git Host ends every Connection to it, as an Admin changing a Server's
+ * sign-in does. An Admin's row of that id is taken over, its Connections ended likewise.
+ */
+async function keepMcpServer(tx: Tx, source: WorkSource): Promise<Ended> {
+	const { mcp, proof } = source;
+	const none: Ended = { accessTokens: [], client: undefined };
+	if (!mcp || proof.mode !== "oauth") return none;
+	const [row] = await tx.select().from(installation).where(ofKind(source));
+	const client = oauthClientOf(row);
+	const [stored] = await tx
+		.select()
+		.from(mcpServer)
+		.where(eq(mcpServer.id, source.kind))
+		.for("update");
+	if (!client && stored?.integrationKind !== source.kind) return none;
+	const values = client && {
+		name: source.name,
+		url: mcp.url,
+		auth: "oauth" as const,
+		oauthClientId: client.id,
+		oauthClientSecret: client.secret ? encryptSecret(client.secret) : null,
+		headers: Object.entries(mcp.headers ?? {}).map(([name, value]) => ({
+			name,
+			value: encryptSecret(value),
+		})),
+		gitHost: mcp.git?.host ?? null,
+		gitUsername: mcp.git?.username ?? null,
+		tokenEnv: mcp.git?.tokenEnv ?? null,
+		authorization: {
+			// where its authorization page is: GitHub's `https://github.com/login/oauth`
+			issuer: new URL(".", proof.authorizeUrl).href.replace(/\/$/, ""),
+			authorizationEndpoint: proof.authorizeUrl,
+			tokenEndpoint: proof.tokenUrl,
+			...(proof.revocationUrl && { revocationEndpoint: proof.revocationUrl }),
+			scope: proof.scope,
+		},
+		tokenHeader: mcp.tokenHeader ?? null,
+		integrationKind: source.kind,
+		enabled: row?.enabled ?? true,
+	};
+	const oldClient =
+		stored &&
+		oauthClientOf({
+			clientId: stored.oauthClientId,
+			clientSecret: stored.oauthClientSecret,
+			credentials: null,
+		});
+	const ended =
+		stored &&
+		(!values ||
+			signIn({ ...stored, secret: oldClient?.secret }) !==
+				signIn({ ...values, secret: client?.secret }))
+			? await endConnections(tx, source.kind)
+			: [];
+	if (values)
+		await tx
+			.insert(mcpServer)
+			.values({ id: source.kind, ...values })
+			.onConflictDoUpdate({ target: mcpServer.id, set: values });
+	else await tx.delete(mcpServer).where(eq(mcpServer.id, source.kind));
+	await tx.execute(sql`select pg_notify(${MCP_CHANGED}, '')`);
+	return { accessTokens: ended, client: oldClient };
+}
+
+/**
+ * In `tx`, deletes every Connection to the server, its pending authorizations and its registered client: their access tokens. A
+ * shortcut beside @orqestra/mcp's own, which integrations may not use: it waits for no Run refreshing one, whose new tokens go unrevoked.
+ */
+async function endConnections(tx: Tx, serverId: string) {
+	const rows = await tx
+		.delete(mcpConnection)
+		.where(eq(mcpConnection.mcpServerId, serverId))
+		.returning({ tokens: mcpConnection.tokens });
+	await tx
+		.delete(mcpPendingAuthorization)
+		.where(eq(mcpPendingAuthorization.mcpServerId, serverId));
+	await tx
+		.delete(mcpRegisteredClient)
+		.where(eq(mcpRegisteredClient.mcpServerId, serverId));
+	return rows.flatMap(
+		({ tokens }) =>
+			opened<{ access_token: string }>(tokens)?.access_token ?? [],
+	);
+}
+
+/** Revokes the ended Connections' tokens at the Integration, in the background; failures are only logged, never a token. */
+function revokeEnded(source: WorkSource, ended: Ended, fetch: Fetch) {
+	const { proof } = source;
+	if (proof.mode !== "oauth" || !ended.client) return;
+	for (const token of ended.accessTokens)
+		void proof
+			.revoke(token, ended.client, fetch)
+			.catch((error) =>
+				console.error(`Revoking a ${source.name} Connection failed`, error),
+			);
+}
+
 /** The installation as the console shows it, or null; secrets and tokens only go in. `workspace` is null until it is installed. */
 export async function installationStatus(source: WorkSource) {
 	const row = await db.query.integrationInstallation.findFirst({
@@ -176,13 +337,17 @@ export async function enabledIn(source: WorkSource) {
 
 /**
  * Enables or disables the Integration, whether or not it is set up yet. Disabled, it keeps its credentials and every account, but Users
- * do not see it, its events are dropped and its held connection is let go, until it is enabled again.
+ * do not see it, its events are dropped, its held connection is let go and its own MCP Server is disabled, until it is enabled again.
  */
 export async function setEnabled(source: WorkSource, enabled: boolean) {
-	await db
-		.insert(installation)
-		.values({ kind: source.kind, enabled })
-		.onConflictDoUpdate({ target: installation.kind, set: { enabled } });
+	await db.transaction(async (tx) => {
+		await tx
+			.insert(installation)
+			.values({ kind: source.kind, enabled })
+			.onConflictDoUpdate({ target: installation.kind, set: { enabled } });
+		// the same client: no Connection ends
+		await keepMcpServer(tx, source);
+	});
 }
 
 /** How many Users have linked an account in the Integration, for the console. */
@@ -195,7 +360,8 @@ export type CredentialsError =
 
 /**
  * Saves a credentials install's fields once the Integration accepts them, a secret left blank keeping the stored one: the token they
- * trade for, cached, and the name of the workspace they are for. Errors by field, or on "" when the Integration refused them.
+ * trade for, cached, and the name of the workspace they are for; and the source's own MCP Server, kept in step (keepMcpServer). Errors
+ * by field, or on "" when the Integration refused them.
  */
 export async function saveCredentials(
 	source: WorkSource,
@@ -245,21 +411,26 @@ export async function saveCredentials(
 			streamState: null,
 		}),
 	};
-	await db
-		.insert(installation)
-		.values({ kind: source.kind, ...values })
-		.onConflictDoUpdate({ target: installation.kind, set: values });
+	const ended = await db.transaction(async (tx) => {
+		await tx
+			.insert(installation)
+			.values({ kind: source.kind, ...values })
+			.onConflictDoUpdate({ target: installation.kind, set: values });
+		return keepMcpServer(tx, source);
+	});
+	revokeEnded(source, ended, fetch);
 	return { errors: {} };
 }
 
 /**
  * Saves the app's credentials and starts installing it: the URL to send the Admin to, valid for PENDING_TTL_MS and voiding any earlier
- * one. Another client_id forgets the installation of the app it replaces.
+ * one. Another client_id forgets the installation of the app it replaces. Keeps the source's own MCP Server in step (keepMcpServer).
  */
 export async function startInstallation(
 	source: WorkSource,
 	input: z.infer<typeof installationInput>,
 	orqestraUrl: string,
+	fetch: Fetch = globalThis.fetch,
 ): Promise<{
 	errors: Partial<
 		Record<"clientSecret" | "webhookSecret", { code: "secret_required" }>
@@ -298,10 +469,14 @@ export async function startInstallation(
 			needsReinstall: false,
 		}),
 	};
-	await db
-		.insert(installation)
-		.values({ kind: source.kind, ...values })
-		.onConflictDoUpdate({ target: installation.kind, set: values });
+	const ended = await db.transaction(async (tx) => {
+		await tx
+			.insert(installation)
+			.values({ kind: source.kind, ...values })
+			.onConflictDoUpdate({ target: installation.kind, set: values });
+		return keepMcpServer(tx, source);
+	});
+	revokeEnded(source, ended, fetch);
 	const url = new URL(install.authorize.url);
 	url.search = new URLSearchParams({
 		client_id: input.clientId,

@@ -284,6 +284,16 @@ export const github: WorkSource = {
 		},
 	},
 
+	// GitHub's own MCP Server takes the App's user token, which also signs git in to github.com in the person's Sandbox
+	mcp: {
+		url: "https://api.githubcopilot.com/mcp/",
+		git: {
+			host: "github.com",
+			username: "x-access-token",
+			tokenEnv: "GH_TOKEN",
+		},
+	},
+
 	async post({ token }, sessionId, { type, body }, fetch) {
 		// GitHub has no status to show work under way, and a comment per thought buries the thread: `accept`'s 👀 says it heard
 		if (type === "thought") return;

@@ -79,11 +79,22 @@ export function fakeLinear({
 					? issue(granted?.app ?? true)
 					: Response.json({ error: "invalid_grant" }, { status: 400 });
 			}
+			// by the token as its bearer, or (RFC 7009) in the form: an access or a refresh token
 			if (url === "https://api.linear.app/oauth/revoke") {
-				const token = new Headers(init?.headers)
-					.get("authorization")
-					?.replace(/^Bearer /, "");
-				if (!token || !linear.accessTokens.delete(token))
+				const token =
+					new URLSearchParams(
+						init?.body instanceof URLSearchParams ? init.body : undefined,
+					).get("token") ??
+					new Headers(init?.headers)
+						.get("authorization")
+						?.replace(/^Bearer /, "");
+				if (
+					!token ||
+					!(
+						linear.accessTokens.delete(token) ||
+						linear.refreshTokens.delete(token)
+					)
+				)
 					return new Response(null, { status: 400 });
 				linear.revoked.push(token);
 				return new Response(null, { status: 200 });

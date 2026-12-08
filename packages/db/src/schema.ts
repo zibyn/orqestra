@@ -603,6 +603,9 @@ export const mcpServer = pgTable(
 		}>(),
 		// for oauth: the header a User's access token goes in, bare (e.g. X-Lark-MCP-UAT); null: Authorization: Bearer
 		tokenHeader: text("token_header"),
+		// the Integration whose WorkSource declares this server and which keeps it (id = kind) in step with its own OAuth client; null
+		// for one an Admin added. An Admin's form neither edits nor deletes a managed one
+		integrationKind: text("integration_kind").$type<IntegrationKind>().unique(),
 		enabled: boolean("enabled").default(true).notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at")

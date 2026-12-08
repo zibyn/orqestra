@@ -101,8 +101,9 @@ export const linear: WorkSource = {
 		mode: "oauth",
 		authorizeUrl: "https://linear.app/oauth/authorize",
 		tokenUrl: "https://api.linear.app/oauth/token",
-		// a person's own authorization (actor=user, the default) is only to learn who they are
-		scope: "read",
+		// a person's own authorization (actor=user, the default): who they are, and every Tool of Linear's MCP Server as them
+		scope: "read,write",
+		revocationUrl: "https://api.linear.app/oauth/revoke",
 
 		async account(accessToken, fetch) {
 			const { viewer } = z
@@ -124,6 +125,9 @@ export const linear: WorkSource = {
 				throw new Error(`Linear's revoke endpoint answered ${response.status}`);
 		},
 	},
+
+	// Linear's MCP Server takes a token of an existing Linear OAuth app as it is (linear.app/docs/mcp), not only its own DCR one's
+	mcp: { url: "https://mcp.linear.app/mcp" },
 
 	ingress: {
 		mode: "webhook",

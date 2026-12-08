@@ -482,5 +482,10 @@
   "connections_private_link_hint": "在 {workspace} 里给 Orqestra 的应用发条消息，它会发给你一个链接，在这里打开即可关联账号。",
   "connections_link_confirm": "把 {name} 的 {integration} 账号关联到你的 Orqestra 账号？之后 {name} 在那里交来的工作都以你的身份运行。",
   "connections_link_button": "关联账号",
-  "connections_link_done": "已关联你的 {integration} 账号。"
+  "connections_link_done": "已关联你的 {integration} 账号。",
+  "connections_integration_mcp_hint": "连接你的 {name} 账号：你在那里交来的工作以你的身份运行，Agent 也能以你的身份使用 {name} 的 Tools。",
+  "connections_integration_disconnect_confirm": "断开 {name}？你的账号会取消关联，Agent 也不再拿到 {name} 的 Tools。",
+  "mcp_managed": "由 {integration} 管理",
+  "mcp_managed_hint": "由 {integration} 集成维护，在它的控制台页设置。Agent Definition 仍可允许使用它。",
+  "save_managed": "这个 MCP Server 由集成维护，请在该集成的控制台页设置。"
 }

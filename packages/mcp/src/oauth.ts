@@ -318,6 +318,8 @@ const fixedMetadata = ({
 	authorization_endpoint: authorizationEndpoint,
 	token_endpoint: tokenEndpoint,
 	...(revocationEndpoint && { revocation_endpoint: revocationEndpoint }),
+	// a vendor's own OAuth, as GitHub's and Linear's document it, takes the client's secret in the form; the SDK would send HTTP Basic
+	token_endpoint_auth_methods_supported: ["client_secret_post"],
 	response_types_supported: ["code"],
 	code_challenge_methods_supported: ["S256"],
 });

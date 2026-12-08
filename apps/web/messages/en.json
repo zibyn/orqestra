@@ -482,5 +482,10 @@
   "connections_private_link_hint": "Message Orqestra's app in {workspace}: it sends you a link, and opening it here links your account.",
   "connections_link_confirm": "Link the {integration} account of {name} to your Orqestra account? What {name} hands in there then runs as you.",
   "connections_link_button": "Link account",
-  "connections_link_done": "Your {integration} account is linked."
+  "connections_link_done": "Your {integration} account is linked.",
+  "connections_integration_mcp_hint": "Connect your {name} account: the work you hand in there runs as you, and the Agent gets {name}'s Tools as you.",
+  "connections_integration_disconnect_confirm": "Disconnect {name}? Your account is unlinked, and the Agent no longer gets {name}'s Tools.",
+  "mcp_managed": "Managed by {integration}",
+  "mcp_managed_hint": "Kept by the {integration} Integration and set up on its console page. Agent Definitions can still allow it.",
+  "save_managed": "An Integration keeps this MCP Server; set it up on that Integration's console page."
 }

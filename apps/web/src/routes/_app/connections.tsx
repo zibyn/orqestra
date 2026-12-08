@@ -31,10 +31,19 @@ const getConnections = async (link?: string) => {
 		ok(api().api["agent-options"].get()),
 		link ? linkInfo(link) : undefined,
 	]);
+	// an Integration's own MCP Server is on that Integration's row, not again among the MCP Servers
+	const managed = new Set<string>(
+		integrations.flatMap((i) => (i.mcp ? [i.mcp] : [])),
+	);
 	return {
 		// one disabled is not the User's to connect, nor to see
-		rows: rows.filter((r) => !r.disabled),
-		integrations: integrations.filter((i) => i.enabled && i.workspace),
+		rows: rows.filter((r) => !r.disabled && !managed.has(r.id)),
+		integrations: integrations
+			.filter((i) => i.enabled && i.workspace)
+			.map((i) => ({
+				...i,
+				connection: rows.find((r) => r.id === i.mcp) ?? null,
+			})),
 		agents: agents.filter((a) => a.pickable),
 		pending,
 	};
@@ -80,10 +89,53 @@ const integrationKey = (kind: string) => `\0${kind}`;
 const kindOf = (key: string) =>
 	key.startsWith("\0") ? key.slice(1) : undefined;
 
+type Status = "connected" | "needs_reconnect" | "none";
+
 /**
- * 「连接」: every enabled per-User OAuth MCP Server, with the signed-in User's own Connection to it; and their account in each enabled
- * Integration whose app is installed, linked by authorizing as themselves or by a link the app sends them, which is confirmed here,
- * with the Agent they pick for the work they hand in through it.
+ * An Integration's row: its account, and for one with its own MCP Server the Connection that links it, which must both be there to be
+ * connected; either alone needs reconnecting.
+ */
+const integrationStatus = (i: {
+	mcp: string | null;
+	account: object | null;
+	connection: { status: Status } | null;
+}): Status => {
+	if (!i.mcp) return i.account ? "connected" : "none";
+	const connected = i.connection?.status === "connected";
+	if (i.account && connected) return "connected";
+	return i.account || (i.connection && i.connection.status !== "none")
+		? "needs_reconnect"
+		: "none";
+};
+
+function StatusBadge({ status }: { status: Status }) {
+	if (status === "connected")
+		return (
+			<Badge variant="outline">
+				<CheckCircle2Icon />
+				{m.connection_connected()}
+			</Badge>
+		);
+	if (status === "needs_reconnect")
+		return (
+			<Badge variant="destructive">
+				<TriangleAlertIcon />
+				{m.connection_needs_reconnect()}
+			</Badge>
+		);
+	return (
+		<Badge variant="secondary">
+			<CircleDashedIcon />
+			{m.connection_none()}
+		</Badge>
+	);
+}
+
+/**
+ * 「连接」: one row per enabled Integration whose app is installed, with the signed-in User's account in it, linked by connecting its
+ * own MCP Server (which brings its Tools, and for GitHub git), by authorizing as themselves, or by a link the app sends them, which is
+ * confirmed here, and the Agent they pick for the work they hand in through it; then every other enabled per-User OAuth MCP Server,
+ * with the User's own Connection to it.
  */
 function ConnectionsPage() {
 	const { rows, integrations, agents, pending } = Route.useLoaderData();
@@ -267,113 +319,109 @@ function ConnectionsPage() {
 						hint: m.connections_empty_hint(),
 					}}
 				>
-					{integrations.map((i) => (
-						<Item
-							key={integrationKey(i.kind)}
-							title={
-								<>
-									{i.name}
-									{i.account ? (
-										<Badge variant="outline">
-											<CheckCircle2Icon />
-											{m.connection_connected()}
-										</Badge>
-									) : (
-										<Badge variant="secondary">
-											<CircleDashedIcon />
-											{m.connection_none()}
-										</Badge>
-									)}
-								</>
-							}
-							description={
-								i.account
-									? m.connections_integration_as({ name: i.account.name }) +
-										m.connections_since({
-											date: date(i.account.createdAt),
-										})
-									: i.proof === "private-link"
-										? m.connections_private_link_hint({
-												workspace: i.workspace ?? i.name,
+					{integrations.map((i) => {
+						const status = integrationStatus(i);
+						const { mcp } = i;
+						return (
+							<Item
+								key={integrationKey(i.kind)}
+								title={
+									<>
+										{i.name}
+										<StatusBadge status={status} />
+									</>
+								}
+								description={
+									i.account
+										? m.connections_integration_as({ name: i.account.name }) +
+											m.connections_since({
+												date: date(i.account.createdAt),
 											})
-										: m.connections_integration_hint({ name: i.name })
-							}
-							actions={
-								i.account ? (
-									<Button
-										size="sm"
-										variant="ghost"
-										disabled={!!busy}
-										onClick={() => {
-											if (
-												confirm(
-													m.connections_integration_unlink_confirm({
-														name: i.name,
-													}),
-												)
-											)
-												void disconnect(integrationKey(i.kind));
-										}}
-									>
-										{m.connections_disconnect()}
-									</Button>
-								) : (
-									i.proof === "oauth" && (
-										<Button
-											size="sm"
-											disabled={!!busy}
-											onClick={() => void connect(integrationKey(i.kind))}
-										>
-											<ExternalLinkIcon data-icon="inline-start" />
-											{m.connections_connect()}
-										</Button>
-									)
-								)
-							}
-						>
-							{i.account && !!agents.length && (
-								<div className="max-w-xs">
-									<Picker
-										label={m.connections_integration_agent()}
-										hint={m.connections_integration_agent_hint({
-											name: i.name,
-										})}
-										value={
-											agents.some((a) => a.id === i.account?.agentId)
-												? (i.account.agentId ?? defaultAgent)
-												: defaultAgent
-										}
-										onChange={(agentId) => void pickAgent(i.kind, agentId)}
-										items={agents.map((a) => ({ value: a.id, label: a.name }))}
-									/>
-								</div>
-							)}
-						</Item>
-					))}
+										: status === "needs_reconnect"
+											? m.connections_reconnect_hint({ server: i.name })
+											: mcp
+												? m.connections_integration_mcp_hint({ name: i.name })
+												: i.proof === "private-link"
+													? m.connections_private_link_hint({
+															workspace: i.workspace ?? i.name,
+														})
+													: m.connections_integration_hint({ name: i.name })
+								}
+								actions={
+									<>
+										{status !== "none" && (
+											<Button
+												size="sm"
+												variant="ghost"
+												disabled={!!busy}
+												onClick={() => {
+													if (
+														confirm(
+															mcp
+																? m.connections_integration_disconnect_confirm({
+																		name: i.name,
+																	})
+																: m.connections_integration_unlink_confirm({
+																		name: i.name,
+																	}),
+														)
+													)
+														void disconnect(mcp ?? integrationKey(i.kind));
+												}}
+											>
+												{m.connections_disconnect()}
+											</Button>
+										)}
+										{status !== "connected" &&
+											(mcp
+												? i.connection?.status !== "connected"
+												: i.proof === "oauth") && (
+												<Button
+													size="sm"
+													disabled={!!busy}
+													onClick={() =>
+														void connect(mcp ?? integrationKey(i.kind))
+													}
+												>
+													<ExternalLinkIcon data-icon="inline-start" />
+													{status === "needs_reconnect"
+														? m.connections_reconnect()
+														: m.connections_connect()}
+												</Button>
+											)}
+									</>
+								}
+							>
+								{i.account && !!agents.length && (
+									<div className="max-w-xs">
+										<Picker
+											label={m.connections_integration_agent()}
+											hint={m.connections_integration_agent_hint({
+												name: i.name,
+											})}
+											value={
+												agents.some((a) => a.id === i.account?.agentId)
+													? (i.account.agentId ?? defaultAgent)
+													: defaultAgent
+											}
+											onChange={(agentId) => void pickAgent(i.kind, agentId)}
+											items={agents.map((a) => ({
+												value: a.id,
+												label: a.name,
+											}))}
+										/>
+									</div>
+								)}
+							</Item>
+						);
+					})}
 					{rows.map((r) => (
 						<Item
 							key={r.id}
 							title={
 								<>
 									{r.name}
-									{r.status === "connected" && (
-										<Badge variant="outline">
-											<CheckCircle2Icon />
-											{m.connection_connected()}
-										</Badge>
-									)}
-									{r.status === "needs_reconnect" && (
-										<Badge variant="destructive">
-											<TriangleAlertIcon />
-											{m.connection_needs_reconnect()}
-										</Badge>
-									)}
-									{r.status === "none" && (
-										<Badge variant="secondary">
-											<CircleDashedIcon />
-											{m.connection_none()}
-										</Badge>
-									)}
+									<StatusBadge status={r.status} />
 								</>
 							}
 							description={

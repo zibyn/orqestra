@@ -89,11 +89,11 @@ An external service, configured by an Admin, that serves Tools to Agents over th
 _Avoid_: Connector, integration, plugin
 
 **Connection**:
-One User's own sign-in to one per-User MCP Server, made beforehand by that User on their Connections page and used for every call to it in their Conversations, Subagents' and Firings' included; a User has at most one per MCP Server. It is either connected or needs reconnecting, once the service no longer accepts it. An Agent gets a per-User MCP Server's Tools only in a Run whose User has a working Connection to it, and otherwise never learns of them; a Connection made during a Conversation counts from its next Run, and one that stops working during a Run fails that call while the Agent goes on. The User can disconnect at any time; the Admin deleting the MCP Server, switching it to shared, changing its address or its sign-in setup, or adding or changing its Git Host ends every Connection to it, while disabling it keeps them. An Admin sees who is connected to each MCP Server, never their credentials, and cannot disconnect a User.
+One User's own sign-in to one per-User MCP Server, made beforehand by that User on their Connections page and used for every call to it in their Conversations, Subagents' and Firings' included; a User has at most one per MCP Server. It is either connected or needs reconnecting, once the service no longer accepts it. An Agent gets a per-User MCP Server's Tools only in a Run whose User has a working Connection to it, and otherwise never learns of them; a Connection made during a Conversation counts from its next Run, and one that stops working during a Run fails that call while the Agent goes on. The User can disconnect at any time. A Connection to an Integration's own MCP Server is also the User's Integration Account there: made from that Integration's one row on the Connections page, it links the account, and disconnecting ends both; a new OAuth client of the Integration ends every Connection to it. Otherwise, the Admin deleting the MCP Server, switching it to shared, changing its address or its sign-in setup, or adding or changing its Git Host ends every Connection to it, while disabling it keeps them. An Admin sees who is connected to each MCP Server, never their credentials, and cannot disconnect a User.
 _Avoid_: Connector, grant, link, account link, authorization
 
 **Git Host**:
-A per-User MCP Server whose sign-in also works for git, such as GitHub's, marked so by the Admin with the host it signs in to. Once a User has a working Connection to it, the Agents of their Conversations, Subagents' and Firings' included, clone, push and open pull requests there from their Sandbox as that User; without one they work there signed in to nothing, and ask the User to connect.
+A per-User MCP Server whose sign-in also works for git, marked so with the host it signs in to: by the Admin, or, for GitHub's own MCP Server, which Orqestra keeps for the GitHub Integration, by Orqestra itself. Once a User has a working Connection to it, the Agents of their Conversations, Subagents' and Firings' included, clone, push and open pull requests there from their Sandbox as that User; without one they work there signed in to nothing, and ask the User to connect.
 _Avoid_: Git Provider, Git account link, Git integration
 
 **Background Call**:
@@ -113,7 +113,7 @@ The external service that serves Sandboxes, configured by an Admin with its addr
 _Avoid_: Runtime, execution backend
 
 **Integration**:
-An outside system Orqestra talks to, such as Linear, orrery, MinerU, Tavily or an S3 store, reached through an adapter for its kind. The capability that uses it keeps its own configuration and rules; the Integration is only how Orqestra reaches the system.
+An outside system Orqestra talks to, such as Linear, orrery, MinerU, Tavily or an S3 store, reached through an adapter for its kind. The capability that uses it keeps its own configuration and rules; the Integration is only how Orqestra reaches the system. One where people hand work in may have its own MCP Server, such as GitHub's or Linear's: Orqestra keeps that server itself, signed in to through the Integration's own app, enabled while the Integration is; the Admin sees it on the MCP page but neither edits nor deletes it, and Agent Definitions may allow it like any other.
 _Avoid_: Connector, plugin, Connection
 
 **Integration Installation**:
@@ -121,7 +121,7 @@ Orqestra's app installed by an Admin into one workspace of an Integration where 
 _Avoid_: Linear connection, Linear account, Linear Installation
 
 **Integration Account**:
-A person of an Integration Installation's workspace, such as a Linear user, a member of a Feishu or WeCom organization, or the sender of a mail, linked to the User who proved to be them. They prove it by signing in to the Integration as them from the Connections page, or, where they cannot, by opening, signed in to Orqestra, a link the app sent where only they read it: a one-to-one chat or a reply mail. It is how Orqestra knows whom an Integration Session is for, never by email. Each User links at most one per Integration, and picks there the Agent that takes the work they hand in through it. Orqestra keeps none of that person's tokens.
+A person of an Integration Installation's workspace, such as a Linear user, a member of a Feishu or WeCom organization, or the sender of a mail, linked to the User who proved to be them. They prove it by signing in to the Integration as them from the Connections page, which, for an Integration with its own MCP Server, is their Connection to it, or, where they cannot, by opening, signed in to Orqestra, a link the app sent where only they read it: a one-to-one chat or a reply mail. It is how Orqestra knows whom an Integration Session is for, never by email. Each User links at most one per Integration, and picks there the Agent that takes the work they hand in through it. One linked by a Connection keeps its token, as that Connection; otherwise Orqestra keeps none of that person's tokens.
 _Avoid_: Connection (that is an MCP Server's), linked email
 
 **Integration Session**:
