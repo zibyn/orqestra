@@ -16,6 +16,7 @@ import {
 	SheetForm,
 	useSheet,
 } from "#/components/ConsolePage";
+import { Picker } from "#/components/Picker";
 import { TaskForm } from "#/components/TaskForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
@@ -37,19 +38,43 @@ import { getLocale } from "#/paraglide/runtime";
 
 const appRoute = getRouteApi("/_app");
 const memoryApi = () => api().api.memories;
-const getMemories = () => ok(memoryApi().get());
+/** The User's Memories; null when the Memory Service is unavailable. */
+async function getMemories() {
+	const { data, error } = await memoryApi().get();
+	if (error?.status === 503) return null;
+	if (error) throw error;
+	return data;
+}
 
 export const Route = createFileRoute("/_app/memory")({
 	loader: getMemories,
 	component: MemoryPage,
 });
 
-type Data = Awaited<ReturnType<typeof getMemories>>;
+type Data = NonNullable<Awaited<ReturnType<typeof getMemories>>>;
 type Memory = Data["memories"][number];
+type Source = Memory["source"];
 
-/** The signed-in User's Memories: filter, view and edit, delete one or all, the memory master switch, and a Scheduled Task to tidy them. */
+const sources: Source[] = ["stated", "confirmed", "inferred"];
+const sourceLabel = (source: Source) =>
+	({
+		stated: m.memory_source_stated,
+		confirmed: m.memory_source_confirmed,
+		inferred: m.memory_source_inferred,
+	})[source]();
+/** A new Memory's form: the User states it. */
+const blank: Memory = {
+	path: "",
+	description: "",
+	body: "",
+	source: "stated",
+	updatedAt: "",
+	conversation: null,
+};
+
+/** The signed-in User's Memories: filter, view, add and edit, delete one or all, the memory master switch, and a Scheduled Task to tidy them. */
 function MemoryPage() {
-	const { memories, on, limits } = Route.useLoaderData();
+	const data = Route.useLoaderData();
 	const { agents, models } = appRoute.useLoaderData();
 	const tidiers = agents.filter((a) => a.pickable);
 	const tidyModel = pickModel(models);
@@ -73,6 +98,17 @@ function MemoryPage() {
 		}
 	}
 
+	if (!data)
+		return (
+			<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
+				<ConsolePage title={m.memory_page()} description={m.memory_page_hint()}>
+					<Alert>
+						<AlertDescription>{m.memory_unavailable()}</AlertDescription>
+					</Alert>
+				</ConsolePage>
+			</div>
+		);
+	const { memories, on, limits } = data;
 	const words = filter.trim().toLowerCase();
 	const shown = memories.filter((x) =>
 		`${x.path}\n${x.description}\n${x.body}`.toLowerCase().includes(words),
@@ -116,6 +152,13 @@ function MemoryPage() {
 								{m.memory_consolidate()}
 							</Button>
 						)}
+						<Button
+							variant="outline"
+							disabled={!!busy}
+							onClick={() => sheet.show(blank)}
+						>
+							{m.memory_new()}
+						</Button>
 						<Button
 							variant="outline"
 							disabled={!!busy || !memories.length}
@@ -187,7 +230,7 @@ function MemoryPage() {
 							}
 						>
 							<p className="text-xs text-muted-foreground">
-								<Source memory={x} /> ·{" "}
+								{sourceLabel(x.source)} · <From memory={x} /> ·{" "}
 								{new Date(x.updatedAt).toLocaleString(getLocale())}
 							</p>
 						</Item>
@@ -197,8 +240,14 @@ function MemoryPage() {
 				<FormSheet
 					open={sheet.open}
 					onClose={sheet.close}
-					title={<span className="font-mono">{sheet.item?.path}</span>}
-					description={sheet.item && <Source memory={sheet.item} />}
+					title={
+						sheet.item?.path ? (
+							<span className="font-mono">{sheet.item.path}</span>
+						) : (
+							m.memory_new()
+						)
+					}
+					description={sheet.item?.path && <From memory={sheet.item} />}
 				>
 					{sheet.item && (
 						<MemoryForm
@@ -218,9 +267,9 @@ function MemoryPage() {
 	);
 }
 
-/** The Conversation that last wrote it, linked, or that it was deleted. */
-function Source({ memory }: { memory: Memory }) {
-	if (!memory.conversation) return m.memory_from_deleted();
+/** The Conversation that last wrote it, linked, or that the User did. */
+function From({ memory }: { memory: Memory }) {
+	if (!memory.conversation) return m.memory_by_you();
 	return (
 		<Link
 			to="/c/$conversationId"
@@ -234,7 +283,7 @@ function Source({ memory }: { memory: Memory }) {
 	);
 }
 
-/** Edits a Memory's description and body; the server checks the same limits again. */
+/** Adds a Memory, or edits one's description, body and source; the server checks the same limits again. */
 function MemoryForm({
 	memory,
 	limits,
@@ -245,7 +294,9 @@ function MemoryForm({
 	onSaved: () => void;
 }) {
 	const router = useRouter();
+	const [path, setPath] = useState(memory.path);
 	const [description, setDescription] = useState(memory.description);
+	const [source, setSource] = useState(memory.source);
 	const [body, setBody] = useState(memory.body);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
@@ -256,7 +307,7 @@ function MemoryForm({
 			return setError(m.memory_body_too_long({ max: limits.body, bytes }));
 		setBusy(true);
 		try {
-			await ok(memoryApi().put({ path: memory.path, description, body }));
+			await ok(memoryApi().put({ path, description, body, source }));
 			await router.invalidate();
 			onSaved();
 		} catch (e) {
@@ -269,6 +320,18 @@ function MemoryForm({
 	return (
 		<SheetForm onSubmit={() => void save()} busy={busy} submitLabel={m.save()}>
 			<FieldGroup className="gap-5">
+				{!memory.path && (
+					<Field>
+						<FieldLabel htmlFor="memory-path">{m.memory_path()}</FieldLabel>
+						<Input
+							id="memory-path"
+							className="font-mono"
+							required
+							value={path}
+							onChange={(e) => setPath(e.target.value)}
+						/>
+					</Field>
+				)}
 				<Field>
 					<FieldLabel htmlFor="memory-description">
 						{m.memory_description()}
@@ -280,6 +343,12 @@ function MemoryForm({
 						onChange={(e) => setDescription(e.target.value)}
 					/>
 				</Field>
+				<Picker
+					label={m.memory_source()}
+					value={source}
+					onChange={(v) => setSource(v as Source)}
+					items={sources.map((s) => ({ value: s, label: sourceLabel(s) }))}
+				/>
 				<Field>
 					<FieldLabel htmlFor="memory-body">{m.memory_body()}</FieldLabel>
 					<Textarea

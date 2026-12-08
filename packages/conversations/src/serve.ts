@@ -19,7 +19,7 @@ import type {
 	ConnectionStore,
 	McpAccess,
 } from "@orqestra/mcp";
-import { type Memories, memoriesOf, memoryOn } from "@orqestra/memory";
+import { type MemoryService, memoryOn, type RunMemory } from "@orqestra/memory";
 import {
 	modelRef,
 	type StreamSimple,
@@ -92,9 +92,20 @@ export class RunTimedOut extends Error {
 }
 
 export type Turn = NonNullable<ReturnType<typeof resolveTurn>>;
+/**
+ * What a Run's Agent was shown of its User's Memory, kept in the Conversation for the next Runs to start from: a `snapshot` (the Memory
+ * Overview and Index) or the `changes` since the one before, at the Memory Service's rev `rev`. No Recall finds it, and no User sees it as said.
+ */
+export type MemoryMessage = {
+	role: "memory";
+	kind: "snapshot" | "changes";
+	text: string;
+	rev: string;
+	timestamp: number;
+};
 export type TranscriptMessage = {
 	id: number;
-	message: Message;
+	message: Message | MemoryMessage;
 	createdAt: Date;
 };
 /** A Conversation's messages up to the Run's first inputs, and its latest compaction. */
@@ -144,8 +155,8 @@ export type RunHandle = {
 	signal: AbortSignal;
 	/** Inputs that arrived since, in order, now part of the transcript; empty when none did, or once the Run is no longer its job's (a stalled worker's). */
 	deliver(): Promise<Message[]>;
-	/** Saves a finished or stopped reply (which ends its stream) or a Tool result; a failed reply is not saved but thrown. */
-	save(message: Message): Promise<void>;
+	/** Saves a finished or stopped reply (which ends its stream), a Tool result or a Memory message; a failed reply is not saved but thrown. */
+	save(message: Message | MemoryMessage): Promise<void>;
 	/**
 	 * Keeps a file the Agent attaches as an Attachment of the Conversation, a snapshot in object storage under a free name, which it returns
 	 * with its size, and its text when it is small text; throws UploadTooLarge past MAX_UPLOAD_BYTES. The `attach` Tool result naming it,
@@ -195,8 +206,11 @@ export type RunHandle = {
 	connections?: ConnectionStore;
 	/** The Attachment `name` of the Conversation, else of the nearest Conversation above it up to the top-level one, with its object storage key; undefined when there is none. */
 	attachment(name: string): Promise<{ key: string } | undefined>;
-	/** The Memories of the Conversation's User; writes record this Conversation. None while the User has memory off or the Conversation is Incognito, and no Recall then either. */
-	memories?: Memories;
+	/**
+	 * The Memories of the Conversation's User, in the Memory Service: writes record this Conversation, a Subagent only reads; `close` when the Run ends.
+	 * None while the User has memory off, the Conversation is Incognito or no Memory Service is configured, and no Recall then either.
+	 */
+	memory?: RunMemory;
 	/** The User's past Conversations, for Recall. */
 	recall: Recall;
 	/** The Conversation's Timer; only a top-level Conversation's Agent has one. */
@@ -282,6 +296,8 @@ export type RunDeps = {
 	skillFiles: (versionId: number) => Promise<SkillFile[]>;
 	/** What Background Calls are polled and cancelled with. */
 	mcp: McpAccess;
+	/** Where the Users' Memories are kept; without it, Runs have no memory. */
+	memoryService?: MemoryService;
 };
 
 /** Runs in this process, by Conversation id, so a stop request can abort them from the start (compaction included). */
@@ -464,6 +480,7 @@ async function open(
 		orrery,
 		skillFiles,
 		mcp,
+		memoryService,
 		limit,
 	}: RunDeps & { limit: (streamSimple: StreamSimple) => StreamSimple },
 	cfg: Snapshots,
@@ -547,7 +564,7 @@ async function open(
 		transcript: {
 			messages: rows.map((r) => ({
 				id: r.id,
-				message: r.message as Message,
+				message: r.message as Message | MemoryMessage,
 				createdAt: r.createdAt,
 			})),
 			compaction: previous && {
@@ -695,9 +712,13 @@ async function open(
 			return rows[0] && { key: rows[0].key };
 		},
 		// an Incognito Conversation's Runs, its Subagents' too, have no memory
-		memories:
-			!incognito && (await memoryOn(conv.userId))
-				? memoriesOf(conv.userId, conversationId)
+		memory:
+			memoryService && !incognito && (await memoryOn(conv.userId))
+				? memoryService.forRun({
+						userId: conv.userId,
+						conversationId,
+						readOnly: !!sub,
+					})
 				: undefined,
 		// a Subagent works within its parent's Conversation, so that is not a past one either
 		recall: recallOf(conv.userId, conv.rootId),

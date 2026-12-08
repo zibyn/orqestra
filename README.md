@@ -55,6 +55,11 @@ Compose 启动八个服务：`postgres`、`rustfs`（存放 Attachment 与 Skill
 
 之后每个 User 在「连接」页对每个 Integration 连接一次。Admin 手动添加、id 为 `github` 或 `linear` 的 MCP Server 会被接管，已有的连接随之断开；其他手动添加、带 Git Host 的 GitHub MCP Server 请删掉。
 
+从 Memory 存在数据库里、还没有 Memory Service 的版本升级时，分两步：
+
+1. 在 `.env` 里填好 `MEMORY_SECRET`，先升级到含 Memory Service 的版本（这一版还留着旧的 `memory` 表），再跑一次导入：`docker compose exec api bun node_modules/@orqestra/memory/src/import.ts`（不用 Compose 时在源码目录里跑 `pnpm --filter @orqestra/memory run import`，需要 `MEMORY_URL`、`MEMORY_SECRET` 和 `DATABASE_URL`）。它把每个 User 的 Memory 按更新时间先后写进 Memory Service，记为 User 自己说的（`stated`），保留写入它的 Conversation，最后输出每个 User 导入和跳过了几条。服务里已有的路径一律不覆盖（服务里的更新）：内容相同的算跳过，内容不同的保留服务里的版本，并把路径列出来，所以重跑不会冲掉升级后 Agent 或 User 改过的 Memory。但升级后被删掉的 Memory，重跑会把旧表里的那条再导回来，所以导入成功后不要再跑。服务拒收的条目（比如路径不合规）会连同原因列出来，命令以非 0 退出，这些请在 Memory 页手动补上。撤销记录不迁移，旧对话里改动卡片的撤销会提示无法撤销。
+2. 确认导入完成后，再升级到删掉旧表的版本。
+
 ### 环境变量
 
 | 变量 | 必填 | 说明 |

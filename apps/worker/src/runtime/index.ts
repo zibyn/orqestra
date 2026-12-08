@@ -1,4 +1,8 @@
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import {
+	Agent,
+	type AgentMessage,
+	type AgentTool,
+} from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
 	NOOP_TELEMETRY_CONTEXT,
@@ -8,6 +12,7 @@ import {
 } from "@earendil-works/pi-telemetry";
 import { turnSkills } from "@orqestra/agents";
 import {
+	type MemoryMessage,
 	type RunConfig,
 	type RunHandle,
 	RunTimedOut,
@@ -17,7 +22,13 @@ import {
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
-import { memoryPrompt, memoryTools, OVERVIEW, recallTool } from "./memory.ts";
+import {
+	convertToLlm,
+	lastMemory,
+	memoryInstructions,
+	memoryMessage,
+	recallTool,
+} from "./memory.ts";
 import { sandboxTools, skillsPrompt } from "./sandbox.ts";
 import { generateTitle } from "./title.ts";
 import type { openToolbox } from "./toolbox.ts";
@@ -320,12 +331,9 @@ async function reply(
 	const sandbox = config.sandboxProvider
 		? sandboxTools(run, skills, { mcpServers: config.mcpServers })
 		: [];
-	// a Subagent only reads; none when the User turned memory off; the Index is a snapshot, so writes during the Run leave the prompt (and its cache) alone
-	const memory = run.memories;
+	// a Subagent only reads; none when the User turned memory off
+	const memory = run.memory;
 	try {
-		const memoryBlock = memory
-			? memoryPrompt(await memory.index(), sub, await memory.read(OVERVIEW))
-			: "";
 		const { messages, compaction } = await prepareContext(
 			run.transcript,
 			turn.model,
@@ -341,6 +349,42 @@ async function reply(
 				compaction.firstKeptId,
 				compaction.tokensBefore,
 			);
+		// the Memory goes into the Conversation, not the system prompt, so a write elsewhere leaves the prompt's cache alone: a snapshot
+		// when the context holds none (the first Run, or compaction cut it off), then only what changed since, after each new input:
+		// the input is saved as it arrives, so the database holds the context in the order the model saw it.
+		// A Memory Service that cannot be reached, or does not answer in time, leaves the Run without memory, as an unavailable MCP Server
+		// leaves it without its Tools
+		let latest = lastMemory(messages);
+		const [memoryTools, first] = memory
+			? await Promise.all([
+					memory.tools(signal),
+					memoryMessage(memory, latest, signal),
+				]).catch((error) => {
+					console.error(
+						"The Memory Service is unavailable for this Run",
+						error,
+					);
+					return [];
+				})
+			: [];
+		// saved with the reply that follows, so a Run that never replied leaves its input last, to be replied to again
+		const unsaved: MemoryMessage[] = [];
+		const shown = (m: MemoryMessage | undefined) => {
+			if (!m) return [];
+			latest = m;
+			unsaved.push(m);
+			return [m];
+		};
+		// what changed since the Run's latest Memory message; nothing when the service fails meanwhile
+		const changes = async () =>
+			memory && memoryTools
+				? shown(
+						await memoryMessage(memory, latest, signal).catch((error) => {
+							console.error("The Memory Service failed this Run", error);
+							return undefined;
+						}),
+					)
+				: [];
 		// a Subagent at the deepest level gets no Subagent Tools; an Unattended Run, a Subagent's of an Unattended tree included,
 		// gets a step limit whose last request goes without Tools, so it answers with what it has rather than stopping mid-search
 		const maxSteps = run.unattended
@@ -358,7 +402,7 @@ async function reply(
 				systemPrompt:
 					turn.agent.instructions +
 					skillsPrompt(skills) +
-					memoryBlock +
+					(memoryTools ? memoryInstructions(sub) : "") +
 					previousReportPrompt(run.previousReport),
 				model: turn.model,
 				thinkingLevel: turn.thinking,
@@ -366,9 +410,7 @@ async function reply(
 				tools: [
 					...toolbox.tools,
 					...sandbox,
-					...(memory
-						? [...memoryTools(memory, sub), recallTool(run.recall)]
-						: []),
+					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
 					...(run.subagents
 						? subagentTools(config, run.subagents, (id) => carriers.get(id))
 						: []),
@@ -382,8 +424,9 @@ async function reply(
 						carriers,
 					),
 				),
-				messages,
+				messages: [...messages, ...shown(first)],
 			},
+			convertToLlm,
 			streamFn: async (...request) => {
 				try {
 					return await step(...request);
@@ -399,7 +442,10 @@ async function reply(
 					: undefined,
 			// inputs that arrived during a step go to the model right after it
 			prepareNextTurnWithContext: async ({ context }) => {
-				const messages = await run.deliver();
+				const delivered = await run.deliver();
+				const messages: AgentMessage[] = delivered.length
+					? [...delivered, ...(await changes())]
+					: [];
 				if (steps === maxSteps - 1)
 					return {
 						context: { ...context, tools: [] },
@@ -418,8 +464,10 @@ async function reply(
 			if (role !== "toolResult" && role !== "assistant") return;
 			// finished and stopped replies are saved (a stopped one keeps what was generated), and so are Tool results;
 			// failed replies are not, the turn is retried instead, dropping everything after the user message
-			if (role === "toolResult" || event.message.stopReason !== "error")
+			if (role === "toolResult" || event.message.stopReason !== "error") {
+				for (const m of unsaved.splice(0)) await run.save(m);
 				await run.save(event.message);
+			}
 		});
 
 		// how the Run ended; what a Subagent hands back is read from its saved replies
@@ -436,7 +484,7 @@ async function reply(
 
 		signal.throwIfAborted(); // stopped before the reply began
 		signal.addEventListener("abort", () => agent.abort());
-		let next: Message[] = [];
+		let next: AgentMessage[] = [];
 		for (;;) {
 			await (next.length ? agent.prompt(next) : agent.continue());
 			const answer = agent.state.messages.at(-1) as AssistantMessage;
@@ -446,11 +494,12 @@ async function reply(
 					failure = "model_request_failed";
 				throw refused ?? new Error(answer.errorMessage ?? "The reply failed");
 			}
-			next = await run.finish(sub || run.unattended ? ended() : undefined, {
-				question: question.asked,
-				quiet: quiet?.ended,
-			});
-			if (!next.length) break;
+			const inputs = await run.finish(
+				sub || run.unattended ? ended() : undefined,
+				{ question: question.asked, quiet: quiet?.ended },
+			);
+			if (!inputs.length) break;
+			next = [...inputs, ...(await changes())];
 			question.reset();
 			quiet?.reset();
 		}
@@ -466,7 +515,7 @@ async function reply(
 		if (!run.titled) {
 			replied();
 			await generateTitle(
-				last.message,
+				last.message as Message,
 				answer,
 				turn.defaultModel,
 				streamSimple("title"),
@@ -504,6 +553,6 @@ async function reply(
 		throw error;
 	} finally {
 		span.setAttributes({ "orqestra.run.steps": steps });
-		await toolbox.close();
+		await Promise.all([toolbox.close(), memory?.close()]);
 	}
 }

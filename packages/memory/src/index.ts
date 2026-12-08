@@ -1,11 +1,33 @@
-import { db, type Tx } from "@orqestra/db";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { Type } from "@earendil-works/pi-ai";
 import {
-	conversation,
-	memory,
-	memoryChange,
-	memorySetting,
-} from "@orqestra/db/schema";
-import { and, desc, eq, sql } from "drizzle-orm";
+	type CallToolResult,
+	Client,
+	StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import { db } from "@orqestra/db";
+import { memorySetting } from "@orqestra/db/schema";
+import {
+	type ChangeResult,
+	type ChangesView,
+	type Claims,
+	type IndexView,
+	type Memory,
+	signToken,
+} from "@orqestra/memory-service/contract";
+import { eq } from "drizzle-orm";
+
+export type {
+	ChangeResult,
+	ChangesView,
+	ConflictResult,
+	Content,
+	Entry,
+	IndexView,
+	Memory,
+	Source,
+} from "@orqestra/memory-service/contract";
+export { MEMORY_CHANGES, type MemoryChange } from "./shared.ts";
 
 /** Memories one User may have. */
 export const MAX_MEMORIES = 500;
@@ -15,14 +37,14 @@ export const MAX_MEMORY_BODY = 4096;
 export const MAX_MEMORY_DESCRIPTION = 150;
 /** Characters of a Memory's path. */
 export const MAX_MEMORY_PATH = 100;
-/** Memories one grep returns. */
+/** Memories one search returns. */
 export const MAX_GREP_RESULTS = 50;
 
-/** A Memory Tool's call was refused; the message tells the model what to do instead. Either an InvalidMemory or a MemoryNotFound. */
+/** The Memory Service refused a change; the message says why. Either an InvalidMemory or a MemoryNotFound. */
 export class MemoryError extends Error {
 	override name = "MemoryError";
 }
-/** The change is refused as it stands: over a limit, text to replace not found once, a bad regex. */
+/** The change is refused as it stands: over a limit, a bad path, or the Memory changed meanwhile. */
 export class InvalidMemory extends MemoryError {
 	override name = "InvalidMemory";
 }
@@ -31,167 +53,257 @@ export class MemoryNotFound extends MemoryError {
 	override name = "MemoryNotFound";
 }
 
-export type Memory = Pick<
-	typeof memory.$inferSelect,
-	"path" | "description" | "body" | "conversationId" | "updatedAt"
->;
-/** What a Memory says: what `seen` compares. */
-export type Content = Pick<Memory, "description" | "body">;
+/** Why an undo did not undo: no such change, already undone, the Memory changed since, or restoring it would pass MAX_MEMORIES. */
+export type Undone = "not_found" | "undone" | "changed" | "full";
 
-/**
- * One User's Memories, as their Agent reads and writes them; `before` is the Memory as it was.
- * A change made with the Agent's `toolCallId` is recorded, so the User can undo it (`undoChange`).
- */
-export type Memories = {
-	/** Path and description of each, latest updated first: the Memory Index. */
-	index(): Promise<Pick<Memory, "path" | "description">[]>;
-	read(path: string): Promise<Memory | undefined>;
-	/**
-	 * Creates or replaces the Memory at `path`; of two at once the later wins, unless `seen` is given:
-	 * the Memory there as the caller last read it, null for none, refused (InvalidMemory) when it is no longer so.
-	 */
-	write(
-		path: string,
-		description: string,
-		body: string,
-		toolCallId?: string,
-		seen?: Content | null,
-	): Promise<{ before?: Memory }>;
-	/** Replaces `old`, which must occur once in the body, with `replacement`. */
-	edit(
-		path: string,
-		old: string,
-		replacement: string,
-		toolCallId?: string,
-	): Promise<{ before: Memory }>;
-	/** Refused, as `write`, when `seen` is given and the Memory is no longer as the caller last read it. */
-	delete(
-		path: string,
-		toolCallId?: string,
-		seen?: Content | null,
-	): Promise<{ before: Memory }>;
-	/** Those whose path, description or body matches the regex `pattern`, ignoring case. */
-	grep(pattern: string): Promise<Memory[]>;
+/** How the client reaches the Memory Service: `globalThis.fetch`, or a stand-in such as an in-process service's `handle`. */
+export type Fetch = (request: Request) => Promise<Response>;
+
+/** A Run's Memory: the Memory Tools (only the reading ones when read-only), the Memory Index and what changed since a rev. */
+export type RunMemory = {
+	/** The Memory Tools, by their names, connected over MCP until `close`. */
+	tools(signal: AbortSignal): Promise<AgentTool[]>;
+	/** The Memory Index, folded to first-level directories past `budget` tokens (the service's default without it). */
+	index(budget?: number, signal?: AbortSignal): Promise<IndexView>;
+	/** What changed since rev `since`; undefined when the service no longer knows that rev. */
+	changes(
+		since: string,
+		signal?: AbortSignal,
+	): Promise<ChangesView | undefined>;
+	close(): Promise<void>;
 };
 
-/** Refuses a Memory over the limits; shared with the in-memory Memories of `memoryRun`. */
-export function checkMemory(path: string, description: string, body: string) {
-	if (!path.trim()) throw new InvalidMemory("The path must not be empty.");
-	// each Memory is one line of the Memory Index
-	if (/[\r\n]/.test(path + description))
-		throw new InvalidMemory(
-			"The path and the description must each be one line.",
-		);
-	if (path.length > MAX_MEMORY_PATH)
-		throw new InvalidMemory(
-			`The path has ${path.length} characters; at most ${MAX_MEMORY_PATH} are allowed.`,
-		);
-	if (description.length > MAX_MEMORY_DESCRIPTION)
-		throw new InvalidMemory(
-			`The description has ${description.length} characters; at most ${MAX_MEMORY_DESCRIPTION} are allowed.`,
-		);
-	const bytes = Buffer.byteLength(body);
-	if (bytes > MAX_MEMORY_BODY)
-		throw new InvalidMemory(
-			`The body has ${bytes} bytes; at most ${MAX_MEMORY_BODY} are allowed. Shorten it, or split it into several memories.`,
-		);
-}
-
-/** Refuses a replace or delete of a Memory that is no longer as the caller last read it, `seen` (null for none), so a change it never saw is not lost. */
-export function checkSeen(
-	path: string,
-	now: Content | undefined,
-	seen: Content | null | undefined,
-) {
-	if (seen === undefined) return;
-	if (now?.description === seen?.description && now?.body === seen?.body)
-		return;
-	throw new InvalidMemory(
-		now
-			? `The memory at ${path} has changed since you last read it, or you have not read it yet: read it with memory_read, then try again.`
-			: `The memory at ${path} was deleted since you last read it: check with memory_read whether to write it again.`,
-	);
-}
-
-export const tooMany = () =>
-	new InvalidMemory(
-		`The user already has ${MAX_MEMORIES} memories, the most allowed: merge or delete some first.`,
-	);
-export const missing = (path: string) =>
-	new MemoryNotFound(`There is no memory at ${path}.`);
-
-/** `body` with `old`, which must occur exactly once, replaced. */
-export function replaceOnce(body: string, old: string, replacement: string) {
-	const count = old ? body.split(old).length - 1 : 0;
-	if (count === 0)
-		throw new InvalidMemory("The text to replace was not found in the memory.");
-	if (count > 1)
-		throw new InvalidMemory(
-			`The text to replace occurs ${count} times in the memory: include more of it, so it occurs once.`,
-		);
-	return body.replace(old, () => replacement);
-}
-
-const columns = {
-	path: memory.path,
-	description: memory.description,
-	body: memory.body,
-	conversationId: memory.conversationId,
-	updatedAt: memory.updatedAt,
+/** A User's Memories as their Memory page shows and changes them. */
+export type UserMemory = {
+	list(): Promise<Memory[]>;
+	/** Replaces, or creates, the Memory at `path` as the User wrote it (`source` stated unless given). */
+	update(
+		path: string,
+		memory: Pick<Memory, "description" | "body"> &
+			Partial<Pick<Memory, "source">>,
+	): Promise<ChangeResult>;
+	delete(path: string): Promise<ChangeResult>;
+	deleteAll(): Promise<void>;
+	/** Reverses change `change` (a write Tool's `details.change`); undefined once undone, otherwise why not. */
+	undo(change: string): Promise<Undone | undefined>;
 };
 
-/** User `userId`'s Memories as their Memory page shows and changes them, and their memory master switch. */
-export function userMemories(userId: string) {
-	const at = (path: string) => atFor(userId, path);
-	const found = (rows: unknown[], path: string) => {
-		if (!rows.length) throw missing(path);
+const RUN_TOKEN_SECONDS = 2 * 60 * 60;
+/** How long a Run waits on the Memory Service for its Tools, Index or changes, so one that never answers does not hold the Run up. */
+const RUN_TIMEOUT_MS = 10_000;
+const within = (signal?: AbortSignal) =>
+	AbortSignal.any([
+		...(signal ? [signal] : []),
+		AbortSignal.timeout(RUN_TIMEOUT_MS),
+	]);
+const USER_TOKEN_SECONDS = 5 * 60;
+
+const text = (result: CallToolResult) =>
+	result.content
+		.map((c) => (c.type === "text" ? c.text : ""))
+		.filter(Boolean)
+		.join("\n");
+
+/** The Memory Service at `url`, its tokens signed with `secret`, the secret it shares with the platform. */
+export function memoryService({
+	url,
+	secret,
+	fetch = (request) => globalThis.fetch(request),
+}: {
+	url: string;
+	secret: string;
+	fetch?: Fetch;
+}) {
+	const base = url.replace(/\/+$/, "");
+	const token = (claims: Omit<Claims, "exp">, seconds: number) =>
+		signToken(secret, {
+			...claims,
+			exp: Math.floor(Date.now() / 1000) + seconds,
+		});
+	/** `fetch` with a token signed afresh for each request. */
+	const authorized =
+		(sign: () => Promise<string>) =>
+		async (input: string | URL, init?: RequestInit) => {
+			const request = new Request(input.toString(), init);
+			request.headers.set("authorization", `Bearer ${await sign()}`);
+			return fetch(request);
+		};
+	/** Sends a `/v1` request, with `body` as JSON. */
+	const http = (sign: () => Promise<string>) => {
+		const send = authorized(sign);
+		return (
+			method: string,
+			path: string,
+			body?: unknown,
+			signal?: AbortSignal,
+		) =>
+			send(`${base}${path}`, {
+				method,
+				signal,
+				...(body !== undefined && {
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(body),
+				}),
+			});
 	};
+	const failed = async (response: Response) =>
+		new Error(
+			`The Memory Service answered ${response.status}: ${await response.text()}`,
+		);
+
 	return {
-		/** Latest updated first, each with the Conversation that last wrote it, null once that is deleted. */
-		list: async () =>
-			(
-				await db
-					.select({
-						...columns,
-						title: conversation.title,
-					})
-					.from(memory)
-					.leftJoin(conversation, eq(conversation.id, memory.conversationId))
-					.where(eq(memory.userId, userId))
-					.orderBy(desc(memory.updatedAt), memory.path)
-			).map(({ title, ...m }) => ({
-				...m,
-				conversation: m.conversationId ? { id: m.conversationId, title } : null,
-			})),
-		/** Replaces its description and body, under the same limits as the Memory Tools. */
-		async update(path: string, description: string, body: string) {
-			checkMemory(path, description, body);
-			found(
-				await db
-					.update(memory)
-					.set({ description, body, updatedAt: new Date() })
-					.where(at(path))
-					.returning({ id: memory.id }),
-				path,
-			);
+		forRun({
+			userId,
+			conversationId,
+			readOnly,
+		}: {
+			userId: string;
+			conversationId: string;
+			readOnly: boolean;
+		}): RunMemory {
+			const sign = () =>
+				token(
+					{
+						sub: userId,
+						scope: readOnly ? "read" : "write",
+						conv: conversationId,
+					},
+					RUN_TOKEN_SECONDS,
+				);
+			const request = http(sign);
+			const clients: Client[] = [];
+			return {
+				async tools(signal) {
+					const client = new Client(
+						{ name: "orqestra", version: "1.0.0" },
+						{ versionNegotiation: { mode: "auto" } },
+					);
+					clients.push(client);
+					await client.connect(
+						new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+							fetch: authorized(sign),
+						}),
+						{ signal, timeout: RUN_TIMEOUT_MS },
+					);
+					const { tools } = await client.listTools(undefined, {
+						signal,
+						timeout: RUN_TIMEOUT_MS,
+					});
+					return tools.map(
+						(t): AgentTool => ({
+							name: t.name,
+							label: t.title ?? t.name,
+							description: t.description ?? t.name,
+							// Providers require an object schema, and some reject one without `properties`
+							parameters: Type.Unsafe({
+								...t.inputSchema,
+								type: "object",
+								properties: t.inputSchema.properties ?? {},
+							}),
+							execute: async (_toolCallId, params, callSignal) => {
+								const result = (await client.callTool(
+									{
+										name: t.name,
+										arguments: params as Record<string, unknown>,
+									},
+									{ signal: callSignal },
+								)) as CallToolResult;
+								// thrown, the Agent gets it as the Tool's error, for the model to act on
+								if (result.isError) throw new Error(text(result));
+								return {
+									content: [{ type: "text", text: text(result) }],
+									details: result.structuredContent,
+								};
+							},
+						}),
+					);
+				},
+				async index(budget, signal) {
+					const response = await request(
+						"GET",
+						`/v1/index${budget === undefined ? "" : `?budget=${Math.max(0, Math.floor(budget))}`}`,
+						undefined,
+						within(signal),
+					);
+					if (!response.ok) throw await failed(response);
+					return (await response.json()) as IndexView;
+				},
+				async changes(since, signal) {
+					const response = await request(
+						"GET",
+						`/v1/changes?since=${encodeURIComponent(since)}`,
+						undefined,
+						within(signal),
+					);
+					if (response.status === 410) return undefined;
+					if (!response.ok) throw await failed(response);
+					return (await response.json()) as ChangesView;
+				},
+				async close() {
+					await Promise.all(
+						clients.splice(0).map((c) => c.close().catch(() => {})),
+					);
+				},
+			};
 		},
-		async delete(path: string) {
-			found(
-				await db.delete(memory).where(at(path)).returning({ id: memory.id }),
-				path,
+
+		forUser(userId: string): UserMemory {
+			const request = http(() =>
+				token({ sub: userId, scope: "manage" }, USER_TOKEN_SECONDS),
 			);
+			const at = (path: string) =>
+				`/v1/memories/${path.split("/").map(encodeURIComponent).join("/")}`;
+			/** The ChangeResult of a change, its refusal as an InvalidMemory or a MemoryNotFound. */
+			const changed = async (response: Response) => {
+				if (response.ok) return (await response.json()) as ChangeResult;
+				if (response.status === 422 || response.status === 404) {
+					const { message } = (await response.json()) as { message: string };
+					throw response.status === 404
+						? new MemoryNotFound(message)
+						: new InvalidMemory(message);
+				}
+				// the User's change is made on the Memory as it is now: only one made meanwhile refuses it
+				if (response.status === 409)
+					throw new InvalidMemory(
+						"The memory changed meanwhile: reload it, then try again.",
+					);
+				throw await failed(response);
+			};
+			return {
+				async list() {
+					const response = await request("GET", "/v1/memories");
+					if (!response.ok) throw await failed(response);
+					return ((await response.json()) as { memories: Memory[] }).memories;
+				},
+				update: async (path, { description, body, source }) =>
+					changed(
+						await request("PUT", at(path), {
+							description,
+							body,
+							...(source && { source }),
+						}),
+					),
+				delete: async (path) => changed(await request("DELETE", at(path))),
+				async deleteAll() {
+					const response = await request("DELETE", "/v1/memories");
+					if (!response.ok) throw await failed(response);
+				},
+				async undo(change) {
+					const response = await request("POST", "/v1/undo", { change });
+					if (response.status === 204) return undefined;
+					if (response.status === 404) return "not_found";
+					if (response.status === 409)
+						return ((await response.json()) as { error: Undone }).error;
+					throw await failed(response);
+				},
+			};
 		},
-		deleteAll: () => db.delete(memory).where(eq(memory.userId, userId)),
-		/** The master switch: off, the Memories stay but the User's next Runs neither read nor write them. */
-		on: () => memoryOn(userId),
-		setOn: (enabled: boolean) =>
-			db
-				.insert(memorySetting)
-				.values({ userId, enabled })
-				.onConflictDoUpdate({ target: memorySetting.userId, set: { enabled } }),
 	};
 }
 
+export type MemoryService = ReturnType<typeof memoryService>;
+
+/** The User's memory master switch: off, the Memories stay but the User's next Runs neither read nor write them. */
 export const memoryOn = async (userId: string) =>
 	(
 		await db
@@ -200,203 +312,8 @@ export const memoryOn = async (userId: string) =>
 			.where(eq(memorySetting.userId, userId))
 	)[0]?.enabled ?? true;
 
-// a User's writes go one at a time, so the count and `before` hold
-const lockedFor = <T>(userId: string, fn: (tx: Tx) => Promise<T>) =>
-	db.transaction(async (tx) => {
-		await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
-		return fn(tx);
-	});
-const atFor = (userId: string, path: string) =>
-	and(eq(memory.userId, userId), eq(memory.path, path));
-const findFor = async (tx: Tx | typeof db, userId: string, path: string) =>
-	(await tx.select(columns).from(memory).where(atFor(userId, path)))[0];
-
-/** Creates or replaces User `userId`'s Memory at `path`; false, writing nothing, when that would create one past MAX_MEMORIES. */
-async function upsert(
-	tx: Tx,
-	userId: string,
-	path: string,
-	exists: boolean,
-	set: Pick<typeof memory.$inferInsert, "description" | "body"> & {
-		conversationId: string | null;
-	},
-) {
-	if (!exists) {
-		const [{ n }] = await tx
-			.select({ n: sql<number>`count(*)::int` })
-			.from(memory)
-			.where(eq(memory.userId, userId));
-		if (n >= MAX_MEMORIES) return false;
-	}
-	const values = { ...set, updatedAt: new Date() };
-	await tx
-		.insert(memory)
-		.values({ userId, path, ...values })
-		.onConflictDoUpdate({ target: [memory.userId, memory.path], set: values });
-	return true;
-}
-
-const content = (m: Content | undefined) =>
-	m && { description: m.description, body: m.body };
-
-/** Why `undoChange` did not undo: no such change, already undone, the Memory changed since, or restoring it would pass MAX_MEMORIES. */
-export type Undone = "not_found" | "undone" | "changed" | "full";
-
-/**
- * Reverses the Memory change Tool call `toolCallId` of User `userId`'s Conversation `conversationId` made, from its record,
- * restoring the Conversation that wrote the Memory before; `then` runs in the same transaction, and rolls it back by throwing.
- * Refuses with "changed" when the Memory is no longer as that call left it, so a later change is never lost.
- */
-export function undoChange(
-	userId: string,
-	conversationId: string,
-	toolCallId: string,
-	then?: (tx: Tx) => Promise<unknown>,
-) {
-	return lockedFor(userId, async (tx): Promise<Undone | undefined> => {
-		const [change] = await tx
-			.select()
-			.from(memoryChange)
-			.where(
-				and(
-					eq(memoryChange.userId, userId),
-					eq(memoryChange.conversationId, conversationId),
-					eq(memoryChange.toolCallId, toolCallId),
-				),
-			);
-		if (!change) return "not_found";
-		if (change.undone) return "undone";
-		const { path, before, after } = change;
-		const now = await findFor(tx, userId, path);
-		const same = after
-			? now?.description === after.description && now.body === after.body
-			: !now;
-		if (!same) return "changed";
-		if (!before) await tx.delete(memory).where(atFor(userId, path));
-		else if (
-			!(await upsert(tx, userId, path, !!now, {
-				description: before.description,
-				body: before.body,
-				// null once that Conversation is deleted, as it would have been
-				conversationId: change.beforeConversationId,
-			}))
-		)
-			return "full";
-		await tx
-			.update(memoryChange)
-			.set({ undone: true })
-			.where(eq(memoryChange.id, change.id));
-		await then?.(tx);
-	});
-}
-
-/** The Memories of User `userId`, written down as coming from Conversation `conversationId`. */
-export function memoriesOf(userId: string, conversationId: string): Memories {
-	const at = (path: string) => atFor(userId, path);
-	const locked = <T>(fn: (tx: Tx) => Promise<T>) => lockedFor(userId, fn);
-	const find = (tx: Tx | typeof db, path: string) => findFor(tx, userId, path);
-	/** Records the change of Tool call `toolCallId`, when made by one; a call made again replaces its record. */
-	const record = async (
-		tx: Tx,
-		toolCallId: string | undefined,
-		path: string,
-		before: Memory | undefined,
-		after: Content | undefined,
-	) => {
-		if (!toolCallId) return;
-		const change = {
-			userId,
-			path,
-			before: content(before) ?? null,
-			beforeConversationId: before?.conversationId ?? null,
-			after: content(after) ?? null,
-			undone: false,
-		};
-		await tx
-			.insert(memoryChange)
-			.values({ conversationId, toolCallId, ...change })
-			.onConflictDoUpdate({
-				target: [memoryChange.conversationId, memoryChange.toolCallId],
-				set: change,
-			});
-	};
-
-	return {
-		index: () =>
-			db
-				.select({ path: memory.path, description: memory.description })
-				.from(memory)
-				.where(eq(memory.userId, userId))
-				.orderBy(desc(memory.updatedAt), memory.path),
-		read: (path) => find(db, path),
-		write: async (path, description, body, toolCallId, seen) => {
-			checkMemory(path, description, body);
-			return locked(async (tx) => {
-				const before = await find(tx, path);
-				checkSeen(path, before, seen);
-				if (
-					!(await upsert(tx, userId, path, !!before, {
-						description,
-						body,
-						conversationId,
-					}))
-				)
-					throw tooMany();
-				await record(tx, toolCallId, path, before, { description, body });
-				return { before };
-			});
-		},
-		edit: (path, old, replacement, toolCallId) =>
-			locked(async (tx) => {
-				const before = await find(tx, path);
-				if (!before) throw missing(path);
-				const body = replaceOnce(before.body, old, replacement);
-				checkMemory(path, before.description, body);
-				await tx
-					.update(memory)
-					.set({ body, conversationId, updatedAt: new Date() })
-					.where(at(path));
-				await record(tx, toolCallId, path, before, {
-					description: before.description,
-					body,
-				});
-				return { before };
-			}),
-		delete: (path, toolCallId, seen) =>
-			locked(async (tx) => {
-				if (seen !== undefined) checkSeen(path, await find(tx, path), seen);
-				const [before] = await tx
-					.delete(memory)
-					.where(at(path))
-					.returning(columns);
-				if (!before) throw missing(path);
-				await record(tx, toolCallId, path, before, undefined);
-				return { before };
-			}),
-		grep: async (pattern) => {
-			try {
-				return await db
-					.select(columns)
-					.from(memory)
-					.where(
-						and(
-							eq(memory.userId, userId),
-							sql`(${memory.path} ~* ${pattern} or ${memory.description} ~* ${pattern} or ${memory.body} ~* ${pattern})`,
-						),
-					)
-					.orderBy(desc(memory.updatedAt), memory.path)
-					.limit(MAX_GREP_RESULTS);
-			} catch (error) {
-				// 2201B: invalid_regular_expression
-				const cause =
-					(error as { cause?: { code?: string; message?: string } }).cause ??
-					error;
-				if ((cause as { code?: string }).code === "2201B")
-					throw new InvalidMemory(
-						`Invalid regular expression: ${(cause as Error).message}`,
-					);
-				throw error;
-			}
-		},
-	};
-}
+export const setOn = (userId: string, enabled: boolean) =>
+	db
+		.insert(memorySetting)
+		.values({ userId, enabled })
+		.onConflictDoUpdate({ target: memorySetting.userId, set: { enabled } });

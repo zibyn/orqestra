@@ -35,7 +35,10 @@ const {
 	RunTimedOut,
 	MAX_SUBAGENTS_PER_USER_MESSAGE,
 } = await import("./index.ts");
-const { userMemories } = await import("@orqestra/memory");
+const { setOn } = await import("@orqestra/memory");
+const { testMemoryService } = await import("@orqestra/memory/testing");
+const memories = await testMemoryService();
+afterAll(() => memories.cleanup());
 const runs = await import("./runs.ts");
 const timers = await import("./timers.ts");
 const { memoryRun, noMcpServerDeletes } = await import("./testing.ts");
@@ -116,6 +119,7 @@ const conversations = createConversations({
 	},
 	store: memoryStore().store,
 	orrery: () => runOrrery.client,
+	memoryService: memories.service,
 });
 const userId = "u1";
 // one that deletes Sandboxes in `o`
@@ -190,7 +194,8 @@ let override: ((run: RunHandle) => Promise<void>) | undefined;
 
 async function scripted(run: RunHandle) {
 	if (override) return override(run);
-	const seen = run.transcript.messages.map((m) => m.message);
+	// a scripted Run shows no Memory messages
+	const seen = run.transcript.messages.map((m) => m.message as Message);
 	for (;;) {
 		const step = (
 			!run.isSubagent ? queues.parent : run.subagents ? queues.sub : queues.deep
@@ -2318,14 +2323,14 @@ describe.skipIf(!url)(
 		});
 
 		it("gives a Run no Memories from when its User turns memory off, and them again once it is back on", async () => {
-			const has = async ({ run }: Ctx) => String(!!run.memories);
+			const has = async ({ run }: Ctx) => String(!!run.memory);
 			script({ parent: [has, has, has] });
 			const id = await send("hi");
 			await waitFor(() => get(id), idle(2));
-			await userMemories(userId).setOn(false);
+			await setOn(userId, false);
 			await send("again", id);
 			await waitFor(() => get(id), idle(4));
-			await userMemories(userId).setOn(true);
+			await setOn(userId, true);
 			await send("back", id);
 			await waitFor(() => get(id), idle(6));
 			expect(
@@ -2333,6 +2338,38 @@ describe.skipIf(!url)(
 					.filter((m) => m.message.role === "assistant")
 					.map((m) => messageText(m.message)),
 			).toEqual(["true", "false", "true"]);
+		});
+
+		it("gives an Agent the Memory Tools that write, and its Subagent only those that read", async () => {
+			const names: string[][] = [];
+			const tools = async ({ run }: Ctx) => {
+				const memory = run.memory as NonNullable<RunHandle["memory"]>;
+				names.push((await memory.tools(run.signal)).map((t) => t.name).sort());
+				await memory.close();
+				return "ok";
+			};
+			script({
+				parent: [
+					async (ctx) => {
+						await tools(ctx);
+						return [start("look")];
+					},
+					say("started"),
+					tools,
+				],
+				sub: [tools],
+			});
+			const id = await send("hi");
+			await waitFor(
+				() => get(id),
+				(v) => v?.status === "idle" && names.length === 3,
+			);
+			const read = ["memory_list", "memory_read", "memory_search"];
+			expect(names).toEqual([
+				["memory_delete", "memory_edit", ...read, "memory_write"],
+				read,
+				["memory_delete", "memory_edit", ...read, "memory_write"],
+			]);
 		});
 
 		it("snapshots the SKILL.md body of a Skill the User invokes into the message, untouched by later versions", async () => {
@@ -2390,13 +2427,13 @@ describe.skipIf(!url)(
 		it("keeps a Conversation Incognito from its start on, for its Runs and its Subagents', and marks it", async () => {
 			const seen: boolean[] = [];
 			const note: Step = ({ run }) => {
-				seen.push(!run.memories);
+				seen.push(!run.memory);
 				return "ok";
 			};
 			script({
 				parent: [
 					({ run }) => {
-						seen.push(!run.memories);
+						seen.push(!run.memory);
 						return [start("look")];
 					},
 					say("started"),
@@ -2432,7 +2469,7 @@ describe.skipIf(!url)(
 			script({
 				parent: [
 					({ run }) => {
-						seen.push(!run.memories);
+						seen.push(!run.memory);
 						return "plain";
 					},
 				],
@@ -2907,7 +2944,7 @@ describe.skipIf(!url)(
 						const delivered = text(await run.deliver());
 						await reply(run);
 						return [
-							text(run.transcript.messages.map((m) => m.message)),
+							text(run.transcript.messages.map((m) => m.message as Message)),
 							delivered,
 							text(await run.finish()),
 						];

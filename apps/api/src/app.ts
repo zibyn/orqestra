@@ -1,6 +1,7 @@
 import type { Conversations } from "@orqestra/conversations";
 import type { WorkSource } from "@orqestra/integrations";
 import type { OrqestraReach } from "@orqestra/mcp";
+import type { MemoryService } from "@orqestra/memory";
 import { Elysia } from "elysia";
 import { z } from "zod";
 import { signedInOnly } from "./admin.ts";
@@ -64,11 +65,14 @@ export function createApp({
 	orqestraUrl = "http://localhost",
 	fetch,
 	sources,
+	memoryService,
 }: {
 	session: Session;
 	auth: Auth;
 	conversations: Conversations;
 	config: Capabilities;
+	/** The Memory Service the Memory page goes through; without it, the page's Memories are 503. */
+	memoryService?: MemoryService;
 	/** The WorkSources served, every one by default; tests add fakes. */
 	sources?: WorkSource[];
 	// tests that connect no User may leave orqestraUrl out
@@ -157,7 +161,7 @@ export function createApp({
 					set.headers["cache-control"] = "private, no-store";
 					return download(conversations, user.id, params.id, request);
 				})
-				.use(memoryRoutes(user)),
+				.use(memoryRoutes(user, conversations, memoryService)),
 		);
 }
 

@@ -2,6 +2,7 @@ import { db } from "@orqestra/db";
 import { s3Store } from "@orqestra/integrations/s3";
 import { sources } from "@orqestra/integrations/sources";
 import { connectionStore } from "@orqestra/mcp";
+import { memoryService } from "@orqestra/memory";
 import { backfillSkillFiles } from "@orqestra/skills";
 import { createCapabilities } from "./capabilities.ts";
 import { tracing } from "./tracing.ts";
@@ -31,12 +32,20 @@ const count = (name: string) => {
 	return n;
 };
 const traces = tracing(process.env);
+const { MEMORY_URL, MEMORY_SECRET } = process.env;
+// without both, memory is unavailable: Runs go without it
+if (!MEMORY_URL || !MEMORY_SECRET)
+	console.warn("MEMORY_URL or MEMORY_SECRET is not set: Runs have no memory");
 const close = await startAgentWorker(config, {
 	concurrency: count("WORKER_CONCURRENCY"),
 	subagentConcurrency: count("SUBAGENT_CONCURRENCY"),
 	providerConcurrency: count("PROVIDER_CONCURRENCY"),
 	store,
 	connections: connectionStore,
+	memoryService:
+		MEMORY_URL && MEMORY_SECRET
+			? memoryService({ url: MEMORY_URL, secret: MEMORY_SECRET })
+			: undefined,
 	telemetry: traces.telemetry,
 	captureContent: traces.captureContent,
 	orqestraUrl: process.env.ORQESTRA_URL,

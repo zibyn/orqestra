@@ -6,6 +6,7 @@ import {
 	desc,
 	eq,
 	gte,
+	ilike,
 	isNotNull,
 	isNull,
 	lte,
@@ -29,7 +30,7 @@ export type Recalled = {
 
 /** One User's past Conversations, as their Agent searches them: neither the current one, Subagents' nor Incognito ones. */
 export type Recall = {
-	/** Messages whose text contains `keyword`, ignoring case, latest first; `after` and `before` bound when they were sent. */
+	/** Messages containing every whitespace-separated word of `keyword`, ignoring case, each in the message's text or its Conversation's title, latest first; `after` and `before` bound when they were sent. */
 	search(
 		keyword: string,
 		range?: { after?: Date; before?: Date },
@@ -51,14 +52,16 @@ export type Recall = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Up to MAX_SNIPPET characters of `text` around the first `keyword`, marked … where cut. */
-function snippet(text: string, keyword: string) {
+/** Up to MAX_SNIPPET characters of `text` around the first of `words` it contains, marked … where cut. */
+function snippet(text: string, words: string[]) {
 	if (text.length <= MAX_SNIPPET) return text;
-	const hit = Math.max(0, text.toLowerCase().indexOf(keyword.toLowerCase()));
+	const lower = text.toLowerCase();
+	const word = words.find((w) => lower.includes(w.toLowerCase())) ?? "";
+	const hit = Math.max(0, lower.indexOf(word.toLowerCase()));
 	const start = Math.max(
 		0,
 		Math.min(
-			hit - Math.floor((MAX_SNIPPET - keyword.length) / 2),
+			hit - Math.floor((MAX_SNIPPET - word.length) / 2),
 			text.length - MAX_SNIPPET,
 		),
 	);
@@ -76,12 +79,8 @@ export function recallOf(userId: string, conversationId: string): Recall {
 	);
 	return {
 		search: async (keyword, { after, before } = {}) => {
-			const pattern = `%${keyword.replace(/[\\%_]/g, "\\$&")}%`;
-			// pg_trgm cannot use its index for under 3 characters: scan this User's messages instead
-			const text =
-				[...keyword].length < 3
-					? sql`coalesce(${message.text}, '')`
-					: message.text;
+			const words = keyword.split(/\s+/).filter(Boolean);
+			if (!words.length) return [];
 			const rows = await db
 				.select({
 					conversationId: conversation.id,
@@ -94,7 +93,26 @@ export function recallOf(userId: string, conversationId: string): Recall {
 				.where(
 					and(
 						past,
-						sql`${text} ilike ${pattern}`,
+						isNotNull(message.text),
+						...words.map((word) => {
+							const pattern = `%${word.replace(/[\\%_]/g, "\\$&")}%`;
+							// pg_trgm cannot use its index for under 3 characters: scan this User's messages instead
+							const text =
+								[...word].length < 3
+									? sql`coalesce(${message.text}, '')`
+									: message.text;
+							// Conversations by id rather than the joined title, so the text's index still serves
+							const titled = db
+								.select({ id: conversation.id })
+								.from(conversation)
+								.where(
+									and(
+										eq(conversation.userId, userId),
+										ilike(conversation.title, pattern),
+									),
+								);
+							return sql`(${text} ilike ${pattern} or ${message.conversationId} = any(array(${titled})))`;
+						}),
 						after && gte(message.createdAt, after),
 						before && lte(message.createdAt, before),
 					),
@@ -103,7 +121,7 @@ export function recallOf(userId: string, conversationId: string): Recall {
 				.limit(MAX_RECALL_RESULTS);
 			return rows.map(({ text, ...r }) => ({
 				...r,
-				snippet: snippet(text ?? "", keyword),
+				snippet: snippet(text ?? "", words),
 			}));
 		},
 		list: async ({ after, before }) => {

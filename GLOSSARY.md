@@ -195,15 +195,19 @@ _Avoid_: Background run, headless run, autonomous run
 ### Memory
 
 **Memory**:
-One note an Agent keeps about a User across Conversations, such as a preference, a fact about them or work in progress, written by the Agent during a Run and shaped like a file: a path, a short description and a Markdown body. Memories belong to the User, not to an Agent: every Agent reads and writes the same ones, unless the User turned memory off or the Conversation is Incognito, while a Subagent can only read them. A Memory never expires; the Agent updates or deletes it when it turns out stale or wrong. Only the User can see, edit and delete their Memories, and Orqestra offers an Admin no view of them; turning memory off leaves them unused until it is turned back on, and they outlive the Conversation that wrote them.
+One note an Agent keeps about a User across Conversations, such as a preference, a fact about them or work in progress, written by the Agent during a Run and kept in the Memory Service, shaped like a file: a path, a short description, a source and a Markdown body. Its source says how the Agent knows it: the User stated it, confirmed what the Agent inferred, or it is only inferred. Memories belong to the User, not to an Agent: every Agent reads and writes the same ones, unless the User turned memory off, the Conversation is Incognito or no Memory Service is configured, while a Subagent can only read them. A Memory never expires; the Agent updates or deletes it when it turns out stale or wrong, and an inferred one waits to be confirmed or dropped. Only the User can see, edit and delete their Memories, and Orqestra offers an Admin no view of them; turning memory off leaves them unused until it is turned back on, and they outlive the Conversation that wrote them.
 _Avoid_: Fact, profile, note, knowledge
 
+**Memory Service**:
+The separate service that keeps every User's Memories, as Markdown files in one git repository per User, and serves them: the Agent's memory Tools over MCP, and to Orqestra the Memory Index, what changed since a version, the Memory page and undoing a change. It finds Memories with grep, makes each change a commit Orqestra can undo, and refuses to overwrite a Memory changed since the Agent last saw it. Orqestra decides who uses it and how: the User, memory on or off, Incognito, Subagents reading only.
+_Avoid_: Memory backend, memory store, memory database
+
 **Memory Index**:
-The list of a User's Memories, one line each with its path and description, that an Agent sees as its Run starts, the Memory Overview left out; it reads a Memory's body only when it needs it.
+The list of a User's Memories by path, one line each with its path and description, the Memory Overview left out, that an Agent sees in its Conversation rather than its prompt, so a Memory written elsewhere leaves the prompt's cache alone: a snapshot of it, with the Overview's body, the first time and once compaction cut the last one off, then only what changed since, each added as a Run starts and ahead of each new input, and kept in the Conversation, though no User sees it as a message and Recall never finds it. The Agent reads a Memory's body only when it needs it. Past its budget of about 2,000 tokens a snapshot is folded to each top-level directory with how many Memories it holds, for the Agent to list or search. Each snapshot and change is taken at one version of the Memories, which the Agent names when it changes one it saw there.
 _Avoid_: Memory file, summary, profile
 
 **Memory Overview**:
-The one Memory at the path `overview`, a short summary of what matters most about the User that names the Memories holding the detail; its whole body is in every Run's prompt, ahead of the Memory Index, which leaves it out. Any Agent that writes memory keeps it, a Memory Tidying above all; until one writes it, a Run has none.
+The one Memory at the path `overview`, a short summary of what matters most about the User that names the Memories holding the detail; its whole body is in every snapshot of the Memory Index, and in a change once it changed, ahead of the list, which leaves it out, however far the Index is folded. Any Agent that writes memory keeps it, a Memory Tidying above all; until one writes it, a Run has none.
 _Avoid_: Profile, summary, pinned memory
 
 **Recall**:
@@ -211,7 +215,7 @@ The Tool that finds a User's past Conversations by keyword, lists those had in a
 _Avoid_: Search (that is the web), history search, chat search
 
 **Memory Tidying**:
-A Scheduled Task the User sets up from their Memory page, by default every night, whose Agent reads the Conversations had since it last ran and holds them against the Memories: recording what lasts, correcting what later Conversations contradict, merging and deleting. It is an ordinary Scheduled Task with an Agent that uses memory, so each Firing is a Conversation the User sees and its changes can be undone there like any other.
+A Scheduled Task the User sets up from their Memory page, by default every night, whose Agent reads the Conversations had since it last ran and holds them against the Memories: recording what lasts, correcting what later Conversations contradict, merging and deleting, and reviewing the Memories it only inferred or that have gone long unconfirmed. It starts from its last Firing's time. It is an ordinary Scheduled Task with an Agent that uses memory, so each Firing is a Conversation the User sees and its changes can be undone there like any other.
 _Avoid_: Dreaming, consolidation job, memory maintenance
 
 **Incognito Conversation**:
