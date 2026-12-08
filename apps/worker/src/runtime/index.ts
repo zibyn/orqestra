@@ -323,11 +323,18 @@ async function reply(
 	// a Subagent only reads; none when the User turned memory off; the Index is a snapshot, so writes during the Run leave the prompt (and its cache) alone
 	const memory = run.memory;
 	try {
+		// a Memory Service that cannot be reached leaves the Run without memory, as an unavailable MCP Server leaves it without its Tools
 		const [index, memoryTools] = memory
 			? await Promise.all([
 					memory.index(MAX_INDEX_TOKENS),
 					memory.tools(signal),
-				])
+				]).catch((error) => {
+					console.error(
+						"The Memory Service is unavailable for this Run",
+						error,
+					);
+					return [];
+				})
 			: [];
 		const memoryBlock = index ? memoryPrompt(index, sub) : "";
 		const { messages, compaction } = await prepareContext(
