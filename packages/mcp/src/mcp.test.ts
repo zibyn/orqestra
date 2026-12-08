@@ -2,7 +2,11 @@ import type { SerializedTaskReference } from "@modelcontextprotocol/ext-tasks/cl
 import { describe, expect, it, vi } from "vitest";
 import { type McpServices, openMcpTools } from "./index.ts";
 import { connectMcpServer, pollMcpTask } from "./mcp.ts";
-import { finishConnection, startConnection } from "./oauth.ts";
+import {
+	finishConnection,
+	revokeConnection,
+	startConnection,
+} from "./oauth.ts";
 import {
 	type FakeTool,
 	fakeAuthorizationServer,
@@ -476,6 +480,157 @@ describe("a Connection's tokens as a Run uses them", () => {
 		).rejects.toThrow();
 		expect(await status()).toBe("connected");
 		expect(as.refreshed).toBe(0);
+		await close();
+	});
+});
+
+describe("an MCP Server that names its authorization server and token header", () => {
+	// mcp.linear.app's metadata names its own authorization server (as.example.com); the token comes from the vendor's (auth.example.com)
+	const authorization = {
+		issuer: "https://auth.example.com",
+		authorizationEndpoint: "https://auth.example.com/authorize",
+		tokenEndpoint: "https://auth.example.com/token",
+		revocationEndpoint: "https://auth.example.com/revoke",
+		scope: "read,write",
+	};
+	const linear = {
+		...server("linear"),
+		auth: "oauth" as const,
+		oauthClient: { client_id: "orqestra", client_secret: "s3cret" },
+		authorization,
+	};
+	/** Ada starting to connect to linear; `fetched` lists every URL requested. */
+	async function connecting() {
+		const as = fakeAuthorizationServer({ resource: linear.url });
+		const mcp = as.guard(fakeServer([echo]).fetch);
+		const fetched: string[] = [];
+		const fetch = async (input: string | URL, init?: RequestInit) => {
+			fetched.push(String(input));
+			return new URL(input).hostname === "linear.example.com"
+				? mcp(input, init)
+				: as.fetch(input, init);
+		};
+		const connections = memoryConnections();
+		const context = {
+			userId: "ada",
+			serverId: "linear",
+			server: linear,
+			store: connections,
+			orqestraUrl: "http://localhost:3000",
+			fetch,
+		};
+		const started = await startConnection(context);
+		if (!("url" in started)) throw new Error(started.detail);
+		const finish = (query: URLSearchParams) =>
+			finishConnection({ ...context, server: async () => linear }, query);
+		return { as, fetch, fetched, connections, url: started.url, finish };
+	}
+
+	it("connects through it, refreshes an expired token at its token endpoint and revokes at its revocation endpoint, never discovering", async () => {
+		const { as, fetch, fetched, connections, url, finish } = await connecting();
+		const asked = new URL(url);
+		expect(asked.origin + asked.pathname).toBe(
+			authorization.authorizationEndpoint,
+		);
+		expect(asked.searchParams.get("scope")).toBe("read,write");
+		expect(asked.searchParams.get("client_id")).toBe("orqestra");
+		expect(asked.searchParams.has("resource")).toBe(false);
+		expect(await finish(as.authorize(url))).toEqual({ serverId: "linear" });
+		const connected = await connections.connection("ada", "linear");
+		expect(connected).toMatchObject({
+			issuer: authorization.issuer,
+			status: "connected",
+		});
+
+		const { tools, close } = await openMcpTools(
+			{ mcpServers: { linear } },
+			["mcp:linear"],
+			{ signal: never, fetch, userId: "ada", connections },
+		);
+		as.accessTokens.clear();
+		const result = await tools[0].execute("1", { text: "hi" }, never);
+		expect(result.content).toEqual([{ type: "text", text: "hi" }]);
+		expect(as.refreshed).toBe(1);
+		await close();
+
+		const refreshed = await connections.connection("ada", "linear");
+		await revokeConnection(
+			{
+				tokens: refreshed?.tokens ?? { access_token: "", token_type: "" },
+				issuer: authorization.issuer,
+			},
+			{ oauthClients: [linear.oauthClient], authorization },
+			fetch,
+		);
+		expect(as.revoked).toEqual([
+			{
+				token: refreshed?.tokens?.refresh_token,
+				hint: "refresh_token",
+				clientId: "orqestra",
+			},
+		]);
+		expect(fetched.filter((u) => u.includes("/.well-known/"))).toEqual([]);
+		expect(
+			fetched.filter((u) => u.startsWith("https://as.example.com")),
+		).toEqual([]);
+	});
+
+	it("refuses a token from another issuer: at the callback, and on refresh", async () => {
+		const { as, fetch, connections, url, finish } = await connecting();
+		const query = as.authorize(url);
+		query.set("iss", "https://as.example.com");
+		expect(await finish(query)).toEqual({
+			serverId: "linear",
+			error: "issuer_mismatch",
+		});
+		expect(await connections.connection("ada", "linear")).toBeUndefined();
+
+		// made before the server named its authorization server
+		await connections.saveConnection("ada", "linear", {
+			tokens: {
+				access_token: "old",
+				token_type: "Bearer",
+				refresh_token: "old-refresh",
+				client_id: "orqestra",
+			},
+			issuer: "https://as.example.com",
+		});
+		const { tools, close } = await openMcpTools(
+			{ mcpServers: { linear } },
+			["mcp:linear"],
+			{ signal: never, fetch, userId: "ada", connections },
+		);
+		expect(tools).toEqual([]);
+		await close();
+		expect(as.refreshed).toBe(0);
+		expect((await connections.connection("ada", "linear"))?.status).toBe(
+			"needs_reconnect",
+		);
+	});
+
+	it("sends the token bare in the header it names, and no Authorization header", async () => {
+		const feishu = {
+			...server("feishu"),
+			auth: "oauth" as const,
+			tokenHeader: "X-Lark-MCP-UAT",
+		};
+		const fake = fakeServer([echo]);
+		const connections = memoryConnections();
+		await connections.saveConnection("ada", "feishu", {
+			tokens: { access_token: "u-ada", token_type: "Bearer" },
+			issuer: "https://accounts.feishu.cn",
+		});
+		const { tools, close } = await openMcpTools(
+			{ mcpServers: { feishu } },
+			["mcp:feishu"],
+			{ signal: never, fetch: fake.fetch, userId: "ada", connections },
+		);
+		await tools[0].execute("1", { text: "hi" }, never);
+		expect(fake.requests.length).toBeGreaterThan(0);
+		for (const r of fake.requests) {
+			expect(r.headers.get("x-lark-mcp-uat")).toBe("u-ada");
+			expect(r.headers.get("authorization")).toBeNull();
+		}
 		await close();
 	});
 });

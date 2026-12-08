@@ -106,19 +106,63 @@ const sessionOf = (id: string) => {
 export const github: WorkSource = {
 	kind: "github",
 	name: "GitHub",
+	setup: [
+		{
+			text: "Register a GitHub App on the account or organization whose repositories it works in (Settings → Developer settings → GitHub Apps → New GitHub App).",
+			url: "https://github.com/settings/apps/new",
+		},
+		{
+			text: "Add this as its callback URL: each User connects their GitHub account through it.",
+			copy: ["/api/connections/callback"],
+		},
+		{
+			text: "Keep its webhook active, set this as the webhook URL and choose a webhook secret.",
+			copy: ["/api/github/webhook"],
+		},
+		{
+			text: "Under repository permissions give Issues and Pull requests read and write, Metadata read, and Contents read (read and write lets the Agent push branches); subscribe to the events Issues, Issue comment, Pull request review and Pull request review comment.",
+		},
+		{
+			text: "Create it, generate a private key and a client secret, then install it on that account and pick the repositories.",
+		},
+	],
 	install: {
 		mode: "credentials",
-		// from the app's settings page, and the installation's id from its URL; `slug` is the handle people mention it by, `label` the
-		// one that hands an issue in when given to it
 		fields: [
-			{ name: "appId", secret: false },
-			{ name: "privateKey", secret: true },
-			{ name: "installationId", secret: false },
-			{ name: "webhookSecret", secret: true },
-			{ name: "clientId", secret: false },
-			{ name: "clientSecret", secret: true },
-			{ name: "slug", secret: false },
-			{ name: "label", secret: false, optional: true },
+			{
+				name: "appId",
+				label: "App ID",
+				hint: "On the app's General settings page.",
+				secret: false,
+			},
+			{
+				name: "privateKey",
+				label: "Private key",
+				hint: "The whole .pem file you generated.",
+				secret: true,
+			},
+			{
+				name: "installationId",
+				label: "Installation ID",
+				hint: "The number at the end of the installation's URL: …/settings/installations/<id>.",
+				secret: false,
+			},
+			{ name: "webhookSecret", label: "Webhook secret", secret: true },
+			{ name: "clientId", label: "Client ID", secret: false },
+			{ name: "clientSecret", label: "Client secret", secret: true },
+			{
+				name: "slug",
+				label: "App slug",
+				hint: "The name in the app's address, github.com/apps/<slug>: people hand it work by mentioning @<slug>.",
+				secret: false,
+			},
+			{
+				name: "label",
+				label: "Issue label",
+				hint: "An issue given this label is handed to the Agent too; leave blank to take mentions only.",
+				secret: false,
+				optional: true,
+			},
 		],
 
 		// an installation access token lasts an hour
@@ -284,8 +328,15 @@ export const github: WorkSource = {
 		},
 	},
 
-	// a public repository's comments are world-readable, so the Admin opens each repository the app answers in
-	sharedScopes: "listed",
+	// GitHub's own MCP Server takes the App's user token, which also signs git in to github.com in the person's Sandbox
+	mcp: {
+		url: "https://api.githubcopilot.com/mcp/",
+		git: {
+			host: "github.com",
+			username: "x-access-token",
+			tokenEnv: "GH_TOKEN",
+		},
+	},
 
 	async post({ token }, sessionId, { type, body }, fetch) {
 		// GitHub has no status to show work under way, and a comment per thought buries the thread: `accept`'s 👀 says it heard
@@ -311,11 +362,11 @@ export const github: WorkSource = {
 	},
 
 	// its issue or pull request, the repository it works in, and the comment that asked
-	firstMessage: (event, repo) =>
+	firstMessage: (event) =>
 		[
 			event.issue &&
 				`GitHub ${event.issue.identifier}: ${event.issue.title}\n${event.issue.url}`,
-			`Repository: ${repo ?? event.scope}`,
+			`Repository: ${event.scope}`,
 			event.issue?.description,
 			event.text,
 		]

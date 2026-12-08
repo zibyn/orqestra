@@ -48,6 +48,13 @@ Compose 启动八个服务：`postgres`、`rustfs`（存放 Attachment 与 Skill
 
 升级：`docker compose pull && docker compose up -d`，迁移会在 api 和 worker 启动前自动执行。
 
+从各 User 自己连接 Integration 之前的版本升级时，已装好的 GitHub、Linear、飞书在 api 启动时各得到一个自己的 MCP Server（id 即 `github`、`linear`、`feishu`）。Admin 还需要：
+
+- 把 `<ORQESTRA_URL>/api/connections/callback` 登记为回调地址：GitHub App 的 Callback URL、Linear OAuth 应用的 Callback URL、飞书应用「安全设置 → 重定向 URL」；
+- 在飞书开放平台导入用户身份权限（见 `/console/feishu` 页的步骤）。
+
+之后每个 User 在「连接」页对每个 Integration 连接一次。Admin 手动添加、id 为 `github` 或 `linear` 的 MCP Server 会被接管，已有的连接随之断开；其他手动添加、带 Git Host 的 GitHub MCP Server 请删掉。
+
 ### 环境变量
 
 | 变量 | 必填 | 说明 |

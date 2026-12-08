@@ -25,10 +25,14 @@ import { cut } from "@orqestra/db/cut";
 import type { Fetch, McpServer } from "./index.ts";
 import { discoverAuthorization, type OAuthDiscoveryStep } from "./oauth.ts";
 
-/** Who Orqestra is to an MCP Server: the request headers its Admin set, and for a per-User OAuth one the User's token. */
+/**
+ * Who Orqestra is to an MCP Server: the request headers its Admin set, and for a per-User OAuth one the User's token, in
+ * `tokenHeader` when it names one.
+ */
 export type McpIdentity = {
 	headers: Record<string, string>;
 	authProvider?: AuthProvider;
+	tokenHeader?: string;
 };
 
 /** An MCP Server's Tool, saying which server it is from. */
@@ -162,7 +166,11 @@ export async function mcpTools(
 				const server = servers[id];
 				const connection = await connectMcpServer(
 					server.url,
-					{ headers: server.headers, authProvider: auth[id] },
+					{
+						headers: server.headers,
+						authProvider: auth[id],
+						tokenHeader: server.tokenHeader,
+					},
 					{ signal, timeoutMs, fetch },
 				);
 				connections.push(connection);
@@ -246,13 +254,25 @@ export async function connectMcpServer(
 	// closing ends every request, the version probe included, which the SDK does not tie to its own close
 	const open = new AbortController();
 	const send = fetch ?? globalThis.fetch;
+	const { tokenHeader, authProvider } = identity;
+	// the SDK sends the token as `Authorization: Bearer`, and refreshes it on a 401; this server takes it bare in its own header
+	const moved = (headers: RequestInit["headers"]) => {
+		if (!tokenHeader || !authProvider) return headers;
+		const moving = new Headers(headers);
+		const bearer = moving.get("authorization");
+		if (bearer === null) return headers;
+		moving.delete("authorization");
+		moving.set(tokenHeader, bearer.replace(/^Bearer /, ""));
+		return moving;
+	};
 	const transport = () =>
 		new StreamableHTTPClientTransport(new URL(url), {
 			requestInit: { headers: identity.headers },
-			authProvider: identity.authProvider,
+			authProvider,
 			fetch: (input, init) =>
 				send(input, {
 					...init,
+					headers: moved(init?.headers),
 					signal: init?.signal
 						? AbortSignal.any([init.signal, open.signal])
 						: open.signal,
@@ -313,7 +333,7 @@ export type TaskRequestOptions = {
  * Orqestra's identity, reports it failed; throws when the server cannot be asked, which may pass.
  */
 export async function pollMcpTask(
-	server: Pick<McpServer, "url" | "headers">,
+	server: Pick<McpServer, "url" | "headers" | "tokenHeader">,
 	reference: SerializedTaskReference,
 	options: TaskRequestOptions,
 ): Promise<McpTaskState> {
@@ -343,14 +363,14 @@ export async function pollMcpTask(
 
 /** Asks the task's MCP Server, as configured now, once to cancel it; throws when it cannot be asked. */
 export async function cancelMcpTask(
-	server: Pick<McpServer, "url" | "headers">,
+	server: Pick<McpServer, "url" | "headers" | "tokenHeader">,
 	reference: SerializedTaskReference,
 	{ fetch, timeoutMs, authProvider }: TaskRequestOptions,
 ) {
 	const signal = AbortSignal.timeout(timeoutMs * 2);
 	const connection = await connectMcpServer(
 		server.url,
-		{ headers: server.headers, authProvider },
+		{ headers: server.headers, authProvider, tokenHeader: server.tokenHeader },
 		{ signal, timeoutMs, fetch },
 	);
 	try {
@@ -362,14 +382,14 @@ export async function cancelMcpTask(
 
 /** One `tasks/get` for the task, as `pollMcpTask` reports it; throws on any error. */
 async function getTaskState(
-	server: Pick<McpServer, "url" | "headers">,
+	server: Pick<McpServer, "url" | "headers" | "tokenHeader">,
 	reference: SerializedTaskReference,
 	{ fetch, timeoutMs, authProvider }: TaskRequestOptions,
 ): Promise<McpTaskState> {
 	const signal = AbortSignal.timeout(timeoutMs * 2);
 	const connection = await connectMcpServer(
 		server.url,
-		{ headers: server.headers, authProvider },
+		{ headers: server.headers, authProvider, tokenHeader: server.tokenHeader },
 		{ signal, timeoutMs, fetch },
 	);
 	try {
@@ -471,7 +491,7 @@ export type McpTestResult =
  * Within `timeoutMs` in all; never throws.
  */
 export async function testMcpServer(
-	server: Pick<McpServer, "url" | "headers" | "auth">,
+	server: Pick<McpServer, "url" | "headers" | "auth" | "authorization">,
 	{ fetch, timeoutMs = 15_000 }: { fetch?: Fetch; timeoutMs?: number } = {},
 ): Promise<McpTestResult> {
 	const signal = AbortSignal.timeout(timeoutMs);
@@ -532,7 +552,7 @@ export async function probeMcpServer(
 
 // Finds the authorization server the way connecting does, saying which step failed
 async function findAuthorizationServer(
-	server: Pick<McpServer, "url" | "headers">,
+	server: Pick<McpServer, "url" | "headers" | "authorization">,
 	signal: AbortSignal,
 	fetch: Fetch,
 ): Promise<McpTestResult> {

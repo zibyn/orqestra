@@ -27,8 +27,11 @@ const users: Record<string, { id: string; name: string; admin: boolean }> = {
 
 let linear = fakeLinear();
 const orqestraUrl = "https://orqestra.example.com";
+const config = createCapabilities(db, memoryStore().store);
+/** Reloads the MCP Servers here at once, as every process does on the NOTIFY of a change: truncating sends none. */
+const reload = () => config.mcpServers.write(async () => {});
 const api = createApp({
-	config: createCapabilities(db, memoryStore().store),
+	config,
 	session: async (request) => ({
 		user: users[request.headers.get("x-user") ?? ""] ?? null,
 		cookies: [],
@@ -83,7 +86,10 @@ const workspace = async () =>
 
 describe.skipIf(!url)("installing the Linear app through the api", () => {
 	const reset = async () => {
-		await db.execute(sql`truncate integration_installation`);
+		await db.execute(
+			sql`truncate integration_installation, mcp_server cascade`,
+		);
+		await reload();
 		linear = fakeLinear();
 	};
 	beforeEach(reset);
@@ -93,8 +99,19 @@ describe.skipIf(!url)("installing the Linear app through the api", () => {
 		const before = await call("GET", "/linear");
 		expect(before.body).toEqual({
 			installation: null,
-			callbackUrl: `${orqestraUrl}/api/linear/callback`,
-			webhookUrl: `${orqestraUrl}/api/linear/webhook`,
+			enabled: true,
+			accounts: 0,
+			setup: expect.arrayContaining([
+				expect.objectContaining({
+					copy: [
+						`${orqestraUrl}/api/linear/callback`,
+						`${orqestraUrl}/api/connections/callback`,
+					],
+				}),
+				expect.objectContaining({
+					copy: [`${orqestraUrl}/api/linear/webhook`],
+				}),
+			]),
 		});
 
 		const {
@@ -124,8 +141,6 @@ describe.skipIf(!url)("installing the Linear app through the api", () => {
 		const after = await call("GET", "/linear");
 		expect(after.body.installation).toEqual({
 			clientId: "lin-client",
-			defaultAgentId: null,
-			scopeRepos: {},
 			clientSecretReadable: true,
 			webhookSecretReadable: true,
 			workspace: "Acme",
@@ -268,46 +283,16 @@ describe.skipIf(!url)("installing the Linear app through the api", () => {
 		expect(await workspace()).toBeNull();
 	});
 
-	it("saves the Agent of the Conversations Linear opens and each team's repository, once the app's credentials are", async () => {
-		const settings = {
-			defaultAgentId: "general",
-			scopeRepos: { ENG: "acme/web" },
-		};
-		const put = (body: unknown) =>
-			call("PUT", "/linear/conversations", { body });
-		expect((await put(settings)).body.errors).toEqual({
-			"": { code: "not_found" },
-		});
-
-		await start();
-		expect((await put(settings)).status).toBe(200);
-		expect((await call("GET", "/linear")).body.installation).toMatchObject(
-			settings,
-		);
-		expect(
-			(await put({ ...settings, defaultAgentId: "gone" })).body.errors,
-		).toEqual({ defaultAgentId: { code: "not_found" } });
-		const bad = await put({ ...settings, scopeRepos: { ENG: "not a repo" } });
-		expect(bad.status).toBe(422);
-		expect(Object.keys(bad.body.errors)).toEqual(["scopeRepos.ENG"]);
-	});
-
 	it("is for Admins only, the callback too", async () => {
 		await start();
 		for (const [method, path] of [
 			["GET", "/linear"],
 			["POST", "/linear"],
-			["PUT", "/linear/conversations"],
 			["GET", "/linear/callback?code=c&state=s"],
 		] as const) {
 			const { status } = await call(method, path, {
 				user: "u1",
-				body:
-					method === "POST"
-						? credentials
-						: method === "PUT"
-							? { defaultAgentId: "general", scopeRepos: {} }
-							: undefined,
+				body: method === "POST" ? credentials : undefined,
 			});
 			expect(status).toBe(403);
 		}
@@ -317,7 +302,10 @@ describe.skipIf(!url)("installing the Linear app through the api", () => {
 
 describe.skipIf(!url)("linking a User's Linear account through the api", () => {
 	const reset = async () => {
-		await db.execute(sql`truncate integration_installation, "user" cascade`);
+		await db.execute(
+			sql`truncate integration_installation, mcp_server, "user" cascade`,
+		);
+		await reload();
 		linear = fakeLinear();
 	};
 	beforeEach(async () => {
@@ -331,15 +319,18 @@ describe.skipIf(!url)("linking a User's Linear account through the api", () => {
 
 	const install = async () => {
 		await callback(linear.authorize(await start()));
+		await reload();
 	};
-	/** Starts linking as `user`: the Linear authorization URL. */
+	/** Starts connecting Linear's MCP Server as `user`: the Linear authorization URL. */
 	const startLink = async (user = "u1") => {
-		const { status, body } = await call("POST", "/linear/account", { user });
+		const { status, body } = await call("POST", "/connections/linear", {
+			user,
+		});
 		expect(status).toBe(200);
 		return body.url as string;
 	};
 	const linkBack = (query: URLSearchParams, user = "u1") =>
-		call("GET", `/linear/callback?${query}`, { user });
+		call("GET", `/connections/callback?${query}`, { user });
 	const accounts = async () =>
 		(
 			await db.execute<{ external_id: string; user_id: string }>(
@@ -347,56 +338,113 @@ describe.skipIf(!url)("linking a User's Linear account through the api", () => {
 			)
 		).rows;
 
-	it("links the Linear user who authorized as themselves to the signed-in User, keeping none of their tokens", async () => {
+	it("links the Linear user who connects Linear's MCP Server through the app's client, keeping their token as the Connection, and unlinks them on disconnecting", async () => {
 		expect((await call("GET", "/linear/account", { user: "u1" })).body).toEqual(
 			{ installed: false, account: null },
 		);
 		await install();
+		// the account-only authorization is not used
+		expect((await call("POST", "/linear/account", { user: "u1" })).status).toBe(
+			404,
+		);
 		const url = new URL(await startLink());
+		expect(`${url.origin}${url.pathname}`).toBe(
+			"https://linear.app/oauth/authorize",
+		);
+		expect(url.searchParams.get("client_id")).toBe("lin-client");
 		expect(url.searchParams.get("actor")).toBeNull();
-		expect(url.searchParams.get("scope")).toBe("read");
+		expect(url.searchParams.get("scope")).toBe("read,write");
 		expect(url.searchParams.get("redirect_uri")).toBe(
-			`${orqestraUrl}/api/linear/callback`,
+			`${orqestraUrl}/api/connections/callback`,
 		);
 
 		const back = await linkBack(linear.authorize(url.href));
-		expect(back.status).toBe(302);
-		expect(back.location).toBe("/connections?linked=linear");
+		expect(back.location).toBe("/connections?connected=linear");
 		expect(await accounts()).toEqual([
 			{ external_id: "lin-user-1", user_id: "u1" },
 		]);
-		// the app's token from the install, and the person's, revoked once read
-		expect(linear.revoked).toEqual(["access-2"]);
+		expect(linear.revoked).toEqual([]);
 		const status = await call("GET", "/linear/account", { user: "u1" });
 		expect(status.body).toMatchObject({
 			installed: true,
 			account: { name: "Uma" },
 		});
 		expect(status.text).not.toContain("access-");
+		const connections = await call("GET", "/connections", { user: "u1" });
+		expect(connections.body).toMatchObject([
+			{ id: "linear", status: "connected" },
+		]);
+		expect(connections.text).not.toContain("access-");
+		expect(
+			(await call("GET", "/integrations", { user: "u1" })).body,
+		).toContainEqual(
+			expect.objectContaining({ kind: "linear", mcp: "linear" }),
+		);
 
 		expect(
-			(await call("DELETE", "/linear/account", { user: "u1" })).status,
+			(await call("DELETE", "/connections/linear", { user: "u1" })).status,
 		).toBe(200);
 		expect(await accounts()).toEqual([]);
+		// at Linear's RFC 7009 endpoint
+		expect(linear.revoked).toEqual(["refresh-2"]);
+		expect(
+			(await call("DELETE", "/connections/linear", { user: "u1" })).status,
+		).toBe(404);
 	});
 
-	it("never links on a state started by another User, or with none signed in, and tells the console's callback apart", async () => {
+	it("lets the User pick an Agent they may pick for the work they hand in, or the default, and keeps it when they reconnect", async () => {
+		const pick = (agentId: string | null) =>
+			call("PUT", "/linear/account", { user: "u1", body: { agentId } });
+		await install();
+		expect((await pick("general")).status).toBe(404);
+
+		await linkBack(linear.authorize(await startLink()));
+		expect(
+			(await call("GET", "/linear/account", { user: "u1" })).body.account,
+		).toMatchObject({ name: "Uma", agentId: null });
+		const gone = await pick("gone");
+		expect(gone.status).toBe(422);
+		expect(gone.body.errors).toEqual({ agentId: { code: "not_found" } });
+		expect(await pick("general")).toMatchObject({
+			status: 200,
+			body: { agentId: "general" },
+		});
+		// reconnecting replaces the account, not what its User picked
+		await db.execute(
+			sql`update mcp_connection set status = 'needs_reconnect' where user_id = 'u1'`,
+		);
+		await linkBack(linear.authorize(await startLink()));
+		expect(
+			(await call("GET", "/linear/account", { user: "u1" })).body.account,
+		).toMatchObject({ agentId: "general" });
+		expect((await pick(null)).body).toEqual({ agentId: null });
+		expect(
+			(await call("GET", "/linear/account", { user: "u1" })).body.account
+				.agentId,
+		).toBeNull();
+	});
+
+	it("never links on a state started by another User, nor signed out, and tells the console's callback apart", async () => {
 		await install();
 		const query = linear.authorize(await startLink("u1"));
 		expect((await linkBack(query, "a1")).location).toBe(
 			"/connections?error=state_invalid",
 		);
-		expect((await linkBack(query, "nobody")).location).toBe(
-			"/connections?error=state_invalid",
-		);
+		expect((await linkBack(query, "nobody")).status).toBe(401);
 		expect(await accounts()).toEqual([]);
 		// an installation's state is still the Admin's
 		expect(
-			(await linkBack(new URLSearchParams({ code: "c", state: "s" }))).status,
+			(
+				await call(
+					"GET",
+					`/linear/callback?${new URLSearchParams({ code: "c", state: "s" })}`,
+					{ user: "u1" },
+				)
+			).status,
 		).toBe(403);
 	});
 
-	it("gives the Linear user to whoever last authorized as them, one account per User", async () => {
+	it("gives the Linear user to whoever last connected as them, one account per User", async () => {
 		await install();
 		await linkBack(linear.authorize(await startLink("u1")), "u1");
 		await linkBack(linear.authorize(await startLink("a1")), "a1");
@@ -405,8 +453,10 @@ describe.skipIf(!url)("linking a User's Linear account through the api", () => {
 		]);
 	});
 
-	it("starts no link before the app's credentials are saved", async () => {
-		const { status } = await call("POST", "/linear/account", { user: "u1" });
+	it("has nothing to connect before the app's credentials are saved", async () => {
+		const { status } = await call("POST", "/connections/linear", {
+			user: "u1",
+		});
 		expect(status).toBe(404);
 	});
 });

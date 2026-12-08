@@ -79,10 +79,10 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 		const before = await call("GET", "/email/credentials");
 		expect(before.body).toEqual({
 			name: "Fake Chat",
-			sharedScopes: "listed",
 			fields: [
 				{
 					name: "appId",
+					label: "App ID",
 					secret: false,
 					optional: false,
 					value: "",
@@ -90,6 +90,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				},
 				{
 					name: "appSecret",
+					label: "App secret",
 					secret: true,
 					optional: false,
 					value: "",
@@ -97,6 +98,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				},
 				{
 					name: "region",
+					label: "Region",
 					secret: false,
 					optional: true,
 					value: "",
@@ -104,8 +106,15 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				},
 			],
 			installation: null,
-			callbackUrl: null,
-			webhookUrl: null,
+			enabled: true,
+			accounts: 0,
+			// a path of Orqestra's, as the URL to paste
+			setup: [
+				{
+					text: "Create an app.",
+					copy: ["https://orqestra.example.com/api/email/webhook"],
+				},
+			],
 		});
 		const missing = await call("PUT", "/email/credentials", {
 			body: { appId: " cli-1 " },
@@ -133,6 +142,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 		expect(after.body.fields).toEqual([
 			{
 				name: "appId",
+				label: "App ID",
 				secret: false,
 				optional: false,
 				value: "cli-1",
@@ -140,6 +150,7 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 			},
 			{
 				name: "appSecret",
+				label: "App secret",
 				secret: true,
 				optional: false,
 				value: "",
@@ -147,38 +158,15 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 			},
 			{
 				name: "region",
+				label: "Region",
 				secret: false,
 				optional: true,
 				value: "",
 				readable: false,
 			},
 		]);
-		expect(after.body.installation).toEqual({
-			workspace: "Acme Chat",
-			defaultAgentId: null,
-			scopeRepos: {},
-			openScopes: [],
-		});
+		expect(after.body.installation).toEqual({ workspace: "Acme Chat" });
 		expect(after.text).not.toContain("app-s3cret");
-
-		const opened = await call("PUT", "/email/conversations", {
-			body: {
-				defaultAgentId: "general",
-				scopeRepos: { "group-1": "acme/web" },
-				openScopes: ["group-1"],
-			},
-		});
-		expect(opened.status).toBe(200);
-		expect(
-			(await call("GET", "/email/credentials")).body.installation.openScopes,
-		).toEqual(["group-1"]);
-		// leaving the opened scopes out keeps them
-		await call("PUT", "/email/conversations", {
-			body: { defaultAgentId: "general", scopeRepos: {} },
-		});
-		expect(
-			(await call("GET", "/email/credentials")).body.installation.openScopes,
-		).toEqual(["group-1"]);
 	});
 
 	it("is for Admins only, answers 404 for another kind of install or a kind it does not serve, and lists what Users connect", async () => {
@@ -205,6 +193,8 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				name: "Linear",
 				install: "oauth",
 				proof: "oauth",
+				mcp: "linear",
+				enabled: true,
 				workspace: null,
 				account: null,
 			},
@@ -213,6 +203,8 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 				name: "Fake Chat",
 				install: "credentials",
 				proof: "private-link",
+				mcp: null,
+				enabled: true,
 				workspace: "Acme Chat",
 				account: null,
 			},
@@ -220,6 +212,71 @@ describe.skipIf(!url)("a chat's app and accounts through the api", () => {
 		expect(
 			(await call("GET", "/integrations", { user: "nobody" })).status,
 		).toBe(401);
+	});
+
+	it("lets the Admin disable it, keeping its credentials and accounts, hidden from Members and marked for the Admin until it is enabled", async () => {
+		await call("PUT", "/email/credentials", {
+			body: { appId: "cli-1", appSecret: "app-s3cret" },
+		});
+		const link =
+			new URL(
+				privateLink(
+					chat.source,
+					{ id: "chat-user-1", name: "Uma C." },
+					"https://o.example",
+				),
+			).searchParams.get("link") ?? "";
+		await call("POST", "/integrations/link", { user: "u1", body: { link } });
+		const listed = async (user: string) =>
+			(await call("GET", "/integrations", { user })).body.map(
+				(i: { kind: string; enabled: boolean }) => [i.kind, i.enabled],
+			);
+		expect(
+			(
+				await call("PUT", "/email/enabled", {
+					user: "u1",
+					body: { enabled: false },
+				})
+			).status,
+		).toBe(403);
+
+		const off = await call("PUT", "/email/enabled", {
+			body: { enabled: false },
+		});
+		expect(off.body).toEqual({ enabled: false });
+		expect(await listed("u1")).toEqual([["linear", true]]);
+		expect(await listed("a1")).toEqual([
+			["linear", true],
+			["email", false],
+		]);
+		const page = (await call("GET", "/email/credentials")).body;
+		expect(page).toMatchObject({
+			enabled: false,
+			accounts: 1,
+			installation: { workspace: "Acme Chat" },
+		});
+		expect(page.fields[0]).toMatchObject({ value: "cli-1" });
+		expect(
+			(await call("GET", "/email/account", { user: "u1" })).body,
+		).toMatchObject({ installed: false, account: { name: "Uma C." } });
+
+		await call("PUT", "/email/enabled", { body: { enabled: true } });
+		const back = (await call("GET", "/integrations", { user: "u1" })).body;
+		expect(back[1]).toMatchObject({
+			kind: "email",
+			enabled: true,
+			workspace: "Acme Chat",
+			account: { name: "Uma C." },
+		});
+		// one never set up can be disabled before its credentials are entered
+		expect(
+			(await call("PUT", "/linear/enabled", { body: { enabled: false } })).body,
+		).toEqual({ enabled: false });
+		expect(await listed("u1")).toEqual([["email", true]]);
+		expect((await call("GET", "/linear")).body).toMatchObject({
+			enabled: false,
+			accounts: 0,
+		});
 	});
 
 	it("links the User who confirms a private link, never on opening it, and unlinks them", async () => {

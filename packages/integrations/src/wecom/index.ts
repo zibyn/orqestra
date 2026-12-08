@@ -1,6 +1,5 @@
 // WeCom (企业微信) as an Integration: its AI bot (智能机器人) installs by the bot's id and secret, holds a long connection that WeCom
 // pushes each message to the bot down, and answers down the same connection. https://developer.work.weixin.qq.com/document/path/101463
-// The Admin sets the bot's API mode to 长连接 (long connection) in WeCom; switching a bot's mode disables its callback URL.
 // WeCom keeps one connection per bot: a new one kicks the old, so only the worker holding the installation's lock connects
 // (`exclusive`), and the core sends every post to it.
 // A userid is opaque and scoped to the enterprise: WeCom encrypts it unless the enterprise's super-admin created the bot, so it is no
@@ -303,11 +302,23 @@ export function wecomSource(
 	return {
 		kind: "wecom",
 		name: "WeCom",
+		setup: [
+			{
+				text: "In WeCom's admin console, create an AI bot (智能机器人) and choose API mode.",
+				url: "https://work.weixin.qq.com/wework_admin/frame",
+			},
+			{
+				text: "Set its API mode to long connection (长连接), so Orqestra needs no public address; this turns off the bot's callback URL.",
+			},
+			{
+				text: "Enter the bot's Bot ID and Secret below and save. People then write to the bot one-to-one, or @-mention it in a group chat it is in.",
+			},
+		],
 		install: {
 			mode: "credentials",
 			fields: [
-				{ name: "botId", secret: false },
-				{ name: "secret", secret: true },
+				{ name: "botId", label: "Bot ID", secret: false },
+				{ name: "secret", label: "Secret", secret: true },
 			],
 			// an authenticated subscribe, then closed; the subscribe's answer names nothing, so the bot is named by its id
 			// WeCom keeps one connection per bot, so proving them kicks a worker's, which the core connects again after its back-off
@@ -354,7 +365,6 @@ export function wecomSource(
 				await push(held(botId).client, botId, person.id, 1, body);
 			},
 		},
-		sharedScopes: "listed",
 
 		// Pushed, as Qwen Code does: a reply on the incoming frame takes updates for 6 minutes (WeCom answers 846608 past it, not at the
 		// documented 10) and a Run takes minutes to hours. So the `thought` answers the frame at once with a finished line, leaving no
@@ -377,13 +387,12 @@ export function wecomSource(
 			await push(held(botId).client, botId, chatid, chat_type, body);
 		},
 
-		// who wrote, where, the repository the chat works in, and what they wrote
-		firstMessage: (event: SessionEvent, repo) =>
+		// who wrote, where, and what they wrote
+		firstMessage: (event: SessionEvent) =>
 			[
 				event.shared
 					? `WeCom message from ${event.from?.name} in group chat ${event.scope}`
 					: `WeCom message from ${event.from?.name}`,
-				repo && `Repository: ${repo}`,
 				event.text,
 			]
 				.filter(Boolean)

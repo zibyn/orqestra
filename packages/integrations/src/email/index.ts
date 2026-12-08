@@ -344,18 +344,57 @@ export function emailSource({
 	return {
 		kind: "email",
 		name: "Email",
+		setup: [
+			{
+				text: "Create a mailbox for the app, such as agent@your-company.com, on a domain whose mail is signed with DKIM: people hand work in by writing to it, and only mail whose sender's domain signed it is taken.",
+			},
+			{
+				text: "Turn on IMAP and SMTP sign-in with a password for it (an app password where two-step verification is on). An Exchange Online mailbox, which takes only OAuth, cannot be used.",
+			},
+		],
 		install: {
 			mode: "credentials",
 			fields: [
-				{ name: "address", secret: false },
-				{ name: "imapHost", secret: false },
-				{ name: "imapPort", secret: false },
-				{ name: "smtpHost", secret: false },
-				{ name: "smtpPort", secret: false },
-				{ name: "username", secret: false },
-				{ name: "password", secret: true },
-				// optional: the mailbox server's authserv-id, whose Authentication-Results' dmarc=pass also proves a From
-				{ name: "trustedAuthservId", secret: false },
+				{ name: "address", label: "Email address", secret: false },
+				{
+					name: "imapHost",
+					label: "IMAP server",
+					hint: "Such as imap.example.com.",
+					secret: false,
+				},
+				{
+					name: "imapPort",
+					label: "IMAP port",
+					hint: "Usually 993.",
+					secret: false,
+				},
+				{
+					name: "smtpHost",
+					label: "SMTP server",
+					hint: "Such as smtp.example.com.",
+					secret: false,
+				},
+				{
+					name: "smtpPort",
+					label: "SMTP port",
+					hint: "465 (TLS) or 587 (STARTTLS).",
+					secret: false,
+				},
+				{
+					name: "username",
+					label: "Username",
+					hint: "Usually the email address.",
+					secret: false,
+				},
+				{ name: "password", label: "Password", secret: true },
+				// the mailbox server's authserv-id, whose Authentication-Results' dmarc=pass also proves a From
+				{
+					name: "trustedAuthservId",
+					label: "Trusted authserv-id",
+					hint: "Only for senders whose own domain does not sign with DKIM (such as Microsoft 365): the mailbox server's name in its Authentication-Results headers, whose dmarc=pass then vouches for them.",
+					secret: false,
+					optional: true,
+				},
 			],
 			async workspace({ credentials }) {
 				const client = imap(credentials, true);
@@ -464,7 +503,6 @@ export function emailSource({
 				);
 			},
 		},
-		sharedScopes: "all",
 
 		// a thought would be a mail per step, so only what closes the turn is sent
 		async post({ credentials }, sessionId, { type, body }) {
@@ -482,11 +520,10 @@ export function emailSource({
 			);
 		},
 
-		firstMessage(event, repo) {
+		firstMessage(event) {
 			const { subject } = JSON.parse(event.sessionId) as Thread;
 			return [
 				`Email from ${event.from?.name} <${event.from?.id}>: ${subject || "(no subject)"}`,
-				repo && `Repository: ${repo}`,
 				event.text,
 			]
 				.filter(Boolean)

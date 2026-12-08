@@ -43,6 +43,7 @@ const texts: {
 	required: () => m.save_required(),
 	credentials_refused: (e) => m.credentials_refused({ detail: e.detail }),
 	link_invalid: () => m.link_invalid(),
+	managed: () => m.save_managed(),
 };
 
 /** A field error of a /console save, in the User's language. */

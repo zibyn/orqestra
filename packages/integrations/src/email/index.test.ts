@@ -319,7 +319,7 @@ describe("answering", () => {
 
 	it("opens a Conversation with who wrote, the subject and the text", async () => {
 		const e = await event(fixture("new.eml"));
-		expect(emailSource().firstMessage(e, undefined)).toBe(
+		expect(emailSource().firstMessage(e)).toBe(
 			"Email from Alice Liu <alice@example.com>: Fix the login redirect\n\nAfter signing in, the app sends me back to /login.\nCan you find out why?",
 		);
 	});

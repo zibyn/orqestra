@@ -75,6 +75,23 @@ export async function linearGraphql(
 export const linear: WorkSource = {
 	kind: "linear",
 	name: "Linear",
+	setup: [
+		{
+			text: "In Linear, under Settings → API → OAuth applications, create a new application.",
+			url: "https://linear.app/settings/api/applications/new",
+		},
+		{
+			text: "Add both of these as its callback URLs: the first is where a Linear workspace admin installs the app, the second where each User connects their Linear account (scope read,write, which also gives the Agent Linear's MCP Tools as them).",
+			copy: ["/api/linear/callback", "/api/connections/callback"],
+		},
+		{
+			text: "Turn on webhooks, set this as the webhook URL and tick Agent session events.",
+			copy: ["/api/linear/webhook"],
+		},
+		{
+			text: "Create it, enter its client ID, client secret and webhook signing secret below, then install it in your Linear workspace.",
+		},
+	],
 	install: {
 		mode: "oauth",
 		authorize: {
@@ -101,8 +118,9 @@ export const linear: WorkSource = {
 		mode: "oauth",
 		authorizeUrl: "https://linear.app/oauth/authorize",
 		tokenUrl: "https://api.linear.app/oauth/token",
-		// a person's own authorization (actor=user, the default) is only to learn who they are
-		scope: "read",
+		// a person's own authorization (actor=user, the default): who they are, and every Tool of Linear's MCP Server as them
+		scope: "read,write",
+		revocationUrl: "https://api.linear.app/oauth/revoke",
 
 		async account(accessToken, fetch) {
 			const { viewer } = z
@@ -125,8 +143,8 @@ export const linear: WorkSource = {
 		},
 	},
 
-	// an issue's session is read by its whole workspace
-	sharedScopes: "all",
+	// Linear's MCP Server takes a token of an existing Linear OAuth app as it is (linear.app/docs/mcp), not only its own DCR one's
+	mcp: { url: "https://mcp.linear.app/mcp" },
 
 	ingress: {
 		mode: "webhook",
@@ -201,12 +219,11 @@ export const linear: WorkSource = {
 		);
 	},
 
-	// its issue, the repository its team works in, and what it was started with
-	firstMessage: (event: SessionEvent, repo) =>
+	// its issue and what it was started with
+	firstMessage: (event: SessionEvent) =>
 		[
 			event.issue &&
 				`Linear issue ${event.issue.identifier}: ${event.issue.title}\n${event.issue.url}`,
-			repo && `Repository: ${repo}`,
 			event.issue?.description,
 			event.text,
 		]

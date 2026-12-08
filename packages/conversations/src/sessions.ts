@@ -9,9 +9,9 @@ import {
 } from "@orqestra/db/schema";
 import {
 	type Activity,
+	accountOf,
 	accountUser,
 	auth,
-	conversationSettings,
 	type Fetch,
 	postActivity,
 	type SessionEvent,
@@ -69,12 +69,13 @@ const postClosing = async (
 
 /**
  * Acts on a session's event: the first one from a session opens its Conversation, as the Orqestra User the sender linked their
- * Integration Account to, and the app says so in the session; a later prompt goes to that Conversation, a stop stops it and says so, a
- * reset stops it and leaves it, so the session's next message opens another. A sender who linked none is asked to, at Orqestra's
- * Connections page under `orqestraUrl`, or sent a link to open there where only they read it, and to reply once they have. A shared
- * session of a source that answers only where the Admin opened it is told so, and nothing else; so is an event the source does not
- * accept from its sender, with its reason. Anything else the session should hear of is posted to it as an error. Converges when run
- * again: a session opens one Conversation however often it is delivered.
+ * Integration Account to, with the Agent that User picked for it, or the default Agent when they picked none or theirs is no longer
+ * pickable, and the app says so in the session; a later prompt goes to that Conversation, a stop stops it and says so, a reset stops it
+ * and leaves it, so the session's next message opens another. A sender who linked none is asked to, at Orqestra's Connections page
+ * under `orqestraUrl`, or sent a link to open there where only they read it, and to reply once they have. A shared session (a group
+ * chat) reaches the Agent wherever a linked User mentions the app: their asking there is their consent to its being answered there. An
+ * event the source does not accept from its sender is told the reason. Anything else the session should hear of is posted to it as an
+ * error. Converges when run again: a session opens one Conversation however often it is delivered.
  */
 export async function handleSessionEvent(
 	source: WorkSource,
@@ -84,15 +85,6 @@ export async function handleSessionEvent(
 ) {
 	const post = (type: Activity["type"], body: string) =>
 		postActivity(source, event.sessionId, { type, body }, { fetch });
-	// what the Agent replies is read by everyone there, and it acts as the sender, with their Connections
-	if (event.shared && source.sharedScopes === "listed") {
-		const opened = (await conversationSettings(source))?.openScopes ?? [];
-		if (!event.scope || !opened.includes(event.scope))
-			return post(
-				"error",
-				"Orqestra's Agent does not answer here: the Admin has not opened this chat to it. Message the app directly instead.",
-			);
-	}
 	const sessionIs = and(
 		eq(integrationSession.kind, source.kind),
 		eq(integrationSession.sessionId, event.sessionId),
@@ -226,16 +218,24 @@ export async function handleSessionEvent(
 			return;
 		}
 		if (!session) {
-			const settings = await conversationSettings(source);
-			await conversations
-				.send(sender.id, {
-					agentId: settings?.defaultAgentId ?? undefined,
-					text: source.firstMessage(
-						event,
-						event.scope ? settings?.scopeRepos[event.scope] : undefined,
-					),
+			const open = (agentId: string | undefined) =>
+				conversations.send(sender.id, {
+					agentId,
+					text: source.firstMessage(event),
 					origin: source.kind,
 					session: { kind: source.kind, id: event.sessionId },
+				});
+			const picked = (await accountOf(source, sender.id))?.agentId;
+			await open(picked ?? undefined)
+				.catch((error) => {
+					// the Agent the User picked is no longer one they may pick: the default takes their work
+					if (
+						picked &&
+						error instanceof ConversationError &&
+						error.code === "agent_not_pickable"
+					)
+						return open(undefined);
+					throw error;
 				})
 				.catch((error) => {
 					// opened by this event's earlier delivery, which may not have said so

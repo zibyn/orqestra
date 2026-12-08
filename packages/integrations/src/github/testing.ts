@@ -169,9 +169,12 @@ export function fakeGitHub({
 				return json({ ...user, type: "User" });
 			}
 
+			// a token, or the person's whole grant of the app by one of its tokens
 			if (
-				path ===
-					`https://api.github.com/applications/${credentials.clientId}/token` &&
+				(path ===
+					`https://api.github.com/applications/${credentials.clientId}/token` ||
+					path ===
+						`https://api.github.com/applications/${credentials.clientId}/grant`) &&
 				method === "DELETE"
 			) {
 				const basic = Buffer.from(

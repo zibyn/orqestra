@@ -1,5 +1,10 @@
 import type { Agents } from "@orqestra/agents/live";
-import { linkByConnection, type WorkSource } from "@orqestra/integrations";
+import {
+	accountOf,
+	linkByConnection,
+	unlinkAccount,
+	type WorkSource,
+} from "@orqestra/integrations";
 import { sources as served } from "@orqestra/integrations/sources";
 import {
 	clientMetadataDocument,
@@ -21,7 +26,8 @@ const refused = (code: string) => ({ errors: { serverId: { code } } });
 
 /**
  * /api/connections: the signed-in User's own Connections to per-User OAuth MCP Servers, and the two addresses authorization servers
- * know Orqestra by, under `orqestraUrl`: the callback, and the Client ID Metadata Document (served signed out).
+ * know Orqestra by, under `orqestraUrl`: the callback, and the Client ID Metadata Document (served signed out). A Connection to an
+ * Integration's own MCP Server is also the User's Integration Account there: made, it links the account; ended, it unlinks it.
  */
 export const connectionRoutes = (
 	signedIn: SignedIn,
@@ -49,7 +55,7 @@ export const connectionRoutes = (
 			.use(signedIn)
 			// the popup lands here from the authorization server, then on the Connections page, which tells its opener
 			.get("/callback", async ({ user, request, redirect }) => {
-				const { serverId, error } = user
+				let { serverId, error } = user
 					? await finishConnection(
 							{
 								userId: user.id,
@@ -62,10 +68,20 @@ export const connectionRoutes = (
 							new URL(request.url).searchParams,
 						)
 					: { error: "state_invalid" as const };
-				if (user && serverId && !error)
-					await linkAccounts(user.id, serverId).catch((cause) =>
-						console.error(`Linking accounts by ${serverId} failed`, cause),
+				if (user && serverId && !error) {
+					const linked = await linkAccounts(user.id, serverId).then(
+						() => true,
+						(cause) => {
+							console.error(`Linking accounts by ${serverId} failed`, cause);
+							return false;
+						},
 					);
+					// an Integration's own Server is connected only with its account linked: the User connects again
+					if (!linked && sources.some((s) => s.mcp && s.kind === serverId)) {
+						await deleteConnection(user.id, serverId, { fetch });
+						error = "failed";
+					}
+				}
 				const to = new URLSearchParams(
 					error ? { error } : { connected: serverId ?? "" },
 				);
@@ -107,11 +123,17 @@ export const connectionRoutes = (
 				},
 				{ params: z.object({ serverId: mcpServerId }) },
 			)
-			// only the User's own, revoked as far as the authorization server lets it
+			// only the User's own, revoked as far as the authorization server lets it; and the account it linked, if any
 			.delete(
 				"/:serverId",
 				async ({ user, params: { serverId }, status }) => {
-					if (!(await deleteConnection(user.id, serverId, { fetch })))
+					const source = sources.find((s) => s.mcp && s.kind === serverId);
+					const linked = source && (await accountOf(source, user.id));
+					if (source) await unlinkAccount(source, user.id);
+					if (
+						!(await deleteConnection(user.id, serverId, { fetch })) &&
+						!linked
+					)
 						return status(404, refused("not_found"));
 				},
 				{ params: z.object({ serverId: mcpServerId }) },

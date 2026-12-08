@@ -592,6 +592,20 @@ export const mcpServer = pgTable(
 		gitHost: text("git_host"),
 		gitUsername: text("git_username"),
 		tokenEnv: text("token_env"),
+		// for oauth: the authorization server to use instead of discovering it from the server's metadata, and the scope to ask for;
+		// null: discover. Set by the Integration that manages the server, never by an Admin's form
+		authorization: jsonb("authorization").$type<{
+			issuer: string;
+			authorizationEndpoint: string;
+			tokenEndpoint: string;
+			revocationEndpoint?: string;
+			scope: string;
+		}>(),
+		// for oauth: the header a User's access token goes in, bare (e.g. X-Lark-MCP-UAT); null: Authorization: Bearer
+		tokenHeader: text("token_header"),
+		// the Integration whose WorkSource declares this server and which keeps it (id = kind) in step with its own OAuth client; null
+		// for one an Admin added. An Admin's form neither edits nor deletes a managed one
+		integrationKind: text("integration_kind").$type<IntegrationKind>().unique(),
 		enabled: boolean("enabled").default(true).notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at")
@@ -811,17 +825,8 @@ export const integrationInstallation = pgTable("integration_installation", {
 	workspace: text("workspace"),
 	// the Integration refused the last refresh of the tokens, so the app must be installed again; cleared by any grant that succeeds
 	needsReinstall: boolean("needs_reinstall").default(false).notNull(),
-	// the Agent of a Conversation the app opens; null: none picked
-	defaultAgentId: text("default_agent_id").references(() => agent.id, {
-		onDelete: "set null",
-	}),
-	// a scope's key (a Linear team's key) to the repository the work handed in there is done in, "owner/repo"
-	scopeRepos: jsonb("scope_repos")
-		.$type<Record<string, string>>()
-		.default({})
-		.notNull(),
-	// the scopes (group chats) a shared session reaches the Agent in, for a kind whose shared sessions answer only where the Admin opened
-	openScopes: jsonb("open_scopes").$type<string[]>().default([]).notNull(),
+	// switched off by the Admin: kept, with its accounts, but hidden from Users, its events dropped and its held connection let go
+	enabled: boolean("enabled").default(true).notNull(),
 	// what the held connection last got to (an IMAP cursor), as its adapter writes it; cleared when the credentials change
 	streamState: text("stream_state"),
 	// the authorization an Admin started, sent as its `state`, and when; its callback takes it, so it is used once
@@ -846,6 +851,10 @@ export const integrationAccount = pgTable(
 			.references(() => user.id, { onDelete: "cascade" }),
 		// their name in the Integration, as the Connections page shows it
 		name: text("name").notNull(),
+		// the Agent the User picked for the Conversations their work handed in here opens; null: the default Agent
+		agentId: text("agent_id").references(() => agent.id, {
+			onDelete: "set null",
+		}),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 	},
 	(table) => [

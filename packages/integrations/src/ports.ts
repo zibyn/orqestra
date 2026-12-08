@@ -196,7 +196,7 @@ export type Credentials = Record<string, string>;
 /** What a source acts as the app with: its access token (empty when it has none) and the installation's Credentials ({} for OAuth). */
 export type Auth = { token: string; credentials: Credentials };
 
-/** An OAuth client's id and secret: the installation's own, or for a credentials install its `clientId` and `clientSecret` fields. */
+/** An OAuth client's id and secret: the installation's own, or for a credentials install the fields its `oauthClient` names. */
 export type OAuthClient = { id: string; secret: string };
 
 /** The app installs by the workspace admin approving it through OAuth as the app (Linear). */
@@ -213,8 +213,19 @@ export type OAuthInstall = {
 /** The app installs by the Admin entering what the Integration gave them (an app id and secret, a mailbox's account). */
 export type CredentialsInstall = {
 	mode: "credentials";
-	/** What the Admin enters, in order; a secret one is never sent back to the browser, an optional one may be left blank. */
-	fields: { name: string; secret: boolean; optional?: boolean }[];
+	/**
+	 * What the Admin enters, in order, labelled and hinted at in English (the web translates them by key); a secret one is never sent back
+	 * to the browser, an optional one may be left blank.
+	 */
+	fields: {
+		name: string;
+		label: string;
+		hint?: string;
+		secret: boolean;
+		optional?: boolean;
+	}[];
+	/** The fields that are the app's OAuth client, which people authorize as themselves through; omitted: `clientId` and `clientSecret`. */
+	oauthClient?: { id: string; secret: string };
 	/** An access token traded for the credentials, cached until `expiresAt` (ms since the epoch); none for a source that needs no token. */
 	token?(
 		credentials: Credentials,
@@ -267,14 +278,16 @@ export type OAuthProof = {
 	mode: "oauth";
 	authorizeUrl: string;
 	tokenUrl: string;
-	/** The scope a person authorizes as themselves with, so Orqestra learns which of the tool's users they are. */
+	/** The scope a person authorizes as themselves with, so Orqestra learns which of the tool's users they are, and the Tools of its MCP Server work. */
 	scope: string;
+	/** Its token revocation endpoint (RFC 7009), which revokes a Connection to its MCP Server; none: it has none. */
+	revocationUrl?: string;
 	/** The user an access token a person authorized is for, by the id the tool's events name them with. */
 	account(
 		accessToken: string,
 		fetch: Fetch,
 	): Promise<{ id: string; name: string }>;
-	/** Revokes an access token, once its account is known: Orqestra keeps none of a person's. */
+	/** Revokes an access token: one only authorized to learn its account, once that is known, or an ended Connection's. */
 	revoke(accessToken: string, client: OAuthClient, fetch: Fetch): Promise<void>;
 };
 
@@ -291,6 +304,26 @@ export type PrivateLinkProof = {
 };
 
 /**
+ * An MCP Server of the Integration's own, which its app's OAuth client authorizes a person for: Orqestra keeps it as the `mcp_server`
+ * row of id = kind, signed in to through `proof`, so the person's one Connection to it is also their Integration Account's proof.
+ */
+export type SourceMcp = {
+	url: string;
+	/** Sent by every User, beside their token. */
+	headers?: Record<string, string>;
+	/** The header a person's token goes in, bare; omitted: `Authorization: Bearer`. */
+	tokenHeader?: string;
+	/** A Git Host: git signs in to `host` as `username` with the person's token, which their Sandbox commands find in `tokenEnv`. */
+	git?: { host: string; username: string; tokenEnv: string };
+};
+
+/**
+ * One step of what the Admin does in the Integration to set Orqestra's app up, in English (the web translates it by key): a page of the
+ * Integration's to do it on, and what to paste there, a path starting with `/` being Orqestra's own, sent as its absolute URL.
+ */
+export type SetupStep = { text: string; url?: string; copy?: string[] };
+
+/**
  * A system where people hand work to Orqestra's app: it installs the app, pushes sessions in, and takes the app's activities back.
  * Each kind's directory implements it; the Integration Installation and Integration Session are generic.
  */
@@ -299,10 +332,12 @@ export interface WorkSource {
 	/** The tool's name, as messages and logs say it. */
 	name: string;
 	install: OAuthInstall | CredentialsInstall;
+	/** What the Admin does in the Integration, in order, before entering what `install` asks for and enabling it. */
+	setup: SetupStep[];
 	ingress: WebhookIngress | StreamIngress;
 	proof: OAuthProof | PrivateLinkProof;
-	/** A shared session (a group chat) reaches the Agent only in a scope the Admin opened: `listed`; or anywhere: `all` (an issue tracker). */
-	sharedScopes: "all" | "listed";
+	/** Its MCP Server, when it has one that `proof`'s OAuth signs in to: then a person links their account by connecting it. */
+	mcp?: SourceMcp;
 	/**
 	 * Checks, as the app, that the Integration lets the sender hand this work in (GitHub: write access to the repository) and
 	 * acknowledges it where it was asked (a 👀 reaction); a refusal's reason, posted as the session's error, else undefined.
@@ -319,6 +354,6 @@ export interface WorkSource {
 		activity: Activity,
 		fetch: Fetch,
 	): Promise<void>;
-	/** The first message of the Conversation a session opens, `repo` the repository the Admin mapped its scope to. */
-	firstMessage(event: SessionEvent, repo: string | undefined): string;
+	/** The first message of the Conversation a session opens. */
+	firstMessage(event: SessionEvent): string;
 }

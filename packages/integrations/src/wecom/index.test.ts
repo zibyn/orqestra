@@ -426,8 +426,8 @@ describe("proof and install", () => {
 		if (install.mode !== "credentials")
 			throw new Error("not a credentials install");
 		expect(install.fields).toEqual([
-			{ name: "botId", secret: false },
-			{ name: "secret", secret: true },
+			{ name: "botId", label: "Bot ID", secret: false },
+			{ name: "secret", label: "Secret", secret: true },
 		]);
 		await expect(install.workspace(auth, noFetch)).resolves.toBe(
 			"WeCom AI bot bot-1",
@@ -442,17 +442,17 @@ describe("proof and install", () => {
 	});
 });
 
-it("the first message says who wrote, where, the repository and the text", () => {
+it("the first message says who wrote, where, and the text", () => {
 	const source = wecomSource(fakeWecom().create);
 	const group = sessionEvent(
 		messageFrame({ chatid: "chat-1", text: "@RobotA fix it" }),
 	);
 	const single = sessionEvent(messageFrame({ text: "fix it" }));
 	if (!group || !single) throw new Error("no events");
-	expect(source.firstMessage(group, "acme/web")).toBe(
-		"WeCom message from zhangsan in group chat chat-1\n\nRepository: acme/web\n\nfix it",
+	expect(source.firstMessage(group)).toBe(
+		"WeCom message from zhangsan in group chat chat-1\n\nfix it",
 	);
-	expect(source.firstMessage(single, undefined)).toBe(
+	expect(source.firstMessage(single)).toBe(
 		"WeCom message from zhangsan\n\nfix it",
 	);
 });

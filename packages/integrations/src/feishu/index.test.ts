@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { CredentialsInstall, PrivateLinkProof } from "../ports.ts";
+import type { CredentialsInstall, OAuthProof } from "../ports.ts";
 import { feishu, messageSessionEvent, namer } from "./index.ts";
 import { fakeFeishu, messageEvent } from "./testing.ts";
 
 const install = feishu.install as Required<CredentialsInstall>;
 const bot = { openId: "ou_bot", name: "Orqestra" };
+const verifier = "v".repeat(43);
 
 /** The event's session event, which the test expects Orqestra to act on. */
 function acted(payload: unknown) {
@@ -285,18 +287,40 @@ describe("feishu post", () => {
 		);
 	});
 
-	it("proves a person by a direct message to their open_id", async () => {
+	it("proves a person by the open_id user_info answers for the token they authorized, the id its events name them by", async () => {
 		const fake = fakeFeishu();
-		const auth = await signedIn(fake);
-		await (feishu.proof as PrivateLinkProof).tell(
-			auth,
-			{ id: "ou_uma", name: "Uma" },
-			"Open https://orqestra.example/link/abc while signed in.",
-			fake.fetch,
+		const proof = feishu.proof as OAuthProof;
+		const back = fake.authorize(
+			`${proof.authorizeUrl}?${new URLSearchParams({
+				client_id: fake.appId,
+				response_type: "code",
+				redirect_uri: "https://orqestra.example/api/connections/callback",
+				code_challenge: createHash("sha256")
+					.update(verifier)
+					.digest("base64url"),
+				code_challenge_method: "S256",
+			})}`,
+			"ou_uma",
 		);
-		expect(fake.messages).toMatchObject([
-			{ receiveIdType: "open_id", receiveId: "ou_uma", msgType: "post" },
-		]);
+		const answer = await fake.fetch(proof.tokenUrl, {
+			method: "POST",
+			body: new URLSearchParams({
+				grant_type: "authorization_code",
+				code: back.get("code") ?? "",
+				code_verifier: verifier,
+				redirect_uri: "https://orqestra.example/api/connections/callback",
+				client_id: fake.appId,
+				client_secret: fake.appSecret,
+			}),
+		});
+		const { access_token } = (await answer.json()) as { access_token: string };
+		expect(await proof.account(access_token, fake.fetch)).toEqual({
+			id: "ou_uma",
+			name: "Uma",
+		});
+		// a tenant token is not a person's
+		const { token } = await signedIn(fake);
+		await expect(proof.account(token, fake.fetch)).rejects.toThrow(/user_info/);
 	});
 
 	it("throws when Feishu refuses the token", async () => {
@@ -313,7 +337,7 @@ describe("feishu post", () => {
 });
 
 describe("feishu firstMessage", () => {
-	it("says who wrote, where, the repository and the text", () => {
+	it("says who wrote, where, and the text", () => {
 		const event = {
 			...acted(
 				messageEvent({
@@ -332,8 +356,8 @@ describe("feishu firstMessage", () => {
 			),
 			from: { id: "ou_uma", name: "Uma" },
 		};
-		expect(feishu.firstMessage(event, "acme/web")).toBe(
-			"Uma wrote to the bot in Feishu, in the group chat oc_group:\n\nRepository: acme/web\n\nfix it",
+		expect(feishu.firstMessage(event)).toBe(
+			"Uma wrote to the bot in Feishu, in the group chat oc_group:\n\nfix it",
 		);
 	});
 });

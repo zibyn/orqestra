@@ -1182,7 +1182,6 @@ describe.skipIf(!url)(
 						}),
 					),
 					workspace: "Acme",
-					scopeRepos: {},
 				});
 			});
 			/** Sends a message from the session, as the worker does for Linear's events: the first opens its Conversation. */

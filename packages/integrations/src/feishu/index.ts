@@ -1,14 +1,7 @@
 // Feishu as an Integration: a self-built app's bot, installed by its app id and secret, which people write to one-to-one or @-mention
 // in a group; events come down Feishu's long connection, so Orqestra needs no public address. https://open.feishu.cn/document/
-// What an Admin does at open.feishu.cn/app:
-// 1. Creates a self-built app (企业自建应用) and adds the bot capability (机器人).
-// 2. Under permissions (权限管理) adds im:message.p2p_msg:readonly and im:message.group_at_msg:readonly (to hear it written to),
-//    im:message:send_as_bot (to answer), im:message.reactions:write_only (the OnIt reaction on receipt; im:message also grants it),
-//    and contact:user.base:readonly to name who writes, else they go by their open_id (only people within the app's contacts range).
-// 3. Creates a version and publishes it (创建版本, 发布), then enters the app's App ID and App Secret in Orqestra, which connects.
-// 4. Under events and callbacks (事件与回调) picks receiving events through the long connection (使用长连接接收事件), which saves
-//    only while Orqestra holds one (AstrBot's lark.md), and adds the event im.message.receive_v1.
-// 5. Publishes a new version, so the event and any scope added since take effect.
+// What an Admin does at open.feishu.cn/app is its `setup`; the event subscription through the long connection saves only while
+// Orqestra holds one (AstrBot's lark.md), so its step comes after the credentials are saved.
 // shortcut: open.feishu.cn only; Lark (open.larksuite.com) is the same API on another host, make the host a field if one asks for it.
 
 import { setTimeout as sleep } from "node:timers/promises";
@@ -38,6 +31,54 @@ const TRUNCATED =
 
 /** What a person sends the bot in a one-to-one chat to leave its session and start another. */
 const RESET = "/new";
+
+/**
+ * The Tools of Feishu's MCP Server, docs and people, which it exposes only once named in X-Lark-MCP-Allowed-Tools, and the user scopes
+ * they need: https://open.feishu.cn/document/mcp_open_tools/developers-call-remote-mcp-server
+ */
+const DOC_TOOLS = [
+	"search-user",
+	"get-user",
+	"fetch-file",
+	"search-doc",
+	"create-doc",
+	"fetch-doc",
+	"update-doc",
+	"list-docs",
+	"get-comments",
+	"add-comments",
+];
+/**
+ * The scopes the bot acts with: to hear it written to one-to-one and @-mentioned in a group, to answer, to react with OnIt on receipt
+ * (im:message also grants it), and to name who writes, else they go by their open_id (only people within the app's contacts range).
+ */
+const BOT_SCOPES = [
+	"im:message.p2p_msg:readonly",
+	"im:message.group_at_msg:readonly",
+	"im:message:send_as_bot",
+	"im:message.reactions:write_only",
+	"contact:user.base:readonly",
+];
+const DOC_SCOPES = [
+	"contact:user:search",
+	"contact:contact.base:readonly",
+	"contact:user.base:readonly",
+	"docs:document.media:download",
+	"board:whiteboard:node:read",
+	"search:docs:read",
+	"wiki:wiki:readonly",
+	"docx:document:create",
+	"wiki:node:read",
+	"wiki:node:create",
+	"docs:document.media:upload",
+	"board:whiteboard:node:create",
+	"docx:document:write_only",
+	"docx:document:readonly",
+	"task:task:read",
+	"im:chat:read",
+	"docs:document.comment:read",
+	"docs:document.comment:create",
+];
 
 const ids = z.object({ open_id: z.string() });
 // only the fields Orqestra reads; the WSClient hands a handler the event's header and body merged into one object
@@ -293,17 +334,11 @@ const postMessage = (body: string) => ({
 	content: postContent(body),
 });
 
-/** Sends `body` as the bot to a chat or a person, by `receiveIdType`. */
-function send(
-	{ token }: Auth,
-	receiveIdType: "chat_id" | "open_id",
-	receiveId: string,
-	body: string,
-	fetch: Fetch,
-) {
-	return feishuApi(`/im/v1/messages?receive_id_type=${receiveIdType}`, {
+/** Sends `body` as the bot to a chat. */
+function send({ token }: Auth, chatId: string, body: string, fetch: Fetch) {
+	return feishuApi("/im/v1/messages?receive_id_type=chat_id", {
 		token,
-		body: { receive_id: receiveId, ...postMessage(body) },
+		body: { receive_id: chatId, ...postMessage(body) },
 		fetch,
 	});
 }
@@ -311,12 +346,47 @@ function send(
 export const feishu: WorkSource = {
 	kind: "feishu",
 	name: "Feishu",
+	setup: [
+		{
+			text: "At Feishu's developer console, create a self-built app (企业自建应用) and add the bot capability (机器人).",
+			url: "https://open.feishu.cn/app",
+		},
+		{
+			text: "Under permissions (权限管理), import these through 批量导入/导出权限: the bot's own scopes, and as user scopes (用户身份权限) offline_access and those of Feishu's doc Tools, which a User grants when they connect Feishu.",
+			copy: [
+				JSON.stringify({
+					scopes: {
+						tenant: BOT_SCOPES,
+						user: ["offline_access", ...DOC_SCOPES],
+					},
+				}),
+			],
+		},
+		{
+			text: "Under security settings (安全设置), add this as a redirect URL (重定向 URL): each User connects their Feishu account through it.",
+			copy: ["/api/connections/callback"],
+		},
+		{
+			text: "Create a version and publish it (创建版本, 发布), then enter the app's App ID and App Secret below and save, so Orqestra connects.",
+		},
+		{
+			text: "Under events and callbacks (事件与回调), choose to receive events through the long connection (使用长连接接收事件), which saves only while Orqestra is connected, and add the event im.message.receive_v1.",
+		},
+		{ text: "Publish a new version, so the event takes effect." },
+	],
 	install: {
 		mode: "credentials",
 		fields: [
-			{ name: "appId", secret: false },
-			{ name: "appSecret", secret: true },
+			{
+				name: "appId",
+				label: "App ID",
+				hint: "Under credentials and basic info (凭证与基础信息).",
+				secret: false,
+			},
+			{ name: "appSecret", label: "App Secret", secret: true },
 		],
+		// a self-built app's id and secret are also its OAuth client
+		oauthClient: { id: "appId", secret: "appSecret" },
 
 		// Feishu answers the token it issued while over 30 minutes of it remain, a new one after
 		async token(credentials, fetch) {
@@ -408,20 +478,45 @@ export const feishu: WorkSource = {
 		},
 	},
 
-	// a one-to-one chat with the bot is read by the person alone
+	// a person authorizes the self-built app as themselves, with PKCE; its v2 token endpoint takes a form as well as JSON, answers
+	// RFC 6749's fields at the top level, and rotates the refresh token offline_access gives on each use:
+	// https://open.feishu.cn/document/authentication-management/access-token/get-user-access-token
 	proof: {
-		mode: "private-link",
-		async tell(auth, person, body, fetch) {
-			await send(auth, "open_id", person.id, body, fetch);
+		mode: "oauth",
+		authorizeUrl: "https://accounts.feishu.cn/open-apis/authen/v1/authorize",
+		tokenUrl: `${API}/authen/v2/oauth/token`,
+		scope: ["offline_access", ...DOC_SCOPES].join(" "),
+
+		// the open_id Feishu's events name the sender by; user_info needs no scope
+		async account(accessToken, fetch) {
+			const { data } = z
+				.object({ data: z.object({ open_id: z.string(), name: z.string() }) })
+				.parse(
+					await feishuApi("/authen/v1/user_info", {
+						token: accessToken,
+						method: "GET",
+						fetch,
+					}),
+				);
+			return { id: data.open_id, name: data.name };
 		},
+
+		// Feishu has no endpoint that revokes a user token: it lapses within hours, its refresh token unused within days
+		async revoke() {},
 	},
-	sharedScopes: "listed",
+
+	// Feishu's MCP Server, its docs and people as the person: their token goes in its own header, and only the Tools named are exposed
+	mcp: {
+		url: "https://mcp.feishu.cn/mcp",
+		tokenHeader: "X-Lark-MCP-UAT",
+		headers: { "X-Lark-MCP-Allowed-Tools": DOC_TOOLS.join(",") },
+	},
 
 	// a thought shows nothing: the OnIt reaction connect adds on receipt already says the bot is at work
 	async post(auth, sessionId, { type, body }: Activity, fetch) {
 		if (type === "thought") return;
 		if (sessionId.startsWith("chat:")) {
-			await send(auth, "chat_id", sessionId.slice("chat:".length), body, fetch);
+			await send(auth, sessionId.slice("chat:".length), body, fetch);
 			return;
 		}
 		// a group session's every answer quotes the message that opened it, a follow-up's too: the session is all post knows. Not
@@ -434,11 +529,10 @@ export const feishu: WorkSource = {
 		});
 	},
 
-	// who wrote, where, the repository the chat is mapped to, and what they wrote
-	firstMessage: (event: SessionEvent, repo) =>
+	// who wrote, where, and what they wrote
+	firstMessage: (event: SessionEvent) =>
 		[
 			`${event.from?.name ?? "Someone"} wrote to the bot in Feishu, ${event.shared ? `in the group chat ${event.scope}` : "one-to-one"}:`,
-			repo && `Repository: ${repo}`,
 			event.text,
 		]
 			.filter(Boolean)

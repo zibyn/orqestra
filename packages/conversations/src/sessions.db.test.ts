@@ -54,27 +54,33 @@ const agent = (id: string): AgentDefinition => ({
 const general = agent("general");
 const coder = agent("coder");
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
-const conversations = createConversations({
-	capabilities: {
-		current: async () =>
-			({
-				agents: [general, coder],
-				defaultAgent: general,
-				models: faux.models,
-				skills: {},
-				tools: {},
-			}) as unknown as Snapshots,
-		skillFiles: async () => [],
-		mcpServers: { write: async () => [] as never },
-		agents: { forget: async () => {} },
-	},
-	store: memoryStore().store,
-});
+/** The real Conversations, Runs able to use the Agents `agents`. */
+const conversationsWith = (agents: AgentDefinition[]) =>
+	createConversations({
+		capabilities: {
+			current: async () =>
+				({
+					agents,
+					defaultAgent: general,
+					models: faux.models,
+					skills: {},
+					tools: {},
+				}) as unknown as Snapshots,
+			skillFiles: async () => [],
+			mcpServers: { write: async () => [] as never },
+			agents: { forget: async () => {} },
+		},
+		store: memoryStore().store,
+	});
+const conversations = conversationsWith([general, coder]);
 
 const secret = "hook-s3cret";
 let linear = fakeLinear();
 /** Delivers an event as Linear's webhook would, through its signature check. */
-async function deliver(payload: ReturnType<typeof agentSessionEvent>) {
+async function deliver(
+	payload: ReturnType<typeof agentSessionEvent>,
+	through = conversations,
+) {
 	const { body, signature } = signed(payload, secret);
 	const event = await webhookEvent(
 		source,
@@ -82,7 +88,7 @@ async function deliver(payload: ReturnType<typeof agentSessionEvent>) {
 		new Headers({ "linear-signature": signature }),
 	);
 	if (!event) throw new Error("not an event Orqestra acts on");
-	await handleSessionEvent(source, event, conversations, {
+	await handleSessionEvent(source, event, through, {
 		fetch: linear.fetch,
 		orqestraUrl: "https://orqestra.example.com",
 	});
@@ -131,8 +137,6 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 				}),
 			),
 			workspace: "Acme",
-			defaultAgentId: null,
-			scopeRepos: { ENG: "acme/web" },
 		});
 		linear.accessTokens.add("access-0");
 		await db.insert(user).values({
@@ -168,7 +172,7 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 		]);
 		expect(await inputsOf(opened.id)).toEqual([
 			{
-				text: "Linear issue ENG-7: Fix the login button\nhttps://linear.app/acme/issue/ENG-7\n\nRepository: acme/web\n\nIt does nothing on Safari.",
+				text: "Linear issue ENG-7: Fix the login button\nhttps://linear.app/acme/issue/ENG-7\n\nIt does nothing on Safari.",
 				origin: "linear",
 			},
 		]);
@@ -197,12 +201,33 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 		]);
 	});
 
-	it("opens it with the installation's default Agent", async () => {
-		// the Agent's row, which the installation refers to; the snapshot has its definition
+	it("opens it with the Agent its User picked, or the default once theirs is no longer pickable or gone", async () => {
+		// the Agent's row, which the account refers to; the snapshot has its definition
 		await db.insert(agentRow).values({ id: "coder", definition: coder });
-		await db.update(integrationInstallation).set({ defaultAgentId: "coder" });
+		await db.update(integrationAccount).set({ agentId: "coder" });
+		const agentOf = async (sessionId: string) => {
+			const [{ conversationId }] = await db
+				.select({ conversationId: integrationSession.conversationId })
+				.from(integrationSession)
+				.where(eq(integrationSession.sessionId, sessionId));
+			const [opened] = await db
+				.select({ agentId: conversation.agentId })
+				.from(conversation)
+				.where(eq(conversation.id, conversationId));
+			return opened.agentId;
+		};
 		await deliver(agentSessionEvent());
-		expect((await conversationsOf("u1"))[0].agentId).toBe("coder");
+		expect(await agentOf("session-1")).toBe("coder");
+
+		await deliver(
+			agentSessionEvent({ sessionId: "session-2" }),
+			conversationsWith([general, { ...coder, pickable: false }]),
+		);
+		expect(await agentOf("session-2")).toBe("general");
+
+		await db.delete(agentRow).where(eq(agentRow.id, "coder"));
+		await deliver(agentSessionEvent({ sessionId: "session-3" }));
+		expect(await agentOf("session-3")).toBe("general");
 	});
 
 	it("sends a prompt in the session to its Conversation, and only its User's", async () => {
@@ -298,33 +323,10 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 	});
 
 	it("tells the session why Orqestra refused to open its Conversation, and opens none", async () => {
-		// an Agent the installation picked that no Run can use
+		// an Agent the User picked that no Run can use
 		await db.insert(agentRow).values({ id: "coder", definition: coder });
-		await db.update(integrationInstallation).set({ defaultAgentId: "coder" });
-		const offline = createConversations({
-			capabilities: {
-				current: async () =>
-					({
-						agents: [general],
-						defaultAgent: general,
-						models: faux.models,
-						skills: {},
-						tools: {},
-					}) as unknown as Snapshots,
-				skillFiles: async () => [],
-				mcpServers: { write: async () => [] as never },
-				agents: { forget: async () => {} },
-			},
-			store: memoryStore().store,
-		});
-		const { body, signature } = signed(agentSessionEvent(), secret);
-		const event = await webhookEvent(
-			source,
-			body,
-			new Headers({ "linear-signature": signature }),
-		);
-		if (!event) throw new Error("not an event Orqestra acts on");
-		await handleSessionEvent(source, event, offline, { fetch: linear.fetch });
+		await db.update(integrationAccount).set({ agentId: "coder" });
+		await deliver(agentSessionEvent(), conversationsWith([general]));
 
 		expect(await db.select().from(conversation)).toEqual([]);
 		expect(linear.activities).toEqual([
@@ -461,7 +463,7 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 });
 
 // A chat's sessions: its app installed by credentials, people proving themselves by a private link, its group chats
-// answered only once the Admin opened them. The chat is a fake in memory.
+// answered wherever a linked User mentions the app. The chat is a fake in memory.
 describe.skipIf(!url)("a chat's sessions", () => {
 	let chat = fakeChannel();
 	const reset = () =>
@@ -502,31 +504,16 @@ describe.skipIf(!url)("a chat's sessions", () => {
 		shared: true,
 	};
 
-	it("answers a group chat only once the Admin opened it, saying so and doing nothing else until then", async () => {
+	it("answers a linked User in any group chat they mention the app in, as in a one-to-one chat", async () => {
 		await linkChat();
-		await send({ ...group, text: "Fix the build" });
-		expect(posted()).toEqual([
-			{
-				type: "error",
-				body: "Orqestra's Agent does not answer here: the Admin has not opened this chat to it. Message the app directly instead.",
-			},
-		]);
-		expect(await db.select().from(conversation)).toEqual([]);
-		// no link either: a stranger in an unopened group hears only that
-		await db.delete(integrationAccount);
-		await send({ ...group, text: "Fix the build" });
-		expect(chat.told).toEqual([]);
-
-		await linkChat();
-		await db
-			.update(integrationInstallation)
-			.set({ openScopes: ["group-1"], scopeRepos: { "group-1": "acme/web" } });
 		await send({ ...group, text: "Fix the build" });
 		const [opened] = await conversationsOf("u1");
 		expect(await inputsOf(opened.id)).toEqual([
-			{ text: "Repository: acme/web\n\nFix the build", origin: "email" },
+			{ text: "Fix the build", origin: "email" },
 		]);
-		// a one-to-one chat needs no opening
+		expect(posted()).toEqual([
+			{ type: "thought", body: "Working on this in Orqestra." },
+		]);
 		await send({ text: "Hi" });
 		expect(await conversationsOf("u1")).toHaveLength(2);
 	});
@@ -554,7 +541,6 @@ describe.skipIf(!url)("a chat's sessions", () => {
 	});
 
 	it("says in a group chat that it sent the link, without it, sends no other for ten minutes, and asks to be messaged first when it cannot send one", async () => {
-		await db.update(integrationInstallation).set({ openScopes: ["group-1"] });
 		await send({ ...group, text: "Fix the build" });
 		expect(chat.told).toHaveLength(1);
 		expect(posted()).toEqual([

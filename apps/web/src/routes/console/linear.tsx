@@ -2,13 +2,9 @@ import { createFileRoute } from "@tanstack/react-router";
 import { CheckCircle2Icon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 import { ConsolePage } from "#/components/ConsolePage";
-import {
-	CopyField,
-	IntegrationConversations,
-} from "#/components/IntegrationConversations";
+import { IntegrationSetup } from "#/components/IntegrationSetup";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
-import { Card, CardContent } from "#/components/ui/card";
 import {
 	Field,
 	FieldDescription,
@@ -25,13 +21,7 @@ export const Route = createFileRoute("/console/linear")({
 	// where the api's callback sends the Admin back from Linear
 	validateSearch: (search): { error?: string } =>
 		typeof search.error === "string" ? { error: search.error } : {},
-	loader: async () => {
-		const [linear, agents] = await Promise.all([
-			ok(api().api({ kind: "linear" }).get()),
-			ok(api().api["agent-options"].get()),
-		]);
-		return { ...linear, agents };
-	},
+	loader: () => ok(api().api({ kind: "linear" }).get()),
 	component: Linear,
 });
 
@@ -41,10 +31,12 @@ const callbackErrors: Record<string, () => string> = {
 	failed: m.linear_failed,
 };
 
-/** Orqestra's Linear app: its credentials, write-only secrets, and the workspace it is installed in. */
+/**
+ * Orqestra's Linear app: how to create it in Linear, its credentials, write-only secrets, the workspace it is installed in, and whether
+ * it is enabled.
+ */
 function Linear() {
-	const { installation, callbackUrl, webhookUrl, agents } =
-		Route.useLoaderData();
+	const { installation, enabled, accounts, setup } = Route.useLoaderData();
 	const search = Route.useSearch();
 	const [clientId, setClientId] = useState(installation?.clientId ?? "");
 	const [clientSecret, setClientSecret] = useState("");
@@ -72,145 +64,122 @@ function Linear() {
 
 	return (
 		<ConsolePage title={m.linear()} description={m.linear_hint()}>
-			<Card>
-				<CardContent className="flex flex-col gap-5">
-					{workspace &&
-						(installation?.needsReinstall ? (
-							<Alert variant="destructive">
-								<TriangleAlertIcon />
-								<AlertDescription>
-									{m.linear_needs_reinstall({ workspace })}
-								</AlertDescription>
-							</Alert>
-						) : (
-							<Alert>
-								<CheckCircle2Icon />
-								<AlertDescription>
-									{m.linear_connected({ workspace })}
-								</AlertDescription>
-							</Alert>
-						))}
-					{search.error && (
+			<IntegrationSetup
+				kind="linear"
+				setup={setup}
+				enabled={enabled}
+				accounts={accounts}
+			>
+				{workspace &&
+					(installation?.needsReinstall ? (
 						<Alert variant="destructive">
 							<TriangleAlertIcon />
 							<AlertDescription>
-								{(callbackErrors[search.error] ?? m.linear_failed)()}
+								{m.linear_needs_reinstall({ workspace })}
 							</AlertDescription>
 						</Alert>
-					)}
-					<form
-						onSubmit={(e) => {
-							e.preventDefault();
-							void install();
-						}}
-					>
-						<FieldGroup className="gap-5">
-							<CopyField
-								id="linear-callback"
-								label={m.mcp_oauth_callback()}
-								value={callbackUrl}
+					) : (
+						<Alert>
+							<CheckCircle2Icon />
+							<AlertDescription>
+								{m.linear_connected({ workspace })}
+							</AlertDescription>
+						</Alert>
+					))}
+				{search.error && (
+					<Alert variant="destructive">
+						<TriangleAlertIcon />
+						<AlertDescription>
+							{(callbackErrors[search.error] ?? m.linear_failed)()}
+						</AlertDescription>
+					</Alert>
+				)}
+				<form
+					onSubmit={(e) => {
+						e.preventDefault();
+						void install();
+					}}
+				>
+					<FieldGroup className="gap-5">
+						<Field>
+							<FieldLabel htmlFor="linear-client-id">
+								{m.mcp_oauth_client_id()}
+							</FieldLabel>
+							<Input
+								id="linear-client-id"
+								required
+								className="font-mono"
+								value={clientId}
+								onChange={(e) => setClientId(e.target.value)}
 							/>
-							<CopyField
-								id="linear-webhook"
-								label={m.linear_webhook_url()}
-								value={webhookUrl}
-								hint={m.linear_webhook_url_hint()}
-							/>
-							<Field>
-								<FieldLabel htmlFor="linear-client-id">
-									{m.mcp_oauth_client_id()}
+						</Field>
+						<div className="grid gap-5 md:grid-cols-2">
+							<Field data-invalid={!!errors.clientSecret || undefined}>
+								<FieldLabel htmlFor="linear-client-secret">
+									{m.mcp_oauth_client_secret()}
 								</FieldLabel>
 								<Input
-									id="linear-client-id"
-									required
-									className="font-mono"
-									value={clientId}
-									onChange={(e) => setClientId(e.target.value)}
+									id="linear-client-secret"
+									type="password"
+									autoComplete="off"
+									required={!installation?.clientSecretReadable}
+									aria-invalid={!!errors.clientSecret || undefined}
+									value={clientSecret}
+									onChange={(e) => setClientSecret(e.target.value)}
+									placeholder={
+										installation?.clientSecretReadable
+											? m.mcp_oauth_client_secret_set()
+											: undefined
+									}
 								/>
+								<FieldError>{errors.clientSecret}</FieldError>
 							</Field>
-							<div className="grid gap-5 md:grid-cols-2">
-								<Field data-invalid={!!errors.clientSecret || undefined}>
-									<FieldLabel htmlFor="linear-client-secret">
-										{m.mcp_oauth_client_secret()}
-									</FieldLabel>
-									<Input
-										id="linear-client-secret"
-										type="password"
-										autoComplete="off"
-										required={!installation?.clientSecretReadable}
-										aria-invalid={!!errors.clientSecret || undefined}
-										value={clientSecret}
-										onChange={(e) => setClientSecret(e.target.value)}
-										placeholder={
-											installation?.clientSecretReadable
-												? m.mcp_oauth_client_secret_set()
-												: undefined
-										}
-									/>
-									<FieldError>{errors.clientSecret}</FieldError>
-								</Field>
-								<Field data-invalid={!!errors.webhookSecret || undefined}>
-									<FieldLabel htmlFor="linear-webhook-secret">
-										{m.linear_webhook_secret()}
-									</FieldLabel>
-									<Input
-										id="linear-webhook-secret"
-										type="password"
-										autoComplete="off"
-										required={!installation?.webhookSecretReadable}
-										aria-invalid={!!errors.webhookSecret || undefined}
-										value={webhookSecret}
-										onChange={(e) => setWebhookSecret(e.target.value)}
-										placeholder={
-											installation?.webhookSecretReadable
-												? m.mcp_oauth_client_secret_set()
-												: undefined
-										}
-									/>
-									<FieldDescription>
-										{m.linear_webhook_secret_hint()}
-									</FieldDescription>
-									<FieldError>{errors.webhookSecret}</FieldError>
-								</Field>
-							</div>
-							<Button
-								type="submit"
-								className="self-start"
-								variant={
-									workspace && !installation?.needsReinstall
-										? "outline"
-										: "default"
-								}
-								disabled={busy}
-							>
-								{busy && (
-									<Loader2Icon
-										data-icon="inline-start"
-										className="animate-spin"
-									/>
-								)}
-								{workspace ? m.linear_reinstall() : m.linear_install()}
-							</Button>
-							<FieldError>{errors[""]}</FieldError>
-						</FieldGroup>
-					</form>
-				</CardContent>
-			</Card>
-			{workspace && installation && (
-				<IntegrationConversations
-					kind="linear"
-					installation={installation}
-					agents={agents}
-					openScopes={false}
-					texts={{
-						hint: m.linear_conversations_hint(),
-						repos: m.linear_team_repos(),
-						reposHint: m.linear_team_repos_hint(),
-						placeholder: "ENG acme/web",
-						saved: m.linear_conversations_saved(),
-					}}
-				/>
-			)}
+							<Field data-invalid={!!errors.webhookSecret || undefined}>
+								<FieldLabel htmlFor="linear-webhook-secret">
+									{m.linear_webhook_secret()}
+								</FieldLabel>
+								<Input
+									id="linear-webhook-secret"
+									type="password"
+									autoComplete="off"
+									required={!installation?.webhookSecretReadable}
+									aria-invalid={!!errors.webhookSecret || undefined}
+									value={webhookSecret}
+									onChange={(e) => setWebhookSecret(e.target.value)}
+									placeholder={
+										installation?.webhookSecretReadable
+											? m.mcp_oauth_client_secret_set()
+											: undefined
+									}
+								/>
+								<FieldDescription>
+									{m.linear_webhook_secret_hint()}
+								</FieldDescription>
+								<FieldError>{errors.webhookSecret}</FieldError>
+							</Field>
+						</div>
+						<Button
+							type="submit"
+							className="self-start"
+							variant={
+								workspace && !installation?.needsReinstall
+									? "outline"
+									: "default"
+							}
+							disabled={busy}
+						>
+							{busy && (
+								<Loader2Icon
+									data-icon="inline-start"
+									className="animate-spin"
+								/>
+							)}
+							{workspace ? m.linear_reinstall() : m.linear_install()}
+						</Button>
+						<FieldError>{errors[""]}</FieldError>
+					</FieldGroup>
+				</form>
+			</IntegrationSetup>
 		</ConsolePage>
 	);
 }

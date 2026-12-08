@@ -41,6 +41,7 @@ import {
 	SidebarHeader,
 	SidebarInset,
 	SidebarMenu,
+	SidebarMenuBadge,
 	SidebarMenuButton,
 	SidebarMenuItem,
 	SidebarProvider,
@@ -57,7 +58,7 @@ export const Route = createFileRoute("/console")({
 		if (!context.user.admin) throw redirect({ to: "/" });
 		return { user: context.user };
 	},
-	// the Integrations whose apps install by credentials each have a page of their own
+	// the Integrations whose apps install by credentials each have a page of their own; a disabled one is marked
 	loader: () => ok(api().api.integrations.get()),
 	component: Console,
 });
@@ -151,6 +152,9 @@ function Console() {
 	const current = groups
 		.flatMap((g) => g.items)
 		.find((item) => pathname.startsWith(href(item)));
+	const disabled = new Set(
+		integrations.filter((i) => !i.enabled).map((i) => `/console/${i.kind}`),
+	);
 
 	return (
 		<SidebarProvider>
@@ -196,6 +200,11 @@ function Console() {
 											<item.icon />
 											<span>{item.label()}</span>
 										</SidebarMenuButton>
+										{disabled.has(href(item)) && (
+											<SidebarMenuBadge className="text-muted-foreground">
+												{m.integration_disabled()}
+											</SidebarMenuBadge>
+										)}
 									</SidebarMenuItem>
 								))}
 							</SidebarMenu>

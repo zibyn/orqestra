@@ -1,6 +1,8 @@
 import { createConversations } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
+import { keepMcpServers } from "@orqestra/integrations";
 import { s3Store } from "@orqestra/integrations/s3";
+import { sources } from "@orqestra/integrations/sources";
 import { connectionStore } from "@orqestra/mcp";
 import { backfillSkillFiles } from "@orqestra/skills";
 import { z } from "zod";
@@ -68,6 +70,12 @@ const config = createCapabilities(db, store);
 // a misconfigured instance does not come up
 await config.current().catch((error) => {
 	console.error(error.message);
+	process.exit(1);
+});
+
+// an Integration installed before it kept its own MCP Server gets it, for its Users to connect to
+await keepMcpServers(sources).catch((error) => {
+	console.error("could not keep the Integrations' MCP Servers:", error);
 	process.exit(1);
 });
 

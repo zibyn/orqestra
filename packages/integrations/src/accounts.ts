@@ -1,6 +1,7 @@
 // Integration Accounts: which Orqestra User each person of an Integration's workspace is, learned by their authorizing
 // as themselves through the app's OAuth client, or by their opening, signed in to Orqestra, a link the app sent them where only they
-// read it; never by matching emails. Orqestra keeps none of their tokens.
+// read it; never by matching emails. Orqestra keeps none of their tokens, but for an Integration with its own MCP Server: there the
+// person's Connection to it is the authorization, and keeps its token.
 import { db } from "@orqestra/db";
 import {
 	integrationAccount as account,
@@ -11,8 +12,13 @@ import {
 import { decryptSecret, encryptSecret } from "@orqestra/db/secret";
 import { and, eq, lt } from "drizzle-orm";
 import { z } from "zod";
-import { callbackUrl, GrantRefused, tokenGrant } from "./installation.ts";
-import type { Credentials, Fetch, OAuthClient, WorkSource } from "./ports.ts";
+import {
+	callbackUrl,
+	GrantRefused,
+	oauthClientOf,
+	tokenGrant,
+} from "./installation.ts";
+import type { Fetch, WorkSource } from "./ports.ts";
 
 /** How long the User has at the authorization page, and to open a private link. */
 const PENDING_TTL_MS = 10 * 60_000;
@@ -51,34 +57,27 @@ export function accountState(source: WorkSource, state: string | null) {
 	return sealed?.account === source.kind ? sealed.userId : undefined;
 }
 
-/** The OAuth client people authorize as themselves through: the installation's own, or its credentials' `clientId` and `clientSecret`. */
-async function oauthClient(
-	source: WorkSource,
-): Promise<OAuthClient | undefined> {
-	const row = await db.query.integrationInstallation.findFirst({
-		where: eq(installation.kind, source.kind),
-		columns: { clientId: true, clientSecret: true, credentials: true },
-	});
-	if (row?.clientId)
-		return {
-			id: row.clientId,
-			secret: (row.clientSecret && decryptSecret(row.clientSecret)) ?? "",
-		};
-	const plain = row?.credentials ? decryptSecret(row.credentials) : undefined;
-	const credentials: Credentials = plain ? JSON.parse(plain) : {};
-	return credentials.clientId
-		? { id: credentials.clientId, secret: credentials.clientSecret ?? "" }
-		: undefined;
-}
+/** The OAuth client people authorize as themselves through. */
+const oauthClient = async (source: WorkSource) =>
+	oauthClientOf(
+		await db.query.integrationInstallation.findFirst({
+			where: eq(installation.kind, source.kind),
+			columns: { clientId: true, clientSecret: true, credentials: true },
+		}),
+		source,
+	);
 
-/** The URL to send the User to so they authorize as themselves; undefined until the app's OAuth client is saved, or for a source whose people prove themselves another way. */
+/**
+ * The URL to send the User to so they authorize as themselves; undefined until the app's OAuth client is saved, for a source whose
+ * people prove themselves another way, and for one with its own MCP Server, whose Connection links them instead (linkByConnection).
+ */
 export async function startAccount(
 	source: WorkSource,
 	userId: string,
 	orqestraUrl: string,
 ) {
 	const { proof } = source;
-	if (proof.mode !== "oauth") return undefined;
+	if (proof.mode !== "oauth" || source.mcp) return undefined;
 	const client = await oauthClient(source);
 	if (!client) return undefined;
 	const url = new URL(proof.authorizeUrl);
@@ -98,22 +97,33 @@ export async function startAccount(
 	return url.href;
 }
 
-/** Links the User to the person, replacing the account they had linked, and taking that person from any other User, since the proof is theirs. */
+/**
+ * Links the User to the person, replacing the account they had linked but keeping the Agent they picked for it, and taking that person
+ * from any other User, since the proof is theirs.
+ */
 async function linkAccount(
 	kind: IntegrationKind,
 	userId: string,
 	person: { id: string; name: string },
 ) {
 	await db.transaction(async (tx) => {
-		await tx
+		const [replaced] = await tx
 			.delete(account)
-			.where(and(eq(account.kind, kind), eq(account.userId, userId)));
+			.where(and(eq(account.kind, kind), eq(account.userId, userId)))
+			.returning({ agentId: account.agentId });
+		const agentId = replaced?.agentId ?? null;
 		await tx
 			.insert(account)
-			.values({ kind, externalId: person.id, userId, name: person.name })
+			.values({
+				kind,
+				externalId: person.id,
+				userId,
+				name: person.name,
+				agentId,
+			})
 			.onConflictDoUpdate({
 				target: [account.kind, account.externalId],
-				set: { userId, name: person.name, createdAt: new Date() },
+				set: { userId, name: person.name, agentId, createdAt: new Date() },
 			});
 	});
 }
@@ -174,9 +184,10 @@ export async function finishAccount(
 }
 
 /**
- * Links the User to the person a token of their MCP Connection names, when the source's own OAuth client got it: GitHub's MCP Server
- * takes the GitHub App's user token, so connecting it is the proof and nobody authorizes that App twice. Only a token of
- * that client is known to be one `account` can read at the Integration itself, such as Linear's MCP token may not be. True when it linked.
+ * Links the User to the person a token of their MCP Connection names, when the source's own OAuth client got it: the source's own MCP
+ * Server, which Orqestra keeps signed in to through that client, takes the app's user token, so connecting it is the proof and nobody
+ * authorizes the app twice. Only a token of that client is known to be one `account` can read at the Integration itself, as a token
+ * of the MCP Server's own authorization server may not be. True when it linked.
  */
 export async function linkByConnection(
 	source: WorkSource,
@@ -275,13 +286,41 @@ export async function finishLink(userId: string, link: string) {
 	return kind;
 }
 
-/** The account the User linked, as the Connections page shows it; null when none. */
+/** The account the User linked, as the Connections page shows it, with the Agent they picked for its work (null: the default); null when none. */
 export async function accountOf(source: WorkSource, userId: string) {
 	const [row] = await db
-		.select({ name: account.name, createdAt: account.createdAt })
+		.select({
+			name: account.name,
+			createdAt: account.createdAt,
+			agentId: account.agentId,
+		})
 		.from(account)
 		.where(and(eq(account.kind, source.kind), eq(account.userId, userId)));
 	return row ?? null;
+}
+
+/**
+ * Sets the Agent that opens the Conversations of the work the User hands in through their account, null for the default Agent; the
+ * caller checks the User may pick it. `account_missing` when they linked none, `agent_missing` when no such Agent exists.
+ */
+export async function setAccountAgent(
+	source: WorkSource,
+	userId: string,
+	agentId: string | null,
+): Promise<"account_missing" | "agent_missing" | undefined> {
+	try {
+		const [row] = await db
+			.update(account)
+			.set({ agentId })
+			.where(and(eq(account.kind, source.kind), eq(account.userId, userId)))
+			.returning({ userId: account.userId });
+		return row ? undefined : "account_missing";
+	} catch (error) {
+		// Postgres' foreign_key_violation, as drizzle passes it on: the Agent's row is agents' to read
+		if ((error as { cause?: { code?: string } }).cause?.code === "23503")
+			return "agent_missing";
+		throw error;
+	}
 }
 
 /** Forgets the account the User linked. */

@@ -10,7 +10,7 @@ import {
 } from "@orqestra/db/schema";
 import { decryptSecret, encryptSecret } from "@orqestra/db/secret";
 import { and, eq, lt, or, sql } from "drizzle-orm";
-import type { McpServer } from "./index.ts";
+import type { FixedAuthorization, McpServer } from "./index.ts";
 import {
 	type ConnectionStore,
 	type ConnectionTokens,
@@ -237,6 +237,8 @@ export interface DeletedConnection {
 	/** The server's pre-registered Client as the Connection was made with it, then as an Admin changed it. */
 	oauthClients: McpServer["oauthClient"][];
 	registered?: Awaited<ReturnType<ConnectionStore["registeredClient"]>>;
+	/** The authorization server the server names, if it names one. */
+	authorization?: FixedAuthorization | null;
 }
 
 const deleted = (
@@ -271,18 +273,26 @@ export async function deleteConnection(
 	]);
 	if (!rows.length) return false;
 	const oauthClients = [server && storedClient(server)];
-	await revokeConnections(deleted(rows, { oauthClients, registered }), reach);
+	await revokeConnections(
+		deleted(rows, {
+			oauthClients,
+			registered,
+			authorization: server?.authorization,
+		}),
+		reach,
+	);
 	return true;
 }
 
 /**
  * In `tx`, deletes every Connection to the server once no Run is refreshing it, its pending authorizations and its registered
- * Client; `oauthClients` are the server's pre-registered Client as they were made with it, then as an Admin changed it. What
- * revoking them needs, after the commit.
+ * Client; `authorization` is the authorization server it names, `oauthClients` its pre-registered Client as they were made with
+ * it, then as an Admin changed it. What revoking them needs, after the commit.
  */
 export async function clearConnections(
 	tx: Tx,
 	serverId: string,
+	authorization: FixedAuthorization | null | undefined,
 	...oauthClients: McpServer["oauthClient"][]
 ) {
 	const users = await tx
@@ -308,6 +318,7 @@ export async function clearConnections(
 	return deleted(rows, {
 		oauthClients,
 		registered: client && opened(client.client),
+		authorization,
 	});
 }
 

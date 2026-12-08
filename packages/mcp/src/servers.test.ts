@@ -39,6 +39,36 @@ describe("resolveMcpServers", () => {
 			});
 		});
 
+		it("carries the authorization server and token header a Server names", () => {
+			const authorization = {
+				issuer: "https://open.feishu.cn",
+				authorizationEndpoint:
+					"https://accounts.feishu.cn/open-apis/authen/v1/authorize",
+				tokenEndpoint: "https://open.feishu.cn/open-apis/authen/v2/oauth/token",
+				scope: "offline_access",
+			};
+			const config = resolveMcpServers([
+				{
+					id: "feishu",
+					name: "Feishu",
+					url: "https://mcp.feishu.cn/mcp",
+					enabled: true,
+					auth: "oauth",
+					headers: [],
+					authorization,
+					tokenHeader: "X-Lark-MCP-UAT",
+				},
+			]);
+			expect(config.mcpServers.feishu).toEqual({
+				name: "Feishu",
+				url: "https://mcp.feishu.cn/mcp",
+				auth: "oauth",
+				headers: {},
+				authorization,
+				tokenHeader: "X-Lark-MCP-UAT",
+			});
+		});
+
 		it("leaves an MCP Server unavailable when it is disabled or a header cannot be decrypted", () => {
 			const server = {
 				name: "S",

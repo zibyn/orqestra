@@ -126,46 +126,59 @@ function McpServers() {
 								{s.auth === "oauth" && (
 									<Badge variant="secondary">{m.mcp_auth_oauth()}</Badge>
 								)}
+								{s.integration && (
+									<Badge variant="secondary">
+										{m.mcp_managed({ integration: s.name })}
+									</Badge>
+								)}
 							</>
 						}
 						description={<span className="font-mono text-xs">{s.url}</span>}
 						actions={
-							<>
-								<Switch
-									aria-label={m.mcp_server_enabled()}
-									checked={s.enabled}
-									disabled={!!busy}
-									onCheckedChange={(enabled) =>
-										act(`enable-${s.id}`, () =>
-											ok(
-												api().api["mcp-servers"].enabled.put({
-													id: s.id,
-													enabled,
-												}),
-											),
-										)
-									}
-								/>
-								<Button
-									size="sm"
-									variant="outline"
-									onClick={() => sheet.show(s)}
-								>
-									{m.edit()}
-								</Button>
-								<DeleteButton
-									busy={busy === `delete-${s.id}`}
-									disabled={!!busy}
-									onClick={() => {
-										if (confirm(m.delete_mcp_server_confirm()))
-											void act(`delete-${s.id}`, () =>
-												ok(api().api["mcp-servers"]({ id: s.id }).delete()),
-											);
-									}}
-								/>
-							</>
+							// an Integration keeps it: its console page sets it up
+							!s.integration && (
+								<>
+									<Switch
+										aria-label={m.mcp_server_enabled()}
+										checked={s.enabled}
+										disabled={!!busy}
+										onCheckedChange={(enabled) =>
+											act(`enable-${s.id}`, () =>
+												ok(
+													api().api["mcp-servers"].enabled.put({
+														id: s.id,
+														enabled,
+													}),
+												),
+											)
+										}
+									/>
+									<Button
+										size="sm"
+										variant="outline"
+										onClick={() => sheet.show(s)}
+									>
+										{m.edit()}
+									</Button>
+									<DeleteButton
+										busy={busy === `delete-${s.id}`}
+										disabled={!!busy}
+										onClick={() => {
+											if (confirm(m.delete_mcp_server_confirm()))
+												void act(`delete-${s.id}`, () =>
+													ok(api().api["mcp-servers"]({ id: s.id }).delete()),
+												);
+										}}
+									/>
+								</>
+							)
 						}
 					>
+						{s.integration && (
+							<p className="text-xs text-muted-foreground">
+								{m.mcp_managed_hint({ integration: s.name })}
+							</p>
+						)}
 						{s.headers.some((h) => !h.readable) && (
 							<Alert variant="destructive">
 								<TriangleAlertIcon />

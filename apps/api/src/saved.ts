@@ -19,7 +19,8 @@ export type SaveError =
 				| "connection_exists"
 				| "oauth_client_required"
 				| "required"
-				| "link_invalid";
+				| "link_invalid"
+				| "managed";
 	  }
 	| SkillError
 	| {

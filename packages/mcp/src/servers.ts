@@ -15,7 +15,7 @@ import {
 	connectedUsers,
 	revokeConnections,
 } from "./connections.ts";
-import type { GitHost, McpServer } from "./index.ts";
+import type { FixedAuthorization, GitHost, McpServer } from "./index.ts";
 import { type McpTestResult, probeMcpServer } from "./mcp.ts";
 import type { OrqestraReach } from "./oauth.ts";
 
@@ -72,7 +72,7 @@ export const mcpServerEnabledInput = z.object({
 /** Field errors of a save by field name; empty when it was saved. */
 type SaveErrors = Record<
 	string,
-	| { code: "id_invalid" | "id_taken" | "not_found" }
+	| { code: "id_invalid" | "id_taken" | "not_found" | "managed" }
 	| { code: "token_env_taken"; server: string }
 	| {
 			code:
@@ -130,6 +130,8 @@ export type McpServerSettings = {
 	} | null;
 	headers: { name: string; value: string | undefined }[];
 	git?: GitHost | null;
+	authorization?: FixedAuthorization | null;
+	tokenHeader?: string | null;
 }[];
 
 /** Every MCP Server, decrypted with `key`. */
@@ -150,6 +152,8 @@ export const loadMcpServers = async (
 				value: decryptSecret(h.value, key),
 			})),
 			git: storedGitHost(s),
+			authorization: s.authorization,
+			tokenHeader: s.tokenHeader,
 		}),
 	);
 
@@ -174,6 +178,8 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 		oauthClient,
 		headers,
 		git,
+		authorization,
+		tokenHeader,
 	} of settings) {
 		const plain = headers.flatMap((h) =>
 			h.value === undefined ? [] : [[h.name, h.value]],
@@ -187,6 +193,8 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 			...(oauthClient && { oauthClient }),
 			headers: Object.fromEntries(plain),
 			...(git && { git }),
+			...(authorization && { authorization }),
+			...(tokenHeader && { tokenHeader }),
 		};
 		if (enabled) mcpServers[id] = allMcpServers[id];
 	}
@@ -219,7 +227,7 @@ export async function deleteMcpServer(tx: Tx, id: string) {
 		.where(eq(mcpServer.id, id))
 		.for("update");
 	const cleared = stored
-		? await clearConnections(tx, id, storedClient(stored))
+		? await clearConnections(tx, id, stored.authorization, storedClient(stored))
 		: [];
 	await tx.delete(mcpServer).where(eq(mcpServer.id, id));
 	return cleared;
@@ -251,6 +259,8 @@ export const mcpServerAdmin = ({
 				readable: secretReadable(h.value),
 			})),
 			git: storedGitHost(r),
+			// kept by this Integration, which the Admin sets up on its own console page: not theirs to edit, disable or delete here
+			integration: r.integrationKind,
 			// the Admin sees who relies on it, but cannot disconnect them
 			...(r.auth === "oauth" && { connections: connected[r.id] ?? [] }),
 		}));
@@ -259,7 +269,7 @@ export const mcpServerAdmin = ({
 	/**
 	 * Tests it first, which finds how it is signed in to (see probeMcpServer); once saved, also the test's result. `fetch` makes the
 	 * test's requests and revocations. A new auth mode, URL, pre-registered Client or Git Host ends every Connection to it, revoked in
-	 * the background once committed.
+	 * the background once committed. One an Integration keeps is refused as `managed`.
 	 */
 	async save(
 		input: z.infer<typeof mcpServerInput>,
@@ -271,6 +281,7 @@ export const mcpServerAdmin = ({
 			where: eq(mcpServer.id, input.id),
 		});
 		if (input.create && stored) return { errors: { id: { code: "id_taken" } } };
+		if (stored?.integrationKind) return { errors: { id: { code: "managed" } } };
 		if (!input.create && !stored)
 			return { errors: { id: { code: "not_found" } } };
 		const headers = [];
@@ -364,13 +375,28 @@ export const mcpServerAdmin = ({
 				.values({ id: input.id, ...values })
 				.onConflictDoUpdate({ target: mcpServer.id, set: values });
 			return reset
-				? clearConnections(tx, input.id, oldClient, storedClient(values))
+				? clearConnections(
+						tx,
+						input.id,
+						stored?.authorization,
+						oldClient,
+						storedClient(values),
+					)
 				: [];
 		});
 		// shortcut: in the background so the save does not wait on authorization servers; lost if the process exits first
 		if (cleared.length) void revokeConnections(cleared, { fetch });
 		// saved either way, so the Admin can fix the URL or headers later
 		return { errors: {}, test };
+	},
+
+	/** Whether an Integration keeps it: then an Admin's save is refused, and the api refuses disabling and deleting it. */
+	async managed(id: string) {
+		const row = await db.query.mcpServer.findFirst({
+			where: eq(mcpServer.id, id),
+			columns: { integrationKind: true },
+		});
+		return !!row?.integrationKind;
 	},
 
 	async setEnabled(id: string, enabled: boolean) {

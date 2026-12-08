@@ -295,6 +295,34 @@
       "when": 1795053099544,
       "tag": "0041_credentials_install",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796715287688,
+      "tag": "0042_user_picks_agent",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796716042281,
+      "tag": "0043_integration_enabled",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796716572382,
+      "tag": "0044_mcp_fixed_authorization",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796717057264,
+      "tag": "0045_integration_managed_mcp",
+      "breakpoints": true
     }
   ]
 }

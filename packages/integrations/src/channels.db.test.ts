@@ -12,6 +12,7 @@ const {
 	auth,
 	credentialsStatus,
 	finishLink,
+	installedIn,
 	linkedBy,
 	postActivity,
 	privateLink,
@@ -20,6 +21,7 @@ const {
 	saveCredentials,
 	sendPrivateLink,
 	serveStream,
+	setEnabled,
 	tellPerson,
 } = await import("./index.ts");
 const { chatEvent, fakeChannel } = await import("./testing.ts");
@@ -60,6 +62,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 			fields: [
 				{
 					name: "appId",
+					label: "App ID",
 					secret: false,
 					optional: false,
 					value: "",
@@ -67,6 +70,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 				},
 				{
 					name: "appSecret",
+					label: "App secret",
 					secret: true,
 					optional: false,
 					value: "",
@@ -74,6 +78,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 				},
 				{
 					name: "region",
+					label: "Region",
 					secret: false,
 					optional: true,
 					value: "",
@@ -93,6 +98,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 			fields: [
 				{
 					name: "appId",
+					label: "App ID",
 					secret: false,
 					optional: false,
 					value: "cli-1",
@@ -100,6 +106,7 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 				},
 				{
 					name: "appSecret",
+					label: "App secret",
 					secret: true,
 					optional: false,
 					value: "",
@@ -107,18 +114,14 @@ describe.skipIf(!url)("installing a chat's app by credentials", () => {
 				},
 				{
 					name: "region",
+					label: "Region",
 					secret: false,
 					optional: true,
 					value: "",
 					readable: false,
 				},
 			],
-			installation: {
-				workspace: "Acme Chat",
-				defaultAgentId: null,
-				scopeRepos: {},
-				openScopes: [],
-			},
+			installation: { workspace: "Acme Chat" },
 		});
 		const [row] = await db.select().from(integrationInstallation);
 		expect(JSON.stringify(row)).not.toMatch(/app-s3cret|tenant-1|cli-1/);
@@ -310,6 +313,60 @@ describe.skipIf(!url)("the connection a worker holds to a chat", () => {
 		}
 	});
 
+	it("lets go of its connection and lock while the Admin has the app disabled, keeping its credentials, and connects again once enabled", async () => {
+		const chat = fakeChannel({ exclusive: true });
+		const { source } = chat;
+		await saveCredentials(source, { appId: "cli-1", appSecret: "app-s3cret" });
+		/** Whether another session could take the source's lock now. */
+		const lockFree = async () => {
+			const client = await db.$client.connect();
+			try {
+				const key = "integration-stream:email";
+				const { rows } = await client.query<{ held: boolean }>(
+					"select pg_try_advisory_lock(hashtext($1)) as held",
+					[key],
+				);
+				if (rows[0]?.held)
+					await client.query("select pg_advisory_unlock(hashtext($1))", [key]);
+				return !!rows[0]?.held;
+			} finally {
+				client.release();
+			}
+		};
+		const close = serveStream(source, async () => {}, { every: 50 });
+		try {
+			await waitFor(
+				() => chat.open,
+				(n) => n === 1,
+			);
+			expect(await installedIn(source)).toBe("Acme Chat");
+			expect(await lockFree()).toBe(false);
+
+			await setEnabled(source, false);
+			await waitFor(
+				() => chat.open,
+				(n) => n === 0,
+			);
+			await waitFor(lockFree, Boolean);
+			expect(await installedIn(source)).toBeNull();
+			await sleep(300);
+			expect(chat.connects).toHaveLength(1);
+
+			await setEnabled(source, true);
+			await waitFor(
+				() => chat.open,
+				(n) => n === 1,
+			);
+			expect(chat.connects.map((c) => c.credentials.appId)).toEqual([
+				"cli-1",
+				"cli-1",
+			]);
+			expect(await installedIn(source)).toBe("Acme Chat");
+		} finally {
+			await close();
+		}
+	});
+
 	it("sends what any process posts or tells, for a source that allows one connection, through the worker holding it", async () => {
 		const chat = fakeChannel({ exclusive: true });
 		const { source } = chat;
@@ -482,6 +539,30 @@ describe.skipIf(!url)("a private link", () => {
 });
 
 describe.skipIf(!url)("a chat's queued events", () => {
+	it("drops each one while the Admin has the app disabled, and queues the next once it is enabled", async () => {
+		const { source } = fakeChannel();
+		await reset();
+		await obliterate("email-events");
+		const taken: string[] = [];
+		const worker = await serveEvents(source, async (event) => {
+			taken.push(event.id);
+		});
+		try {
+			await setEnabled(source, false);
+			await queueEvent(source, chatEvent({ id: "while-off" }));
+			await setEnabled(source, true);
+			await queueEvent(source, chatEvent({ id: "once-on" }));
+			await waitFor(
+				() => taken.length,
+				(n) => n >= 1,
+			);
+			await sleep(300);
+			expect(taken).toEqual(["once-on"]);
+		} finally {
+			await worker.close();
+		}
+	});
+
 	it("queues each once under its own id, however it is spelled, a Message-ID's colons and an integer included", async () => {
 		const { source } = fakeChannel();
 		await obliterate("email-events");
