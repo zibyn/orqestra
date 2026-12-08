@@ -7,6 +7,8 @@ import { join } from "node:path";
 // dependencies fail, so a cycle (which needs one upward edge) fails too.
 const LAYERS = {
 	"@orqestra/db": 0,
+	// a standalone service: the platform reaches it through its contract entry, never the other way
+	"@orqestra/memory-service": 0,
 	// the outside systems' clients, below every capability that uses them
 	"@orqestra/integrations": 1,
 	"@orqestra/mcp": 2,
@@ -20,6 +22,10 @@ const LAYERS = {
 	"@orqestra/worker": 5,
 };
 const WEB = "@orqestra/web";
+// standalone services: they depend on, and import, no @orqestra package
+const SERVICES = ["@orqestra/memory-service"];
+// where the workspace packages live
+const DIRS = ["apps", "packages", "services"];
 // the outside systems' clients: below every capability, reached only through its entries, one per adapter directory and one for the list of WorkSources
 const INTEGRATIONS = "@orqestra/integrations";
 // assembly only: their tables are read and written by the capability packages, so their runtime code needs no drizzle-orm
@@ -39,7 +45,9 @@ function violations(deps, webImports, apps = {}, imports = {}) {
 			continue;
 		}
 		for (const d of ds) {
-			if (pkg === INTEGRATIONS && d !== "@orqestra/db")
+			if (SERVICES.includes(pkg))
+				found.push(`${pkg} is a standalone service and may depend on no @orqestra package, not ${d}`);
+			else if (pkg === INTEGRATIONS && d !== "@orqestra/db")
 				found.push(`${INTEGRATIONS} may depend on no capability package, not ${d}`);
 			else if (d === WEB || !(LAYERS[d] < LAYERS[pkg]))
 				found.push(
@@ -53,7 +61,9 @@ function violations(deps, webImports, apps = {}, imports = {}) {
 	}
 	for (const [pkg, specifiers] of Object.entries(imports))
 		for (const s of specifiers)
-			if (s.startsWith(`${INTEGRATIONS}/`) && s.split("/").length > 3)
+			if (SERVICES.includes(pkg))
+				found.push(`${pkg} is a standalone service and may import no @orqestra package, not ${s}`);
+			else if (s.startsWith(`${INTEGRATIONS}/`) && s.split("/").length > 3)
 				found.push(`${pkg} may import ${INTEGRATIONS} only through its entries, not ${s}`);
 	for (const [app, { dependencies, imports }] of Object.entries(apps)) {
 		if (dependencies.includes("drizzle-orm"))
@@ -107,6 +117,7 @@ function selfCheck() {
 	const badImports = {
 		intoAdapterDir: { "@orqestra/tools": [`${INTEGRATIONS}/orrery/client.ts`] },
 		intoSource: { "@orqestra/worker": [`${INTEGRATIONS}/src/installation.ts`] },
+		serviceImports: { "@orqestra/memory-service": ["@orqestra/db"] },
 	};
 	for (const [name, imports] of Object.entries(badImports))
 		bad[name] = [{}, [], {}, imports];
@@ -116,6 +127,12 @@ function selfCheck() {
 			v.includes("may depend on no capability package"),
 		),
 		"integrationsOnCapability should fail",
+	);
+	assert.ok(
+		violations({ "@orqestra/memory-service": ["@orqestra/db"] }, []).some((v) =>
+			v.includes("standalone service"),
+		),
+		"serviceOnPackage should fail",
 	);
 	for (const [name, [deps, imports, apps, pkgImports]] of Object.entries(bad))
 		assert.notDeepEqual(
@@ -128,7 +145,7 @@ function selfCheck() {
 /** Each workspace package's @orqestra imports, by package name. */
 function workspaceImports(root) {
 	const found = {};
-	for (const dir of ["apps", "packages"])
+	for (const dir of DIRS)
 		for (const name of readdirSync(join(root, dir))) {
 			const p = JSON.parse(readFileSync(join(root, dir, name, "package.json"), "utf8"));
 			found[p.name] = importsIn(join(root, dir, name)).filter((s) =>
@@ -140,7 +157,7 @@ function workspaceImports(root) {
 
 function workspace(root) {
 	const deps = {};
-	for (const dir of ["apps", "packages"])
+	for (const dir of DIRS)
 		for (const name of readdirSync(join(root, dir))) {
 			const p = JSON.parse(
 				readFileSync(join(root, dir, name, "package.json"), "utf8"),
