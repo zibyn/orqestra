@@ -20,17 +20,20 @@ import {
 } from "@orqestra/mcp";
 import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import {
-	busy,
+	type Notification,
+	type NotificationKind,
+	notificationMessage,
+} from "./notifications.ts";
+import {
 	ensureRun,
 	lastModel,
 	linkTo,
 	lockRoot,
-	notificationFrame,
+	notificationWakes,
 	rootOf,
 	runQueue,
 	saved,
 	spend,
-	waiting,
 } from "./runs.ts";
 import type { TraceCarrier } from "./serve.ts";
 import type { Snapshots } from "./snapshots.ts";
@@ -290,6 +293,9 @@ function endingContent(state: Ending): NotificationContent {
 	};
 }
 
+/** A Notification of a Background Call: the only kind `insertNotification` writes. */
+type CallNotification = Extract<Notification, { source: "backgroundCall" }>;
+
 /**
  * Under the root's lock: puts the Notification of how the Background Call ended in its Conversation's inbox,
  * to be answered on the Model that Conversation last replied with.
@@ -297,36 +303,22 @@ function endingContent(state: Ending): NotificationContent {
 async function insertNotification(
 	tx: Tx,
 	row: Row,
-	{
-		server,
-		...frame
-	}: { server: string; status: Row["status"]; error?: "true" },
-	{ text, images }: NotificationContent,
+	notification: CallNotification,
 	wake: boolean,
 ) {
 	const last = await lastModel(tx, row.conversationId);
-	const framed = notificationFrame(
-		{ server, tool: row.toolName, ...frame },
-		text,
-	);
 	await tx.insert(inbox).values({
 		conversationId: row.conversationId,
-		message: {
-			role: "user",
-			content: images.length
-				? [{ type: "text", text: framed }, ...images]
-				: framed,
-			timestamp: Date.now(),
-		},
+		message: notificationMessage(notification),
 		model: last?.model ?? "",
 		thinkingLevel: last?.thinkingLevel ?? "off",
-		backgroundCallId: row.id,
+		backgroundCallId: notification.id,
 		trace: linkTo(row.trace),
 		wake,
 	});
 }
 
-/** Under the root's lock: ends the Background Call as `state` and hands that to its Conversation as a Notification, which wakes it. */
+/** Under the root's lock: ends the Background Call as `state` and hands that to its Conversation as a Notification, which wakes it unless it waits on a Question. */
 async function end(row: Row, state: Ending, server: string) {
 	const ended = await db.transaction(async (tx) => {
 		await lockRoot(tx, row.conversationId);
@@ -341,19 +333,24 @@ async function end(row: Row, state: Ending, server: string) {
 			)
 			.returning({ id: backgroundCall.id });
 		if (!ended) return false;
+		const { text, images } = endingContent(state);
 		await insertNotification(
 			tx,
 			row,
 			{
+				source: "backgroundCall",
+				id: row.id,
 				server,
+				tool: row.toolName,
 				status: state.status,
 				// MCP reports a Tool's failure in its result: the Agent takes it as that Tool's error
 				...(state.status === "completed" && state.isError
-					? { error: "true" as const }
+					? { error: true }
 					: {}),
+				body: text,
+				attachments: images,
 			},
-			endingContent(state),
-			true,
+			await notificationWakes(tx, row.conversationId, "backgroundCall:ended"),
 		);
 		return true;
 	});
@@ -413,14 +410,14 @@ export async function askToCancel(
 
 /**
  * Under the root's lock: stops tracking the running Background Calls that match `where` as cancelled, each with a Notification
- * saying `body`, which wakes its Conversation only when `wake` says so; then asks their servers to cancel them. Returns those it cancelled.
+ * saying `body`, which wakes its Conversation only when the wake table says so; then asks their servers to cancel them. Returns those it cancelled.
  */
 async function cancel(
 	config: () => Promise<Snapshots>,
 	conversationId: string,
 	where: SQL | undefined,
 	body: string,
-	wake: (tx: Tx, conversationId: string) => Promise<boolean>,
+	kind: NotificationKind,
 	mcp?: McpAccess,
 ) {
 	const cfg = await config();
@@ -441,11 +438,14 @@ async function cancel(
 				tx,
 				row,
 				{
+					source: "backgroundCall",
+					id: row.id,
 					server: cfg.allMcpServers[row.mcpServerId]?.name ?? row.mcpServerId,
+					tool: row.toolName,
 					status: "cancelled",
+					body,
 				},
-				{ text: body, images: [] },
-				await wake(tx, row.conversationId),
+				await notificationWakes(tx, row.conversationId, kind),
 			);
 		return { cancelled: rows, userId: owner?.userId ?? "" };
 	});
@@ -485,7 +485,7 @@ export async function cancelBackgroundCall(
 			),
 		),
 		"The User cancelled the call: no result will come.",
-		async (tx, id) => (await waiting(tx, id)) && !(await busy(tx, id)),
+		"backgroundCall:cancelled",
 		mcp,
 	);
 	for (const row of cancelled) await ensureRun(row.conversationId);
@@ -509,7 +509,7 @@ export async function cancelStoppedCalls(
 		top
 			? "The call was cancelled as the User stopped the Conversation: no result will come."
 			: "The call was cancelled as the Subagent was stopped: no result will come.",
-		async () => false,
+		"backgroundCall:stopped",
 		mcp,
 	);
 }

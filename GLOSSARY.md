@@ -37,7 +37,7 @@ An Agent that another Agent starts to carry out one task from a fresh context, i
 _Avoid_: Child agent, worker, delegate
 
 **Notification**:
-The input that hands a finished Subagent's work, or how a Background Call ended, to the Agent that started it. A Subagent's carries every reply it ended a step with since that Agent's latest brief or message to it, so a summary written after waiting for its own Subagents does not replace what it said before; then why it failed, when it did; then the files it attached since, small text ones quoted. It reaches that Agent between two steps of its current Run, or starts a new Run when none is going. A Subagent the User stopped, or a Background Call the User cancelled, sends one too, but it waits for the next User message instead of starting a Run, as does one that arrives while the Agent waits on a Question.
+The input that hands a finished Subagent's work, or how a Background Call ended, to the Agent that started it. A Subagent's carries every reply it ended a step with since that Agent's latest brief or message to it, so a summary written after waiting for its own Subagents does not replace what it said before; then why it failed, when it did; then the files it attached since, small text ones quoted. It reaches that Agent between two steps of its current Run, or starts a new Run when none is going. A Subagent the User stopped, or a Background Call the User cancelled, sends one too, but it waits for the next User message instead of starting a Run, unless it is the last of the Agent's own work still running, when it wakes the Agent to sum up; one that arrives while the Agent waits on a Question waits for the answer.
 _Avoid_: Callback, event, result message
 
 **Alert**:
@@ -73,7 +73,7 @@ Where every input to a Conversation waits, a User message, a Notification, a Tim
 _Avoid_: Queue, mailbox, pending messages
 
 **Wake**:
-What an input does when it arrives in the Inbox of a Conversation that has no Run going: it starts one. Every input wakes its Conversation, except the Notification of a Subagent that was stopped or a Background Call the User cancelled, which waits for the next one.
+What an input does when it arrives in the Inbox of a Conversation that has no Run going: it starts one. Every input wakes its Conversation, except the Notification of a Subagent that was stopped or a Background Call that was cancelled, which waits for the next one. A stopped Subagent, or a Background Call the User cancelled, still wakes an Agent that waits for its own Subagents or Background Calls when it is the last of them to end, so it can sum up; one that arrives while the Agent waits on a Question waits for the answer.
 _Avoid_: Trigger, resume
 
 **Outcome**:
