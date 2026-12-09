@@ -110,8 +110,8 @@ export async function listFiles(
 			kind: sql<FileKind>`${libraryFile.kind}`,
 			origin: libraryFile.origin,
 			createdAt: libraryFile.createdAt,
-			// raw text keeps the microseconds a JS Date would drop, and the cursor is compared as one
-			cursorAt: sql<string>`${libraryFile.createdAt}::text`,
+			// a fixed format independent of the session's DateStyle, keeping the microseconds a JS Date would drop
+			cursorAt: sql<string>`to_char(${libraryFile.createdAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 			conversationId: root.id,
 			conversationTitle: root.title,
 		})
