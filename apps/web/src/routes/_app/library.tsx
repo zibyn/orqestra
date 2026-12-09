@@ -147,7 +147,7 @@ function LibraryPage() {
 		setBusy(file.id);
 		setActionError("");
 		try {
-			await ok(filesApi({ id: file.id }).delete());
+			await ok(api().api.files({ id: file.id }).delete());
 			if (sheet.item?.id === file.id) sheet.close();
 			setReload((n) => n + 1);
 		} catch (error) {
