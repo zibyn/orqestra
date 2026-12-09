@@ -5,24 +5,6 @@ import type { Fetch, SearchClient, SearchResult } from "./ports.ts";
 // biome-ignore lint/suspicious/noExplicitAny: each service's JSON, read field by field
 type Post = (path: string, body: unknown) => Promise<any>;
 
-/** How long the Provider asked to wait, from its `Retry-After` header or its body, when either says. */
-function retryAfterSeconds(response: Response, text: string) {
-	const header = response.headers.get("retry-after");
-	if (header !== null) {
-		const seconds = Number(header);
-		if (Number.isFinite(seconds)) return seconds;
-	}
-	try {
-		const body = JSON.parse(text) as { retry_after_seconds?: unknown };
-		if (
-			typeof body.retry_after_seconds === "number" &&
-			Number.isFinite(body.retry_after_seconds)
-		)
-			return body.retry_after_seconds;
-	} catch {}
-	return undefined;
-}
-
 /** One Search Provider's API. */
 export interface SearchApi {
 	search(post: Post, query: string, count: number): Promise<SearchResult[]>;
@@ -62,7 +44,6 @@ export const searchClient =
 								response.status === 429 ||
 								response.status === 408 ||
 								response.status >= 500,
-							retryAfterSeconds: retryAfterSeconds(response, text),
 						},
 					);
 				}

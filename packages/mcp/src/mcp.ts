@@ -650,7 +650,7 @@ function httpStatus(error: unknown) {
 	for (const e of causes(error)) if (e instanceof SdkHttpError) return e.status;
 }
 
-/** A failed Tool call as the governor needs it: whether the same call may pass, and how long to wait first. */
+/** A failed Tool call as the governor needs it: whether the same call may pass. */
 function providerError(error: unknown) {
 	if (error instanceof ProviderError) return error;
 	const status = httpStatus(error);
@@ -661,12 +661,7 @@ function providerError(error: unknown) {
 		(status !== undefined && status >= 500);
 	return new ProviderError(
 		error instanceof Error ? error.message : String(error),
-		{
-			retryable,
-			// the SDK drops Retry-After, so a rate-limited call waits a default
-			retryAfterSeconds: status === 429 ? 10 : undefined,
-			cause: error,
-		},
+		{ retryable, cause: error },
 	);
 }
 

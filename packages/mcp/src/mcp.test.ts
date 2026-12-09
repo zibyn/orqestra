@@ -251,7 +251,6 @@ describe("openMcpTools with MCP Servers", () => {
 		await expect(tools[0].execute("1", {}, never)).rejects.toMatchObject({
 			name: "ProviderError",
 			retryable: true,
-			retryAfterSeconds: 10,
 		});
 		await close();
 	});
