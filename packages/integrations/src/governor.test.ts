@@ -27,12 +27,12 @@ describe("ToolGovernor", () => {
 		const governor = new ToolGovernor({ policy: () => policy() });
 		const release = deferred();
 		const started: string[] = [];
-		const first = governor.run("k", true, async () => {
+		const first = governor.run("k", { idempotent: true }, async () => {
 			started.push("first");
 			await release.promise;
 			return "first";
 		});
-		const second = governor.run("k", true, async () => {
+		const second = governor.run("k", { idempotent: true }, async () => {
 			started.push("second");
 			return "second";
 		});
@@ -42,6 +42,58 @@ describe("ToolGovernor", () => {
 		await expect(first).resolves.toBe("first");
 		await expect(second).resolves.toBe("second");
 		expect(started).toEqual(["first", "second"]);
+	});
+
+	it("spaces calls to `requestsPerMinute`", async () => {
+		let now = 0;
+		const sleeps: number[] = [];
+		const governor = new ToolGovernor({
+			policy: () => policy(),
+			now: () => now,
+			sleep: async (ms) => {
+				sleeps.push(ms);
+				now += ms;
+			},
+		});
+		await governor.run(
+			"k",
+			{ idempotent: true, requestsPerMinute: 60 },
+			async () => "first",
+		);
+		await governor.run(
+			"k",
+			{ idempotent: true, requestsPerMinute: 60 },
+			async () => "second",
+		);
+		// 60 per minute: the second call waits out the first's interval
+		expect(sleeps).toEqual([1_000]);
+	});
+
+	it("fails a call whose turn would wait past `waitMs`, as retryable", async () => {
+		let now = 0;
+		const governor = new ToolGovernor({
+			policy: () => policy({ waitMs: 1_000 }),
+			now: () => now,
+			sleep: async (ms) => {
+				now += ms;
+			},
+		});
+		await governor.run(
+			"k",
+			{ idempotent: true, requestsPerMinute: 1 },
+			async () => "first",
+		);
+		await expect(
+			governor.run(
+				"k",
+				{ idempotent: true, requestsPerMinute: 1 },
+				async () => "second",
+			),
+		).rejects.toMatchObject({
+			name: "ProviderError",
+			message: expect.stringMatching(/busy/),
+			retryable: true,
+		});
 	});
 
 	it("retries a retryable ProviderError up to `attempts`, backing off with jitter", async () => {
@@ -54,7 +106,7 @@ describe("ToolGovernor", () => {
 			},
 			random: () => 0,
 		});
-		const result = await governor.run("k", true, async () => {
+		const result = await governor.run("k", { idempotent: true }, async () => {
 			calls++;
 			if (calls < 3) throw new ProviderError("busy", { retryable: true });
 			return "done";
@@ -72,7 +124,7 @@ describe("ToolGovernor", () => {
 			sleep: async () => {},
 		});
 		await expect(
-			governor.run("k", false, async () => {
+			governor.run("k", { idempotent: false }, async () => {
 				calls++;
 				throw new ProviderError("busy", { retryable: true });
 			}),
@@ -87,7 +139,7 @@ describe("ToolGovernor", () => {
 			sleep: async () => {},
 		});
 		await expect(
-			governor.run("k", true, async () => {
+			governor.run("k", { idempotent: true }, async () => {
 				calls++;
 				throw new ProviderError("bad key", { retryable: false });
 			}),
@@ -95,35 +147,21 @@ describe("ToolGovernor", () => {
 		expect(calls).toBe(1);
 	});
 
-	it("shares a 429's cooldown with every call to that Provider", async () => {
-		let now = 0;
-		const sleeps: number[] = [];
-		const governor = new ToolGovernor({
-			policy: () => policy(),
-			sleep: async (ms) => {
-				sleeps.push(ms);
-				now += ms;
-			},
-			now: () => now,
-		});
-		await expect(
-			governor.run("k", false, async () => {
-				throw new ProviderError("rate limited", {
-					retryable: true,
-					retryAfterSeconds: 2,
-				});
-			}),
-		).rejects.toThrow("rate limited");
-		await expect(governor.run("k", true, async () => "ok")).resolves.toBe("ok");
-		expect(sleeps).toEqual([2_000]);
-	});
-
 	it("rejects a call waiting for a slot when the Run stops", async () => {
 		const governor = new ToolGovernor({ policy: () => policy() });
 		const release = deferred();
-		const first = governor.run("k", true, () => release.promise);
+		const first = governor.run(
+			"k",
+			{ idempotent: true },
+			() => release.promise,
+		);
 		const stop = new AbortController();
-		const second = governor.run("k", true, async () => "second", stop.signal);
+		const second = governor.run(
+			"k",
+			{ idempotent: true },
+			async () => "second",
+			stop.signal,
+		);
 		stop.abort(new Error("stopped"));
 		await expect(second).rejects.toThrow("stopped");
 		release.resolve();

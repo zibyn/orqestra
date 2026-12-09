@@ -1,29 +1,25 @@
-// Paces every external Tool call per Provider and retries the ones that may pass, so a rate-limited Provider is not hammered.
+// Paces every external Tool call per Provider and retries the ones that may pass, so a Provider's plan is never burst past.
 
-/** A Provider's refusal, saying whether the same call may be sent again and how long to wait first. */
+/** A Provider's refusal, saying whether the same call may be sent again. */
 export class ProviderError extends Error {
 	readonly retryable: boolean;
-	readonly retryAfterSeconds?: number;
 
 	constructor(
 		message: string,
-		options: {
-			retryable?: boolean;
-			retryAfterSeconds?: number;
-			cause?: unknown;
-		} = {},
+		options: { retryable?: boolean; cause?: unknown } = {},
 	) {
 		super(message, { cause: options.cause });
 		this.name = "ProviderError";
 		this.retryable = options.retryable ?? false;
-		this.retryAfterSeconds = options.retryAfterSeconds;
 	}
 }
 
-/** How many calls a Provider serves at once, how long a cooldown may hold a call, and how a failed call is retried. */
+/** How many calls a Provider serves at once, how fast it may be asked, how long a wait may hold a call, and how a failed call is retried. */
 export type ProviderPolicy = {
 	concurrency: number;
-	/** The longest cooldown a call waits out; a longer one fails the call instead. */
+	/** The most calls to make per minute; a call that would wait longer than `waitMs` fails instead. */
+	requestsPerMinute?: number;
+	/** The longest a call waits for its turn; a longer wait fails the call instead. */
 	waitMs: number;
 	retry: { attempts: number; baseDelayMs: number; maxDelayMs: number };
 };
@@ -40,13 +36,14 @@ export function toolPolicy(key: string): ProviderPolicy {
 type KeyState = {
 	active: number;
 	waiting: Array<() => void>;
-	blockedUntil: number;
+	/** When the next call to the Provider may start, so its plan is spaced out rather than burst. */
+	nextAt: number;
 };
 
 /**
- * Runs each Provider's Tool calls `concurrency` at a time, in call order, and retries an idempotent call that failed
- * retryably, after the cooldown the Provider asked for (shared by every call to that Provider) or with exponential
- * backoff and jitter. A call waits out a cooldown only up to `waitMs`, then fails with the remaining wait.
+ * Runs each Provider's Tool calls `concurrency` at a time, in call order, spacing them to `requestsPerMinute` when it is
+ * set, and retries an idempotent call that failed retryably with exponential backoff and jitter. A call that would wait
+ * longer than `waitMs` fails with the remaining wait.
  */
 export class ToolGovernor {
 	private readonly states = new Map<string, KeyState>();
@@ -71,40 +68,33 @@ export class ToolGovernor {
 
 	async run<T>(
 		key: string,
-		idempotent: boolean,
+		options: { idempotent: boolean; requestsPerMinute?: number },
 		call: () => Promise<T>,
 		signal?: AbortSignal,
 	): Promise<T> {
 		const policy = this.policyOf(key);
 		const state = this.state(key);
+		const requestsPerMinute =
+			options.requestsPerMinute ?? policy.requestsPerMinute;
 		signal?.throwIfAborted();
 		await this.acquire(state, policy.concurrency, signal);
 		try {
 			for (let attempt = 1; ; attempt++) {
-				await this.cool(state, policy, signal);
+				await this.pace(state, requestsPerMinute, policy, signal);
 				try {
 					return await call();
 				} catch (error) {
 					if (!(error instanceof ProviderError)) throw error;
-					// the Provider's cooldown holds every call to it, not just this one
-					if (error.retryAfterSeconds !== undefined)
-						state.blockedUntil = Math.max(
-							state.blockedUntil,
-							this.now() + error.retryAfterSeconds * 1000,
-						);
 					if (
-						!idempotent ||
+						!options.idempotent ||
 						!error.retryable ||
 						attempt >= policy.retry.attempts
 					)
 						throw error;
-					const delay =
-						error.retryAfterSeconds !== undefined
-							? error.retryAfterSeconds * 1000
-							: Math.min(
-									policy.retry.maxDelayMs,
-									policy.retry.baseDelayMs * 2 ** (attempt - 1),
-								);
+					const delay = Math.min(
+						policy.retry.maxDelayMs,
+						policy.retry.baseDelayMs * 2 ** (attempt - 1),
+					);
 					// jitter, so calls that failed together do not come back together
 					await this.sleep(delay * (0.5 + this.random() / 2), signal);
 				}
@@ -121,7 +111,7 @@ export class ToolGovernor {
 		const state = this.states.get(key) ?? {
 			active: 0,
 			waiting: [],
-			blockedUntil: 0,
+			nextAt: 0,
 		};
 		this.states.set(key, state);
 		return state;
@@ -148,22 +138,25 @@ export class ToolGovernor {
 		});
 	}
 
-	/** Waits out the Provider's cooldown, or fails the call when it would wait longer than its policy allows. */
-	private async cool(
+	/** Spaces calls to `requestsPerMinute`, or fails the call when its turn would wait longer than its policy allows. */
+	private async pace(
 		state: KeyState,
+		requestsPerMinute: number | undefined,
 		policy: ProviderPolicy,
 		signal?: AbortSignal,
 	) {
-		for (;;) {
-			const remaining = state.blockedUntil - this.now();
-			if (remaining <= 0) return;
-			if (remaining > policy.waitMs)
-				throw new ProviderError(
-					`The Provider is cooling down for another ${Math.ceil(remaining / 1000)}s.`,
-					{ retryable: true, retryAfterSeconds: Math.ceil(remaining / 1000) },
-				);
-			await this.sleep(remaining, signal);
-		}
+		if (requestsPerMinute === undefined) return;
+		const interval = 60_000 / requestsPerMinute;
+		const now = this.now();
+		const at = Math.max(now, state.nextAt);
+		const wait = at - now;
+		if (wait > policy.waitMs)
+			throw new ProviderError(
+				`The Provider is busy; try again in ${Math.ceil(wait / 1000)}s.`,
+				{ retryable: true },
+			);
+		state.nextAt = at + interval;
+		if (wait > 0) await this.sleep(wait, signal);
 	}
 }
 
