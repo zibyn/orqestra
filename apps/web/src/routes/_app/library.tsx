@@ -10,7 +10,7 @@ import {
 	Loader2Icon,
 	type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	ConsolePage,
 	DeleteButton,
@@ -34,12 +34,14 @@ import {
 import { Skeleton } from "#/components/ui/skeleton";
 import { api, ok } from "#/lib/api";
 import {
+	deleteFile,
 	displayName,
 	type FileKind,
 	type FileOrigin,
 	fileDate,
 	fileSize,
 	kindLabel,
+	kinds,
 	type LibraryFile,
 	originLabel,
 	previewError,
@@ -82,6 +84,8 @@ function LibraryPage() {
 	const [actionError, setActionError] = useState("");
 	const [busy, setBusy] = useState<string>();
 	const sheet = useSheet<LibraryFile>();
+	// bumped whenever the list is replaced, so a load-more that answers late is dropped
+	const generation = useRef(0);
 
 	// typing waits until the User pauses, so a search is one request, not one per keystroke
 	useEffect(() => {
@@ -92,6 +96,8 @@ function LibraryPage() {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reload asks for the first page again after a delete
 	useEffect(() => {
 		let cancelled = false;
+		generation.current += 1;
+		setLoadingMore(false);
 		const query = {
 			q: q || undefined,
 			origin: origin === "all" ? undefined : origin,
@@ -120,6 +126,7 @@ function LibraryPage() {
 
 	async function loadMore() {
 		if (!next || loadingMore) return;
+		const startedIn = generation.current;
 		setLoadingMore(true);
 		setMoreError("");
 		try {
@@ -133,12 +140,15 @@ function LibraryPage() {
 					},
 				}),
 			);
+			// the list was replaced while this page was in flight: it belongs to the old query
+			if (generation.current !== startedIn) return;
 			setFiles((current) => [...current, ...data.files]);
 			setNext(data.next);
 		} catch {
-			setMoreError(m.library_load_failed());
+			if (generation.current === startedIn)
+				setMoreError(m.library_load_failed());
 		} finally {
-			setLoadingMore(false);
+			if (generation.current === startedIn) setLoadingMore(false);
 		}
 	}
 
@@ -147,7 +157,8 @@ function LibraryPage() {
 		setBusy(file.id);
 		setActionError("");
 		try {
-			await ok(api().api.files({ id: file.id }).delete());
+			await deleteFile(api(), file.id);
+			generation.current += 1;
 			if (sheet.item?.id === file.id) sheet.close();
 			setReload((n) => n + 1);
 		} catch (error) {
@@ -165,9 +176,7 @@ function LibraryPage() {
 		],
 		kind: [
 			{ value: "all", label: m.library_kind_all() },
-			...(
-				["image", "pdf", "text", "office", "archive", "other"] as FileKind[]
-			).map((k) => ({ value: k, label: kindLabel(k) })),
+			...kinds.map((k) => ({ value: k, label: kindLabel(k) })),
 		],
 	};
 	const narrowed = !!q || origin !== "all" || kind !== "all";

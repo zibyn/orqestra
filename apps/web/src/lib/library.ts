@@ -31,6 +31,22 @@ export const kinds: FileKind[] = [
 	"other",
 ];
 
+/** The part of the Eden client the Library needs; structural, so a test can stand in for it. */
+export type LibraryClient = {
+	api: {
+		files: (params: { id: string }) => {
+			delete: () => Promise<{ data: unknown; error: unknown }>;
+		};
+	};
+};
+
+/** Delete a Library File by its id; throws the api's error, as `ok` does. */
+export async function deleteFile(client: LibraryClient, id: string) {
+	const { data, error } = await client.api.files({ id }).delete();
+	if (error) throw error;
+	return data;
+}
+
 const units = ["byte", "kilobyte", "megabyte", "gigabyte"];
 
 /** 12 B, 3.4 MB… in the User's locale. */
