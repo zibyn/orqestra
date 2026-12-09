@@ -5,6 +5,7 @@ import {
 	reportingToSessions,
 	reportSessionFailure,
 } from "@orqestra/conversations";
+import { db } from "@orqestra/db";
 import {
 	queueEvent,
 	serveEvents,
@@ -12,6 +13,7 @@ import {
 	serveTokenRefresh,
 } from "@orqestra/integrations";
 import { ToolGovernor, toolPolicy } from "@orqestra/integrations/governor";
+import { PostgresPacer } from "@orqestra/integrations/postgres-pacer";
 import { sources } from "@orqestra/integrations/sources";
 import { type RuntimeDeps, runAgent, titlesSettled } from "./runtime/index.ts";
 import { openToolbox } from "./runtime/toolbox.ts";
@@ -56,8 +58,11 @@ export async function startAgentWorker(
 		connections,
 		memoryService,
 	});
-	// one governor per process: every Run's Tool calls share each Provider's pace
-	const governor = new ToolGovernor({ policy: toolPolicy });
+	// one governor per process: every Run's Tool calls share each Provider's pace, its bucket in Postgres shared with the other workers
+	const governor = new ToolGovernor({
+		policy: toolPolicy,
+		pacer: new PostgresPacer(db),
+	});
 	// Linear's requests go through `fetch` too: tests route each host to its fake
 	const stopRuns = await conversations.serveRuns(
 		reportingToSessions(
