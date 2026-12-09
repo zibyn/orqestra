@@ -9,6 +9,7 @@
     "./feishu": "./src/feishu/index.ts",
     "./firecrawl": "./src/firecrawl/index.ts",
     "./github": "./src/github/index.ts",
+    "./governor": "./src/governor.ts",
     "./linear": "./src/linear/index.ts",
     "./mineru": "./src/mineru/index.ts",
     "./orrery": "./src/orrery/index.ts",
