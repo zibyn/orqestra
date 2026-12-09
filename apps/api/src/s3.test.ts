@@ -93,6 +93,19 @@ describe("s3Store", () => {
 		expect(requests.at(-1)).toBe("DELETE /b/mute/k");
 	});
 
+	it("deletes one object at its own key, and refuses once the signal is aborted", async () => {
+		await store.delete("a/b");
+		expect(requests.at(-1)).toBe("DELETE /b/a/b");
+
+		const abort = new AbortController();
+		abort.abort(new Error("gone"));
+		await expect(store.delete("c/d", { signal: abort.signal })).rejects.toThrow(
+			"gone",
+		);
+		// nothing is sent for the aborted one
+		expect(requests.at(-1)).toBe("DELETE /b/a/b");
+	});
+
 	it("gives up putting or deleting once the signal aborts, though storage never answers", async () => {
 		const mute = Bun.listen({
 			hostname: "127.0.0.1",
