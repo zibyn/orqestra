@@ -10,6 +10,7 @@ import {
 	BrainIcon,
 	CalendarClockIcon,
 	EyeOffIcon,
+	LibraryIcon,
 	Loader2Icon,
 	MoreHorizontalIcon,
 	PencilIcon,
@@ -72,6 +73,7 @@ export function AppSidebar({
 }) {
 	const { pathname } = useLocation();
 	const nav = [
+		{ to: "/library", label: m.library_page(), icon: LibraryIcon },
 		{ to: "/tasks", label: m.tasks_page(), icon: CalendarClockIcon },
 		{ to: "/memory", label: m.memory_page(), icon: BrainIcon },
 		{ to: "/connections", label: m.connections_page(), icon: PlugIcon },

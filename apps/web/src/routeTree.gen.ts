@@ -13,6 +13,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as ConsoleRouteImport } from './routes/console'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppConnectionsRouteImport } from './routes/_app/connections'
+import { Route as AppLibraryRouteImport } from './routes/_app/library'
 import { Route as AppMemoryRouteImport } from './routes/_app/memory'
 import { Route as AppTasksRouteImport } from './routes/_app/tasks'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
@@ -48,6 +49,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
 const AppConnectionsRoute = AppConnectionsRouteImport.update({
   id: '/connections',
   path: '/connections',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppLibraryRoute = AppLibraryRouteImport.update({
+  id: '/library',
+  path: '/library',
   getParentRoute: () => AppRoute,
 } as any)
 const AppMemoryRoute = AppMemoryRouteImport.update({
@@ -140,6 +146,7 @@ export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/console': typeof ConsoleRouteWithChildren
   '/connections': typeof AppConnectionsRoute
+  '/library': typeof AppLibraryRoute
   '/memory': typeof AppMemoryRoute
   '/tasks': typeof AppTasksRoute
   '/usage': typeof AppUsageRoute
@@ -160,6 +167,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/connections': typeof AppConnectionsRoute
+  '/library': typeof AppLibraryRoute
   '/memory': typeof AppMemoryRoute
   '/tasks': typeof AppTasksRoute
   '/usage': typeof AppUsageRoute
@@ -184,6 +192,7 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/console': typeof ConsoleRouteWithChildren
   '/_app/connections': typeof AppConnectionsRoute
+  '/_app/library': typeof AppLibraryRoute
   '/_app/memory': typeof AppMemoryRoute
   '/_app/tasks': typeof AppTasksRoute
   '/_app/usage': typeof AppUsageRoute
@@ -209,6 +218,7 @@ export interface FileRouteTypes {
     | '/'
     | '/console'
     | '/connections'
+    | '/library'
     | '/memory'
     | '/tasks'
     | '/usage'
@@ -229,6 +239,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/connections'
+    | '/library'
     | '/memory'
     | '/tasks'
     | '/usage'
@@ -252,6 +263,7 @@ export interface FileRouteTypes {
     | '/_app'
     | '/console'
     | '/_app/connections'
+    | '/_app/library'
     | '/_app/memory'
     | '/_app/tasks'
     | '/_app/usage'
@@ -305,6 +317,13 @@ declare module '@tanstack/react-router' {
       path: '/connections'
       fullPath: '/connections'
       preLoaderRoute: typeof AppConnectionsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/library': {
+      id: '/_app/library'
+      path: '/library'
+      fullPath: '/library'
+      preLoaderRoute: typeof AppLibraryRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/memory': {
@@ -431,6 +450,7 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppConnectionsRoute: typeof AppConnectionsRoute
+  AppLibraryRoute: typeof AppLibraryRoute
   AppMemoryRoute: typeof AppMemoryRoute
   AppTasksRoute: typeof AppTasksRoute
   AppUsageRoute: typeof AppUsageRoute
@@ -440,6 +460,7 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppConnectionsRoute: AppConnectionsRoute,
+  AppLibraryRoute: AppLibraryRoute,
   AppMemoryRoute: AppMemoryRoute,
   AppTasksRoute: AppTasksRoute,
   AppUsageRoute: AppUsageRoute,
