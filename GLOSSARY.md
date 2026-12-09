@@ -29,7 +29,7 @@ A role the user converses with, such as a general assistant or a translator, def
 _Avoid_: Bot, assistant, model, persona
 
 **Agent Definition**:
-The reusable description of an Agent, maintained by Admins: who it is (its name, description and instructions), its Tools and Skills, and whether Users can pick it. It names no Model or memory setting for talking to Users: the User picks the Model and thinking level for each message, and their own setting decides memory. It may name the Model and thinking level it runs on as a Subagent. Users start Conversations only with Agents they can pick; any definition can serve as the template for a Subagent.
+The reusable description of an Agent, maintained by Admins: who it is (its name, description and instructions), the Tools it may use (every Tool available at a Run unless it names only some) and its Skills, and whether Users can pick it. It is reloaded for every Run, so a change applies from the next Run, and it has no versions. It names no Model or memory setting for talking to Users: the User picks the Model and thinking level for each message, and their own setting decides memory. It may name the Model and thinking level it runs on as a Subagent. Users start Conversations only with Agents they can pick; any definition can serve as the template for a Subagent.
 _Avoid_: Profile, persona, preset
 
 **Subagent**:
@@ -81,11 +81,11 @@ How a Subagent's work stands: queued while it waits for a free slot, running, or
 _Avoid_: Status (of a Subagent), state, result
 
 **Tool**:
-A capability an Agent can call during a Run, such as Search, Scrape or those of an MCP Server, served by an external service rather than by Orqestra itself. A Tool with no service to serve it is unavailable, and Agents that list it run without it.
+A capability an Agent can call during a Run, such as Search, Scrape or those of an MCP Server, served by an external service rather than by Orqestra itself. A Tool with no service to serve it is unavailable, and an Agent that would use it runs without it.
 _Avoid_: Function, plugin, skill
 
 **MCP Server**:
-An external service, configured by an Admin, that serves Tools to Agents over the Model Context Protocol. An Agent Definition allows an MCP Server as a whole, and only by naming it; one the Admin has disabled or that cannot be reached is unavailable until it is back, while deleting one removes it from every Agent Definition. How it is signed in to is found when the Admin saves it, as Claude does: per User, where each User's calls go through their own Connection, when it signs in with OAuth or the Admin gives a pre-registered Client; otherwise shared, with the request headers the Admin set (an API key, for example) used for every User, who all then see the same data.
+An external service, configured by an Admin, that serves Tools to Agents over the Model Context Protocol. An Agent Definition that names no Tools uses every enabled MCP Server; naming `mcp:<id>` narrows it to that one. One the Admin has disabled or that cannot be reached is unavailable until it is back, while deleting one removes it from every Agent Definition's explicit list. How it is signed in to is found when the Admin saves it, as Claude does: per User, where each User's calls go through their own Connection, when it signs in with OAuth or the Admin gives a pre-registered Client; otherwise shared, with the request headers the Admin set (an API key, for example) used for every User, who all then see the same data.
 _Avoid_: Connector, integration, plugin
 
 **Connection**:

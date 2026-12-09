@@ -7,7 +7,7 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 
 ## 功能
 
-- **Agent**：Admin 在控制台定义 Agent（指令、可用 Model、Tool、Skill），User 选一个开始对话。
+- **Agent**：Admin 在控制台定义 Agent（指令、Skill，以及可选的 Tool 收窄；Tool 默认是所有已启用的能力），User 选一个开始对话。
 - **Subagent**：Agent 可以把任务交给后台运行的 Subagent，完成后结果自动交回。
 - **Provider 与 Model**：内置 pi 的 Provider 目录，填 API Key 即可启用；密钥在数据库中加密保存。
 - **Tool**：Search / Scrape（Tavily、Firecrawl、DeepSeek）、MCP Server。
@@ -159,7 +159,7 @@ Admin 在 `/console/agents` 新建、编辑、删除 Agent，保存后 api 和 w
 
 - id 新建时由名称生成，可手动修改，创建后不可改。
 - Models 不选表示所有已启用的 Model；引用了未启用或已不存在的 Model 只会警告，一个 Model 都不剩的 Agent 不可用。
-- Tools 全选表示所有 Tool（包括以后新增的）。
+- Tool 默认全部可用（包括以后新增的）；关闭「全部 Tool」后可逐个挑选，收窄这个 Agent 的 Tool。
 - 恰好一个默认 Agent，且必须是用户可选的；默认 Agent 不能删除。删除 Agent 后它的对话变为只读。
 - 关闭“用户可选”的 Agent 只作为子智能体（Subagent）模板。Agent 可通过 `subagent` Tool 把任务交给 Subagent，Subagent 从空白上下文开始，只把最终结果交回。
 - Orqestra 不内置 Skill。[docs/skills/git](docs/skills/git/SKILL.md) 是 Agent 在 Sandbox 里改代码、推送、开 PR 的 Git 约定示例：Admin 在 `/console/skills` 把这个目录打成 zip 上传（`cd docs/skills && zip -r git.zip git`），再在 Agent 的 Skills 里勾选。
