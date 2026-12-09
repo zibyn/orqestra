@@ -69,6 +69,32 @@ describe("ToolGovernor", () => {
 		expect(sleeps).toEqual([1_000]);
 	});
 
+	it("lets a burst through at once, then settles to `requestsPerMinute`", async () => {
+		let now = 0;
+		const sleeps: number[] = [];
+		const governor = new ToolGovernor({
+			policy: () => policy(),
+			now: () => now,
+			sleep: async (ms) => {
+				sleeps.push(ms);
+				now += ms;
+			},
+		});
+		const call = () =>
+			governor.run(
+				"k",
+				{ idempotent: true, requestsPerMinute: 60, burst: 3 },
+				async () => "ok",
+			);
+		await call();
+		await call();
+		await call();
+		// the burst is spent: the fourth call waits out one interval
+		expect(sleeps).toEqual([]);
+		await call();
+		expect(sleeps).toEqual([1_000]);
+	});
+
 	it("fails a call whose turn would wait past `waitMs`, as retryable", async () => {
 		let now = 0;
 		const governor = new ToolGovernor({
