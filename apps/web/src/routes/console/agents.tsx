@@ -199,7 +199,8 @@ const INHERIT = "inherit";
 /** Creates an Agent, or edits `agent`; its id is fixed once created. */
 function AgentForm({ agent, onDone }: { agent?: Listed; onDone: () => void }) {
 	const router = useRouter();
-	const { mcpServers, skills, availableSkills, models } = Route.useLoaderData();
+	const { mcpServers, skills, availableSkills, availableTools, models } =
+		Route.useLoaderData();
 	const [def, setDef] = useState<AgentDefinitionInput>(
 		agent?.definition ?? empty,
 	);
@@ -362,7 +363,7 @@ function AgentForm({ agent, onDone }: { agent?: Listed; onDone: () => void }) {
 							label: m.mcp_server_tool({ name: s.name }),
 						})),
 					]}
-					checked={def.tools ?? searchToolNames}
+					checked={def.tools ?? availableTools}
 					onToggle={(tool, on) => {
 						const tools = on
 							? [...(def.tools ?? searchToolNames), tool]

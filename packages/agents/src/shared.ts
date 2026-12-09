@@ -32,7 +32,7 @@ export const agentDefinition = z.strictObject({
 	description: z.string().trim().min(1),
 	/** The system prompt, Markdown. */
 	instructions: z.string(),
-	/** Omitted means Search and Scrape, never Parse or an MCP Server. */
+	/** Omitted means every Tool available to the Run; written means only those. */
 	tools: z.array(toolRef).optional(),
 	/** Allowed Skills by name; omitted means none. */
 	skills: z.array(z.string()).optional(),
