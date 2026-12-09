@@ -1,6 +1,7 @@
 // The MinerU client: mineru.net's precise parsing API (v4), or a self-hosted MinerU's Tasks API (v1), picked by the address.
 import { setTimeout as sleep } from "node:timers/promises";
 import { inflateRawSync } from "node:zlib";
+import { ProviderError } from "../governor.ts";
 import type { Fetch, ParserClient } from "../ports.ts";
 import { isMineruNet } from "../shared.ts";
 
@@ -16,9 +17,13 @@ const MINERU_NET_MAX_PAGES = 200;
 const KEY_REFUSED = ["A0202", "A0211"];
 
 /** A MinerU error the Agent is told in plain words. */
-class MinerUError extends Error {
+class MinerUError extends ProviderError {
 	override name = "MinerUError";
 }
+
+/** Whether an HTTP status from MinerU may pass when the call is idempotent. */
+const retryableStatus = (status: number) =>
+	status === 408 || status === 429 || status >= 500;
 
 /** What one of MinerU's error codes means, in plain words; MinerU's own message otherwise. */
 function explain(
@@ -26,6 +31,7 @@ function explain(
 	msg: string,
 	totalPages?: number,
 	maxPages = MINERU_NET_MAX_PAGES,
+	retryable = false,
 ) {
 	if (code === -60006)
 		return new MinerUError(
@@ -40,7 +46,7 @@ function explain(
 		return new MinerUError(
 			"MinerU refused the Document Parser's key (invalid or expired); an Admin must enter a new one in the console.",
 		);
-	return new MinerUError(`MinerU failed (${code}): ${msg}`);
+	return new MinerUError(`MinerU failed (${code}): ${msg}`, { retryable });
 }
 
 /** MinerU's JSON, undefined when `text` is not JSON. */
@@ -55,7 +61,29 @@ async function uploaded(put: Response) {
 	if (!put.ok)
 		throw new MinerUError(
 			`MinerU's upload answered ${put.status}: ${(await put.text()).slice(0, 500)}`,
+			{ retryable: retryableStatus(put.status) },
 		);
+}
+
+/** `fetch`, its failure as a MinerUError: network and timeout failures may pass, a stopped Run's may not. */
+async function fetchOrFail(
+	fetch: Fetch,
+	url: string | URL,
+	init: RequestInit,
+	signal: AbortSignal,
+) {
+	try {
+		return await fetch(url, init);
+	} catch (error) {
+		const retryable =
+			!signal.aborted &&
+			(error instanceof TypeError ||
+				(error as { name?: unknown } | undefined)?.name === "TimeoutError");
+		throw new MinerUError(
+			error instanceof Error ? error.message : String(error),
+			{ retryable, cause: error },
+		);
+	}
 }
 
 /** One MinerU API: starts parsing a file and tells when its result zip is ready. */
@@ -82,13 +110,22 @@ type Check = (json: Json, response: Response, text: string) => void;
 
 const v4Check: Check = (json, response, text) => {
 	if (json.code !== 0 || !response.ok)
-		throw explain(json.code ?? response.status, json.msg ?? text.slice(0, 500));
+		throw explain(
+			json.code ?? response.status,
+			json.msg ?? text.slice(0, 500),
+			undefined,
+			undefined,
+			retryableStatus(response.status),
+		);
 };
 const v1Check: Check = (json, response, text) => {
 	if (!response.ok)
 		throw explain(
 			json.error?.code ?? response.status,
 			json.error?.message ?? text.slice(0, 500),
+			undefined,
+			undefined,
+			retryableStatus(response.status),
 		);
 };
 
@@ -105,7 +142,12 @@ const v4 = (call: Call, fetch: Fetch, signal: AbortSignal): Mapping => ({
 		});
 		// the signed URL refuses a Content-Type; parsing starts once the upload is done
 		await uploaded(
-			await fetch(data.file_urls[0], { method: "PUT", body: bytes, signal }),
+			await fetchOrFail(
+				fetch,
+				data.file_urls[0],
+				{ method: "PUT", body: bytes, signal },
+				signal,
+			),
 		);
 		return data.batch_id;
 	},
@@ -152,12 +194,17 @@ const v1 = (call: Call, fetch: Fetch, signal: AbortSignal): Mapping => ({
 		const upload = task.files?.[0]?.upload;
 		if (upload) {
 			await uploaded(
-				await fetch(upload.url, {
-					method: "PUT",
-					headers: upload.headers,
-					body: bytes,
+				await fetchOrFail(
+					fetch,
+					upload.url,
+					{
+						method: "PUT",
+						headers: upload.headers,
+						body: bytes,
+						signal,
+					},
 					signal,
-				}),
+				),
 			);
 		}
 		return task.task_id;
@@ -237,21 +284,27 @@ export function mineru(
 	const call =
 		(signal: AbortSignal, check: Check): Call =>
 		async (path, { method = "GET", body } = {}) => {
-			const response = await fetch(`${base}${path}`, {
-				method,
-				headers: {
-					...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-					...(body ? { "content-type": "application/json" } : {}),
+			const response = await fetchOrFail(
+				fetch,
+				`${base}${path}`,
+				{
+					method,
+					headers: {
+						...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+						...(body ? { "content-type": "application/json" } : {}),
+					},
+					body: body === undefined ? undefined : JSON.stringify(body),
+					// a hung MinerU must not hold the Run until someone stops it
+					signal: AbortSignal.any([AbortSignal.timeout(60_000), signal]),
 				},
-				body: body === undefined ? undefined : JSON.stringify(body),
-				// a hung MinerU must not hold the Run until someone stops it
-				signal: AbortSignal.any([AbortSignal.timeout(60_000), signal]),
-			});
+				signal,
+			);
 			const text = await response.text();
 			const json = jsonOf(text);
 			if (json === undefined)
 				throw new MinerUError(
 					`MinerU answered ${response.status}: ${text.slice(0, 500)}`,
+					{ retryable: retryableStatus(response.status) },
 				);
 			check(json, response, text);
 			return json;
@@ -272,14 +325,21 @@ export function mineru(
 	const download = async (url: string, signal: AbortSignal) => {
 		let at = new URL(url, `${base}/`);
 		for (let hop = 0; hop < 6; hop++) {
-			const response = await handedOut(at, { redirect: "manual", signal });
+			const response = await fetchOrFail(
+				handedOut,
+				at,
+				{ redirect: "manual", signal },
+				signal,
+			);
 			const location = response.headers.get("location");
 			if (response.status >= 300 && response.status < 400 && location) {
 				at = new URL(location, at);
 				continue;
 			}
 			if (!response.ok)
-				throw new MinerUError(`MinerU's result answered ${response.status}`);
+				throw new MinerUError(`MinerU's result answered ${response.status}`, {
+					retryable: retryableStatus(response.status),
+				});
 			return new Uint8Array(await response.arrayBuffer());
 		}
 		throw new MinerUError("MinerU's result redirected too many times");
