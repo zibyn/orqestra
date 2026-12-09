@@ -240,6 +240,32 @@ describe("openMcpTools with MCP Servers", () => {
 		await close();
 	});
 
+	it("reports a rate-limited call as a retryable ProviderError, and marks read-only Tools idempotent", async () => {
+		const fake = fakeServer([{ ...echo, annotations: { readOnlyHint: true } }]);
+		const { tools, close } = await openMcpTools(config("s"), ["mcp:s"], {
+			signal: never,
+			fetch: fake.fetch,
+		});
+		expect(tools[0].idempotent).toBe(true);
+		fake.status = 429;
+		await expect(tools[0].execute("1", {}, never)).rejects.toMatchObject({
+			name: "ProviderError",
+			retryable: true,
+			retryAfterSeconds: 10,
+		});
+		await close();
+	});
+
+	it("leaves a Tool that says nothing about retrying not idempotent", async () => {
+		const fake = fakeServer([echo]);
+		const { tools, close } = await openMcpTools(config("s"), ["mcp:s"], {
+			signal: never,
+			fetch: fake.fetch,
+		});
+		expect(tools[0].idempotent).toBe(false);
+		await close();
+	});
+
 	it("skips an MCP Server it cannot reach, and the others still work", async () => {
 		const up = fakeServer([echo]);
 		const down = fakeServer([echo]);

@@ -22,6 +22,7 @@ import {
 	type TaskEnabledSession,
 } from "@modelcontextprotocol/ext-tasks/client";
 import { cut } from "@orqestra/db/cut";
+import { ProviderError } from "@orqestra/integrations/governor";
 import type { Fetch, McpServer } from "./index.ts";
 import { discoverAuthorization, type OAuthDiscoveryStep } from "./oauth.ts";
 
@@ -35,8 +36,11 @@ export type McpIdentity = {
 	tokenHeader?: string;
 };
 
-/** An MCP Server's Tool, saying which server it is from. */
-export type McpTool = AgentTool & { mcpServerId: string };
+/** An MCP Server's Tool, saying which server it is from and whether calling it again is safe. */
+export type McpTool = AgentTool & {
+	mcpServerId: string;
+	idempotent: boolean;
+};
 
 /** A negotiated connection to one MCP Server: the client, and its Tasks extension session. */
 export type McpConnection = {
@@ -182,6 +186,10 @@ export async function mcpTools(
 				return listed.map(
 					(t): McpTool => ({
 						mcpServerId: id,
+						// a read-only or idempotent Tool may be called again after a retryable failure
+						idempotent:
+							t.annotations?.readOnlyHint === true ||
+							t.annotations?.idempotentHint === true,
 						// Providers allow at most 64 characters of [A-Za-z0-9_-]
 						name: `${id}__${t.name}`
 							.replace(/[^A-Za-z0-9_-]/g, "_")
@@ -196,26 +204,36 @@ export async function mcpTools(
 						}),
 						execute: async (toolCallId, params, callSignal) => {
 							const args = params as Record<string, unknown>;
-							if (backgroundCall)
-								return callWithTasks(connection, t.name, args, {
-									signal: callSignal,
-									timeoutMs,
-									handoff: (reference) =>
-										backgroundCall({
-											toolCallId,
-											serverId: id,
-											toolName: t.name,
-											reference,
-										}),
-								});
-							const result = await client.callTool(
-								{ name: t.name, arguments: args },
-								{
-									signal: callSignal,
-									timeout: timeoutMs,
-									allowInputRequired: true,
-								},
-							);
+							if (backgroundCall) {
+								try {
+									return await callWithTasks(connection, t.name, args, {
+										signal: callSignal,
+										timeoutMs,
+										handoff: (reference) =>
+											backgroundCall({
+												toolCallId,
+												serverId: id,
+												toolName: t.name,
+												reference,
+											}),
+									});
+								} catch (error) {
+									throw providerError(error);
+								}
+							}
+							let result: CallToolResult;
+							try {
+								result = await client.callTool(
+									{ name: t.name, arguments: args },
+									{
+										signal: callSignal,
+										timeout: timeoutMs,
+										allowInputRequired: true,
+									},
+								);
+							} catch (error) {
+								throw providerError(error);
+							}
 							if (isInputRequiredResult(result))
 								throw new Error(INPUT_REQUIRED);
 							return toolResult(result);
@@ -630,6 +648,26 @@ function unsupportedVersions(error: unknown): string[] | undefined {
 
 function httpStatus(error: unknown) {
 	for (const e of causes(error)) if (e instanceof SdkHttpError) return e.status;
+}
+
+/** A failed Tool call as the governor needs it: whether the same call may pass, and how long to wait first. */
+function providerError(error: unknown) {
+	if (error instanceof ProviderError) return error;
+	const status = httpStatus(error);
+	const retryable =
+		failureReason(error) === "timeout" ||
+		status === 408 ||
+		status === 429 ||
+		(status !== undefined && status >= 500);
+	return new ProviderError(
+		error instanceof Error ? error.message : String(error),
+		{
+			retryable,
+			// the SDK drops Retry-After, so a rate-limited call waits a default
+			retryAfterSeconds: status === 429 ? 10 : undefined,
+			cause: error,
+		},
+	);
 }
 
 // fetch hides why it failed (ECONNREFUSED, ENOTFOUND) in its cause
