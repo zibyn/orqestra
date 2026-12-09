@@ -45,6 +45,8 @@ export const mcpServerInput = z.object({
 			value: z.string().trim().optional(),
 		}),
 	),
+	// the most calls its plan allows per minute; blank: no proactive cap
+	requestsPerMinute: z.number().int().positive().nullable().optional(),
 	// a Git Host; none: not one. Each part ends up in a shell helper or an Exec's environment, hence their character sets
 	git: z
 		.object({
@@ -132,6 +134,8 @@ export type McpServerSettings = {
 	git?: GitHost | null;
 	authorization?: FixedAuthorization | null;
 	tokenHeader?: string | null;
+	/** The most calls its plan allows per minute; undefined: no proactive cap. */
+	requestsPerMinute?: number;
 }[];
 
 /** Every MCP Server, decrypted with `key`. */
@@ -154,6 +158,7 @@ export const loadMcpServers = async (
 			git: storedGitHost(s),
 			authorization: s.authorization,
 			tokenHeader: s.tokenHeader,
+			requestsPerMinute: s.requestsPerMinute ?? undefined,
 		}),
 	);
 
@@ -180,6 +185,7 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 		git,
 		authorization,
 		tokenHeader,
+		requestsPerMinute,
 	} of settings) {
 		const plain = headers.flatMap((h) =>
 			h.value === undefined ? [] : [[h.name, h.value]],
@@ -195,6 +201,7 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 			...(git && { git }),
 			...(authorization && { authorization }),
 			...(tokenHeader && { tokenHeader }),
+			...(requestsPerMinute !== undefined && { requestsPerMinute }),
 		};
 		if (enabled) mcpServers[id] = allMcpServers[id];
 	}
@@ -259,6 +266,7 @@ export const mcpServerAdmin = ({
 				readable: secretReadable(h.value),
 			})),
 			git: storedGitHost(r),
+			requestsPerMinute: r.requestsPerMinute,
 			// kept by this Integration, which the Admin sets up on its own console page: not theirs to edit, disable or delete here
 			integration: r.integrationKind,
 			// the Admin sees who relies on it, but cannot disconnect them
@@ -353,6 +361,7 @@ export const mcpServerAdmin = ({
 			gitHost: input.git?.host ?? null,
 			gitUsername: input.git?.username ?? null,
 			tokenEnv: input.git?.tokenEnv ?? null,
+			requestsPerMinute: input.requestsPerMinute ?? null,
 		};
 		const oldClient = stored && storedClient(stored);
 		// Connections made for another setup must never reach the new one

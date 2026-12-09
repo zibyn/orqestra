@@ -9,6 +9,8 @@ import type { ParserClient } from "@orqestra/integrations";
 export interface DocumentParser {
 	baseUrl: string;
 	apiKey: string;
+	/** The most calls this Provider's plan allows per minute; undefined: no proactive cap. */
+	requestsPerMinute?: number;
 }
 
 /** What Parse reads and writes for one Run. */

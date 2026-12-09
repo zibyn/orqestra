@@ -25,6 +25,8 @@ export interface ToolService {
 	apiKey: string;
 	/** The configured one, else the official one. */
 	baseUrl: string;
+	/** The most calls this Provider's plan allows per minute; undefined: no proactive cap. */
+	requestsPerMinute?: number;
 }
 
 /** The services the Tools need; only usable ones are listed, the other Tools are unavailable. */
