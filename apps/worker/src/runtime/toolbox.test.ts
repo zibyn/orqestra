@@ -11,6 +11,7 @@ const search: ToolServices & McpServices = {
 			apiKey: "k",
 			baseUrl: "https://api.tavily.com",
 			requestsPerMinute: 60,
+			burst: 5,
 		},
 	},
 	mcpServers: {},
@@ -24,11 +25,16 @@ function recording() {
 		key: string;
 		idempotent: boolean;
 		requestsPerMinute?: number;
+		burst?: number;
 	}[] = [];
 	const governor = {
 		run: async (
 			key: string,
-			options: { idempotent: boolean; requestsPerMinute?: number },
+			options: {
+				idempotent: boolean;
+				requestsPerMinute?: number;
+				burst?: number;
+			},
 			call: () => Promise<unknown>,
 		) => {
 			calls.push({ key, ...options });
@@ -57,7 +63,12 @@ describe("openToolbox", () => {
 		if (!tool) throw new Error("no search Tool");
 		await tool.execute("1", { query: "pi", count: 1 }, never);
 		expect(calls).toEqual([
-			{ key: "provider:tavily", idempotent: true, requestsPerMinute: 60 },
+			{
+				key: "provider:tavily",
+				idempotent: true,
+				requestsPerMinute: 60,
+				burst: 5,
+			},
 		]);
 	});
 

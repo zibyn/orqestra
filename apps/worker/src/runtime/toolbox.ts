@@ -26,6 +26,19 @@ function requestsPerMinute(
 	return undefined;
 }
 
+/** How many calls the Tool's Provider may start at once; undefined: 1. */
+function burst(
+	tool: AgentTool | McpTool,
+	services: ToolServices & McpServices,
+): number | undefined {
+	if ("mcpServerId" in tool)
+		return services.mcpServers[tool.mcpServerId]?.burst;
+	if (tool.name === "parse") return services.tools.parse?.burst;
+	if (tool.name === "search" || tool.name === "scrape")
+		return services.tools[tool.name]?.burst;
+	return undefined;
+}
+
 /** `tool`, its calls paced and retried by `governor`; the Tool itself when there is none. */
 function governed(
 	tool: AgentTool | McpTool,
@@ -42,6 +55,7 @@ function governed(
 					// Search, Scrape and Parse only read; an MCP Tool says so itself
 					idempotent: "mcpServerId" in tool ? tool.idempotent : true,
 					requestsPerMinute: requestsPerMinute(tool, services),
+					burst: burst(tool, services),
 				},
 				() => tool.execute(toolCallId, params, signal, ...rest),
 				signal,
