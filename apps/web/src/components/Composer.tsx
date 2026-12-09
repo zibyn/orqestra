@@ -64,7 +64,7 @@ export const levelLabels: Record<Level, () => string> = {
 };
 
 /**
- * Message input with the Model and thinking pickers (a picker with one option is hidden), and the Agent's name when `showAgent`.
+ * Message input with the Model and thinking pickers (a picker with one option is hidden), and the Agent's name and Tools when `showAgent` or it has Tools.
  * Attachments are picked here; `onSend` uploads them.
  */
 export function Composer({
@@ -265,7 +265,7 @@ export function Composer({
 					>
 						<PlusIcon />
 					</InputGroupButton>
-					{showAgent && (
+					{(showAgent || agent.tools.length > 0) && (
 						<DropdownMenu>
 							<DropdownMenuTrigger
 								render={
@@ -288,8 +288,9 @@ export function Composer({
 								<DropdownMenuGroup>
 									<DropdownMenuLabel>{m.agent_tools()}</DropdownMenuLabel>
 									{agent.tools.length ? (
-										agent.tools.map((tool) => (
-											<DropdownMenuItem key={tool} disabled>
+										agent.tools.map((tool, i) => (
+											// biome-ignore lint/suspicious/noArrayIndexKey: MCP Server names can collide
+											<DropdownMenuItem key={`${tool}-${i}`} disabled>
 												{tool}
 											</DropdownMenuItem>
 										))
