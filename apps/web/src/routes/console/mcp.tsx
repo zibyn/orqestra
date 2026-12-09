@@ -232,6 +232,9 @@ function McpServerForm({
 	const [id, setId] = useState(existing?.id ?? "");
 	const [idEdited, setIdEdited] = useState(false);
 	const [url, setUrl] = useState(existing?.url ?? "");
+	const [requestsPerMinute, setRequestsPerMinute] = useState(
+		existing?.requestsPerMinute?.toString() ?? "",
+	);
 	const [headers, setHeaders] = useState(
 		() => existing?.headers.map((h) => ({ name: h.name, value: "" })) ?? [],
 	);
@@ -264,6 +267,8 @@ function McpServerForm({
 				oauthClientSecret: clientSecret,
 				headers,
 				git: gitSet ? git : null,
+				requestsPerMinute:
+					requestsPerMinute === "" ? null : Number(requestsPerMinute),
 			});
 			setErrors(saveErrorTexts(result.errors));
 			if (result.errors.id || result.errors.headers || result.errors.git)
@@ -311,6 +316,19 @@ function McpServerForm({
 						onChange={(e) => setUrl(e.target.value)}
 					/>
 					<FieldDescription>{m.mcp_auth_detected_hint()}</FieldDescription>
+				</Field>
+				<Field>
+					<FieldLabel htmlFor={fieldId("rpm")}>
+						{m.requests_per_minute()}
+					</FieldLabel>
+					<Input
+						id={fieldId("rpm")}
+						type="number"
+						min={1}
+						value={requestsPerMinute}
+						onChange={(e) => setRequestsPerMinute(e.target.value)}
+					/>
+					<FieldDescription>{m.requests_per_minute_hint()}</FieldDescription>
 				</Field>
 				{/* only a per-User OAuth server has Connections to lose */}
 				{existing?.auth === "oauth" && (

@@ -48,6 +48,9 @@ function DocumentParser() {
 	const [enabled, setEnabled] = useState(existing?.enabled ?? true);
 	const [url, setUrl] = useState(existing?.url ?? MINERU_URL);
 	const [apiKey, setApiKey] = useState("");
+	const [requestsPerMinute, setRequestsPerMinute] = useState(
+		existing?.requestsPerMinute?.toString() ?? "",
+	);
 	const [busy, setBusy] = useState<"save" | "delete">();
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [test, setTest] = useState<ParserTestResult>();
@@ -67,7 +70,13 @@ function DocumentParser() {
 
 	const save = () =>
 		act("save", async () => {
-			const result = await saveDocumentParser({ enabled, url, apiKey });
+			const result = await saveDocumentParser({
+				enabled,
+				url,
+				apiKey,
+				requestsPerMinute:
+					requestsPerMinute === "" ? null : Number(requestsPerMinute),
+			});
 			setErrors(saveErrorTexts(result.errors));
 			setTest(result.test);
 			if (!Object.keys(result.errors).length) setApiKey("");
@@ -155,6 +164,21 @@ function DocumentParser() {
 									/>
 									<FieldDescription>
 										{m.document_parser_url_hint()}
+									</FieldDescription>
+								</Field>
+								<Field>
+									<FieldLabel htmlFor="parser-rpm">
+										{m.requests_per_minute()}
+									</FieldLabel>
+									<Input
+										id="parser-rpm"
+										type="number"
+										min={1}
+										value={requestsPerMinute}
+										onChange={(e) => setRequestsPerMinute(e.target.value)}
+									/>
+									<FieldDescription>
+										{m.requests_per_minute_hint()}
 									</FieldDescription>
 								</Field>
 								<Field data-invalid={!!errors.apiKey || undefined}>
