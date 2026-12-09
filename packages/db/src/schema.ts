@@ -504,6 +504,13 @@ export const provider = pgTable("provider", {
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+// A Provider's shared token bucket, so every worker process paces to the same plan
+export const providerRateLimit = pgTable("provider_rate_limit", {
+	provider: text("provider").primaryKey(),
+	tokens: doublePrecision("tokens").notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+});
+
 // Kept when the Catalog drops the Model, so it comes back if pi lists it again
 export const enabledModel = pgTable(
 	"enabled_model",
