@@ -47,6 +47,8 @@ export const mcpServerInput = z.object({
 	),
 	// the most calls its plan allows per minute; blank: no proactive cap
 	requestsPerMinute: z.number().int().positive().nullable().optional(),
+	// how many calls may start at once before settling to requestsPerMinute; blank: 1
+	burst: z.number().int().positive().nullable().optional(),
 	// a Git Host; none: not one. Each part ends up in a shell helper or an Exec's environment, hence their character sets
 	git: z
 		.object({
@@ -136,6 +138,8 @@ export type McpServerSettings = {
 	tokenHeader?: string | null;
 	/** The most calls its plan allows per minute; undefined: no proactive cap. */
 	requestsPerMinute?: number;
+	/** The most calls that may start at once before settling to `requestsPerMinute`; undefined: 1. */
+	burst?: number;
 }[];
 
 /** Every MCP Server, decrypted with `key`. */
@@ -159,6 +163,7 @@ export const loadMcpServers = async (
 			authorization: s.authorization,
 			tokenHeader: s.tokenHeader,
 			requestsPerMinute: s.requestsPerMinute ?? undefined,
+			burst: s.burst ?? undefined,
 		}),
 	);
 
@@ -186,6 +191,7 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 		authorization,
 		tokenHeader,
 		requestsPerMinute,
+		burst,
 	} of settings) {
 		const plain = headers.flatMap((h) =>
 			h.value === undefined ? [] : [[h.name, h.value]],
@@ -202,6 +208,7 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 			...(authorization && { authorization }),
 			...(tokenHeader && { tokenHeader }),
 			...(requestsPerMinute !== undefined && { requestsPerMinute }),
+			...(burst !== undefined && { burst }),
 		};
 		if (enabled) mcpServers[id] = allMcpServers[id];
 	}
@@ -267,6 +274,7 @@ export const mcpServerAdmin = ({
 			})),
 			git: storedGitHost(r),
 			requestsPerMinute: r.requestsPerMinute,
+			burst: r.burst,
 			// kept by this Integration, which the Admin sets up on its own console page: not theirs to edit, disable or delete here
 			integration: r.integrationKind,
 			// the Admin sees who relies on it, but cannot disconnect them
@@ -362,6 +370,7 @@ export const mcpServerAdmin = ({
 			gitUsername: input.git?.username ?? null,
 			tokenEnv: input.git?.tokenEnv ?? null,
 			requestsPerMinute: input.requestsPerMinute ?? null,
+			burst: input.burst ?? null,
 		};
 		const oldClient = stored && storedClient(stored);
 		// Connections made for another setup must never reach the new one

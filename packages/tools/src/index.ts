@@ -27,6 +27,8 @@ export interface ToolService {
 	baseUrl: string;
 	/** The most calls this Provider's plan allows per minute; undefined: no proactive cap. */
 	requestsPerMinute?: number;
+	/** The most calls that may start at once before settling to `requestsPerMinute`; undefined: 1. */
+	burst?: number;
 }
 
 /** The services the Tools need; only usable ones are listed, the other Tools are unavailable. */

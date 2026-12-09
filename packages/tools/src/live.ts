@@ -53,6 +53,8 @@ export const searchProviderInput = z.object({
 	baseUrl: httpUrl,
 	// the most calls its plan allows per minute; blank: no proactive cap
 	requestsPerMinute: z.number().int().positive().nullable().optional(),
+	// how many calls may start at once before settling to requestsPerMinute; blank: 1
+	burst: z.number().int().positive().nullable().optional(),
 });
 export const toolServiceInput = z.object({
 	tool: searchToolName,
@@ -66,6 +68,8 @@ export const documentParserInput = z.object({
 	apiKey: z.string().trim().optional(),
 	// the most calls its plan allows per minute; blank: no proactive cap
 	requestsPerMinute: z.number().int().positive().nullable().optional(),
+	// how many calls may start at once before settling to requestsPerMinute; blank: 1
+	burst: z.number().int().positive().nullable().optional(),
 });
 export const sandboxProviderInput = z.object({
 	url: httpUrl,
@@ -92,6 +96,7 @@ export interface ToolSettings {
 		apiKey: string | undefined;
 		baseUrl: string | null;
 		requestsPerMinute?: number | null;
+		burst?: number | null;
 	}[];
 	/** The Search Provider picked for each Tool. */
 	servedBy: Record<SearchToolName, SearchProviderId | null>;
@@ -101,6 +106,7 @@ export interface ToolSettings {
 		url: string;
 		apiKey: string | null | undefined;
 		requestsPerMinute?: number | null;
+		burst?: number | null;
 	};
 	/** Omitted when none is configured; `token` is undefined when it cannot be decrypted, `snapshot` null means orrery's default. */
 	sandboxProvider?: {
@@ -137,6 +143,7 @@ export function loadTools(settings: ToolSettings): ToolConfig {
 				...(stored.requestsPerMinute != null && {
 					requestsPerMinute: stored.requestsPerMinute,
 				}),
+				...(stored.burst != null && { burst: stored.burst }),
 			};
 	}
 	const parser = settings.documentParser;
@@ -147,6 +154,7 @@ export function loadTools(settings: ToolSettings): ToolConfig {
 			...(parser.requestsPerMinute != null && {
 				requestsPerMinute: parser.requestsPerMinute,
 			}),
+			...(parser.burst != null && { burst: parser.burst }),
 		};
 	const stored = settings.sandboxProvider;
 	const sandboxProvider = stored?.token
@@ -178,6 +186,7 @@ async function loadSettings(db: Db): Promise<ToolSettings> {
 			apiKey: decryptSecret(p.apiKey, key),
 			baseUrl: p.baseUrl,
 			requestsPerMinute: p.requestsPerMinute,
+			burst: p.burst,
 		})),
 		servedBy: served,
 		sandboxProvider: sandbox && {
@@ -192,6 +201,7 @@ async function loadSettings(db: Db): Promise<ToolSettings> {
 			url: parser.url,
 			apiKey: parser.apiKey === null ? null : decryptSecret(parser.apiKey, key),
 			requestsPerMinute: parser.requestsPerMinute,
+			burst: parser.burst,
 		},
 	};
 }
@@ -239,6 +249,7 @@ export function createTools(db: Db) {
 					keyReadable: secretReadable(r.apiKey),
 					baseUrl: r.baseUrl,
 					requestsPerMinute: r.requestsPerMinute,
+					burst: r.burst,
 				})),
 				servedBy: served,
 				/** Tools with a usable Search Provider. */
@@ -267,6 +278,7 @@ export function createTools(db: Db) {
 						apiKey,
 						baseUrl,
 						requestsPerMinute: input.requestsPerMinute ?? null,
+						burst: input.burst ?? null,
 					})
 					.onConflictDoUpdate({
 						target: searchProvider.id,
@@ -274,6 +286,7 @@ export function createTools(db: Db) {
 							apiKey,
 							baseUrl,
 							requestsPerMinute: input.requestsPerMinute ?? null,
+							burst: input.burst ?? null,
 						},
 					}),
 			);
@@ -356,6 +369,7 @@ export function createTools(db: Db) {
 						keyReadable:
 							row.apiKey === null ? null : secretReadable(row.apiKey),
 						requestsPerMinute: row.requestsPerMinute,
+						burst: row.burst,
 					}
 				: null;
 		},
@@ -375,6 +389,7 @@ export function createTools(db: Db) {
 				url: input.url,
 				apiKey,
 				requestsPerMinute: input.requestsPerMinute ?? null,
+				burst: input.burst ?? null,
 			};
 			await write((tx) =>
 				tx

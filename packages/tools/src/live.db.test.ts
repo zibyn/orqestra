@@ -46,6 +46,7 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 					keyReadable: true,
 					baseUrl: null,
 					requestsPerMinute: null,
+					burst: null,
 				},
 			]);
 		});
@@ -159,6 +160,7 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 				url: "http://127.0.0.1:9",
 				keyReadable: null,
 				requestsPerMinute: null,
+				burst: null,
 			});
 			expect((await tools.current()).tools.parse).toEqual({
 				baseUrl: "http://127.0.0.1:9",

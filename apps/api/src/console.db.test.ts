@@ -323,6 +323,7 @@ describe.skipIf(!url)("the console through the api", () => {
 			url: "http://127.0.0.1:9",
 			keyReadable: true,
 			requestsPerMinute: null,
+			burst: null,
 		});
 		await call("DELETE", "/document-parser");
 		expect((await call("GET", "/document-parser")).body.parser).toBeNull();

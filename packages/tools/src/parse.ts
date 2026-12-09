@@ -11,6 +11,8 @@ export interface DocumentParser {
 	apiKey: string;
 	/** The most calls this Provider's plan allows per minute; undefined: no proactive cap. */
 	requestsPerMinute?: number;
+	/** The most calls that may start at once before settling to `requestsPerMinute`; undefined: 1. */
+	burst?: number;
 }
 
 /** What Parse reads and writes for one Run. */
