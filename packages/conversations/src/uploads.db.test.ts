@@ -54,6 +54,7 @@ const config = {
 	},
 	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 	tools: { parse: { baseUrl: "http://mineru", apiKey: "" } },
+	mcpServers: {},
 	limits: { ...DEFAULT_LIMITS },
 } as unknown as Snapshots;
 

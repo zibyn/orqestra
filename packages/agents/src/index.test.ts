@@ -1,4 +1,6 @@
+import type { McpSnapshot } from "@orqestra/mcp";
 import { type ModelSettings, resolveModels } from "@orqestra/models";
+import type { ToolServices } from "@orqestra/tools";
 import { describe, expect, it } from "vitest";
 import {
 	availableTools,
@@ -8,20 +10,29 @@ import {
 	turnSkills,
 } from "./index";
 
-/** Stored Models and Agent Definitions; Agents ignore the MCP Servers, and the Sandbox Provider is only passed on to `turnSkills`. */
+/** Stored Models, Agent Definitions and what a Run can use; the Sandbox Provider is only passed on to `turnSkills`. */
 type Settings = ModelSettings & {
 	agents: { id: string; definition: unknown }[];
-	mcpServers?: unknown[];
+	tools?: ToolServices["tools"];
+	mcpServers?: McpSnapshot["mcpServers"];
 	sandboxProvider?: unknown;
 };
 /** The Models and Agents side by side, as a process's snapshot holds them. */
 const loadConfig = async ({
 	agents,
+	tools = {},
+	mcpServers = {},
 	sandboxProvider,
 	...settings
 }: Settings) => {
 	const models = await resolveModels(settings);
-	return { ...models, ...resolveAgents(agents), sandboxProvider };
+	return {
+		...models,
+		...resolveAgents(agents),
+		tools,
+		mcpServers,
+		sandboxProvider,
+	};
 };
 
 const general = {
@@ -66,7 +77,6 @@ describe("loadConfig", () => {
 			instructions: "You are a helpful assistant.",
 			pickable: true,
 			default: true,
-			tools: ["search", "scrape"],
 			skills: [],
 		});
 	});
@@ -92,21 +102,49 @@ describe("loadConfig", () => {
 			]);
 		});
 
-		it("gives an Agent without `tools` Search and Scrape, but not Parse and no MCP Server", async () => {
-			const config = await loadConfig({
+		it("gives an Agent without `tools` every Tool available to the Run, including an MCP Server enabled since", async () => {
+			const search = {
+				provider: "tavily",
+				apiKey: "k",
+				baseUrl: "https://x",
+			} as const;
+			const before = await loadConfig({ ...deepseek(), tools: { search } });
+			expect(resolveTurn(before, "general")?.agent.tools).toEqual(["search"]);
+
+			// the next Run reads the newer snapshot: the same Conversation picks the MCP Server up
+			const after = await loadConfig({
 				...deepseek(),
-				mcpServers: [
-					{
-						id: "github",
+				tools: { search },
+				mcpServers: {
+					github: {
 						name: "GitHub",
 						url: "https://mcp.example.com/mcp",
-						enabled: true,
-						auth: "shared",
-						headers: [],
+						headers: {},
 					},
-				],
+				},
 			});
-			expect(config.defaultAgent.tools).toEqual(["search", "scrape"]);
+			expect(resolveTurn(after, "general")?.agent.tools).toEqual([
+				"search",
+				"mcp:github",
+			]);
+		});
+
+		it("gives an Agent with `tools` only those, even when more are available", async () => {
+			const config = await loadConfig({
+				...withAgents({ general: agentWith({ tools: ["search"] }) }),
+				tools: {
+					search: { provider: "tavily", apiKey: "k", baseUrl: "https://x" },
+					scrape: { provider: "tavily", apiKey: "k", baseUrl: "https://x" },
+				},
+				mcpServers: {
+					github: {
+						name: "GitHub",
+						url: "https://mcp.example.com/mcp",
+						headers: {},
+					},
+				},
+			});
+			expect(resolveTurn(config, "general")?.agent.tools).toEqual(["search"]);
 		});
 	});
 

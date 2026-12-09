@@ -1,6 +1,6 @@
 // No database at import: what resolves Agent Definitions and Turns, for any process (createAgents is in ./live)
 
-import type { McpServices } from "@orqestra/mcp";
+import type { McpServices, McpSnapshot } from "@orqestra/mcp";
 import {
 	defaultModelOf,
 	type Models,
@@ -24,8 +24,8 @@ export interface AgentDefinition {
 	description: string;
 	/** System prompt: the Markdown body. */
 	instructions: string;
-	/** As written; only built-in Tools with a Search Provider or Document Parser and available MCP Servers are offered in a Run. */
-	tools: ToolRef[];
+	/** As written; omitted means every Tool available to the Run, written means only those. */
+	tools?: ToolRef[];
 	/** Allowed Skills by name, as written; a Run gets the available ones from `turnSkills`. */
 	skills: string[];
 	/** The Model, `<provider>/<id>`, and thinking level it runs on as a Subagent; omitted, its parent's. */
@@ -66,8 +66,6 @@ export function resolveAgents(
 		agents.push({
 			...def,
 			id: row.id,
-			// Parse spends the Document Parser's quota, so an Agent Definition has it only when it lists it
-			tools: def.tools ?? [...searchToolNames],
 			skills: def.skills ?? [],
 		});
 	}
@@ -122,6 +120,8 @@ const generalWorker: AgentDefinition = {
 export function resolveTurn(
 	config: Pick<Models, "models" | "defaultModel"> & {
 		agents: AgentDefinition[];
+		tools: ToolServices["tools"];
+		mcpServers: McpSnapshot["mcpServers"];
 	},
 	/** null: the general worker, a Subagent started without a template. */
 	agentId: string | null,
@@ -141,7 +141,13 @@ export function resolveTurn(
 		picked.thinking && levels.allowed.includes(picked.thinking)
 			? picked.thinking
 			: levels.default;
-	return { agent, model, defaultModel, thinking };
+	const available = availableTools(config);
+	return {
+		agent: { ...agent, tools: effectiveTools(agent, available) },
+		model,
+		defaultModel,
+		thinking,
+	};
 }
 
 /** The Tool entries that can be offered in a Run now: the available built-in Tools, then every MCP Server's Tools. */
@@ -151,6 +157,12 @@ export const availableTools = (
 	...availableBuiltinTools(services),
 	...Object.keys(services.mcpServers).map(mcpToolRef),
 ];
+
+/** The Tools an Agent has in a Run: the ones it lists, or every available one when it omits them. */
+export const effectiveTools = (
+	agent: Pick<AgentDefinition, "tools">,
+	available: readonly ToolRef[],
+): ToolRef[] => agent.tools ?? [...available];
 
 /** The Skills a Run of `agent` offers: those it allows that are enabled, none without a Sandbox Provider. */
 export const turnSkills = (

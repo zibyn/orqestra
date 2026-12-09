@@ -79,6 +79,8 @@
   "agent_description_placeholder": "例如：把文档或对话译成指定语言时使用；保留原格式和术语。",
   "agent_instructions": "指令（Markdown）",
   "agent_tools": "Tool",
+  "agent_all_tools": "全部 Tool",
+  "agent_all_tools_hint": "当前可用的所有 Tool，之后启用的也会自动生效。关闭后才能逐个挑选这个 Agent 可用的 Tool。",
   "agent_pickable": "用户可选",
   "agent_pickable_hint": "关闭后只作为子智能体模板；已有对话可继续。",
   "agent_default": "默认 Agent",

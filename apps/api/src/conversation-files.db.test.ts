@@ -30,6 +30,8 @@ const config = {
 	models: faux.models,
 	defaultAgent: agent,
 	skills: {},
+	tools: {},
+	mcpServers: {},
 	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 } as unknown as Snapshots;
 

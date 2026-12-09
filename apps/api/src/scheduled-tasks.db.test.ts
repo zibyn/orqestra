@@ -32,6 +32,8 @@ const config = {
 	models: faux.models,
 	defaultAgent: agent("faux"),
 	skills: {},
+	tools: {},
+	mcpServers: {},
 	limits: DEFAULT_LIMITS,
 } as unknown as Snapshots;
 const conversations = createConversations({

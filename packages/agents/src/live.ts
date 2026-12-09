@@ -195,7 +195,10 @@ export function createAgents(
 					disabled: !enabled,
 					agents: agents
 						.filter(
-							(a) => a.pickable && a.tools.includes(mcpToolRef(server.id)),
+							(a) =>
+								a.pickable &&
+								(a.tools === undefined ||
+									a.tools.includes(mcpToolRef(server.id))),
 						)
 						.map((a) => a.name),
 					status:

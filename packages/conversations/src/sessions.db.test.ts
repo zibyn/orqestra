@@ -65,6 +65,8 @@ const conversationsWith = (agents: AgentDefinition[]) =>
 					models: faux.models,
 					skills: {},
 					tools: {},
+					mcpServers: {},
+					allMcpServers: {},
 				}) as unknown as Snapshots,
 			skillFiles: async () => [],
 			mcpServers: { write: async () => [] as never },
