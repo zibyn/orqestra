@@ -212,6 +212,8 @@ function AgentForm({ agent, onDone }: { agent?: Listed; onDone: () => void }) {
 		Object.entries(errors).find(
 			([key]) => key === field || key.startsWith(`${field}.`),
 		)?.[1];
+	// the block below renders only when `tools` is set; this keeps the callback typed without a fallback
+	const listedTools = def.tools ?? [];
 
 	// a Skill deleted meanwhile stays listed, so the Admin can see and drop it
 	const skillChoices = [
@@ -368,11 +370,12 @@ function AgentForm({ agent, onDone }: { agent?: Listed; onDone: () => void }) {
 								label: m.mcp_server_tool({ name: s.name }),
 							})),
 						]}
-						checked={def.tools}
+						checked={listedTools}
 						onToggle={(tool, on) => {
-							const tools = def.tools ?? availableTools;
 							update({
-								tools: on ? [...tools, tool] : tools.filter((t) => t !== tool),
+								tools: on
+									? [...listedTools, tool]
+									: listedTools.filter((t) => t !== tool),
 							});
 						}}
 						idPrefix={fieldId("tool")}

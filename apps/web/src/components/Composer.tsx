@@ -64,13 +64,14 @@ export const levelLabels: Record<Level, () => string> = {
 };
 
 /**
- * Message input with the Model and thinking pickers (a picker with one option is hidden), and the Agent's name and Tools when `showAgent` or it has Tools.
+ * Message input with the Model and thinking pickers (a picker with one option is hidden), the Agent's name when `manyAgents`,
+ * and its Tools when it has any.
  * Attachments are picked here; `onSend` uploads them.
  */
 export function Composer({
 	agents,
 	agentId,
-	showAgent,
+	manyAgents,
 	initial,
 	running,
 	onSend,
@@ -78,8 +79,8 @@ export function Composer({
 }: {
 	agents: AgentOption[];
 	agentId: string;
-	/** Names the Conversation's Agent; it is picked when the Conversation starts, not here. */
-	showAgent?: boolean;
+	/** Names the Conversation's Agent when Users had more than one to pick; it is picked when the Conversation starts, not here. */
+	manyAgents?: boolean;
 	/** Last message's pick; a Model no longer enabled falls back to the default one. */
 	initial?: Choice;
 	running: boolean;
@@ -265,7 +266,7 @@ export function Composer({
 					>
 						<PlusIcon />
 					</InputGroupButton>
-					{(showAgent || agent.tools.length > 0) && (
+					{(manyAgents || agent.tools.length > 0) && (
 						<DropdownMenu>
 							<DropdownMenuTrigger
 								render={
@@ -273,11 +274,19 @@ export function Composer({
 										size="sm"
 										variant="ghost"
 										className="max-w-56 text-muted-foreground"
-										aria-label={`${agent.name}: ${m.agent_tools()}`}
+										aria-label={
+											manyAgents
+												? `${agent.name}: ${m.agent_tools()}`
+												: m.agent_tools()
+										}
 									/>
 								}
 							>
-								<span className="truncate">{agent.name}</span>
+								{manyAgents ? (
+									<span className="truncate">{agent.name}</span>
+								) : (
+									<span>{m.agent_tools()}</span>
+								)}
 								<ChevronDownIcon />
 							</DropdownMenuTrigger>
 							<DropdownMenuContent
