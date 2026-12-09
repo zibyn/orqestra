@@ -13,10 +13,23 @@ function toolKey(tool: AgentTool | McpTool, services: ToolServices): string {
 	return `tool:${tool.name}`;
 }
 
+/** The most calls the Tool's Provider's plan allows per minute; undefined: no proactive cap. */
+function requestsPerMinute(
+	tool: AgentTool | McpTool,
+	services: ToolServices & McpServices,
+): number | undefined {
+	if ("mcpServerId" in tool)
+		return services.mcpServers[tool.mcpServerId]?.requestsPerMinute;
+	if (tool.name === "parse") return services.tools.parse?.requestsPerMinute;
+	if (tool.name === "search" || tool.name === "scrape")
+		return services.tools[tool.name]?.requestsPerMinute;
+	return undefined;
+}
+
 /** `tool`, its calls paced and retried by `governor`; the Tool itself when there is none. */
 function governed(
 	tool: AgentTool | McpTool,
-	services: ToolServices,
+	services: ToolServices & McpServices,
 	governor?: ToolGovernor,
 ): AgentTool | McpTool {
 	if (!governor) return tool;
@@ -25,8 +38,11 @@ function governed(
 		execute: (toolCallId, params, signal, ...rest) =>
 			governor.run(
 				toolKey(tool, services),
-				// Search, Scrape and Parse only read; an MCP Tool says so itself
-				"mcpServerId" in tool ? tool.idempotent : true,
+				{
+					// Search, Scrape and Parse only read; an MCP Tool says so itself
+					idempotent: "mcpServerId" in tool ? tool.idempotent : true,
+					requestsPerMinute: requestsPerMinute(tool, services),
+				},
 				() => tool.execute(toolCallId, params, signal, ...rest),
 				signal,
 			),

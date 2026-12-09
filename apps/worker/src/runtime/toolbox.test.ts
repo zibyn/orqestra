@@ -10,6 +10,7 @@ const search: ToolServices & McpServices = {
 			provider: "tavily",
 			apiKey: "k",
 			baseUrl: "https://api.tavily.com",
+			requestsPerMinute: 60,
 		},
 	},
 	mcpServers: {},
@@ -19,14 +20,18 @@ const never = new AbortController().signal;
 
 /** A governor that records what it was asked to pace, then runs the call. */
 function recording() {
-	const calls: { key: string; idempotent: boolean }[] = [];
+	const calls: {
+		key: string;
+		idempotent: boolean;
+		requestsPerMinute?: number;
+	}[] = [];
 	const governor = {
 		run: async (
 			key: string,
-			idempotent: boolean,
+			options: { idempotent: boolean; requestsPerMinute?: number },
 			call: () => Promise<unknown>,
 		) => {
-			calls.push({ key, idempotent });
+			calls.push({ key, ...options });
 			return call();
 		},
 	} as unknown as ToolGovernor;
@@ -51,7 +56,9 @@ describe("openToolbox", () => {
 		const tool = tools.find((t) => t.name === "search");
 		if (!tool) throw new Error("no search Tool");
 		await tool.execute("1", { query: "pi", count: 1 }, never);
-		expect(calls).toEqual([{ key: "provider:tavily", idempotent: true }]);
+		expect(calls).toEqual([
+			{ key: "provider:tavily", idempotent: true, requestsPerMinute: 60 },
+		]);
 	});
 
 	it("leaves the Tool ungoverned when no governor is given", async () => {
