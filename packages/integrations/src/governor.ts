@@ -35,38 +35,98 @@ export function toolPolicy(key: string): ProviderPolicy {
 	};
 }
 
-type KeyState = {
-	active: number;
-	waiting: Array<() => void>;
+/** Where each Provider's calls wait for their turn, so every process can pace to the same plan. */
+export interface Pacer {
+	/** The milliseconds to wait before the call may start, or a retryable `ProviderError` when that would exceed `waitMs`. */
+	take(
+		key: string,
+		requestsPerMinute: number,
+		burst: number,
+		waitMs: number,
+	): Promise<number>;
+}
+
+type Bucket = {
 	/** Tokens left in the bucket; undefined until the first call fills it. */
 	tokens?: number;
 	/** When the bucket last refilled, so its tokens are caught up to now. */
 	updatedAt: number;
 };
 
+/** A token bucket per Provider in this process: `burst` tokens refilled at `requestsPerMinute`. */
+export class MemoryPacer implements Pacer {
+	private readonly buckets = new Map<string, Bucket>();
+
+	constructor(private readonly now: () => number = Date.now) {}
+
+	async take(
+		key: string,
+		requestsPerMinute: number,
+		burst: number,
+		waitMs: number,
+	): Promise<number> {
+		const rate = requestsPerMinute / 60_000;
+		let bucket = this.buckets.get(key);
+		if (!bucket) {
+			bucket = { updatedAt: 0 };
+			this.buckets.set(key, bucket);
+		}
+		const now = this.now();
+		// first use: the bucket starts full, so a short burst goes through before the pace settles
+		if (bucket.tokens === undefined) {
+			bucket.tokens = burst;
+			bucket.updatedAt = now;
+		} else {
+			bucket.tokens = Math.min(
+				burst,
+				bucket.tokens + (now - bucket.updatedAt) * rate,
+			);
+			bucket.updatedAt = now;
+		}
+		if (bucket.tokens < 1) {
+			const wait = (1 - bucket.tokens) / rate;
+			if (wait > waitMs)
+				throw new ProviderError(
+					`The Provider is busy; try again in ${Math.ceil(wait / 1000)}s.`,
+					{ retryable: true },
+				);
+			bucket.tokens = 0;
+			bucket.updatedAt = now + wait;
+			return wait;
+		}
+		bucket.tokens -= 1;
+		return 0;
+	}
+}
+
+type KeyState = {
+	active: number;
+	waiting: Array<() => void>;
+};
+
 /**
- * Runs each Provider's Tool calls `concurrency` at a time, in call order, pacing them to a token bucket of `burst` tokens
- * refilled at `requestsPerMinute` when it is set, and retries an idempotent call that failed retryably with exponential
- * backoff and jitter. A call that would wait longer than `waitMs` fails with the remaining wait.
+ * Runs each Provider's Tool calls `concurrency` at a time, in call order, pacing them through `pacer` to `requestsPerMinute`
+ * and `burst` when it is set, and retries an idempotent call that failed retryably with exponential backoff and jitter. A
+ * call that would wait longer than `waitMs` fails with the remaining wait.
  */
 export class ToolGovernor {
 	private readonly states = new Map<string, KeyState>();
 	private readonly policyOf: (key: string) => ProviderPolicy;
 	private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
-	private readonly now: () => number;
+	private readonly pacer: Pacer;
 	private readonly random: () => number;
 
 	constructor(
 		options: {
 			policy?: (key: string) => ProviderPolicy;
 			sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-			now?: () => number;
+			pacer?: Pacer;
 			random?: () => number;
 		} = {},
 	) {
 		this.policyOf = options.policy ?? toolPolicy;
 		this.sleep = options.sleep ?? abortableSleep;
-		this.now = options.now ?? Date.now;
+		this.pacer = options.pacer ?? new MemoryPacer();
 		this.random = options.random ?? Math.random;
 	}
 
@@ -89,7 +149,15 @@ export class ToolGovernor {
 		await this.acquire(state, policy.concurrency, signal);
 		try {
 			for (let attempt = 1; ; attempt++) {
-				await this.pace(state, requestsPerMinute, burst, policy, signal);
+				if (requestsPerMinute !== undefined) {
+					const wait = await this.pacer.take(
+						key,
+						requestsPerMinute,
+						burst,
+						policy.waitMs,
+					);
+					if (wait > 0) await this.sleep(wait, signal);
+				}
 				try {
 					return await call();
 				} catch (error) {
@@ -120,7 +188,6 @@ export class ToolGovernor {
 		const state = this.states.get(key) ?? {
 			active: 0,
 			waiting: [],
-			updatedAt: 0,
 		};
 		this.states.set(key, state);
 		return state;
@@ -145,43 +212,6 @@ export class ToolGovernor {
 			state.waiting.push(start);
 			signal?.addEventListener("abort", stop, { once: true });
 		});
-	}
-
-	/** Takes a token from the bucket, refilled at `requestsPerMinute`, or fails the call when its turn would wait longer than its policy allows. */
-	private async pace(
-		state: KeyState,
-		requestsPerMinute: number | undefined,
-		burst: number,
-		policy: ProviderPolicy,
-		signal?: AbortSignal,
-	) {
-		if (requestsPerMinute === undefined) return;
-		const rate = requestsPerMinute / 60_000;
-		const now = this.now();
-		// first use: the bucket starts full, so a short burst goes through before the pace settles
-		if (state.tokens === undefined) {
-			state.tokens = burst;
-			state.updatedAt = now;
-		} else {
-			state.tokens = Math.min(
-				burst,
-				state.tokens + (now - state.updatedAt) * rate,
-			);
-			state.updatedAt = now;
-		}
-		if (state.tokens < 1) {
-			const wait = (1 - state.tokens) / rate;
-			if (wait > policy.waitMs)
-				throw new ProviderError(
-					`The Provider is busy; try again in ${Math.ceil(wait / 1000)}s.`,
-					{ retryable: true },
-				);
-			state.tokens = 0;
-			state.updatedAt = now + wait;
-			if (wait > 0) await this.sleep(wait, signal);
-		} else {
-			state.tokens -= 1;
-		}
 	}
 }
 

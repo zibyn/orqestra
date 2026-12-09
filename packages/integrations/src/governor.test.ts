@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	MemoryPacer,
 	ProviderError,
 	type ProviderPolicy,
 	ToolGovernor,
@@ -49,7 +50,7 @@ describe("ToolGovernor", () => {
 		const sleeps: number[] = [];
 		const governor = new ToolGovernor({
 			policy: () => policy(),
-			now: () => now,
+			pacer: new MemoryPacer(() => now),
 			sleep: async (ms) => {
 				sleeps.push(ms);
 				now += ms;
@@ -74,7 +75,7 @@ describe("ToolGovernor", () => {
 		const sleeps: number[] = [];
 		const governor = new ToolGovernor({
 			policy: () => policy(),
-			now: () => now,
+			pacer: new MemoryPacer(() => now),
 			sleep: async (ms) => {
 				sleeps.push(ms);
 				now += ms;
@@ -99,7 +100,7 @@ describe("ToolGovernor", () => {
 		let now = 0;
 		const governor = new ToolGovernor({
 			policy: () => policy({ waitMs: 1_000 }),
-			now: () => now,
+			pacer: new MemoryPacer(() => now),
 			sleep: async (ms) => {
 				now += ms;
 			},
