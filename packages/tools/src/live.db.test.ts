@@ -41,7 +41,12 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 				baseUrl: "https://api.tavily.com",
 			});
 			expect((await tools.searchProviders.list()).configured).toEqual([
-				{ id: "tavily", keyReadable: true, baseUrl: null },
+				{
+					id: "tavily",
+					keyReadable: true,
+					baseUrl: null,
+					requestsPerMinute: null,
+				},
 			]);
 		});
 
@@ -153,6 +158,7 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 				enabled: true,
 				url: "http://127.0.0.1:9",
 				keyReadable: null,
+				requestsPerMinute: null,
 			});
 			expect((await tools.current()).tools.parse).toEqual({
 				baseUrl: "http://127.0.0.1:9",
