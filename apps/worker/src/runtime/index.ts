@@ -19,6 +19,7 @@ import {
 	SpendingLimitReached,
 	type TraceCarrier,
 } from "@orqestra/conversations";
+import type { ToolGovernor } from "@orqestra/integrations/governor";
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
@@ -59,6 +60,8 @@ export type RuntimeDeps = {
 		| "limits"
 	>;
 	openToolbox: typeof openToolbox;
+	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
+	governor?: ToolGovernor;
 	/** Where the Run's spans go; nowhere by default. */
 	telemetry?: TelemetryContext;
 	/** The spans also carry what was said: messages, Memory, Tool arguments and results, error text. */
@@ -272,6 +275,7 @@ async function reply(
 		config,
 		streamSimple,
 		openToolbox,
+		governor,
 		replied,
 		span,
 		attributes,
@@ -299,6 +303,7 @@ async function reply(
 	const background = run.backgroundCalls;
 	const toolbox = await openToolbox(config, turn.agent.tools, {
 		signal,
+		governor,
 		// a Subagent's and a Firing's Conversation are their top-level Conversation's User's
 		userId: run.userId,
 		connections: run.connections,

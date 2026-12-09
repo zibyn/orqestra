@@ -11,6 +11,7 @@ import {
 	serveStream,
 	serveTokenRefresh,
 } from "@orqestra/integrations";
+import { ToolGovernor, toolPolicy } from "@orqestra/integrations/governor";
 import { sources } from "@orqestra/integrations/sources";
 import { type RuntimeDeps, runAgent, titlesSettled } from "./runtime/index.ts";
 import { openToolbox } from "./runtime/toolbox.ts";
@@ -55,6 +56,8 @@ export async function startAgentWorker(
 		connections,
 		memoryService,
 	});
+	// one governor per process: every Run's Tool calls share each Provider's pace
+	const governor = new ToolGovernor({ policy: toolPolicy });
 	// Linear's requests go through `fetch` too: tests route each host to its fake
 	const stopRuns = await conversations.serveRuns(
 		reportingToSessions(
@@ -62,6 +65,7 @@ export async function startAgentWorker(
 				runAgent(run, {
 					config,
 					openToolbox: toolbox,
+					governor,
 					telemetry,
 					captureContent,
 				}),
