@@ -13,6 +13,7 @@
     "./linear": "./src/linear/index.ts",
     "./mineru": "./src/mineru/index.ts",
     "./orrery": "./src/orrery/index.ts",
+    "./postgres-pacer": "./src/postgres-pacer.ts",
     "./s3": "./src/s3/index.ts",
     "./shared": "./src/shared.ts",
     "./sources": "./src/sources.ts",
