@@ -36,6 +36,8 @@ const base = {
 	models: faux.models,
 	defaultAgent: agent("faux"),
 	skills: {},
+	tools: {},
+	mcpServers: {},
 	// every second, so a test sees Firings come
 	limits: { ...DEFAULT_LIMITS, minFiringInterval: 1 },
 } as unknown as Snapshots;

@@ -94,6 +94,8 @@ const config = {
 		},
 	},
 	sandboxProvider: provider,
+	tools: {},
+	mcpServers: {},
 	limits: { ...DEFAULT_LIMITS },
 	allMcpServers: {},
 } as unknown as Snapshots;

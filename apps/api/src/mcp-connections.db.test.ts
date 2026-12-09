@@ -181,6 +181,39 @@ describe.skipIf(!url)("a User's Connections through the api", () => {
 			},
 		]);
 
+		// one Agent inherits every Tool while another narrows away from this Server: not every Agent uses it
+		await config.agents.save({
+			id: "general",
+			create: false,
+			definition: {
+				name: "General",
+				description: "d",
+				instructions: "",
+				default: true,
+			},
+		});
+		await config.agents.save({
+			id: "coder",
+			create: false,
+			definition: {
+				name: "Coder",
+				description: "d",
+				instructions: "",
+				tools: ["search"],
+			},
+		});
+		expect(await listed("u1")).toEqual([
+			{
+				id: "github",
+				name: "GitHub",
+				disabled: false,
+				allAgents: false,
+				agents: ["General"],
+				status: "none",
+				connectedAt: null,
+			},
+		]);
+
 		const authorization = await start("u1");
 		expect(authorization.origin).toBe("https://as.example.com");
 		const q = authorization.searchParams;

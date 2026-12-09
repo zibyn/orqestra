@@ -2,6 +2,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import {
 	type AgentDefinition,
 	availableTools,
+	effectiveTools,
 	resolveTurn,
 	turnSkills,
 } from "@orqestra/agents";
@@ -334,6 +335,7 @@ export function createConversations({
 		async agentOptions() {
 			const cfg = await config();
 			if (!cfg.models.length) return [];
+			const available = availableTools(cfg);
 			return cfg.agents.map((a) => ({
 				id: a.id,
 				name: a.name,
@@ -346,7 +348,7 @@ export function createConversations({
 					description,
 				})),
 				// omitted `tools` means every Tool available now; an MCP Server shows by name
-				tools: (a.tools ?? availableTools(cfg)).map((tool) => {
+				tools: effectiveTools(a, available).map((tool) => {
 					const server = mcpServerOf(tool);
 					return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
 				}),

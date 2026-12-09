@@ -141,8 +141,9 @@ export function resolveTurn(
 		picked.thinking && levels.allowed.includes(picked.thinking)
 			? picked.thinking
 			: levels.default;
+	const available = availableTools(config);
 	return {
-		agent: { ...agent, tools: agent.tools ?? availableTools(config) },
+		agent: { ...agent, tools: effectiveTools(agent, available) },
 		model,
 		defaultModel,
 		thinking,
@@ -156,6 +157,12 @@ export const availableTools = (
 	...availableBuiltinTools(services),
 	...Object.keys(services.mcpServers).map(mcpToolRef),
 ];
+
+/** The Tools an Agent has in a Run: the ones it lists, or every available one when it omits them. */
+export const effectiveTools = (
+	agent: Pick<AgentDefinition, "tools">,
+	available: readonly ToolRef[],
+): ToolRef[] => agent.tools ?? [...available];
 
 /** The Skills a Run of `agent` offers: those it allows that are enabled, none without a Sandbox Provider. */
 export const turnSkills = (

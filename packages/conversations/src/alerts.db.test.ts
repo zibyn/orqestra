@@ -71,6 +71,8 @@ const base = {
 	models: faux.models,
 	defaultAgent: agent(),
 	skills: {},
+	tools: {},
+	mcpServers: {},
 	limits: { ...DEFAULT_LIMITS, minFiringInterval: 1 },
 } as unknown as Snapshots;
 let config = base;
