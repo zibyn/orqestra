@@ -330,6 +330,13 @@
       "when": 1796807589708,
       "tag": "0046_provider_rate_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796810005750,
+      "tag": "0047_provider_burst",
+      "breakpoints": true
     }
   ]
 }

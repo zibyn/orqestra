@@ -556,6 +556,8 @@ export const searchProvider = pgTable("search_provider", {
 	baseUrl: text("base_url"),
 	// null: no proactive cap; the most calls this Provider's plan allows per minute
 	requestsPerMinute: integer("requests_per_minute"),
+	// null: one call at a time; how many calls this Provider may start at once before settling to requestsPerMinute
+	burst: integer("burst"),
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -611,6 +613,8 @@ export const mcpServer = pgTable(
 		enabled: boolean("enabled").default(true).notNull(),
 		// null: no proactive cap; the most calls this server's plan allows per minute
 		requestsPerMinute: integer("requests_per_minute"),
+		// null: one call at a time; how many calls this server may start at once before settling to requestsPerMinute
+		burst: integer("burst"),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at")
 			.defaultNow()
@@ -713,6 +717,8 @@ export const documentParser = pgTable("document_parser", {
 	apiKey: text("api_key"),
 	// null: no proactive cap; the most calls this Provider's plan allows per minute
 	requestsPerMinute: integer("requests_per_minute"),
+	// null: one call at a time; how many calls this Provider may start at once before settling to requestsPerMinute
+	burst: integer("burst"),
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
