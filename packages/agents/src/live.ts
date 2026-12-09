@@ -189,19 +189,10 @@ export function createAgents(
 					.orderBy(mcpServer.createdAt),
 				current(),
 			]);
-			const pickable = agents.filter((a) => a.pickable);
 			return rows.map(
 				({ enabled, status, tokens, connectedAt, ...server }) => ({
 					...server,
 					disabled: !enabled,
-					// every pickable Agent uses this Server, at least one by inheriting every Tool
-					allAgents:
-						pickable.some((a) => a.tools === undefined) &&
-						pickable.every(
-							(a) =>
-								a.tools === undefined ||
-								a.tools.includes(mcpToolRef(server.id)),
-						),
 					agents: agents
 						.filter(
 							(a) =>

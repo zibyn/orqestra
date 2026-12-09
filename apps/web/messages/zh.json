@@ -439,7 +439,6 @@
   "connection_needs_reconnect": "需要重新连接",
   "connection_none": "未连接",
   "connections_used_by": "{agents} 会用到",
-  "connections_used_by_all": "所有 Agent 都会用到",
   "connections_since": " · {date} 连接",
   "connections_connect": "连接",
   "connections_reconnect": "重新连接",

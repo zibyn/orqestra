@@ -427,9 +427,7 @@ function ConnectionsPage() {
 							description={
 								<>
 									{!!r.agents.length &&
-										(r.allAgents
-											? m.connections_used_by_all()
-											: m.connections_used_by({ agents: list(r.agents) }))}
+										m.connections_used_by({ agents: list(r.agents) })}
 									{r.status === "connected" &&
 										r.connectedAt &&
 										m.connections_since({ date: date(r.connectedAt) })}

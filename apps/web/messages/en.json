@@ -439,7 +439,6 @@
   "connection_needs_reconnect": "Needs reconnecting",
   "connection_none": "Not connected",
   "connections_used_by": "Used by {agents}",
-  "connections_used_by_all": "Used by all Agents",
   "connections_since": " · connected {date}",
   "connections_connect": "Connect",
   "connections_reconnect": "Reconnect",
