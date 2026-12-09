@@ -1,15 +1,19 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { ToolGovernor } from "@orqestra/integrations/governor";
+import {
+	mcpServerKey,
+	providerKey,
+	type ToolGovernor,
+} from "@orqestra/integrations/governor";
 import { type McpServices, type McpTool, openMcpTools } from "@orqestra/mcp";
 import { builtinTools, type ToolServices } from "@orqestra/tools";
 import type { ToolRef } from "@orqestra/tools/shared";
 
 /** The Provider a Tool reaches, so every call to it shares one pace. */
 function toolKey(tool: AgentTool | McpTool, services: ToolServices): string {
-	if ("mcpServerId" in tool) return `mcp:${tool.mcpServerId}`;
-	if (tool.name === "parse") return "provider:mineru";
+	if ("mcpServerId" in tool) return mcpServerKey(tool.mcpServerId);
+	if (tool.name === "parse") return providerKey("mineru");
 	if (tool.name === "search" || tool.name === "scrape")
-		return `provider:${services.tools[tool.name]?.provider ?? tool.name}`;
+		return providerKey(services.tools[tool.name]?.provider ?? tool.name);
 	return `tool:${tool.name}`;
 }
 

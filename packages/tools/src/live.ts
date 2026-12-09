@@ -15,6 +15,7 @@ import {
 	sealSecret,
 	secretReadable,
 } from "@orqestra/db/secret";
+import { providerKey } from "@orqestra/integrations/governor";
 import {
 	type DocumentParserTestResult,
 	testDocumentParser,
@@ -23,6 +24,7 @@ import {
 	type SandboxTestResult,
 	testSandboxProvider,
 } from "@orqestra/integrations/orrery";
+import { clearRateLimit } from "@orqestra/integrations/postgres-pacer";
 import {
 	isMineruNet,
 	type SearchProviderId,
@@ -295,7 +297,10 @@ export function createTools(db: Db) {
 
 		/** Tools it served become unavailable until another is picked. */
 		delete: (id: string) =>
-			write((tx) => tx.delete(searchProvider).where(eq(searchProvider.id, id))),
+			write(async (tx) => {
+				await tx.delete(searchProvider).where(eq(searchProvider.id, id));
+				await clearRateLimit(tx, providerKey(id));
+			}),
 
 		/** Picks the Search Provider for a Tool; null leaves it unavailable. */
 		serve: (tool: SearchToolName, providerId: string | null) =>
@@ -405,7 +410,11 @@ export function createTools(db: Db) {
 		},
 
 		/** Parse becomes unavailable; parses already cached stay with their Attachments. */
-		delete: () => write((tx) => tx.delete(documentParser)),
+		delete: () =>
+			write(async (tx) => {
+				await tx.delete(documentParser);
+				await clearRateLimit(tx, providerKey(MINERU));
+			}),
 	};
 
 	return {

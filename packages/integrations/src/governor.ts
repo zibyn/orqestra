@@ -35,6 +35,11 @@ export function toolPolicy(key: string): ProviderPolicy {
 	};
 }
 
+/** The key a Search Provider's (or the Document Parser's) calls share. */
+export const providerKey = (provider: string) => `provider:${provider}`;
+/** The key an MCP Server's calls share. */
+export const mcpServerKey = (serverId: string) => `mcp:${serverId}`;
+
 /** Where each Provider's calls wait for their turn, so every process can pace to the same plan. */
 export interface Pacer {
 	/** The milliseconds to wait before the call may start, or a retryable `ProviderError` when that would exceed `waitMs`. */

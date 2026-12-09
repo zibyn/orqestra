@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
+const { providerRateLimit } = await import("@orqestra/db/schema");
 const { sql } = await import("drizzle-orm");
 const { availableBuiltinTools } = await import("./index.ts");
 const { createTools } = await import("./live.ts");
@@ -15,7 +16,7 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 	const reset = () =>
 		tools.write((tx) =>
 			tx.execute(
-				sql`truncate search_provider, tool_service, sandbox_provider, document_parser cascade`,
+				sql`truncate provider_rate_limit, search_provider, tool_service, sandbox_provider, document_parser cascade`,
 			),
 		);
 	beforeEach(reset);
@@ -69,11 +70,17 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 			});
 			await tools.searchProviders.serve("search", "tavily");
 			await tools.searchProviders.serve("scrape", "tavily");
+			await db.insert(providerRateLimit).values({
+				provider: "provider:tavily",
+				tokens: 1,
+				updatedAt: new Date(),
+			});
 			expect((await tools.searchProviders.list()).available).toEqual([
 				"search",
 				"scrape",
 			]);
 			await tools.searchProviders.delete("tavily");
+			expect(await db.select().from(providerRateLimit)).toEqual([]);
 			expect(await tools.searchProviders.list()).toMatchObject({
 				servedBy: { search: null, scrape: null },
 				available: [],
@@ -185,9 +192,15 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 			expect((await tools.current()).tools.parse).toBeUndefined();
 			expect(await offered()).not.toContain("parse");
 			await tools.documentParser.save(selfHosted);
+			await db.insert(providerRateLimit).values({
+				provider: "provider:mineru",
+				tokens: 1,
+				updatedAt: new Date(),
+			});
 			expect(await offered()).toContain("parse");
 			await tools.documentParser.delete();
 			expect(await tools.documentParser.get()).toBeNull();
+			expect(await db.select().from(providerRateLimit)).toEqual([]);
 			expect((await tools.current()).tools.parse).toBeUndefined();
 		});
 	});

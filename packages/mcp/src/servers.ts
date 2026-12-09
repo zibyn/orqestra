@@ -8,6 +8,8 @@ import {
 	sealSecret,
 	secretReadable,
 } from "@orqestra/db/secret";
+import { mcpServerKey } from "@orqestra/integrations/governor";
+import { clearRateLimit } from "@orqestra/integrations/postgres-pacer";
 import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -244,6 +246,7 @@ export async function deleteMcpServer(tx: Tx, id: string) {
 		? await clearConnections(tx, id, stored.authorization, storedClient(stored))
 		: [];
 	await tx.delete(mcpServer).where(eq(mcpServer.id, id));
+	await clearRateLimit(tx, mcpServerKey(id));
 	return cleared;
 }
 

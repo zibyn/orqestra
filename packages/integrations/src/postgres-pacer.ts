@@ -1,5 +1,6 @@
-import type { Db } from "@orqestra/db";
-import { sql } from "drizzle-orm";
+import type { Db, Tx } from "@orqestra/db";
+import { providerRateLimit } from "@orqestra/db/schema";
+import { eq, sql } from "drizzle-orm";
 import { type Pacer, ProviderError } from "./governor.ts";
 
 /**
@@ -68,3 +69,7 @@ export class PostgresPacer implements Pacer {
 		}
 	}
 }
+
+/** Deletes a Provider's bucket once the Provider no longer exists, in the transaction that deletes it. */
+export const clearRateLimit = (tx: Tx, provider: string) =>
+	tx.delete(providerRateLimit).where(eq(providerRateLimit.provider, provider));
