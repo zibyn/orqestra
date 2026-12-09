@@ -75,6 +75,25 @@ describe("search", () => {
 			tavily(official.tavily, fetch).search("pi", 5),
 		).rejects.toThrow(/Tavily.*401.*bad key/);
 	});
+
+	it("reports a 429 as retryable", async () => {
+		const { fetch } = respond({ error: "rate limited" }, 429);
+		await expect(
+			tavily(official.tavily, fetch).search("pi", 5),
+		).rejects.toMatchObject({
+			name: "ProviderError",
+			message: expect.stringMatching(/Tavily.*429.*rate limited/),
+			retryable: true,
+		});
+	});
+
+	it("does not retry a 401", async () => {
+		const { fetch } = respond({ error: "bad key" }, 401);
+		const error = await tavily(official.tavily, fetch)
+			.search("pi", 5)
+			.catch((error) => error);
+		expect(error).toMatchObject({ name: "ProviderError", retryable: false });
+	});
 });
 
 describe("a custom baseUrl (self-hosted, or behind a reverse proxy)", () => {

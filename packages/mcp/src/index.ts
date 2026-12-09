@@ -30,6 +30,10 @@ export interface McpServer {
 	authorization?: FixedAuthorization;
 	/** For oauth: the header a User's access token goes in, bare; omitted: `Authorization: Bearer`. */
 	tokenHeader?: string;
+	/** The most calls this server's plan allows per minute; undefined: no proactive cap. */
+	requestsPerMinute?: number;
+	/** The most calls that may start at once before settling to `requestsPerMinute`; undefined: 1. */
+	burst?: number;
 }
 
 /**

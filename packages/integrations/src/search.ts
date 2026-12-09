@@ -1,4 +1,5 @@
 // What the Search Providers' clients share: each directory maps its API onto `search` and `scrape`, sent here as JSON POSTs.
+import { ProviderError } from "./governor.ts";
 import type { Fetch, SearchClient, SearchResult } from "./ports.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: each service's JSON, read field by field
@@ -34,10 +35,18 @@ export const searchClient =
 						...(signal ? [signal] : []),
 					]),
 				});
-				if (!response.ok)
-					throw new Error(
-						`${name} answered ${response.status}: ${(await response.text()).slice(0, 500)}`,
+				if (!response.ok) {
+					const text = await response.text();
+					throw new ProviderError(
+						`${name} answered ${response.status}: ${text.slice(0, 500)}`,
+						{
+							retryable:
+								response.status === 429 ||
+								response.status === 408 ||
+								response.status >= 500,
+						},
 					);
+				}
 				return response.json();
 			};
 		return {

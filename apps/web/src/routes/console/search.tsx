@@ -22,6 +22,7 @@ import { Button } from "#/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "#/components/ui/card";
 import {
 	Field,
+	FieldDescription,
 	FieldError,
 	FieldGroup,
 	FieldLabel,
@@ -212,6 +213,10 @@ function SearchProviderForm({
 		(existing?.id as SearchProviderId | undefined) ?? choices[0]?.id,
 	);
 	const [apiKey, setApiKey] = useState("");
+	const [requestsPerMinute, setRequestsPerMinute] = useState(
+		existing?.requestsPerMinute?.toString() ?? "",
+	);
+	const [burst, setBurst] = useState(existing?.burst?.toString() ?? "");
 	const [editedUrl, setUrl] = useState<string>();
 	// shown in full, the official one included, so the Admin confirms where requests go
 	const baseUrl =
@@ -229,7 +234,14 @@ function SearchProviderForm({
 		try {
 			const failed = firstError(
 				await saved(
-					api().api["search-providers"].post({ id, apiKey, baseUrl }),
+					api().api["search-providers"].post({
+						id,
+						apiKey,
+						baseUrl,
+						requestsPerMinute:
+							requestsPerMinute === "" ? null : Number(requestsPerMinute),
+						burst: burst === "" ? null : Number(burst),
+					}),
 				),
 			);
 			if (failed) return setError(failed);
@@ -281,6 +293,30 @@ function SearchProviderForm({
 						value={baseUrl}
 						onChange={(e) => setUrl(e.target.value)}
 					/>
+				</Field>
+				<Field>
+					<FieldLabel htmlFor={`search-${id}-rpm`}>
+						{m.requests_per_minute()}
+					</FieldLabel>
+					<Input
+						id={`search-${id}-rpm`}
+						type="number"
+						min={1}
+						value={requestsPerMinute}
+						onChange={(e) => setRequestsPerMinute(e.target.value)}
+					/>
+					<FieldDescription>{m.requests_per_minute_hint()}</FieldDescription>
+				</Field>
+				<Field>
+					<FieldLabel htmlFor={`search-${id}-burst`}>{m.burst()}</FieldLabel>
+					<Input
+						id={`search-${id}-burst`}
+						type="number"
+						min={1}
+						value={burst}
+						onChange={(e) => setBurst(e.target.value)}
+					/>
+					<FieldDescription>{m.burst_hint()}</FieldDescription>
 				</Field>
 				<FieldError>{error}</FieldError>
 			</FieldGroup>

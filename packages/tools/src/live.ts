@@ -15,6 +15,7 @@ import {
 	sealSecret,
 	secretReadable,
 } from "@orqestra/db/secret";
+import { providerKey } from "@orqestra/integrations/governor";
 import {
 	type DocumentParserTestResult,
 	testDocumentParser,
@@ -23,6 +24,7 @@ import {
 	type SandboxTestResult,
 	testSandboxProvider,
 } from "@orqestra/integrations/orrery";
+import { clearRateLimit } from "@orqestra/integrations/postgres-pacer";
 import {
 	isMineruNet,
 	type SearchProviderId,
@@ -51,6 +53,10 @@ export const searchProviderInput = z.object({
 	apiKey: z.string().trim().optional(),
 	// the official one, or a self-hosted service or reverse proxy
 	baseUrl: httpUrl,
+	// the most calls its plan allows per minute; blank: no proactive cap
+	requestsPerMinute: z.number().int().positive().nullable().optional(),
+	// how many calls may start at once before settling to requestsPerMinute; blank: 1
+	burst: z.number().int().positive().nullable().optional(),
 });
 export const toolServiceInput = z.object({
 	tool: searchToolName,
@@ -62,6 +68,10 @@ export const documentParserInput = z.object({
 	url: httpUrl,
 	// blank keeps the stored key
 	apiKey: z.string().trim().optional(),
+	// the most calls its plan allows per minute; blank: no proactive cap
+	requestsPerMinute: z.number().int().positive().nullable().optional(),
+	// how many calls may start at once before settling to requestsPerMinute; blank: 1
+	burst: z.number().int().positive().nullable().optional(),
 });
 export const sandboxProviderInput = z.object({
 	url: httpUrl,
@@ -87,6 +97,8 @@ export interface ToolSettings {
 		id: SearchProviderId;
 		apiKey: string | undefined;
 		baseUrl: string | null;
+		requestsPerMinute?: number | null;
+		burst?: number | null;
 	}[];
 	/** The Search Provider picked for each Tool. */
 	servedBy: Record<SearchToolName, SearchProviderId | null>;
@@ -95,6 +107,8 @@ export interface ToolSettings {
 		enabled: boolean;
 		url: string;
 		apiKey: string | null | undefined;
+		requestsPerMinute?: number | null;
+		burst?: number | null;
 	};
 	/** Omitted when none is configured; `token` is undefined when it cannot be decrypted, `snapshot` null means orrery's default. */
 	sandboxProvider?: {
@@ -128,11 +142,22 @@ export function loadTools(settings: ToolSettings): ToolConfig {
 					stored.baseUrl ||
 					searchProviderCatalog.find((p) => p.id === picked)?.baseUrl ||
 					"",
+				...(stored.requestsPerMinute != null && {
+					requestsPerMinute: stored.requestsPerMinute,
+				}),
+				...(stored.burst != null && { burst: stored.burst }),
 			};
 	}
 	const parser = settings.documentParser;
 	if (parser?.enabled && parser.apiKey !== undefined)
-		tools.parse = { baseUrl: parser.url, apiKey: parser.apiKey ?? "" };
+		tools.parse = {
+			baseUrl: parser.url,
+			apiKey: parser.apiKey ?? "",
+			...(parser.requestsPerMinute != null && {
+				requestsPerMinute: parser.requestsPerMinute,
+			}),
+			...(parser.burst != null && { burst: parser.burst }),
+		};
 	const stored = settings.sandboxProvider;
 	const sandboxProvider = stored?.token
 		? { ...stored, token: stored.token, snapshot: stored.snapshot ?? undefined }
@@ -162,6 +187,8 @@ async function loadSettings(db: Db): Promise<ToolSettings> {
 			id: p.id as SearchProviderId,
 			apiKey: decryptSecret(p.apiKey, key),
 			baseUrl: p.baseUrl,
+			requestsPerMinute: p.requestsPerMinute,
+			burst: p.burst,
 		})),
 		servedBy: served,
 		sandboxProvider: sandbox && {
@@ -175,6 +202,8 @@ async function loadSettings(db: Db): Promise<ToolSettings> {
 			enabled: parser.enabled,
 			url: parser.url,
 			apiKey: parser.apiKey === null ? null : decryptSecret(parser.apiKey, key),
+			requestsPerMinute: parser.requestsPerMinute,
+			burst: parser.burst,
 		},
 	};
 }
@@ -221,6 +250,8 @@ export function createTools(db: Db) {
 					id: r.id,
 					keyReadable: secretReadable(r.apiKey),
 					baseUrl: r.baseUrl,
+					requestsPerMinute: r.requestsPerMinute,
+					burst: r.burst,
 				})),
 				servedBy: served,
 				/** Tools with a usable Search Provider. */
@@ -244,10 +275,21 @@ export function createTools(db: Db) {
 			await write((tx) =>
 				tx
 					.insert(searchProvider)
-					.values({ id: input.id, apiKey, baseUrl })
+					.values({
+						id: input.id,
+						apiKey,
+						baseUrl,
+						requestsPerMinute: input.requestsPerMinute ?? null,
+						burst: input.burst ?? null,
+					})
 					.onConflictDoUpdate({
 						target: searchProvider.id,
-						set: { apiKey, baseUrl },
+						set: {
+							apiKey,
+							baseUrl,
+							requestsPerMinute: input.requestsPerMinute ?? null,
+							burst: input.burst ?? null,
+						},
 					}),
 			);
 			return { errors: {} };
@@ -255,7 +297,10 @@ export function createTools(db: Db) {
 
 		/** Tools it served become unavailable until another is picked. */
 		delete: (id: string) =>
-			write((tx) => tx.delete(searchProvider).where(eq(searchProvider.id, id))),
+			write(async (tx) => {
+				await tx.delete(searchProvider).where(eq(searchProvider.id, id));
+				await clearRateLimit(tx, providerKey(id));
+			}),
 
 		/** Picks the Search Provider for a Tool; null leaves it unavailable. */
 		serve: (tool: SearchToolName, providerId: string | null) =>
@@ -328,6 +373,8 @@ export function createTools(db: Db) {
 						url: row.url,
 						keyReadable:
 							row.apiKey === null ? null : secretReadable(row.apiKey),
+						requestsPerMinute: row.requestsPerMinute,
+						burst: row.burst,
 					}
 				: null;
 		},
@@ -342,7 +389,13 @@ export function createTools(db: Db) {
 			const plain = input.apiKey || (apiKey && decryptSecret(apiKey)) || "";
 			if (isMineruNet(input.url) && !plain)
 				return { errors: { apiKey: { code: "api_key_required" } } };
-			const values = { enabled: input.enabled, url: input.url, apiKey };
+			const values = {
+				enabled: input.enabled,
+				url: input.url,
+				apiKey,
+				requestsPerMinute: input.requestsPerMinute ?? null,
+				burst: input.burst ?? null,
+			};
 			await write((tx) =>
 				tx
 					.insert(documentParser)
@@ -357,7 +410,11 @@ export function createTools(db: Db) {
 		},
 
 		/** Parse becomes unavailable; parses already cached stay with their Attachments. */
-		delete: () => write((tx) => tx.delete(documentParser)),
+		delete: () =>
+			write(async (tx) => {
+				await tx.delete(documentParser);
+				await clearRateLimit(tx, providerKey(MINERU));
+			}),
 	};
 
 	return {

@@ -33,6 +33,24 @@ describe("loadTools", () => {
 		});
 	});
 
+	it("carries each Provider's requests-per-minute to its Tool", async () => {
+		const config = await loadTools({
+			...none,
+			searchProviders: [
+				{ id: "tavily", apiKey: "tv", baseUrl: null, requestsPerMinute: 60 },
+			],
+			servedBy: { search: "tavily", scrape: null },
+			documentParser: {
+				enabled: true,
+				url: "http://mineru.internal",
+				apiKey: "",
+				requestsPerMinute: 30,
+			},
+		});
+		expect(config.tools.search?.requestsPerMinute).toBe(60);
+		expect(config.tools.parse?.requestsPerMinute).toBe(30);
+	});
+
 	it("leaves a Tool unavailable when its Search Provider is not picked, deleted or has an unreadable key", async () => {
 		const config = await loadTools(
 			settings({ search: "firecrawl", scrape: "tavily" }, [

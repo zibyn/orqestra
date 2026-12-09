@@ -8,6 +8,8 @@ import {
 	sealSecret,
 	secretReadable,
 } from "@orqestra/db/secret";
+import { mcpServerKey } from "@orqestra/integrations/governor";
+import { clearRateLimit } from "@orqestra/integrations/postgres-pacer";
 import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -45,6 +47,10 @@ export const mcpServerInput = z.object({
 			value: z.string().trim().optional(),
 		}),
 	),
+	// the most calls its plan allows per minute; blank: no proactive cap
+	requestsPerMinute: z.number().int().positive().nullable().optional(),
+	// how many calls may start at once before settling to requestsPerMinute; blank: 1
+	burst: z.number().int().positive().nullable().optional(),
 	// a Git Host; none: not one. Each part ends up in a shell helper or an Exec's environment, hence their character sets
 	git: z
 		.object({
@@ -132,6 +138,10 @@ export type McpServerSettings = {
 	git?: GitHost | null;
 	authorization?: FixedAuthorization | null;
 	tokenHeader?: string | null;
+	/** The most calls its plan allows per minute; undefined: no proactive cap. */
+	requestsPerMinute?: number;
+	/** The most calls that may start at once before settling to `requestsPerMinute`; undefined: 1. */
+	burst?: number;
 }[];
 
 /** Every MCP Server, decrypted with `key`. */
@@ -154,6 +164,8 @@ export const loadMcpServers = async (
 			git: storedGitHost(s),
 			authorization: s.authorization,
 			tokenHeader: s.tokenHeader,
+			requestsPerMinute: s.requestsPerMinute ?? undefined,
+			burst: s.burst ?? undefined,
 		}),
 	);
 
@@ -180,6 +192,8 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 		git,
 		authorization,
 		tokenHeader,
+		requestsPerMinute,
+		burst,
 	} of settings) {
 		const plain = headers.flatMap((h) =>
 			h.value === undefined ? [] : [[h.name, h.value]],
@@ -195,6 +209,8 @@ export function resolveMcpServers(settings: McpServerSettings): McpSnapshot {
 			...(git && { git }),
 			...(authorization && { authorization }),
 			...(tokenHeader && { tokenHeader }),
+			...(requestsPerMinute !== undefined && { requestsPerMinute }),
+			...(burst !== undefined && { burst }),
 		};
 		if (enabled) mcpServers[id] = allMcpServers[id];
 	}
@@ -230,6 +246,7 @@ export async function deleteMcpServer(tx: Tx, id: string) {
 		? await clearConnections(tx, id, stored.authorization, storedClient(stored))
 		: [];
 	await tx.delete(mcpServer).where(eq(mcpServer.id, id));
+	await clearRateLimit(tx, mcpServerKey(id));
 	return cleared;
 }
 
@@ -259,6 +276,8 @@ export const mcpServerAdmin = ({
 				readable: secretReadable(h.value),
 			})),
 			git: storedGitHost(r),
+			requestsPerMinute: r.requestsPerMinute,
+			burst: r.burst,
 			// kept by this Integration, which the Admin sets up on its own console page: not theirs to edit, disable or delete here
 			integration: r.integrationKind,
 			// the Admin sees who relies on it, but cannot disconnect them
@@ -353,6 +372,8 @@ export const mcpServerAdmin = ({
 			gitHost: input.git?.host ?? null,
 			gitUsername: input.git?.username ?? null,
 			tokenEnv: input.git?.tokenEnv ?? null,
+			requestsPerMinute: input.requestsPerMinute ?? null,
+			burst: input.burst ?? null,
 		};
 		const oldClient = stored && storedClient(stored);
 		// Connections made for another setup must never reach the new one

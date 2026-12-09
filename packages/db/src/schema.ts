@@ -504,6 +504,13 @@ export const provider = pgTable("provider", {
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+// A Provider's shared token bucket, so every worker process paces to the same plan
+export const providerRateLimit = pgTable("provider_rate_limit", {
+	provider: text("provider").primaryKey(),
+	tokens: doublePrecision("tokens").notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+});
+
 // Kept when the Catalog drops the Model, so it comes back if pi lists it again
 export const enabledModel = pgTable(
 	"enabled_model",
@@ -554,6 +561,10 @@ export const searchProvider = pgTable("search_provider", {
 	apiKey: text("api_key").notNull(),
 	// null: the official endpoint; set for a self-hosted service or a reverse proxy
 	baseUrl: text("base_url"),
+	// null: no proactive cap; the most calls this Provider's plan allows per minute
+	requestsPerMinute: integer("requests_per_minute"),
+	// null: one call at a time; how many calls this Provider may start at once before settling to requestsPerMinute
+	burst: integer("burst"),
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -607,6 +618,10 @@ export const mcpServer = pgTable(
 		// for one an Admin added. An Admin's form neither edits nor deletes a managed one
 		integrationKind: text("integration_kind").$type<IntegrationKind>().unique(),
 		enabled: boolean("enabled").default(true).notNull(),
+		// null: no proactive cap; the most calls this server's plan allows per minute
+		requestsPerMinute: integer("requests_per_minute"),
+		// null: one call at a time; how many calls this server may start at once before settling to requestsPerMinute
+		burst: integer("burst"),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at")
 			.defaultNow()
@@ -707,6 +722,10 @@ export const documentParser = pgTable("document_parser", {
 	url: text("url").notNull(),
 	// encrypted with ORQESTRA_ENCRYPTION_KEY; never sent to the browser; null: none (a self-hosted MinerU may need none)
 	apiKey: text("api_key"),
+	// null: no proactive cap; the most calls this Provider's plan allows per minute
+	requestsPerMinute: integer("requests_per_minute"),
+	// null: one call at a time; how many calls this Provider may start at once before settling to requestsPerMinute
+	burst: integer("burst"),
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 

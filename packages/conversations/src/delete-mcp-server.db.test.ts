@@ -84,7 +84,9 @@ describe.skipIf(!url)("Deleting an MCP Server (Postgres)", () => {
 		},
 	});
 	const reset = async () => {
-		await db.execute(sql`truncate mcp_server, agent, conversation cascade`);
+		await db.execute(
+			sql`truncate provider_rate_limit, mcp_server, agent, conversation cascade`,
+		);
 		await config.agents.save({
 			id: "general",
 			create: true,
@@ -105,6 +107,11 @@ describe.skipIf(!url)("Deleting an MCP Server (Postgres)", () => {
 	it("is removed from every Agent Definition when deleted", async () => {
 		await config.mcpServers.save(mcp("docs"));
 		await config.mcpServers.save(mcp("files"));
+		await db.insert(schema.providerRateLimit).values({
+			provider: "mcp:docs",
+			tokens: 1,
+			updatedAt: new Date(),
+		});
 		const tools = ["search", "mcp:docs", "mcp:files"];
 		await config.agents.save({
 			id: "general",
@@ -123,6 +130,7 @@ describe.skipIf(!url)("Deleting an MCP Server (Postgres)", () => {
 			["other", []],
 		]);
 		expect(mcpServers).toEqual([{ id: "files", name: "files" }]);
+		expect(await db.select().from(schema.providerRateLimit)).toEqual([]);
 	});
 
 	it("cancels its Background Calls first, while it can still be asked, then deletes it, then forgets it", async () => {
