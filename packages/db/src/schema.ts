@@ -201,7 +201,82 @@ export const message = pgTable(
 	],
 );
 
-// A file that goes with a message; its bytes are in object storage at `key`
+/** A File's kind, read from its name by the generated `kind` column. */
+export type FileKind =
+	| "image"
+	| "pdf"
+	| "text"
+	| "office"
+	| "archive"
+	| "other";
+
+// A User's file, owned by them rather than by one Conversation; an Attachment is an appearance of it in a message.
+// `pending`: uploaded into a Composer, not sent; `library`: in the User's Library; `conversation`: Incognito's, gone with its Conversation
+export const libraryFile = pgTable(
+	"library_file",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		// the owner's Polaris `sub`, as a Conversation's
+		userId: text("user_id").notNull(),
+		// as uploaded; not unique within a User
+		name: text("name").notNull(),
+		size: integer("size").notNull(),
+		// the one object in storage: files/<id> for one made now, its old key for one backfilled
+		key: text("key").notNull().unique(),
+		// from the name; a file outside the patterns is `other`
+		kind: text("kind")
+			.$type<FileKind>()
+			.generatedAlwaysAs(
+				sql`CASE
+					WHEN lower("name") ~ '\\.(png|jpe?g|gif|webp|avif|bmp|tiff?)$' THEN 'image'
+					WHEN lower("name") ~ '\\.pdf$' THEN 'pdf'
+					WHEN lower("name") ~ '\\.(docx?|xlsx?|pptx?|odt|ods|odp)$' THEN 'office'
+					WHEN lower("name") ~ '\\.(zip|tar|gz|tgz|7z|rar|bz2|xz)$' THEN 'archive'
+					WHEN lower("name") ~ '\\.(txt|md|markdown|csv|tsv|json|ya?ml|toml|ini|log|xml|html?|css|js|ts|tsx|jsx|py|go|rs|java|c|cc|cpp|h|sh|sql)$' THEN 'text'
+					ELSE 'other'
+				END`,
+			),
+		// the User uploaded it, or an Agent attached it
+		origin: text("origin").$type<"upload" | "agent">().notNull(),
+		scope: text("scope")
+			.$type<"pending" | "library" | "conversation">()
+			.notNull(),
+		// the Conversation that produced it, a Subagent's included; null once that is deleted
+		sourceConversationId: uuid("source_conversation_id").references(
+			() => conversation.id,
+			{ onDelete: "set null" },
+		),
+		createdAt: timestamp("created_at").defaultNow().notNull(),
+	},
+	(table) => [
+		check("library_file_origin", sql`${table.origin} in ('upload', 'agent')`),
+		check(
+			"library_file_scope",
+			sql`${table.scope} in ('pending', 'library', 'conversation')`,
+		),
+		// the Library's list, newest first
+		index("library_file_user_library_idx")
+			.on(table.userId, table.createdAt.desc(), table.id.desc())
+			.where(sql`${table.scope} = 'library'`),
+		// its list filtered by kind
+		index("library_file_user_kind_idx")
+			.on(table.userId, table.kind, table.createdAt.desc(), table.id.desc())
+			.where(sql`${table.scope} = 'library'`),
+		// searching by name
+		index("library_file_name_trgm_idx").using(
+			"gin",
+			table.name.op("gin_trgm_ops"),
+		),
+		// finding the Files a deleted Conversation or a retry takes
+		index("library_file_source_idx")
+			.on(table.sourceConversationId)
+			.where(sql`${table.scope} in ('pending', 'conversation')`),
+		// the pending sweep
+		index("library_file_scope_created_idx").on(table.scope, table.createdAt),
+	],
+);
+
+// An appearance of a File in a message of one Conversation; its bytes are the File's, at `library_file.key`
 export const attachment = pgTable(
 	"attachment",
 	{
@@ -209,22 +284,23 @@ export const attachment = pgTable(
 		conversationId: uuid("conversation_id")
 			.notNull()
 			.references(() => conversation.id, { onDelete: "cascade" }),
+		fileId: uuid("file_id")
+			.notNull()
+			.references(() => libraryFile.id, { onDelete: "cascade" }),
 		// unique in the Conversation: the path it is copied to in the Sandbox, /workspace/uploads/<name>
 		name: text("name").notNull(),
-		size: integer("size").notNull(),
-		key: text("key").notNull(),
 		// the message it belongs to, once one is saved; a User's upload goes with its message through the Inbox, and keeps none
 		messageId: integer("message_id").references(() => message.id, {
 			onDelete: "cascade",
 		}),
-		// false: uploaded, but not yet sent with a message
-		sent: boolean("sent").default(false).notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 	},
 	(table) => [
 		unique().on(table.conversationId, table.name),
 		// deleting a message (a retry does) finds its Attachments
 		index("attachment_messageId_idx").on(table.messageId),
+		// deleting a File (from the Library) finds every Attachment that shows it
+		index("attachment_fileId_idx").on(table.fileId),
 	],
 );
 

@@ -1,0 +1,533 @@
+import {
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+	type ToolCall,
+} from "@earendil-works/pi-ai";
+import type { AgentDefinition } from "@orqestra/agents";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { RunHandler, Snapshots } from "./index.ts";
+import { MAX_UPLOAD_BYTES } from "./shared.ts";
+
+// Needs a migrated, throwaway Postgres: TEST_DATABASE_URL is wiped before every test
+const url = process.env.TEST_DATABASE_URL;
+if (url) process.env.DATABASE_URL = url;
+const { db } = await import("@orqestra/db");
+const schema = await import("@orqestra/db/schema");
+const { sql } = await import("drizzle-orm");
+const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
+const { noMcpServerDeletes } = await import("./testing.ts");
+const { memoryStore } = await import("@orqestra/db/store");
+const { memoryOrrery } = await import("@orqestra/integrations/testing");
+const { storeAttachment } = await import("./uploads.ts");
+
+const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+const agent = (id: string): AgentDefinition => ({
+	id,
+	name: id,
+	description: "test Agent",
+	instructions: "",
+	default: false,
+	pickable: true,
+	tools: [],
+	skills: [],
+});
+const plain = agent("plain");
+const config = {
+	agents: [plain],
+	models: faux.models,
+	defaultAgent: plain,
+	skills: {},
+	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
+	tools: {},
+	mcpServers: {},
+	limits: { ...DEFAULT_LIMITS },
+} as unknown as Snapshots;
+
+let o = memoryOrrery();
+const s = memoryStore();
+const conversations = createConversations({
+	capabilities: {
+		...noMcpServerDeletes,
+		current: async () => config,
+		skillFiles: async () => [],
+	},
+	orrery: () => o.client,
+	store: s.store,
+});
+const userId = "u1";
+
+const stream = (...chunks: (string | Uint8Array)[]) =>
+	new ReadableStream<Uint8Array>({
+		start(c) {
+			for (const chunk of chunks)
+				c.enqueue(
+					typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk,
+				);
+			c.close();
+		},
+	});
+const text = (bytes: Uint8Array | undefined) =>
+	bytes && new TextDecoder().decode(bytes);
+const stored = () => [...s.objects.values()].map(text).sort();
+const newConversation = async ({
+	agentId = "plain",
+	owner = userId,
+	incognito = false,
+	title = null,
+}: {
+	agentId?: string;
+	owner?: string;
+	incognito?: boolean;
+	title?: string | null;
+} = {}) =>
+	(
+		await db
+			.insert(schema.conversation)
+			.values({ userId: owner, agentId, incognito, title })
+			.returning()
+	)[0].id;
+const upload = (
+	id: string,
+	name: string,
+	body = stream("data"),
+	user = userId,
+) => conversations.upload(user, id, name, body);
+
+/** A File row as the Library reads it, for list tests that do not need a Conversation. */
+const makeFile = async (
+	name: string,
+	{
+		origin = "upload",
+		scope = "library",
+		body = "data",
+		sourceConversationId = null,
+		user = userId,
+	}: {
+		origin?: "upload" | "agent";
+		scope?: "pending" | "library" | "conversation";
+		body?: string;
+		sourceConversationId?: string | null;
+		user?: string;
+	} = {},
+) => {
+	const key = `files/${crypto.randomUUID()}`;
+	s.objects.set(key, new TextEncoder().encode(body));
+	const [file] = await db
+		.insert(schema.libraryFile)
+		.values({
+			userId: user,
+			name,
+			size: Buffer.byteLength(body),
+			key,
+			origin,
+			scope,
+			sourceConversationId,
+		})
+		.returning({ id: schema.libraryFile.id });
+	return { ...file, key };
+};
+
+describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
+	// sending queues a Run: a worker that does nothing takes it (and sets up BullMQ's schema)
+	let stopWorker: () => Promise<void>;
+	let handler: RunHandler = async () => {};
+	beforeAll(async () => {
+		stopWorker = await conversations.serveRuns((...args) => handler(...args));
+	});
+	afterAll(() => stopWorker?.());
+	beforeEach(async () => {
+		handler = async () => {};
+		o = memoryOrrery();
+		s.objects.clear();
+		await db.execute(sql`truncate conversation, library_file cascade`);
+	});
+
+	/** Sends `names` and waits for the do-nothing Run to fail, so the message stays put rather than moving from the Inbox. */
+	const sendWith = async (id: string, names: string[] = []) => {
+		await conversations.send(userId, {
+			conversationId: id,
+			text: "read these",
+			attachments: names,
+		});
+		let view = await conversations.get(userId, id);
+		for (let i = 0; view?.status !== "failed" && i < 100; i++) {
+			await new Promise((r) => setTimeout(r, 50));
+			view = await conversations.get(userId, id);
+		}
+		return view;
+	};
+
+	/** Waits until the Conversation's Run is no longer running. */
+	const settle = async (id: string) => {
+		let view = await conversations.get(userId, id);
+		for (let i = 0; view?.status === "running" && i < 100; i++) {
+			await new Promise((r) => setTimeout(r, 50));
+			view = await conversations.get(userId, id);
+		}
+		return view;
+	};
+
+	it("lists a sent upload, not one still pending, and sweeps the pending one a day later", async () => {
+		const id = await newConversation();
+		await upload(id, "sent.txt", stream("sent"));
+		await upload(id, "draft.txt", stream("draft"));
+		expect((await conversations.listFiles(userId)).files).toEqual([]);
+
+		await sendWith(id, ["sent.txt"]);
+		const { files } = await conversations.listFiles(userId);
+		expect(files).toEqual([
+			expect.objectContaining({
+				name: "sent.txt",
+				size: 4,
+				kind: "text",
+				origin: "upload",
+				conversation: { id, title: null },
+			}),
+		]);
+		const opened = await conversations.openLibraryFile(userId, files[0].id);
+		if (!opened) throw new Error("the File is not in the Library");
+		expect(opened.name).toBe("sent.txt");
+		expect(await new Response(opened.body).text()).toBe("sent");
+
+		await conversations.sweepPendingFiles(new Date(Date.now() + 25 * 3600_000));
+		expect(stored()).toEqual(["sent"]);
+		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: sql`${schema.libraryFile.name} = 'draft.txt'`,
+			}),
+		).toBeUndefined();
+	});
+
+	it("sweeps a conversation File whose source Conversation is gone", async () => {
+		const orphan = await makeFile("orphan.txt", {
+			origin: "agent",
+			scope: "conversation",
+		});
+		await conversations.sweepPendingFiles();
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: sql`${schema.libraryFile.id} = ${orphan.id}`,
+			}),
+		).toBeUndefined();
+		expect(stored()).toEqual([]);
+	});
+
+	it("reads kind from the name and points a Subagent's source at the top-level Conversation", async () => {
+		const top = await newConversation({ title: "Top" });
+		const [sub] = await db
+			.insert(schema.conversation)
+			.values({ userId, agentId: "plain", parentId: top })
+			.returning();
+		const kinds: Record<string, string> = {
+			"photo.PNG": "image",
+			"report.pdf": "pdf",
+			"deck.pptx": "office",
+			"bundle.zip": "archive",
+			"notes.md": "text",
+			"program.exe": "other",
+		};
+		for (const name of Object.keys(kinds)) await makeFile(name);
+		const fromSub = await makeFile("agent.pdf", {
+			origin: "agent",
+			sourceConversationId: sub.id,
+		});
+
+		const { files } = await conversations.listFiles(userId, { limit: 20 });
+		expect(files).toHaveLength(7);
+		for (const file of files) expect(file.kind).toBe(kinds[file.name] ?? "pdf");
+		expect(files.find((f) => f.id === fromSub.id)?.conversation).toEqual({
+			id: top,
+			title: "Top",
+		});
+
+		// search, filter and page
+		expect(
+			(await conversations.listFiles(userId, { q: "re%ort" })).files,
+		).toEqual([]);
+		expect(
+			(await conversations.listFiles(userId, { q: "port" })).files.map(
+				(f) => f.name,
+			),
+		).toEqual(["report.pdf"]);
+		expect(
+			(
+				await conversations.listFiles(userId, {
+					origin: "agent",
+					kind: "pdf",
+				})
+			).files.map((f) => f.name),
+		).toEqual(["agent.pdf"]);
+		const first = await conversations.listFiles(userId, { limit: 2 });
+		expect(first.files).toHaveLength(2);
+		expect(first.next).toBeDefined();
+		const second = await conversations.listFiles(userId, {
+			limit: 2,
+			cursor: first.next,
+		});
+		expect(second.files).toHaveLength(2);
+		expect(second.files[0].id).not.toBe(first.files[1].id);
+	});
+
+	it("downloads a sent File and lets the Run find it by name for Parse", async () => {
+		const id = await newConversation();
+		await upload(id, "a.pdf", stream("pdf bytes"));
+		let found: Promise<string | undefined> | undefined;
+		handler = async (run) => {
+			found ??= run.attachment("a.pdf").then(async (a) => {
+				const object = a && (await s.store.get(a.key));
+				return object && new Response(object.body).text();
+			});
+		};
+		await sendWith(id, ["a.pdf"]);
+		expect(await found).toBe("pdf bytes");
+		const got = await conversations.openFile(userId, id, "a.pdf");
+		if (!("file" in got)) throw new Error(got.error);
+		expect(await new Response(got.file.body).text()).toBe("pdf bytes");
+	});
+
+	it("keeps a sent File when its Conversation is deleted, clearing its source; an unsent one goes", async () => {
+		const id = await newConversation();
+		await upload(id, "kept.txt", stream("kept"));
+		await upload(id, "pending.txt", stream("pending"));
+		await sendWith(id, ["kept.txt"]);
+
+		expect(await conversations.delete(userId, id)).toBe(true);
+		const { files } = await conversations.listFiles(userId);
+		expect(files.map((f) => f.name)).toEqual(["kept.txt"]);
+		expect(files[0].conversation).toBeNull();
+		const row = await db.query.libraryFile.findFirst({
+			where: sql`${schema.libraryFile.id} = ${files[0].id}`,
+		});
+		expect(row?.sourceConversationId).toBeNull();
+		expect(stored()).toEqual(["kept"]);
+	});
+
+	it("never lists an Incognito Conversation's Files, its Subagent's too, and deletes them with it", async () => {
+		const top = await newConversation({ incognito: true });
+		await upload(top, "secret.txt", stream("secret"));
+		await sendWith(top, ["secret.txt"]);
+		// a Subagent's own `incognito` is false: it goes by its root's
+		const [sub] = await db
+			.insert(schema.conversation)
+			.values({ userId, agentId: null, parentId: top })
+			.returning();
+		const attached = await storeAttachment(
+			s.store,
+			{ id: sub.id, rootId: top, userId },
+			"sub.txt",
+			stream("sub"),
+			{ origin: "agent" },
+		);
+		expect(attached.name).toBe("sub.txt");
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: sql`${schema.libraryFile.name} = 'sub.txt'`,
+			}),
+		).toMatchObject({ scope: "conversation", sourceConversationId: sub.id });
+		expect((await conversations.listFiles(userId)).files).toEqual([]);
+
+		expect(await conversations.delete(userId, top)).toBe(true);
+		expect(stored()).toEqual([]);
+		expect(await db.select().from(schema.libraryFile)).toHaveLength(0);
+	});
+
+	it("shows the same File in two Conversations, and deleting one leaves the other's download", async () => {
+		const a = await newConversation();
+		const b = await newConversation();
+		await upload(a, "shared.txt", stream("shared"));
+		await sendWith(a, ["shared.txt"]);
+		const [file] = await conversations.listFiles(userId).then((r) => r.files);
+		// the second Appearance, as the next phase's `fileIds` will make one
+		await db.insert(schema.attachment).values({
+			conversationId: b,
+			fileId: file.id,
+			name: "shared.txt",
+		});
+
+		for (const id of [a, b]) {
+			const got = await conversations.openFile(userId, id, "shared.txt");
+			if (!("file" in got)) throw new Error(got.error);
+			expect(await new Response(got.file.body).text()).toBe("shared");
+		}
+		expect(await conversations.delete(userId, a)).toBe(true);
+		const still = await conversations.openFile(userId, b, "shared.txt");
+		if (!("file" in still)) throw new Error(still.error);
+		expect(await new Response(still.file.body).text()).toBe("shared");
+		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+	});
+
+	it("deletes a Library File from every Conversation and its object, and only for its owner", async () => {
+		const a = await newConversation();
+		const b = await newConversation();
+		await upload(a, "gone.txt", stream("gone"));
+		await sendWith(a, ["gone.txt"]);
+		const [file] = await conversations.listFiles(userId).then((r) => r.files);
+		await db.insert(schema.attachment).values({
+			conversationId: b,
+			fileId: file.id,
+			name: "gone.txt",
+		});
+
+		expect(await conversations.deleteLibraryFile("u2", file.id)).toBe(
+			"not_found",
+		);
+		expect(await conversations.deleteLibraryFile(userId, file.id)).toBe(
+			"deleted",
+		);
+		for (const id of [a, b])
+			expect(await conversations.openFile(userId, id, "gone.txt")).toEqual({
+				error: "not_found",
+			});
+		expect(stored()).toEqual([]);
+		expect(await conversations.listFiles(userId)).toEqual({ files: [] });
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: sql`${schema.libraryFile.id} = ${file.id}`,
+			}),
+		).toBeUndefined();
+	});
+
+	it("keeps the File when storage cannot delete it, so a retry can", async () => {
+		const [file] = await (async () => {
+			const id = await newConversation();
+			await upload(id, "stuck.txt", stream("stuck"));
+			await sendWith(id, ["stuck.txt"]);
+			return conversations.listFiles(userId).then((r) => r.files);
+		})();
+		const { delete: del } = s.store;
+		s.store.delete = async () => {
+			throw new Error("storage down");
+		};
+		try {
+			expect(await conversations.deleteLibraryFile(userId, file.id)).toBe(
+				"storage_failed",
+			);
+		} finally {
+			s.store.delete = del;
+		}
+		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+		expect(await conversations.deleteLibraryFile(userId, file.id)).toBe(
+			"deleted",
+		);
+		expect(stored()).toEqual([]);
+	});
+
+	it("keeps the Library File a retry withdraws, and deletes the conversation Files of the Subagent tree it withdraws", async () => {
+		// a normal Conversation: the Agent's File is the Library's, so Retry keeps it
+		const id = await newConversation();
+		handler = async (run) => {
+			const { name, size } = await run.attach("out.txt", stream("out"));
+			const asked = fauxAssistantMessage([
+				fauxToolCall("attach", { path: "out.txt" }),
+			]);
+			await run.save(asked);
+			await run.save({
+				role: "toolResult",
+				toolCallId: (asked.content[0] as ToolCall).id,
+				toolName: "attach",
+				content: [{ type: "text", text: "Attached." }],
+				details: { attachment: { path: "/workspace/out.txt", name, size } },
+				isError: false,
+				timestamp: Date.now(),
+			});
+			throw new Error("boom");
+		};
+		await sendWith(id);
+		expect(stored()).toEqual(["out"]);
+		handler = async () => {};
+		expect(await conversations.retry(userId, id)).toBe(true);
+		await settle(id);
+		expect(stored()).toEqual(["out"]);
+		expect(
+			(await conversations.listFiles(userId)).files.map((f) => f.name),
+		).toEqual(["out.txt"]);
+
+		// an Incognito tree: the Subagent's File is the Conversation's, so Retry takes its row and object
+		const secret = await newConversation({ incognito: true });
+		let subId: string | undefined;
+		handler = async (run) => {
+			const [sub] = await db
+				.insert(schema.conversation)
+				.values({ userId, agentId: null, parentId: run.conversationId })
+				.returning();
+			subId = sub.id;
+			await storeAttachment(
+				s.store,
+				{ id: sub.id, rootId: run.rootConversationId, userId },
+				"sub.txt",
+				stream("sub"),
+				{ origin: "agent" },
+			);
+			throw new Error("boom");
+		};
+		await sendWith(secret);
+		handler = async () => {};
+		await expect(conversations.retry(userId, secret)).resolves.toBe(true);
+		await settle(secret);
+		expect(stored()).not.toContain("sub");
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: sql`${schema.libraryFile.name} = 'sub.txt'`,
+			}),
+		).toBeUndefined();
+		expect(
+			await db.query.conversation.findFirst({
+				where: sql`${schema.conversation.id} = ${subId}`,
+			}),
+		).toBeUndefined();
+	});
+
+	it("does not lose an attachment when a day-old pending File is sent while the sweep runs", async () => {
+		const id = await newConversation();
+		await upload(id, "old.txt", stream("old"));
+		await db
+			.update(schema.libraryFile)
+			.set({ createdAt: new Date(Date.now() - 25 * 3600_000) })
+			.where(sql`${schema.libraryFile.name} = 'old.txt'`);
+		const { get } = s.store;
+		// the sweep runs after the send has committed the File's promotion, before its copy
+		s.store.get = async (key) => {
+			await conversations.sweepPendingFiles();
+			return get(key);
+		};
+		try {
+			await sendWith(id, ["old.txt"]);
+		} finally {
+			s.store.get = get;
+		}
+		expect(text(o.files("sb1").get("uploads/old.txt"))).toBe("old");
+		expect(stored()).toEqual(["old"]);
+		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+	});
+
+	it("rolls both rows back and deletes the object when the Attachment cannot be inserted", async () => {
+		const id = await newConversation();
+		await db.execute(
+			sql`CREATE FUNCTION fail_attachment() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN RAISE EXCEPTION 'attachment insert failed'; END $$`,
+		);
+		await db.execute(
+			sql`CREATE TRIGGER fail_attachment BEFORE INSERT ON attachment FOR EACH ROW EXECUTE FUNCTION fail_attachment()`,
+		);
+		try {
+			await expect(upload(id, "boom.txt", stream("boom"))).rejects.toThrow();
+		} finally {
+			await db.execute(sql`DROP TRIGGER fail_attachment ON attachment`);
+			await db.execute(sql`DROP FUNCTION fail_attachment()`);
+		}
+		expect(await db.select().from(schema.libraryFile)).toHaveLength(0);
+		expect(stored()).toEqual([]);
+	});
+
+	it("refuses a File over 50 MB while it streams, keeping nothing", async () => {
+		const id = await newConversation();
+		const mb = new Uint8Array(1024 * 1024);
+		await expect(
+			upload(id, "big.bin", stream(...Array.from({ length: 51 }, () => mb))),
+		).rejects.toThrow("over 50 MB");
+		expect(s.objects.size).toBe(0);
+		expect(MAX_UPLOAD_BYTES).toBe(50 * 1024 * 1024);
+	});
+});

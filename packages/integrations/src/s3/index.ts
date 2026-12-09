@@ -76,6 +76,10 @@ export function s3Store(
 				if (!page.isTruncated) return;
 			}
 		},
+		async delete(key, { signal } = {}) {
+			signal?.throwIfAborted();
+			await Promise.race([s3.delete(key), untilAborted(signal)]);
+		},
 	};
 }
 
