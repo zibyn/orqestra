@@ -14,7 +14,7 @@ const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
-const { sql } = await import("drizzle-orm");
+const { eq, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
@@ -259,15 +259,56 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 				})
 			).files.map((f) => f.name),
 		).toEqual(["agent.pdf"]);
-		const first = await conversations.listFiles(userId, { limit: 2 });
-		expect(first.files).toHaveLength(2);
-		expect(first.next).toBeDefined();
-		const second = await conversations.listFiles(userId, {
-			limit: 2,
-			cursor: first.next,
-		});
-		expect(second.files).toHaveLength(2);
-		expect(second.files[0].id).not.toBe(first.files[1].id);
+		// paging with a cursor reaches every File exactly once and stops at the last page
+		const all = await conversations.listFiles(userId, { limit: 20 });
+		const seen: string[] = [];
+		let cursor: string | undefined;
+		for (let page = 0; page < all.files.length + 1; page++) {
+			const result = await conversations.listFiles(userId, {
+				limit: 2,
+				cursor,
+			});
+			seen.push(...result.files.map((f) => f.id));
+			cursor = result.next;
+			if (!cursor) break;
+		}
+		expect(cursor).toBeUndefined();
+		expect(seen).toHaveLength(all.files.length);
+		expect(new Set(seen)).toEqual(new Set(all.files.map((f) => f.id)));
+	});
+
+	it("pages by microseconds, so Files in one millisecond all appear once", async () => {
+		// raw SQL: the insert API would round these to the same millisecond
+		const times = [
+			"2026-01-01 00:00:00.000001",
+			"2026-01-01 00:00:00.000002",
+			"2026-01-01 00:00:00.000003",
+			"2026-01-01 00:00:00.000004",
+			"2026-01-01 00:00:00.000005",
+		];
+		const ids: string[] = [];
+		for (const at of times) {
+			const id = crypto.randomUUID();
+			await db.execute(
+				sql`insert into library_file (id, user_id, name, size, key, origin, scope, created_at)
+					values (${id}, ${userId}, ${`at-${at.slice(-6)}.txt`}, 1, ${`files/${id}`}, 'upload', 'library', ${at}::timestamp)`,
+			);
+			ids.push(id);
+		}
+
+		const seen: string[] = [];
+		let cursor: string | undefined;
+		for (let page = 0; page < ids.length + 1; page++) {
+			const result = await conversations.listFiles(userId, {
+				limit: 2,
+				cursor,
+			});
+			seen.push(...result.files.map((f) => f.id));
+			cursor = result.next;
+			if (!cursor) break;
+		}
+		expect(cursor).toBeUndefined();
+		expect(seen).toEqual([...ids].reverse());
 	});
 
 	it("downloads a sent File and lets the Run find it by name for Parse", async () => {
@@ -302,6 +343,36 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		});
 		expect(row?.sourceConversationId).toBeNull();
 		expect(stored()).toEqual(["kept"]);
+	});
+
+	it("keeps a backfilled Library File whose old key sits under the Conversation's prefix", async () => {
+		// old keys were <rootId>/<conversationId>/<uuid>: a prefix delete on the Conversation would take their bytes
+		const id = await newConversation();
+		const key = `${id}/${id}/${crypto.randomUUID()}`;
+		s.objects.set(key, new TextEncoder().encode("old"));
+		const [file] = await db
+			.insert(schema.libraryFile)
+			.values({
+				userId,
+				name: "old.txt",
+				size: 3,
+				key,
+				origin: "upload",
+				scope: "library",
+				sourceConversationId: id,
+			})
+			.returning({ id: schema.libraryFile.id });
+		await db
+			.insert(schema.attachment)
+			.values({ conversationId: id, fileId: file.id, name: "old.txt" });
+
+		expect(await conversations.delete(userId, id)).toBe(true);
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: eq(schema.libraryFile.id, file.id),
+			}),
+		).toBeDefined();
+		expect(s.objects.has(key)).toBe(true);
 	});
 
 	it("never lists an Incognito Conversation's Files, its Subagent's too, and deletes them with it", async () => {
@@ -500,6 +571,54 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		expect(text(o.files("sb1").get("uploads/old.txt"))).toBe("old");
 		expect(stored()).toEqual(["old"]);
 		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+	});
+
+	it("makes the sweep wait on a sender's lock, then skip the File it promoted", async () => {
+		const { id, key } = await makeFile("racing.txt", { scope: "pending" });
+		await db
+			.update(schema.libraryFile)
+			.set({ createdAt: new Date(Date.now() - 25 * 3600_000) })
+			.where(eq(schema.libraryFile.id, id));
+		// a second connection stands in for a send holding the File's row across its promotion
+		let locked!: () => void;
+		const hasLock = new Promise<void>((resolve) => {
+			locked = resolve;
+		});
+		let release!: () => void;
+		const released = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const sender = db.transaction(async (tx) => {
+			await tx
+				.select({ id: schema.libraryFile.id })
+				.from(schema.libraryFile)
+				.where(eq(schema.libraryFile.id, id))
+				.for("update");
+			await tx
+				.update(schema.libraryFile)
+				.set({ scope: "library" })
+				.where(eq(schema.libraryFile.id, id));
+			locked();
+			await released;
+		});
+		await hasLock;
+		let swept = false;
+		const sweep = conversations.sweepPendingFiles().then(() => {
+			swept = true;
+		});
+		// the DELETE has reached the locked row and waits
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(swept).toBe(false);
+		release();
+		await sender;
+		await sweep;
+		expect(swept).toBe(true);
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: eq(schema.libraryFile.id, id),
+			}),
+		).toMatchObject({ scope: "library" });
+		expect(s.objects.has(key)).toBe(true);
 	});
 
 	it("rolls both rows back and deletes the object when the Attachment cannot be inserted", async () => {

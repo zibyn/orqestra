@@ -1,4 +1,4 @@
-// Object storage, required like Postgres: Attachments' originals, keyed under their top-level Conversation's id,
+// Object storage: each File's bytes at `files/<id>`, though one backfilled from an Attachment keeps its old key,
 // and Skill files, keyed under their Skill's name.
 
 /** S3-compatible object storage; `s3Store` (in @orqestra/integrations/s3) speaks to the real one, `memoryStore` keeps objects in memory. */

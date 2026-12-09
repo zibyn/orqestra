@@ -1,4 +1,5 @@
 import type { Conversations } from "@orqestra/conversations";
+import type { FileKind } from "@orqestra/db/schema";
 import { Elysia } from "elysia";
 import { z } from "zod";
 import { signedInOnly } from "./admin.ts";
@@ -19,7 +20,7 @@ const listQuery = z.object({
 	cursor: z.string().optional(),
 });
 
-/** Fixed types for the bitmaps allowed inline; SVG is not one, so it stays `other` and is refused. */
+/** Fixed types for the bitmaps the schema's `image` kind covers; SVG is `other` and is refused. */
 const imageTypes: Record<string, string> = {
 	png: "image/png",
 	jpg: "image/jpeg",
@@ -32,25 +33,22 @@ const imageTypes: Record<string, string> = {
 	tiff: "image/tiff",
 };
 
-// the extensions the File's generated `kind` calls text; all are served as text/plain
-const textExtensions = new Set(
-	"txt md markdown csv tsv json yaml yml toml ini log xml html htm css js ts tsx jsx py go rs java c cc cpp h sh sql".split(
-		" ",
-	),
-);
-
-/** How inline previews type a name: a fixed MIME by extension, ignoring what the upload said. */
+/**
+ * How inline previews type a File, from the kind the schema derived from its name once: bitmaps need their
+ * extension's MIME, PDF and text are fixed.
+ */
 function previewType(
 	name: string,
+	kind: FileKind,
 ): { type: string; text: boolean } | undefined {
-	const dot = name.lastIndexOf(".");
-	if (dot < 0) return undefined;
-	const extension = name.slice(dot + 1).toLowerCase();
-	if (extension === "pdf") return { type: "application/pdf", text: false };
-	const image = imageTypes[extension];
-	if (image) return { type: image, text: false };
-	if (textExtensions.has(extension))
-		return { type: "text/plain; charset=utf-8", text: true };
+	if (kind === "image") {
+		const dot = name.lastIndexOf(".");
+		if (dot < 0) return undefined;
+		const type = imageTypes[name.slice(dot + 1).toLowerCase()];
+		return type ? { type, text: false } : undefined;
+	}
+	if (kind === "pdf") return { type: "application/pdf", text: false };
+	if (kind === "text") return { type: "text/plain; charset=utf-8", text: true };
 	return undefined;
 }
 
@@ -130,7 +128,7 @@ export const libraryRoutes = (
 			async ({ user, params, status }) => {
 				const file = await conversations.openLibraryFile(user.id, params.id);
 				if (!file) return status(404, notFound);
-				const kind = previewType(file.name);
+				const kind = previewType(file.name, file.kind);
 				if (!kind) return status(415, fileError("unsupported_type"));
 				const headers = new Headers({
 					"content-type": kind.type,

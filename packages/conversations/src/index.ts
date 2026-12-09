@@ -895,24 +895,28 @@ export function createConversations({
 				),
 			);
 			// Files Incognito Conversations produced, and unsent ones, go with the tree before its deletion clears their source;
-			// the Library's Files stay, their source set null by the foreign key
-			const files = await db
-				.delete(libraryFile)
-				.where(
-					and(
-						inArray(libraryFile.scope, ["pending", "conversation"]),
-						inArray(
-							libraryFile.sourceConversationId,
-							tree.map((c) => c.id),
+			// the Library's Files stay, their source set null by the foreign key. One transaction, so a failed second
+			// delete leaves neither inconsistency nor their objects collected
+			const { files, deleted } = await db.transaction(async (tx) => {
+				const files = await tx
+					.delete(libraryFile)
+					.where(
+						and(
+							inArray(libraryFile.scope, ["pending", "conversation"]),
+							inArray(
+								libraryFile.sourceConversationId,
+								tree.map((c) => c.id),
+							),
 						),
-					),
-				)
-				.returning({ key: libraryFile.key });
-			// its Subagents' rows too, so the Sandbox ids are those last stored: a Run claims one under the row's lock
-			const deleted = await db
-				.delete(conversation)
-				.where(eq(conversation.rootId, id))
-				.returning({ sandboxId: conversation.sandboxId });
+					)
+					.returning({ key: libraryFile.key });
+				// its Subagents' rows too, so the Sandbox ids are those last stored: a Run claims one under the row's lock
+				const deleted = await tx
+					.delete(conversation)
+					.where(eq(conversation.rootId, id))
+					.returning({ sandboxId: conversation.sandboxId });
+				return { files, deleted };
+			});
 			await askToCancel(config, calls, mcp);
 			await deleteSandboxes(deleted.map((d) => d.sandboxId));
 			await deleteKeys(

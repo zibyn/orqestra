@@ -180,6 +180,35 @@ describe.skipIf(skip)("the Library's api", () => {
 		]);
 	});
 
+	it("treats an invalid cursor as the first page, not a 500", async () => {
+		await makeFile({ name: "a.txt" });
+		const bad = [
+			"not-a-cursor",
+			// the old shape, an array, with an id that is not a uuid
+			Buffer.from(
+				JSON.stringify(["2026-01-01 00:00:00", "not-a-uuid"]),
+			).toString("base64url"),
+			// an impossible date
+			Buffer.from(
+				JSON.stringify({
+					at: "2026-02-30 00:00:00",
+					id: crypto.randomUUID(),
+				}),
+			).toString("base64url"),
+		];
+		for (const cursor of bad) {
+			const response = await get(
+				`/api/files?cursor=${encodeURIComponent(cursor)}`,
+			);
+			expect(response.status).toBe(200);
+			expect(
+				((await response.json()) as { files: { name: string }[] }).files.map(
+					(file) => file.name,
+				),
+			).toEqual(["a.txt"]);
+		}
+	});
+
 	it("refuses an unknown origin or kind with 422", async () => {
 		for (const path of ["/api/files?origin=bot", "/api/files?kind=video"]) {
 			const response = await get(path);
