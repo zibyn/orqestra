@@ -51,6 +51,7 @@ function DocumentParser() {
 	const [requestsPerMinute, setRequestsPerMinute] = useState(
 		existing?.requestsPerMinute?.toString() ?? "",
 	);
+	const [burst, setBurst] = useState(existing?.burst?.toString() ?? "");
 	const [busy, setBusy] = useState<"save" | "delete">();
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [test, setTest] = useState<ParserTestResult>();
@@ -76,6 +77,7 @@ function DocumentParser() {
 				apiKey,
 				requestsPerMinute:
 					requestsPerMinute === "" ? null : Number(requestsPerMinute),
+				burst: burst === "" ? null : Number(burst),
 			});
 			setErrors(saveErrorTexts(result.errors));
 			setTest(result.test);
@@ -180,6 +182,17 @@ function DocumentParser() {
 									<FieldDescription>
 										{m.requests_per_minute_hint()}
 									</FieldDescription>
+								</Field>
+								<Field>
+									<FieldLabel htmlFor="parser-burst">{m.burst()}</FieldLabel>
+									<Input
+										id="parser-burst"
+										type="number"
+										min={1}
+										value={burst}
+										onChange={(e) => setBurst(e.target.value)}
+									/>
+									<FieldDescription>{m.burst_hint()}</FieldDescription>
 								</Field>
 								<Field data-invalid={!!errors.apiKey || undefined}>
 									<FieldLabel htmlFor="parser-key">{m.api_key()}</FieldLabel>

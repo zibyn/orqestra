@@ -72,7 +72,11 @@ export class ToolGovernor {
 
 	async run<T>(
 		key: string,
-		options: { idempotent: boolean; requestsPerMinute?: number; burst?: number },
+		options: {
+			idempotent: boolean;
+			requestsPerMinute?: number;
+			burst?: number;
+		},
 		call: () => Promise<T>,
 		signal?: AbortSignal,
 	): Promise<T> {

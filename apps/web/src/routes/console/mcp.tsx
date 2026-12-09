@@ -235,6 +235,7 @@ function McpServerForm({
 	const [requestsPerMinute, setRequestsPerMinute] = useState(
 		existing?.requestsPerMinute?.toString() ?? "",
 	);
+	const [burst, setBurst] = useState(existing?.burst?.toString() ?? "");
 	const [headers, setHeaders] = useState(
 		() => existing?.headers.map((h) => ({ name: h.name, value: "" })) ?? [],
 	);
@@ -269,6 +270,7 @@ function McpServerForm({
 				git: gitSet ? git : null,
 				requestsPerMinute:
 					requestsPerMinute === "" ? null : Number(requestsPerMinute),
+				burst: burst === "" ? null : Number(burst),
 			});
 			setErrors(saveErrorTexts(result.errors));
 			if (result.errors.id || result.errors.headers || result.errors.git)
@@ -329,6 +331,17 @@ function McpServerForm({
 						onChange={(e) => setRequestsPerMinute(e.target.value)}
 					/>
 					<FieldDescription>{m.requests_per_minute_hint()}</FieldDescription>
+				</Field>
+				<Field>
+					<FieldLabel htmlFor={fieldId("burst")}>{m.burst()}</FieldLabel>
+					<Input
+						id={fieldId("burst")}
+						type="number"
+						min={1}
+						value={burst}
+						onChange={(e) => setBurst(e.target.value)}
+					/>
+					<FieldDescription>{m.burst_hint()}</FieldDescription>
 				</Field>
 				{/* only a per-User OAuth server has Connections to lose */}
 				{existing?.auth === "oauth" && (

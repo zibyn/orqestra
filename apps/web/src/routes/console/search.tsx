@@ -216,6 +216,7 @@ function SearchProviderForm({
 	const [requestsPerMinute, setRequestsPerMinute] = useState(
 		existing?.requestsPerMinute?.toString() ?? "",
 	);
+	const [burst, setBurst] = useState(existing?.burst?.toString() ?? "");
 	const [editedUrl, setUrl] = useState<string>();
 	// shown in full, the official one included, so the Admin confirms where requests go
 	const baseUrl =
@@ -239,6 +240,7 @@ function SearchProviderForm({
 						baseUrl,
 						requestsPerMinute:
 							requestsPerMinute === "" ? null : Number(requestsPerMinute),
+						burst: burst === "" ? null : Number(burst),
 					}),
 				),
 			);
@@ -304,6 +306,17 @@ function SearchProviderForm({
 						onChange={(e) => setRequestsPerMinute(e.target.value)}
 					/>
 					<FieldDescription>{m.requests_per_minute_hint()}</FieldDescription>
+				</Field>
+				<Field>
+					<FieldLabel htmlFor={`search-${id}-burst`}>{m.burst()}</FieldLabel>
+					<Input
+						id={`search-${id}-burst`}
+						type="number"
+						min={1}
+						value={burst}
+						onChange={(e) => setBurst(e.target.value)}
+					/>
+					<FieldDescription>{m.burst_hint()}</FieldDescription>
 				</Field>
 				<FieldError>{error}</FieldError>
 			</FieldGroup>
