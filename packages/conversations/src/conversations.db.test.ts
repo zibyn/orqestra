@@ -2422,6 +2422,46 @@ describe.skipIf(!url)(
 				{ name: "manual", description: "By hand" },
 			]);
 			expect(options.find((a) => a.id === "faux")?.skills).toEqual([]);
+			// its written list, as Tool names
+			expect(options.find((a) => a.id === "faux")?.tools).toEqual([
+				"search",
+				"scrape",
+			]);
+		});
+
+		it("shows an Agent without `tools` every Tool available now, an MCP Server by name", async () => {
+			const cfg = config as unknown as {
+				agents: AgentDefinition[];
+				tools: Record<string, unknown>;
+				mcpServers: Record<string, unknown>;
+				allMcpServers: Record<string, unknown>;
+			};
+			const before = {
+				agents: cfg.agents,
+				tools: cfg.tools,
+				mcpServers: cfg.mcpServers,
+				allMcpServers: cfg.allMcpServers,
+			};
+			cfg.agents = [
+				...before.agents,
+				{ ...agent("inherits"), tools: undefined, pickable: false },
+			];
+			cfg.tools = { search: {}, scrape: {} };
+			cfg.mcpServers = { github: { name: "GitHub" } };
+			cfg.allMcpServers = { github: { name: "GitHub" } };
+			try {
+				const options = await conversations.agentOptions();
+				expect(options.find((a) => a.id === "inherits")?.tools).toEqual([
+					"search",
+					"scrape",
+					"GitHub",
+				]);
+			} finally {
+				cfg.agents = before.agents;
+				cfg.tools = before.tools;
+				cfg.mcpServers = before.mcpServers;
+				cfg.allMcpServers = before.allMcpServers;
+			}
 		});
 
 		it("keeps a Conversation Incognito from its start on, for its Runs and its Subagents', and marks it", async () => {

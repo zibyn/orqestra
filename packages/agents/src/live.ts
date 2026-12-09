@@ -193,6 +193,8 @@ export function createAgents(
 				({ enabled, status, tokens, connectedAt, ...server }) => ({
 					...server,
 					disabled: !enabled,
+					// an Agent without `tools` uses every Tool, so this one reaches all of them
+					allAgents: agents.some((a) => a.pickable && a.tools === undefined),
 					agents: agents
 						.filter(
 							(a) =>

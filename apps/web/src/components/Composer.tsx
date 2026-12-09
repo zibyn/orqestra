@@ -2,7 +2,7 @@ import { MAX_UPLOAD_BYTES } from "@orqestra/conversations/shared";
 import { invokedSkill } from "@orqestra/skills/shared";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
-import { FileIcon, PlusIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, FileIcon, PlusIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import {
 	PromptInput,
@@ -21,6 +21,14 @@ import {
 	AttachmentMedia,
 	AttachmentTitle,
 } from "#/components/ui/attachment";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuGroup,
+	DropdownMenuItem,
+	DropdownMenuLabel,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu";
 import { InputGroupButton } from "#/components/ui/input-group";
 import { type Api, api, ok } from "#/lib/api";
 import { tooLarge, UploadError } from "#/lib/uploads";
@@ -258,9 +266,39 @@ export function Composer({
 						<PlusIcon />
 					</InputGroupButton>
 					{showAgent && (
-						<span className="truncate px-2 text-sm text-muted-foreground">
-							{agent.name}
-						</span>
+						<DropdownMenu>
+							<DropdownMenuTrigger
+								render={
+									<InputGroupButton
+										size="sm"
+										variant="ghost"
+										className="max-w-56 text-muted-foreground"
+										aria-label={`${agent.name}: ${m.agent_tools()}`}
+									/>
+								}
+							>
+								<span className="truncate">{agent.name}</span>
+								<ChevronDownIcon />
+							</DropdownMenuTrigger>
+							<DropdownMenuContent
+								align="start"
+								side="top"
+								className="w-auto min-w-40"
+							>
+								<DropdownMenuGroup>
+									<DropdownMenuLabel>{m.agent_tools()}</DropdownMenuLabel>
+									{agent.tools.length ? (
+										agent.tools.map((tool) => (
+											<DropdownMenuItem key={tool} disabled>
+												{tool}
+											</DropdownMenuItem>
+										))
+									) : (
+										<DropdownMenuItem disabled>{m.none()}</DropdownMenuItem>
+									)}
+								</DropdownMenuGroup>
+							</DropdownMenuContent>
+						</DropdownMenu>
 					)}
 					{/* the message's own picks sit by Send */}
 					<div className="ml-auto flex items-center gap-1">

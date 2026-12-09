@@ -151,7 +151,31 @@ describe.skipIf(!url)("a User's Connections through the api", () => {
 				id: "github",
 				name: "GitHub",
 				disabled: false,
-				agents: ["Coder"],
+				allAgents: true,
+				agents: ["General", "Coder"],
+				status: "none",
+				connectedAt: null,
+			},
+		]);
+		// narrowed to the Agents that list it: the default Agent no longer inherits every Tool
+		await config.agents.save({
+			id: "general",
+			create: false,
+			definition: {
+				name: "General",
+				description: "d",
+				instructions: "",
+				default: true,
+				tools: ["mcp:github"],
+			},
+		});
+		expect(await listed("u1")).toEqual([
+			{
+				id: "github",
+				name: "GitHub",
+				disabled: false,
+				allAgents: false,
+				agents: ["General", "Coder"],
 				status: "none",
 				connectedAt: null,
 			},

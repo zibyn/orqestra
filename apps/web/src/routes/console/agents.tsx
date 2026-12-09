@@ -1,10 +1,5 @@
 import { type AgentDefinitionInput, slugify } from "@orqestra/agents/shared";
-import {
-	mcpServerOf,
-	mcpToolRef,
-	searchToolNames,
-	toolName,
-} from "@orqestra/tools/shared";
+import { mcpServerOf, mcpToolRef, toolName } from "@orqestra/tools/shared";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -353,32 +348,36 @@ function AgentForm({ agent, onDone }: { agent?: Listed; onDone: () => void }) {
 					)}
 				</UiField>
 				<FieldSeparator />
-				<Toggles
-					label={m.agent_tools()}
-					error={fieldError("tools")}
-					items={[
-						...toolName.options.map((t) => ({ value: t, label: t })),
-						...mcpServers.map((s) => ({
-							value: mcpToolRef(s.id),
-							label: m.mcp_server_tool({ name: s.name }),
-						})),
-					]}
-					checked={def.tools ?? availableTools}
-					onToggle={(tool, on) => {
-						const tools = on
-							? [...(def.tools ?? searchToolNames), tool]
-							: (def.tools ?? searchToolNames).filter((t) => t !== tool);
-						// Search and Scrape alone, without Parse or MCP Servers, is what omitting `tools` means
-						update({
-							tools:
-								tools.length === searchToolNames.length &&
-								searchToolNames.every((t) => tools.includes(t))
-									? undefined
-									: tools,
-						});
-					}}
-					idPrefix={fieldId("tool")}
+				<SwitchField
+					id={fieldId("all-tools")}
+					label={m.agent_all_tools()}
+					hint={m.agent_all_tools_hint()}
+					checked={def.tools === undefined}
+					onChange={(all) =>
+						update({ tools: all ? undefined : availableTools })
+					}
 				/>
+				{def.tools !== undefined && (
+					<Toggles
+						label={m.agent_tools()}
+						error={fieldError("tools")}
+						items={[
+							...toolName.options.map((t) => ({ value: t, label: t })),
+							...mcpServers.map((s) => ({
+								value: mcpToolRef(s.id),
+								label: m.mcp_server_tool({ name: s.name }),
+							})),
+						]}
+						checked={def.tools}
+						onToggle={(tool, on) => {
+							const tools = def.tools ?? availableTools;
+							update({
+								tools: on ? [...tools, tool] : tools.filter((t) => t !== tool),
+							});
+						}}
+						idPrefix={fieldId("tool")}
+					/>
+				)}
 				<Toggles
 					label={m.agent_skills()}
 					hint={m.agent_skills_hint()}
