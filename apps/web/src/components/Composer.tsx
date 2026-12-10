@@ -2,7 +2,7 @@ import { MAX_UPLOAD_BYTES } from "@orqestra/conversations/shared";
 import { invokedSkill } from "@orqestra/skills/shared";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
-import { ChevronDownIcon, FileIcon, PlusIcon, XIcon } from "lucide-react";
+import { FileIcon, PlusIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import {
 	PromptInput,
@@ -21,14 +21,6 @@ import {
 	AttachmentMedia,
 	AttachmentTitle,
 } from "#/components/ui/attachment";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuGroup,
-	DropdownMenuItem,
-	DropdownMenuLabel,
-	DropdownMenuTrigger,
-} from "#/components/ui/dropdown-menu";
 import { InputGroupButton } from "#/components/ui/input-group";
 import { type Api, api, ok } from "#/lib/api";
 import { tooLarge, UploadError } from "#/lib/uploads";
@@ -64,8 +56,7 @@ export const levelLabels: Record<Level, () => string> = {
 };
 
 /**
- * Message input with the Model and thinking pickers (a picker with one option is hidden), the Agent's name when `manyAgents`,
- * and its Tools when it has any.
+ * Message input with the Model and thinking pickers (a picker with one option is hidden), and the Agent's name when `manyAgents`.
  * Attachments are picked here; `onSend` uploads them.
  */
 export function Composer({
@@ -266,49 +257,10 @@ export function Composer({
 					>
 						<PlusIcon />
 					</InputGroupButton>
-					{(manyAgents || agent.tools.length > 0) && (
-						<DropdownMenu>
-							<DropdownMenuTrigger
-								render={
-									<InputGroupButton
-										size="sm"
-										variant="ghost"
-										className="max-w-56 text-muted-foreground"
-										aria-label={
-											manyAgents
-												? `${agent.name}: ${m.agent_tools()}`
-												: m.agent_tools()
-										}
-									/>
-								}
-							>
-								{manyAgents ? (
-									<span className="truncate">{agent.name}</span>
-								) : (
-									<span>{m.agent_tools()}</span>
-								)}
-								<ChevronDownIcon />
-							</DropdownMenuTrigger>
-							<DropdownMenuContent
-								align="start"
-								side="top"
-								className="w-auto min-w-40"
-							>
-								<DropdownMenuGroup>
-									<DropdownMenuLabel>{m.agent_tools()}</DropdownMenuLabel>
-									{agent.tools.length ? (
-										agent.tools.map((tool, i) => (
-											// biome-ignore lint/suspicious/noArrayIndexKey: MCP Server names can collide
-											<DropdownMenuItem key={`${tool}-${i}`} disabled>
-												{tool}
-											</DropdownMenuItem>
-										))
-									) : (
-										<DropdownMenuItem disabled>{m.none()}</DropdownMenuItem>
-									)}
-								</DropdownMenuGroup>
-							</DropdownMenuContent>
-						</DropdownMenu>
+					{manyAgents && (
+						<span className="truncate px-2 text-sm text-muted-foreground">
+							{agent.name}
+						</span>
 					)}
 					{/* the message's own picks sit by Send */}
 					<div className="ml-auto flex items-center gap-1">
