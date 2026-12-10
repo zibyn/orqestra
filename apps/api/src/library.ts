@@ -1,5 +1,5 @@
 import type { Conversations } from "@orqestra/conversations";
-import { FILE_KINDS, type FileKind } from "@orqestra/db/schema";
+import { FILE_KINDS, FILE_ORIGINS, type FileKind } from "@orqestra/db/schema";
 import { Elysia } from "elysia";
 import { z } from "zod";
 import { signedInOnly } from "./admin.ts";
@@ -13,7 +13,7 @@ const notFound = fileError("not_found");
 /** `q` is cut at 100 characters; `origin` and `kind` only take known values, anything else 422. */
 const listQuery = z.object({
 	q: z.string().optional(),
-	origin: z.enum(["upload", "agent"]).optional(),
+	origin: z.enum(FILE_ORIGINS).optional(),
 	kind: z.enum(FILE_KINDS).optional(),
 	cursor: z.string().optional(),
 });

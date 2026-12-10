@@ -201,6 +201,25 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		).toBeUndefined();
 	});
 
+	it("keeps the uploaded name on the File while the Attachment alone is renamed", async () => {
+		const id = await newConversation();
+		await upload(id, "report.pdf", stream("one"));
+		await upload(id, "report.pdf", stream("two"));
+		await sendWith(id, ["report.pdf", "report (1).pdf"]);
+		const { files } = await conversations.listFiles(userId, { q: "report" });
+		expect(files.map((file) => file.name)).toEqual([
+			"report.pdf",
+			"report.pdf",
+		]);
+		const attachments = await db
+			.select({ name: schema.attachment.name })
+			.from(schema.attachment);
+		expect(attachments.map((a) => a.name).sort()).toEqual([
+			"report (1).pdf",
+			"report.pdf",
+		]);
+	});
+
 	it("sweeps a conversation File whose source Conversation is gone", async () => {
 		const orphan = await makeFile("orphan.txt", {
 			origin: "agent",

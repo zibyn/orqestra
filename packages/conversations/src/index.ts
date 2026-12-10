@@ -99,7 +99,6 @@ import {
 } from "./uploads.ts";
 
 export { ConversationError } from "./errors.ts";
-export type { ListedFile, ListFilesQuery } from "./files.ts";
 export {
 	createLimits,
 	DEFAULT_LIMITS,
