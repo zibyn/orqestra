@@ -1,5 +1,10 @@
 import { db } from "@orqestra/db";
-import { conversation, type FileKind, libraryFile } from "@orqestra/db/schema";
+import {
+	conversation,
+	type FileKind,
+	type FileOrigin,
+	libraryFile,
+} from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -10,7 +15,7 @@ export type ListedFile = {
 	name: string;
 	size: number;
 	kind: FileKind;
-	origin: "upload" | "agent";
+	origin: FileOrigin;
 	createdAt: Date;
 	/** The top-level Conversation it came from; a Subagent's is its root. Null once that is deleted. */
 	conversation: { id: string; title: string | null } | null;
@@ -19,8 +24,8 @@ export type ListedFile = {
 export type ListFilesQuery = {
 	/** Matches the name, case-insensitively. */
 	q?: string;
-	origin?: string;
-	kind?: string;
+	origin?: FileOrigin;
+	kind?: FileKind;
 	cursor?: string;
 	limit?: number;
 };
@@ -94,10 +99,8 @@ export async function listFiles(
 		query.q
 			? sql`${libraryFile.name} ilike ${`%${escapeLike(query.q.slice(0, 100))}%`}`
 			: undefined,
-		query.origin
-			? eq(libraryFile.origin, query.origin as "upload" | "agent")
-			: undefined,
-		query.kind ? eq(libraryFile.kind, query.kind as FileKind) : undefined,
+		query.origin ? eq(libraryFile.origin, query.origin) : undefined,
+		query.kind ? eq(libraryFile.kind, query.kind) : undefined,
 		cursor
 			? sql`(${libraryFile.createdAt}, ${libraryFile.id}) < (${cursor.at}::timestamp, ${cursor.id}::uuid)`
 			: undefined,

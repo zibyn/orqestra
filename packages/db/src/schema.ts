@@ -227,6 +227,10 @@ export const IMAGE_EXTENSIONS = [
 	"tiff",
 ] as const;
 
+/** Who made a File: the User uploading it, or an Agent attaching it. */
+export const FILE_ORIGINS = ["upload", "agent"] as const;
+export type FileOrigin = (typeof FILE_ORIGINS)[number];
+
 // A User's file, owned by them rather than by one Conversation; an Attachment is an appearance of it in a message.
 // `pending`: uploaded into a Composer, not sent; `library`: in the User's Library; `conversation`: Incognito's, gone with its Conversation
 export const libraryFile = pgTable(
@@ -254,7 +258,7 @@ export const libraryFile = pgTable(
 				END`,
 			),
 		// the User uploaded it, or an Agent attached it
-		origin: text("origin").$type<"upload" | "agent">().notNull(),
+		origin: text("origin").$type<FileOrigin>().notNull(),
 		scope: text("scope")
 			.$type<"pending" | "library" | "conversation">()
 			.notNull(),

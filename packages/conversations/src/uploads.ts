@@ -57,9 +57,12 @@ function freeName(name: string, taken: Set<string>) {
 /** Bytes of the files a Subagent attached that its Notification quotes, in all, about 5k tokens: a larger file is only named. */
 export const MAX_QUOTED_BYTES = 20_000;
 
-/** Whether the File's top-level Conversation is Incognito: a Subagent goes by its root's. */
-async function incognitoOf(rootId: string) {
-	const row = await db.query.conversation.findFirst({
+/** The database, or one of its transactions. */
+type Database = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Whether the top-level Conversation `rootId` is Incognito: a Subagent goes by its root's. */
+async function topLevelIncognito(database: Database, rootId: string) {
+	const row = await database.query.conversation.findFirst({
 		where: eq(conversation.id, rootId),
 		columns: { incognito: true },
 	});
@@ -68,9 +71,10 @@ async function incognitoOf(rootId: string) {
 
 /**
  * Streams one file into object storage, refusing it once it passes MAX_UPLOAD_BYTES, and records it as a File of the User
- * together with its Attachment in the Conversation, under a free name; returns the Attachment's name and the File's size,
- * with its text when it is UTF-8 text of MAX_QUOTED_BYTES at most. A User's upload is `pending` until sent; an Agent's attach
- * is `library`, or `conversation` when the top-level Conversation is Incognito. A refused or broken file leaves nothing.
+ * together with its Attachment in the Conversation, which alone is renamed to be unique; returns the Attachment's name and
+ * the File's size, with its text when it is UTF-8 text of MAX_QUOTED_BYTES at most. A User's upload is `pending` until sent;
+ * an Agent's attach is `library`, or `conversation` when the top-level Conversation is Incognito. A refused or broken file
+ * leaves nothing.
  */
 export async function storeAttachment(
 	store: ObjectStore,
@@ -89,7 +93,7 @@ export async function storeAttachment(
 	const scope: "pending" | "library" | "conversation" =
 		origin === "upload"
 			? "pending"
-			: (await incognitoOf(conv.rootId))
+			: (await topLevelIncognito(db, conv.rootId))
 				? "conversation"
 				: "library";
 	const wanted = safeFileName(name);
@@ -128,10 +132,11 @@ export async function storeAttachment(
 					.where(eq(attachment.conversationId, conv.id));
 				const chosen = freeName(wanted, new Set(taken.map((t) => t.name)));
 				// the File and its Attachment stand or fall together
+				// the File keeps the uploaded name; the Attachment alone is renamed to be unique in the Conversation
 				await tx.insert(libraryFile).values({
 					id,
 					userId: conv.userId,
-					name: chosen,
+					name: wanted,
 					size,
 					key,
 					origin,
@@ -267,14 +272,12 @@ export async function sendAttachments(
 			where: eq(conversation.id, conversationId),
 			columns: { rootId: true, incognito: true },
 		});
-		const root =
-			conv && conv.rootId !== conversationId
-				? await tx.query.conversation.findFirst({
-						where: eq(conversation.id, conv.rootId),
-						columns: { incognito: true },
-					})
-				: conv;
-		const incognito = root?.incognito ?? conv?.incognito ?? false;
+		// an Attachment always has its Conversation; a Subagent goes by its root's
+		if (!conv) throw notAttachment;
+		const incognito =
+			conv.rootId === conversationId
+				? conv.incognito
+				: await topLevelIncognito(tx, conv.rootId);
 		const scope: "library" | "conversation" = incognito
 			? "conversation"
 			: "library";
