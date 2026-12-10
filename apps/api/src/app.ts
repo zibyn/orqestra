@@ -13,6 +13,7 @@ import { documentParser } from "./document-parser.ts";
 import { download, upload } from "./files.ts";
 import type { User } from "./identity.ts";
 import { integrationRoutes, integrationWebhooks } from "./integrations.ts";
+import { libraryRoutes } from "./library.ts";
 import { limits } from "./limits.ts";
 import { mcpServers } from "./mcp-servers.ts";
 import { memoryRoutes } from "./memories.ts";
@@ -132,6 +133,7 @@ export function createApp({
 				.use(users(user))
 				.use(usageRoutes(user))
 				.derive(signedInOnly)
+				.use(libraryRoutes(user, conversations))
 				.get("/session", ({ user }) => user)
 				// a Conversation's live events as server-sent events, until the client goes; see conversations.subscribe
 				.get(

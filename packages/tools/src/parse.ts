@@ -24,6 +24,7 @@ export interface ParseFiles {
 	toSandbox?(path: string, markdown: string): Promise<void>;
 }
 
+/** What MinerU reads; not the Library's preview set, which also has avif/tif/tiff and lacks jp2. */
 const TYPES = [
 	"pdf",
 	...["png", "jpg", "jpeg", "jp2", "webp", "gif", "bmp"],
@@ -61,7 +62,8 @@ export function parseTool(client: ParserClient, files: ParseFiles) {
 				);
 			const attachment = await files.attachment(name);
 			if (!attachment) throw new Error(`There is no attachment named ${name}.`);
-			// beside the original, so it is deleted with it
+			// keyed by the File's key, so a shared File shares its parse; deleting the File deletes only its own key,
+			// leaving this object behind (an accepted orphan: no prefix deletes remain for Files)
 			const cacheKey = `${attachment.key}.parse/${range ?? "all"}.md`;
 			const cached = await files.store.get(cacheKey);
 			let markdown: string;
@@ -84,6 +86,8 @@ export function parseTool(client: ParserClient, files: ParseFiles) {
 				await files.store.put(
 					cacheKey,
 					new Response(markdown).body as ReadableStream<Uint8Array>,
+					// another Conversation's Run may have just written this shared cache: a failed put must not delete it
+					{ keepOnFailure: true },
 				);
 			}
 			if (files.toSandbox && !written.has(cacheKey)) {

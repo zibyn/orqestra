@@ -106,6 +106,31 @@ const upload = (
 	body = stream("data"),
 	user = userId,
 ) => conversations.upload(user, id, name, body);
+/** An Attachment as `attach` keeps one, with a library File of its own. */
+const attach = async (
+	conversationId: string,
+	name: string,
+	key: string,
+	body: string,
+	scope: "library" | "conversation" = "library",
+) => {
+	s.objects.set(key, new TextEncoder().encode(body));
+	const [file] = await db
+		.insert(schema.libraryFile)
+		.values({
+			userId,
+			name,
+			size: Buffer.byteLength(body),
+			key,
+			origin: "agent",
+			scope,
+			sourceConversationId: conversationId,
+		})
+		.returning({ id: schema.libraryFile.id });
+	await db
+		.insert(schema.attachment)
+		.values({ conversationId, fileId: file.id, name });
+};
 
 describe.skipIf(!url)(
 	"Attachments (Postgres, memoryStore, memoryOrrery)",
@@ -121,7 +146,7 @@ describe.skipIf(!url)(
 			handler = async () => {};
 			o = memoryOrrery();
 			s.objects.clear();
-			await db.execute(sql`truncate conversation cascade`);
+			await db.execute(sql`truncate conversation, library_file cascade`);
 		});
 
 		/** Sends `names` and waits for the do-nothing Run to fail, so the message stays put rather than moving from the Inbox. */
@@ -138,7 +163,7 @@ describe.skipIf(!url)(
 			}
 			return view?.messages.at(-1)?.message as unknown as {
 				content: { type: string; text: string }[];
-				attachments: { name: string; path: string }[];
+				attachments: { name: string; path: string; fileId?: string }[];
 			};
 		};
 
@@ -187,12 +212,12 @@ describe.skipIf(!url)(
 			expect(long?.name.endsWith(".txt")).toBe(true);
 		});
 
-		it("refuses a file over 50 MB while it streams, keeping nothing", async () => {
+		it("refuses a file over 50 MiB while it streams, keeping nothing", async () => {
 			const id = await newConversation();
 			const mb = new Uint8Array(1024 * 1024);
 			const chunks = Array.from({ length: 51 }, () => mb);
 			await expect(upload(id, "big.bin", stream(...chunks))).rejects.toThrow(
-				"over 50 MB",
+				"over 50 MiB",
 			);
 			expect(s.objects.size).toBe(0);
 			// exactly the limit is fine, and the refused one left its name free
@@ -229,8 +254,16 @@ describe.skipIf(!url)(
 			expect(sent.content[1].text).toContain("/workspace/uploads/a.txt");
 			expect(sent.content[1].text).toContain("/workspace/uploads/b (1).pdf");
 			expect(sent.attachments).toEqual([
-				{ name: "a.txt", path: "/workspace/uploads/a.txt" },
-				{ name: "b (1).pdf", path: "/workspace/uploads/b (1).pdf" },
+				{
+					name: "a.txt",
+					path: "/workspace/uploads/a.txt",
+					fileId: expect.any(String),
+				},
+				{
+					name: "b (1).pdf",
+					path: "/workspace/uploads/b (1).pdf",
+					fileId: expect.any(String),
+				},
 			]);
 			for (const attachments of [["../secret"], ["never-uploaded.txt"]])
 				await expect(
@@ -242,7 +275,7 @@ describe.skipIf(!url)(
 				).rejects.toThrow("Not an attachment");
 		});
 
-		it("leaves the attachments of a message that could not be sent to the sweep", async () => {
+		it("keeps the Files of a message whose copy into the Sandbox failed, and sends them on a retry", async () => {
 			const id = await newConversation();
 			await upload(id, "a.txt", stream("A"));
 			const { get } = s.store;
@@ -260,35 +293,46 @@ describe.skipIf(!url)(
 			} finally {
 				s.store.get = get;
 			}
-			await conversations.sweepUnsentAttachments(
-				new Date(Date.now() + 25 * 3600_000),
-			);
-			expect(stored()).toEqual([]);
+			// promoted before the copy, so the sweep leaves it and the same name sends again
+			expect(stored()).toEqual(["A"]);
+			await sendWith(id, ["a.txt"]);
+			expect(text(o.files("sb1").get("uploads/a.txt"))).toBe("A");
+			expect(stored()).toEqual(["A"]);
 		});
 
-		it("deletes a Conversation's Attachments with it, its Subagents' included", async () => {
+		it("deletes a Conversation's pending and Incognito Files with it, its Subagents' included", async () => {
 			const id = await newConversation();
 			const other = await newConversation();
 			await upload(id, "a.txt", stream("mine"));
 			await upload(other, "b.txt", stream("other"));
-			// a Subagent's, as `attach` keeps one
+			// a Subagent's, as `attach` keeps one in an Incognito tree
 			const [sub] = await db
 				.insert(schema.conversation)
 				.values({ userId, agentId: null, parentId: id })
 				.returning();
 			s.objects.set(`${id}/${sub.id}/x`, new TextEncoder().encode("sub"));
+			const [file] = await db
+				.insert(schema.libraryFile)
+				.values({
+					userId,
+					name: "c.txt",
+					size: 3,
+					key: `${id}/${sub.id}/x`,
+					origin: "agent",
+					scope: "conversation",
+					sourceConversationId: sub.id,
+				})
+				.returning({ id: schema.libraryFile.id });
 			await db.insert(schema.attachment).values({
 				conversationId: sub.id,
+				fileId: file.id,
 				name: "c.txt",
-				size: 3,
-				key: `${id}/${sub.id}/x`,
-				sent: true,
 			});
 			expect(await conversations.delete(userId, id)).toBe(true);
 			expect(stored()).toEqual(["other"]);
 		});
 
-		it("deletes, on retry, the files the withdrawn reply attached, and keeps the User's for the retry", async () => {
+		it("keeps, on retry, the Library File the withdrawn reply attached, and the User's for the retry", async () => {
 			const id = await newConversation();
 			await upload(id, "mine.txt", stream("mine"));
 			// the reply attaches a file, as the `attach` Tool does, then fails
@@ -316,13 +360,26 @@ describe.skipIf(!url)(
 				retried = run.transcript.messages.map((m) => m.message);
 			};
 			expect(await conversations.retry(userId, id)).toBe(true);
-			expect(stored()).toEqual(["mine"]);
-			for (let i = 0; !retried && i < 100; i++)
+			// the Library File stays, bytes included; the Attachment of the withdrawn reply does not
+			expect(stored()).toEqual(["mine", "out"]);
+			const listed = await conversations.listFiles(userId);
+			expect(listed.files.map((f) => f.name).sort()).toEqual([
+				"mine.txt",
+				"out.txt",
+			]);
+			for (let i = 0; !retried; i++) {
+				if (i >= 100) throw new Error("the retry did not run");
 				await new Promise((r) => setTimeout(r, 50));
+			}
 			expect(retried).toEqual([
 				expect.objectContaining({
 					role: "user",
-					attachments: [expect.objectContaining({ name: "mine.txt" })],
+					attachments: [
+						expect.objectContaining({
+							name: "mine.txt",
+							fileId: expect.any(String),
+						}),
+					],
 				}),
 			]);
 			const got = await conversations.openFile(userId, id, "mine.txt");
@@ -330,14 +387,14 @@ describe.skipIf(!url)(
 			expect(await new Response(got.file.body).text()).toBe("mine");
 		});
 
-		it("sweeps Attachments not sent with a message within a day, and nothing sent", async () => {
+		it("sweeps Files still pending a day later, and nothing sent", async () => {
 			const id = await newConversation();
 			await upload(id, "sent.txt", stream("sent"));
 			await upload(id, "unsent.txt", stream("unsent"));
 			await sendWith(id, ["sent.txt"]);
-			await conversations.sweepUnsentAttachments();
+			await conversations.sweepPendingFiles();
 			expect(stored()).toEqual(["sent", "unsent"]);
-			await conversations.sweepUnsentAttachments(
+			await conversations.sweepPendingFiles(
 				new Date(Date.now() + 25 * 3600_000),
 			);
 			expect(stored()).toEqual(["sent"]);
@@ -350,11 +407,11 @@ describe.skipIf(!url)(
 			).rejects.toThrow("Not an attachment");
 		});
 
-		it("deletes the Conversation when its Attachments cannot be deleted, and logs them", async () => {
+		it("deletes the Conversation when its Files cannot be deleted, and logs them", async () => {
 			const id = await newConversation();
 			await upload(id, "a.txt");
-			const { deletePrefix } = s.store;
-			s.store.deletePrefix = async () => {
+			const { delete: del } = s.store;
+			s.store.delete = async () => {
 				throw new Error("storage down");
 			};
 			const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -363,7 +420,7 @@ describe.skipIf(!url)(
 				expect(await conversations.get(userId, id)).toBeUndefined();
 				expect(log).toHaveBeenCalled();
 			} finally {
-				s.store.deletePrefix = deletePrefix;
+				s.store.delete = del;
 				log.mockRestore();
 			}
 		});
@@ -391,7 +448,7 @@ describe.skipIf(!url)(
 			const { get } = s.store;
 			// the hourly sweep runs, a day late, while the file is on its way into the Sandbox
 			s.store.get = async (key) => {
-				await conversations.sweepUnsentAttachments(
+				await conversations.sweepPendingFiles(
 					new Date(Date.now() + 25 * 3600_000),
 				);
 				return get(key);
@@ -434,14 +491,7 @@ describe.skipIf(!url)(
 						.returning()
 				)[0].id;
 			const child = await sub(top);
-			await db.insert(schema.attachment).values({
-				conversationId: child,
-				name: "b.pdf",
-				size: 7,
-				key: "child-b",
-				sent: true,
-			});
-			s.objects.set("child-b", new TextEncoder().encode("child b"));
+			await attach(child, "b.pdf", "child-b", "child b");
 			const grandchild = await sub(child);
 			let found: Promise<unknown[]> | undefined;
 			handler = async (run) => {

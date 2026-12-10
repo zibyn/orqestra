@@ -3203,12 +3203,22 @@ describe.skipIf(!url)(
 				// an Attachment in each, named after its Conversation, as `attach` keeps one
 				for (const c of [conv, sub]) {
 					objects.set(c.id, new TextEncoder().encode(c.id));
+					const [file] = await db
+						.insert(schema.libraryFile)
+						.values({
+							userId,
+							name: `${c.id}.pdf`,
+							size: c.id.length,
+							key: c.id,
+							origin: "agent",
+							scope: "library",
+							sourceConversationId: c.id,
+						})
+						.returning({ id: schema.libraryFile.id });
 					await db.insert(schema.attachment).values({
 						conversationId: c.id,
+						fileId: file.id,
 						name: `${c.id}.pdf`,
-						size: c.id.length,
-						key: c.id,
-						sent: true,
 					});
 				}
 				return { o, files, conv, sub };

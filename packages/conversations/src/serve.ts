@@ -69,7 +69,7 @@ import type { Snapshots } from "./snapshots.ts";
 import { spendingLimitStatus } from "./spending.ts";
 import { fire } from "./tasks.ts";
 import { cancelTimer, ring, setTimer, TIMERS_QUEUE } from "./timers.ts";
-import { storeAttachment, sweepUnsentAttachments } from "./uploads.ts";
+import { storeAttachment, sweepPendingFiles } from "./uploads.ts";
 
 export class NoSuchSubagent extends Error {
 	override name = "NoSuchSubagent";
@@ -158,9 +158,10 @@ export type RunHandle = {
 	/** Saves a finished or stopped reply (which ends its stream), a Tool result or a Memory message; a failed reply is not saved but thrown. */
 	save(message: Message | MemoryMessage): Promise<void>;
 	/**
-	 * Keeps a file the Agent attaches as an Attachment of the Conversation, a snapshot in object storage under a free name, which it returns
-	 * with its size, and its text when it is small text; throws UploadTooLarge past MAX_UPLOAD_BYTES. The `attach` Tool result naming it,
-	 * whose details keep all three, ties it to that message once saved, and a Subagent's Notification lists or quotes it from there.
+	 * Keeps a file the Agent attaches as a File of the User (`library`, or `conversation` in an Incognito Conversation) with an
+	 * Attachment of the Conversation, a snapshot in object storage under a free name, which it returns with its size, and its text
+	 * when it is small text; throws UploadTooLarge past MAX_UPLOAD_BYTES. The `attach` Tool result naming it, whose details keep all
+	 * three, ties it to that message once saved, and a Subagent's Notification lists or quotes it from there.
 	 */
 	attach(
 		name: string,
@@ -596,11 +597,11 @@ async function open(
 					? (m.details as { attachment?: { name: string } } | undefined)
 							?.attachment
 					: undefined;
-			// a retry withdrawing this message deletes the Attachment with it; one never tied is unsent, and swept
+			// a retry withdrawing this message deletes the Attachment with it; the File stays
 			if (attached)
 				await db
 					.update(attachment)
-					.set({ messageId: row.id, sent: true })
+					.set({ messageId: row.id })
 					.where(
 						and(
 							eq(attachment.conversationId, conversationId),
@@ -615,7 +616,7 @@ async function open(
 			);
 		},
 		attach: (name, body) =>
-			storeAttachment(store, conv, name, body, { signal }),
+			storeAttachment(store, conv, name, body, { signal, origin: "agent" }),
 		async stream(event) {
 			await emit({ ...event, subagent: sub });
 		},
@@ -705,7 +706,8 @@ async function open(
 					union all
 					select c.id, c.parent_id, c.depth from conversation c join up on c.id = up.parent_id
 				)
-				select a.key from up join attachment a on a.conversation_id = up.id
+				select f.key from up join attachment a on a.conversation_id = up.id
+				join library_file f on f.id = a.file_id
 				where a.name = ${name}
 				order by up.depth desc limit 1`,
 			);
@@ -980,8 +982,8 @@ export async function serveRuns(
 	// every worker sweeps; a row is deleted, with its object, by whichever gets it first
 	const sweep = setInterval(
 		() =>
-			sweepUnsentAttachments(store).catch((error) =>
-				console.error("could not sweep unsent Attachments", error),
+			sweepPendingFiles(store).catch((error) =>
+				console.error("could not sweep pending Files", error),
 			),
 		3600_000,
 	);

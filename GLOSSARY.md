@@ -172,8 +172,16 @@ _Avoid_: Quota, budget, balance, credit
 An ordered series of messages between one User and the Agent, owned by and visible only to that User. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
 _Avoid_: Session, thread, chat
 
+**File**:
+A file a User owns, whether they uploaded it with a message or an Agent attached it. It has a name, size, kind, origin and a scope: `pending` while it is only uploaded into a Composer and not yet sent, `library` once it belongs to the User's Library, and `conversation` when an Incognito Conversation produced it. Its bytes are kept in object storage, apart from any Sandbox, so it outlives a Sandbox and needs none; when the Agent works on it in a Sandbox, it works on a copy, and one the Agent attaches is the file as it was when attached. One File may be shown by more than one Attachment.
+_Avoid_: Upload, object, blob
+
+**Library**:
+A User's own Files, listed together newest first, searchable and filterable by origin and kind, to download or delete. A File stays in it after the Conversation it came from is deleted; deleting it from the Library removes it from every message that shows it. Incognito Conversations' Files never enter it, and neither do files only uploaded into a Composer and never sent.
+_Avoid_: Drive, storage, files page
+
 **Attachment**:
-A file that goes with a message: one the User uploads with their message, or one the Agent attaches to its reply for the User to download. Orqestra keeps the original itself, apart from any Sandbox, so an Attachment outlives the Sandbox and needs none; when the Agent works on it in a Sandbox, it works on a copy, and one the Agent attaches is the file as it was when attached. Attachments go with their Conversation when it is deleted, and those of a reply withdrawn by a retry go with it; a file uploaded but never sent is soon discarded.
+A File's appearance in one message of a Conversation: the file the User sends with their message, or the one the Agent attaches to its reply for the User to download, under a name unique in that Conversation and also its path in the Sandbox. Deleting the Conversation deletes its Attachments, not their Files. The Attachments of a reply withdrawn by a retry go with it, though its Library Files stay; a File uploaded into a Composer but never sent is soon discarded with its File.
 _Avoid_: Upload, artifact, document
 
 **Turn**:

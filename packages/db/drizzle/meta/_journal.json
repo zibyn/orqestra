@@ -344,6 +344,13 @@
       "when": 1796810868000,
       "tag": "0048_provider_rate_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796814410783,
+      "tag": "0049_library_file",
+      "breakpoints": true
     }
   ]
 }

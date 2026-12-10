@@ -16,6 +16,7 @@ import {
 	type IntegrationKind,
 	inbox,
 	integrationSession,
+	libraryFile,
 	message,
 	subagent,
 	timer,
@@ -61,6 +62,11 @@ import {
 } from "./background-calls.ts";
 import { ConversationError } from "./errors.ts";
 import {
+	deleteLibraryFile as deleteLibraryFileOf,
+	listFiles as listFilesOf,
+	openLibraryFile as openLibraryFileOf,
+} from "./files.ts";
+import {
 	AGENT_RUNS_QUEUE,
 	conversationChannel,
 	drain,
@@ -86,13 +92,14 @@ import { SPENDING_LIMIT_USED_UP, spendingLimitStatus } from "./spending.ts";
 import { tasksOf } from "./tasks.ts";
 import { cancelTimer } from "./timers.ts";
 import {
-	deleteObjects,
+	deleteKeys,
 	sendAttachments,
 	storeAttachment,
-	sweepUnsentAttachments,
+	sweepPendingFiles,
 } from "./uploads.ts";
 
 export { ConversationError } from "./errors.ts";
+export type { ListedFile, ListFilesQuery } from "./files.ts";
 export {
 	createLimits,
 	DEFAULT_LIMITS,
@@ -322,8 +329,20 @@ export function createConversations({
 		/** Queues again the Runs a crash left without a job: the api does this as it starts, as `serveRuns` does. */
 		requeue,
 
-		/** Deletes the Attachments not sent with a message for a day before `now`; the worker does this every hour. */
-		sweepUnsentAttachments: (now?: Date) => sweepUnsentAttachments(store, now),
+		/** Deletes the Files still pending a day before `now`; the worker does this every hour. */
+		sweepPendingFiles: (now?: Date) => sweepPendingFiles(store, now),
+
+		/** The User's Library, newest first; optionally searched by name and filtered by origin and kind. */
+		listFiles: (userId: string, query?: Parameters<typeof listFilesOf>[1]) =>
+			listFilesOf(userId, query),
+
+		/** A Library File of the User, streamed from object storage; undefined when it is not theirs or not `library`. */
+		openLibraryFile: (userId: string, id: string) =>
+			openLibraryFileOf(store, userId, id),
+
+		/** Deletes a Library File of the User: its object first, then the File and every Attachment showing it. */
+		deleteLibraryFile: (userId: string, id: string) =>
+			deleteLibraryFileOf(store, userId, id),
 
 		/** The User's Scheduled Tasks; their Firings run in `serveRuns`. */
 		tasks: tasksOf(config),
@@ -513,7 +532,10 @@ export function createConversations({
 					"file",
 					"agent_offline",
 				);
-			const stored = await storeAttachment(store, conv, name, body, { signal });
+			const stored = await storeAttachment(store, conv, name, body, {
+				signal,
+				origin: "upload",
+			});
 			return { name: stored.name };
 		},
 
@@ -700,9 +722,14 @@ export function createConversations({
 						sql`${backgroundCall.messageId} > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`,
 					),
 				);
-				// the files it attached go with it; the User's message, with its uploads, stays
-				const attached = await tx.execute<{ key: string }>(
-					sql`delete from ${attachment} where ${attachment.conversationId} = ${id} and ${attachment.messageId} > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user') returning ${attachment.key}`,
+				// the files the withdrawn reply attached: a conversation File goes with it, a library File stays
+				const withdrawn = await tx.execute<{
+					id: string;
+					key: string;
+					scope: string;
+				}>(
+					sql`select f.id, f.key, f.scope from ${attachment} a join ${libraryFile} f on f.id = a.file_id
+						where a.conversation_id = ${id} and a.message_id > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`,
 				);
 				// drop the failed reply, if one was saved, with the Subagents it started
 				await tx.execute(
@@ -718,6 +745,23 @@ export function createConversations({
 					tx,
 					sql`${backgroundCall.conversationId} in (${dropped} select id from dropped)`,
 				);
+				// the Incognito Files those Conversations produced go too
+				const treeFiles = await tx.execute<{ id: string }>(
+					sql`${dropped} select f.id from ${libraryFile} f where f.scope = 'conversation' and f.source_conversation_id in (select id from dropped)`,
+				);
+				const removing = [
+					...withdrawn.rows
+						.filter((f) => f.scope === "conversation")
+						.map((f) => f.id),
+					...treeFiles.rows.map((f) => f.id),
+				];
+				// before the Messages and Conversations above, whose Attachments the Files' deletion takes with it
+				const files = removing.length
+					? await tx
+							.delete(libraryFile)
+							.where(inArray(libraryFile.id, [...new Set(removing)]))
+							.returning({ key: libraryFile.key })
+					: [];
 				const subagents = await tx.execute<{
 					id: string;
 					sandboxId: string | null;
@@ -726,7 +770,7 @@ export function createConversations({
 				);
 				return {
 					subagents: subagents.rows,
-					keys: attached.rows.map((a) => a.key),
+					keys: files.map((f) => f.key),
 					calls: [...calls, ...theirs],
 				};
 			});
@@ -734,10 +778,8 @@ export function createConversations({
 			await requestStop(dropped.subagents.map((d) => d.id));
 			await askToCancel(config, dropped.calls, mcp);
 			await deleteSandboxes(dropped.subagents.map((d) => d.sandboxId));
-			await deleteObjects(store, [
-				...dropped.keys,
-				...dropped.subagents.map((d) => `${conv.rootId}/${d.id}/`),
-			]);
+			// the withdrawn Files' objects; the Library's Files and their bytes stay
+			await deleteKeys(store, dropped.keys);
 			// no job of its would fail it
 			await enqueue(id).catch((error) => failUnqueued(id, jobId, error));
 			return true;
@@ -852,15 +894,35 @@ export function createConversations({
 					tree.map((c) => c.id),
 				),
 			);
-			// its Subagents' rows too, so the Sandbox ids are those last stored: a Run claims one under the row's lock
-			const deleted = await db
-				.delete(conversation)
-				.where(eq(conversation.rootId, id))
-				.returning({ sandboxId: conversation.sandboxId });
+			// Files Incognito Conversations produced, and unsent ones, go with the tree before its deletion clears their source;
+			// the Library's Files stay, their source set null by the foreign key. One transaction, so a failed second
+			// delete leaves neither inconsistency nor their objects collected
+			const { files, deleted } = await db.transaction(async (tx) => {
+				const files = await tx
+					.delete(libraryFile)
+					.where(
+						and(
+							inArray(libraryFile.scope, ["pending", "conversation"]),
+							inArray(
+								libraryFile.sourceConversationId,
+								tree.map((c) => c.id),
+							),
+						),
+					)
+					.returning({ key: libraryFile.key });
+				// its Subagents' rows too, so the Sandbox ids are those last stored: a Run claims one under the row's lock
+				const deleted = await tx
+					.delete(conversation)
+					.where(eq(conversation.rootId, id))
+					.returning({ sandboxId: conversation.sandboxId });
+				return { files, deleted };
+			});
 			await askToCancel(config, calls, mcp);
 			await deleteSandboxes(deleted.map((d) => d.sandboxId));
-			// its Attachments, its Subagents' too, are kept under its id
-			if (deleted.length) await deleteObjects(store, [`${id}/`]);
+			await deleteKeys(
+				store,
+				files.map((f) => f.key),
+			);
 			return true;
 		},
 
@@ -885,8 +947,9 @@ export function createConversations({
 			// a Subagent's Conversation carries its parent's userId
 			if (!(await owned(userId, id))) return { error: "not_found" };
 			const [row] = await db
-				.select({ key: attachment.key })
+				.select({ key: libraryFile.key })
 				.from(attachment)
+				.innerJoin(libraryFile, eq(libraryFile.id, attachment.fileId))
 				.where(
 					and(eq(attachment.conversationId, id), eq(attachment.name, name)),
 				);

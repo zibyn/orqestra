@@ -1,4 +1,4 @@
-// Object storage, required like Postgres: Attachments' originals, keyed under their top-level Conversation's id,
+// Object storage: each File's bytes at `files/<id>`, though one backfilled from an Attachment keeps its old key,
 // and Skill files, keyed under their Skill's name.
 
 /** S3-compatible object storage; `s3Store` (in @orqestra/integrations/s3) speaks to the real one, `memoryStore` keeps objects in memory. */
@@ -25,6 +25,10 @@ export interface ObjectStore {
 		prefix: string,
 		options?: { signal?: AbortSignal },
 	): Promise<void>;
+	/**
+	 * Deletes the object at `key`, and nothing else. Rejects once `signal` aborts; one storage has not answered may still land.
+	 */
+	delete(key: string, options?: { signal?: AbortSignal }): Promise<void>;
 }
 
 /** Object storage kept in memory, by key, for tests; `objects` shows what it holds. */
@@ -47,6 +51,9 @@ export function memoryStore() {
 		deletePrefix: async (prefix) => {
 			for (const key of objects.keys())
 				if (key.startsWith(prefix)) objects.delete(key);
+		},
+		delete: async (key) => {
+			objects.delete(key);
 		},
 	};
 	return { store, objects };
