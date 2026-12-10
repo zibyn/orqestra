@@ -14,7 +14,7 @@ const UPLOADS = "uploads";
 export class UploadTooLarge extends Error {
 	override name = "UploadTooLarge";
 	constructor() {
-		super(`The file is over ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`);
+		super(`The file is over ${MAX_UPLOAD_BYTES / 1024 / 1024} MiB`);
 	}
 }
 
@@ -310,7 +310,7 @@ export async function sendAttachments(
 			}:\n${names.map((name) => `- ${name}`).join("\n")}`,
 			attachments,
 		};
-	// orrery's 65-second request timeout is too short to copy 50 MB
+	// orrery's 65-second request timeout is too short to copy 50 MiB
 	const client = orrery({ ...provider, timeoutMs: 10 * 60_000 });
 	const sandbox = await ensureSandbox(conversationId, client, provider);
 	for (const { name, key } of rows) {

@@ -104,6 +104,7 @@ import {
 	TraceTitle,
 } from "#/components/ui/trace";
 import { api, ok } from "#/lib/api";
+import { fileSize } from "#/lib/format";
 import { nextFirings } from "#/lib/next-firing";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
@@ -669,21 +670,6 @@ function useSubagentName(run?: SubagentTranscript) {
 	return run?.template
 		? (agents.find((a) => a.id === run.template)?.name ?? run.template)
 		: m.general_worker();
-}
-
-const units = ["byte", "kilobyte", "megabyte", "gigabyte"];
-/** 12 B, 3.4 MB… in the User's locale. */
-function fileSize(bytes: number) {
-	const power = Math.min(
-		Math.floor(Math.log10(Math.max(bytes, 1)) / 3),
-		units.length - 1,
-	);
-	return new Intl.NumberFormat(getLocale(), {
-		style: "unit",
-		unit: units[power],
-		unitDisplay: "short",
-		maximumFractionDigits: 1,
-	}).format(bytes / 1000 ** power);
 }
 
 type FileAttachment = { path: string; name: string; size: number };

@@ -24,6 +24,7 @@ export interface ParseFiles {
 	toSandbox?(path: string, markdown: string): Promise<void>;
 }
 
+/** What MinerU reads; not the Library's preview set, which also has avif/tif/tiff and lacks jp2. */
 const TYPES = [
 	"pdf",
 	...["png", "jpg", "jpeg", "jp2", "webp", "gif", "bmp"],

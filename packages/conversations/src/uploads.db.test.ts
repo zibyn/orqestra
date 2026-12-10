@@ -212,12 +212,12 @@ describe.skipIf(!url)(
 			expect(long?.name.endsWith(".txt")).toBe(true);
 		});
 
-		it("refuses a file over 50 MB while it streams, keeping nothing", async () => {
+		it("refuses a file over 50 MiB while it streams, keeping nothing", async () => {
 			const id = await newConversation();
 			const mb = new Uint8Array(1024 * 1024);
 			const chunks = Array.from({ length: 51 }, () => mb);
 			await expect(upload(id, "big.bin", stream(...chunks))).rejects.toThrow(
-				"over 50 MB",
+				"over 50 MiB",
 			);
 			expect(s.objects.size).toBe(0);
 			// exactly the limit is fine, and the refused one left its name free

@@ -5,6 +5,7 @@ import {
 	type ToolCall,
 } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
+import { FILE_KINDS, type FileKind } from "@orqestra/db/schema";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { RunHandler, Snapshots } from "./index.ts";
 import { MAX_UPLOAD_BYTES } from "./shared.ts";
@@ -220,15 +221,16 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			.insert(schema.conversation)
 			.values({ userId, agentId: "plain", parentId: top })
 			.returning();
-		const kinds: Record<string, string> = {
-			"photo.PNG": "image",
-			"report.pdf": "pdf",
-			"deck.pptx": "office",
-			"bundle.zip": "archive",
-			"notes.md": "text",
-			"program.exe": "other",
+		const samples: Record<FileKind, string> = {
+			image: "photo.PNG",
+			pdf: "report.pdf",
+			office: "deck.pptx",
+			archive: "bundle.zip",
+			text: "notes.md",
+			other: "program.exe",
 		};
-		for (const name of Object.keys(kinds)) await makeFile(name);
+		expect(Object.keys(samples).sort()).toEqual([...FILE_KINDS].sort());
+		for (const name of Object.values(samples)) await makeFile(name);
 		const fromSub = await makeFile("agent.pdf", {
 			origin: "agent",
 			sourceConversationId: sub.id,
@@ -236,7 +238,8 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 
 		const { files } = await conversations.listFiles(userId, { limit: 20 });
 		expect(files).toHaveLength(7);
-		for (const file of files) expect(file.kind).toBe(kinds[file.name] ?? "pdf");
+		for (const [kind, name] of Object.entries(samples))
+			expect(files.find((file) => file.name === name)?.kind).toBe(kind);
 		expect(files.find((f) => f.id === fromSub.id)?.conversation).toEqual({
 			id: top,
 			title: "Top",
@@ -640,12 +643,12 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		expect(stored()).toEqual([]);
 	});
 
-	it("refuses a File over 50 MB while it streams, keeping nothing", async () => {
+	it("refuses a File over 50 MiB while it streams, keeping nothing", async () => {
 		const id = await newConversation();
 		const mb = new Uint8Array(1024 * 1024);
 		await expect(
 			upload(id, "big.bin", stream(...Array.from({ length: 51 }, () => mb))),
-		).rejects.toThrow("over 50 MB");
+		).rejects.toThrow("over 50 MiB");
 		expect(s.objects.size).toBe(0);
 		expect(MAX_UPLOAD_BYTES).toBe(50 * 1024 * 1024);
 	});

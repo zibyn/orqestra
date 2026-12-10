@@ -1,35 +1,33 @@
+import {
+	FileArchiveIcon,
+	FileIcon,
+	FileSpreadsheetIcon,
+	FileTextIcon,
+	ImageIcon,
+	type LucideIcon,
+} from "lucide-react";
+import type { api } from "#/lib/api";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
-/** The kinds the api's generated `library_file.kind` column gives a File. */
-export type FileKind =
-	| "image"
-	| "pdf"
-	| "text"
-	| "office"
-	| "archive"
-	| "other";
-export type FileOrigin = "upload" | "agent";
+/** A File as `GET /api/files` returns it. */
+type FilesResponse = NonNullable<
+	Awaited<ReturnType<ReturnType<typeof api>["api"]["files"]["get"]>>["data"]
+>;
+export type LibraryFile = FilesResponse["files"][number];
+export type FileKind = LibraryFile["kind"];
+export type FileOrigin = LibraryFile["origin"];
 
-/** A File as the Library lists it; the api sends `createdAt` as a date. */
-export type LibraryFile = {
-	id: string;
-	name: string;
-	size: number;
-	kind: FileKind;
-	origin: FileOrigin;
-	createdAt: string | Date;
-	conversation: { id: string; title: string | null } | null;
+/** How each kind shows: its label and icon; `Record` makes a new kind a type error. */
+const KIND_META: Record<FileKind, { label: () => string; icon: LucideIcon }> = {
+	image: { label: m.library_kind_image, icon: ImageIcon },
+	pdf: { label: m.library_kind_pdf, icon: FileTextIcon },
+	text: { label: m.library_kind_text, icon: FileTextIcon },
+	office: { label: m.library_kind_office, icon: FileSpreadsheetIcon },
+	archive: { label: m.library_kind_archive, icon: FileArchiveIcon },
+	other: { label: m.library_kind_other, icon: FileIcon },
 };
-
-export const kinds: FileKind[] = [
-	"image",
-	"pdf",
-	"text",
-	"office",
-	"archive",
-	"other",
-];
+export const kinds = Object.keys(KIND_META) as FileKind[];
 
 /** The part of the Eden client the Library needs; structural, so a test can stand in for it. */
 export type LibraryClient = {
@@ -47,22 +45,6 @@ export async function deleteFile(client: LibraryClient, id: string) {
 	return data;
 }
 
-const units = ["byte", "kilobyte", "megabyte", "gigabyte"];
-
-/** 12 B, 3.4 MB… in the User's locale. */
-export function fileSize(bytes: number) {
-	const power = Math.min(
-		Math.floor(Math.log10(Math.max(bytes, 1)) / 3),
-		units.length - 1,
-	);
-	return new Intl.NumberFormat(getLocale(), {
-		style: "unit",
-		unit: units[power],
-		unitDisplay: "short",
-		maximumFractionDigits: 1,
-	}).format(bytes / 1000 ** power);
-}
-
 /** The name to show, without the right-to-left overrides a name may carry. */
 export function displayName(name: string) {
 	return name.replace(/[‪-‮]/g, "");
@@ -75,15 +57,8 @@ export function fileDate(createdAt: string | Date) {
 	});
 }
 
-export const kindLabel = (kind: FileKind) =>
-	({
-		image: m.library_kind_image,
-		pdf: m.library_kind_pdf,
-		text: m.library_kind_text,
-		office: m.library_kind_office,
-		archive: m.library_kind_archive,
-		other: m.library_kind_other,
-	})[kind]();
+export const kindLabel = (kind: FileKind) => KIND_META[kind].label();
+export const kindIcon = (kind: FileKind) => KIND_META[kind].icon;
 
 export const originLabel = (origin: FileOrigin) =>
 	({

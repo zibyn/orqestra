@@ -5,11 +5,13 @@ import { createConversations, type Snapshots } from "@orqestra/conversations";
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
 import * as schema from "@orqestra/db/schema";
+import { IMAGE_EXTENSIONS } from "@orqestra/db/schema";
 import { memoryStore, type ObjectStore } from "@orqestra/db/store";
 import { memoryOrrery } from "@orqestra/integrations/testing";
 import { eq, sql } from "drizzle-orm";
 import { createApp } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
+import { IMAGE_TYPES } from "./library.ts";
 
 // Needs a migrated, throwaway Postgres: TEST_DATABASE_URL (see test-env.ts), wiped before every test
 const skip = !process.env.TEST_DATABASE_URL;
@@ -266,6 +268,21 @@ describe.skipIf(skip)("the Library's api", () => {
 		// SVG is other, not a bitmap, and is never served inline
 		expect((await get(`/api/files/${svg.id}/preview`)).status).toBe(415);
 		expect((await get(`/api/files/${other.id}/preview`)).status).toBe(415);
+	});
+
+	it("previews every bitmap extension the schema calls an image", async () => {
+		expect(Object.keys(IMAGE_TYPES).sort()).toEqual(
+			[...IMAGE_EXTENSIONS].sort(),
+		);
+		for (const extension of IMAGE_EXTENSIONS) {
+			const file = await makeFile({
+				name: `photo.${extension}`,
+				body: "pixels",
+			});
+			const response = await get(`/api/files/${file.id}/preview`);
+			expect(response.status).toBe(200);
+			expect(response.headers.get("content-type")).toBe(IMAGE_TYPES[extension]);
+		}
 	});
 
 	it("cuts a text preview at 256 KB", async () => {

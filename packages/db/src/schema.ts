@@ -201,14 +201,31 @@ export const message = pgTable(
 	],
 );
 
+/** Every kind a File can have, as the generated `kind` column writes them. */
+export const FILE_KINDS = [
+	"image",
+	"pdf",
+	"text",
+	"office",
+	"archive",
+	"other",
+] as const;
+
 /** A File's kind, read from its name by the generated `kind` column. */
-export type FileKind =
-	| "image"
-	| "pdf"
-	| "text"
-	| "office"
-	| "archive"
-	| "other";
+export type FileKind = (typeof FILE_KINDS)[number];
+
+/** The extensions the generated `kind` column calls `image`; keep in step with its CASE. */
+export const IMAGE_EXTENSIONS = [
+	"png",
+	"jpg",
+	"jpeg",
+	"gif",
+	"webp",
+	"avif",
+	"bmp",
+	"tif",
+	"tiff",
+] as const;
 
 // A User's file, owned by them rather than by one Conversation; an Attachment is an appearance of it in a message.
 // `pending`: uploaded into a Composer, not sent; `library`: in the User's Library; `conversation`: Incognito's, gone with its Conversation

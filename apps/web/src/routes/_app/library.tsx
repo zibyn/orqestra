@@ -1,15 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import {
-	DownloadIcon,
-	FileArchiveIcon,
-	FileIcon,
-	FileSpreadsheetIcon,
-	FileTextIcon,
-	ImageIcon,
-	LibraryIcon,
-	Loader2Icon,
-	type LucideIcon,
-} from "lucide-react";
+import { DownloadIcon, LibraryIcon, Loader2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
 	ConsolePage,
@@ -33,13 +23,14 @@ import {
 } from "#/components/ui/select";
 import { Skeleton } from "#/components/ui/skeleton";
 import { api, ok } from "#/lib/api";
+import { fileSize } from "#/lib/format";
 import {
 	deleteFile,
 	displayName,
 	type FileKind,
 	type FileOrigin,
 	fileDate,
-	fileSize,
+	kindIcon,
 	kindLabel,
 	kinds,
 	type LibraryFile,
@@ -58,16 +49,6 @@ type Status = "loading" | "ready" | "error";
 export const Route = createFileRoute("/_app/library")({
 	component: LibraryPage,
 });
-
-/** The kinds' icons; an image shows its thumbnail instead. */
-const kindIcons: Record<FileKind, LucideIcon> = {
-	image: ImageIcon,
-	pdf: FileTextIcon,
-	text: FileTextIcon,
-	office: FileSpreadsheetIcon,
-	archive: FileArchiveIcon,
-	other: FileIcon,
-};
 
 /** The User's Library: every File they uploaded or an Agent attached, searched, filtered, previewed, downloaded and deleted. */
 function LibraryPage() {
@@ -369,7 +350,7 @@ function Thumbnail({ file }: { file: LibraryFile }) {
 				className="size-10 shrink-0 rounded-md border object-cover"
 			/>
 		);
-	const Icon = kindIcons[file.kind];
+	const Icon = kindIcon(file.kind);
 	return (
 		<span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted/40 text-muted-foreground">
 			<Icon className="size-5" />

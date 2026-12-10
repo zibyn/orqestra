@@ -1,5 +1,5 @@
 import type { Conversations } from "@orqestra/conversations";
-import type { FileKind } from "@orqestra/db/schema";
+import { FILE_KINDS, type FileKind } from "@orqestra/db/schema";
 import { Elysia } from "elysia";
 import { z } from "zod";
 import { signedInOnly } from "./admin.ts";
@@ -14,14 +14,15 @@ const notFound = fileError("not_found");
 const listQuery = z.object({
 	q: z.string().optional(),
 	origin: z.enum(["upload", "agent"]).optional(),
-	kind: z
-		.enum(["image", "pdf", "text", "office", "archive", "other"])
-		.optional(),
+	kind: z.enum(FILE_KINDS).optional(),
 	cursor: z.string().optional(),
 });
 
-/** Fixed types for the bitmaps the schema's `image` kind covers; SVG is `other` and is refused. */
-const imageTypes: Record<string, string> = {
+/**
+ * Fixed types for the bitmaps the schema's `image` kind covers; SVG is `other` and is refused. The test
+ * checks every `IMAGE_EXTENSIONS` extension has its MIME here.
+ */
+export const IMAGE_TYPES: Record<string, string> = {
 	png: "image/png",
 	jpg: "image/jpeg",
 	jpeg: "image/jpeg",
@@ -44,7 +45,7 @@ function previewType(
 	if (kind === "image") {
 		const dot = name.lastIndexOf(".");
 		if (dot < 0) return undefined;
-		const type = imageTypes[name.slice(dot + 1).toLowerCase()];
+		const type = IMAGE_TYPES[name.slice(dot + 1).toLowerCase()];
 		return type ? { type, text: false } : undefined;
 	}
 	if (kind === "pdf") return { type: "application/pdf", text: false };
