@@ -5,11 +5,17 @@ import type {
 	StreamIngress,
 } from "../ports.ts";
 import { feishu } from "./index.ts";
-import { fakeFeishu, messageEvent } from "./testing.ts";
+import {
+	commentEvent,
+	fakeComments,
+	fakeFeishu,
+	messageEvent,
+} from "./testing.ts";
 
 // the long connection itself, played: what connect registers for im.message.receive_v1, and what it does to the WSClient
 const ws = vi.hoisted(() => ({
 	receive: undefined as ((payload: unknown) => Promise<unknown>) | undefined,
+	comment: undefined as ((payload: unknown) => Promise<unknown>) | undefined,
 	onError: undefined as ((error: Error) => void) | undefined,
 	appId: "",
 	closed: 0,
@@ -19,6 +25,7 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
 	EventDispatcher: class {
 		register(handles: Record<string, (payload: unknown) => Promise<unknown>>) {
 			ws.receive = handles["im.message.receive_v1"];
+			ws.comment = handles["drive.notice.comment_add_v1"];
 			return this;
 		}
 	},
@@ -77,6 +84,91 @@ afterEach(() => {
 });
 
 describe("feishu connect", () => {
+	it("subscribes to Drive notifications and queues validated named comments without an IM reaction", async () => {
+		const comments = fakeComments();
+		const seen: SessionEvent[] = [];
+		const { abort, done, fake } = await connected(
+			async (event) => {
+				seen.push(event);
+			},
+			(input, init, im) =>
+				String(input).includes("/drive/")
+					? comments.fetch(input, init)
+					: im(input, init),
+		);
+		try {
+			expect(ws.comment).toBeTypeOf("function");
+			await ws.comment?.(commentEvent());
+			expect(seen).toMatchObject([
+				{
+					from: { id: "ou_uma", name: "Uma" },
+					text: "research this",
+					shared: true,
+				},
+			]);
+			expect(fake.reactions).toEqual([]);
+		} finally {
+			abort.abort();
+			await done;
+		}
+	});
+	it("keeps IM responsive while Drive comment lookup is slow", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const comments = fakeComments();
+		const seen: string[] = [];
+		const { abort, done, receive } = await connected(
+			async (event) => {
+				seen.push(event.text ?? "");
+			},
+			async (input, init, im) => {
+				if (!String(input).includes("/drive/")) return im(input, init);
+				await gate;
+				return comments.fetch(input, init);
+			},
+		);
+		const comment = ws.comment?.(commentEvent());
+		try {
+			const im = receive(messageEvent({ text: "IM still works" }));
+			await Promise.race([
+				im,
+				new Promise((resolve) => setTimeout(resolve, 100)),
+			]);
+			expect(seen).toEqual(["IM still works"]);
+		} finally {
+			release();
+			await comment;
+			abort.abort();
+			await done;
+		}
+	});
+
+	it("fails a Drive notification it cannot resolve before Feishu's 3 s, so it is sent again", async () => {
+		const seen: SessionEvent[] = [];
+		const { abort, done } = await connected(
+			async (event) => {
+				seen.push(event);
+			},
+			(input, init, im) =>
+				String(input).includes("/drive/")
+					? new Promise<Response>(() => {})
+					: im(input, init),
+		);
+		try {
+			const start = Date.now();
+			await expect(ws.comment?.(commentEvent())).rejects.toThrow(
+				"not acknowledged in time",
+			);
+			expect(Date.now() - start).toBeLessThan(3_000);
+			expect(seen).toEqual([]);
+		} finally {
+			abort.abort();
+			await done;
+		}
+	}, 10_000);
+
 	it("hands on one named event at a time, and resolves once aborted", async () => {
 		const seen: string[] = [];
 		let release = () => {};

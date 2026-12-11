@@ -49,6 +49,30 @@ const closing = async (conversationId: string, jobId: string) => {
 	return session;
 };
 
+/** Only worker configuration and a Conversation id produce this metadata; invalid/missing configuration changes no source's reply. */
+function sessionActivity(
+	activity: Activity,
+	conversationId: string,
+	orqestraUrl?: string,
+): Activity {
+	if (!orqestraUrl) return activity;
+	try {
+		const url = new URL(
+			`/c/${encodeURIComponent(conversationId)}`,
+			orqestraUrl,
+		);
+		if (
+			!["http:", "https:"].includes(url.protocol) ||
+			url.username ||
+			url.password
+		)
+			return activity;
+		return { ...activity, conversationUrl: url.href };
+	} catch {
+		return activity;
+	}
+}
+
 /** Posts a closing activity, logging rather than throwing when the WorkSource cannot take it. */
 const postClosing = async (
 	session: { kind: IntegrationKind; id: string },
@@ -83,8 +107,17 @@ export async function handleSessionEvent(
 	conversations: Pick<Conversations, "send" | "stop">,
 	{ fetch, orqestraUrl }: { fetch?: Fetch; orqestraUrl?: string } = {},
 ) {
-	const post = (type: Activity["type"], body: string) =>
-		postActivity(source, event.sessionId, { type, body }, { fetch });
+	const post = (
+		type: Activity["type"],
+		body: string,
+		gate?: Activity["gate"],
+	) =>
+		postActivity(
+			source,
+			event.sessionId,
+			{ type, body, ...(gate && { gate }) },
+			{ fetch },
+		);
 	const sessionIs = and(
 		eq(integrationSession.kind, source.kind),
 		eq(integrationSession.sessionId, event.sessionId),
@@ -111,6 +144,7 @@ export async function handleSessionEvent(
 		await post(
 			"error",
 			"Only the person who started this session can direct it.",
+			"owner",
 		);
 		return true;
 	};
@@ -176,6 +210,7 @@ export async function handleSessionEvent(
 			return post(
 				"elicitation",
 				`Message me directly first, so I can send you a link to connect your ${source.name} account to Orqestra, then write here again.`,
+				"account",
 			);
 		}
 		// the link sent last still works: say so rather than send another
@@ -183,11 +218,13 @@ export async function handleSessionEvent(
 			return post(
 				"elicitation",
 				`I sent you a link a few minutes ago where only you can read it: open it while signed in to Orqestra to connect your ${source.name} account, then write here again.`,
+				"account",
 			);
 		if (event.shared)
 			return post(
 				"elicitation",
 				`I sent you a link where only you can read it: open it while signed in to Orqestra to connect your ${source.name} account, then write here again.`,
+				"account",
 			);
 		return;
 	}
@@ -198,6 +235,7 @@ export async function handleSessionEvent(
 		return post(
 			"elicitation",
 			`Connect your ${source.name} account to Orqestra first, at ${page}, then reply here.`,
+			"account",
 		);
 	}
 	const sender = { id: senderId };
@@ -206,6 +244,7 @@ export async function handleSessionEvent(
 		return post(
 			"error",
 			"Only the person who started this session can direct it.",
+			"owner",
 		);
 	try {
 		if (session && event.action === "prompted") {
@@ -265,19 +304,23 @@ export async function reportSessionFailure(
 	conversationId: string,
 	error: Error,
 	jobId: string,
-	{ fetch }: { fetch?: Fetch } = {},
+	{ fetch, orqestraUrl }: { fetch?: Fetch; orqestraUrl?: string } = {},
 ) {
 	const session = await closing(conversationId, jobId);
 	if (!session) return;
 	await postClosing(
 		session,
-		{
-			type: "error",
-			body:
-				error instanceof SpendingLimitReached
-					? "This month's Spending Limit is used up, so the request was not sent."
-					: "This reply failed. Retry it in Orqestra.",
-		},
+		sessionActivity(
+			{
+				type: "error",
+				body:
+					error instanceof SpendingLimitReached
+						? "This month's Spending Limit is used up, so the request was not sent."
+						: "This reply failed. Retry it in Orqestra.",
+			},
+			conversationId,
+			orqestraUrl,
+		),
 		fetch,
 	);
 }
@@ -290,7 +333,10 @@ export async function reportSessionFailure(
  * posts nothing (the stop request confirms it in the session); one that failed is posted by `reportSessionFailure`.
  */
 export const reportingToSessions =
-	(reply: RunHandler, { fetch }: { fetch?: Fetch } = {}): RunHandler =>
+	(
+		reply: RunHandler,
+		{ fetch, orqestraUrl }: { fetch?: Fetch; orqestraUrl?: string } = {},
+	): RunHandler =>
 	async (run, config) => {
 		const [session] = await db
 			.select({ id: integrationSession.sessionId })
@@ -301,7 +347,12 @@ export const reportingToSessions =
 		const close = async (content?: Activity) => {
 			if (!content) return;
 			const claimed = await closing(run.conversationId, run.jobId);
-			if (claimed) await postClosing(claimed, content, fetch);
+			if (claimed)
+				await postClosing(
+					claimed,
+					sessionActivity(content, run.conversationId, orqestraUrl),
+					fetch,
+				);
 		};
 		const replies: AssistantMessage[] = [];
 		const said = () =>

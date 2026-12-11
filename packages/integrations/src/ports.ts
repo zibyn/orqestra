@@ -188,6 +188,13 @@ export type SessionEvent = {
 export type Activity = {
 	type: "thought" | "response" | "elicitation" | "error";
 	body: string;
+	/** A private Conversation link, constructed by the worker from its configured URL, never from model content. */
+	conversationUrl?: string;
+	/**
+	 * Why the session could not act for its sender, when no Conversation was opened or the sender does not own it: a source posting to
+	 * a shared place says so plainly instead of implying a question waits in a Conversation that does not exist.
+	 */
+	gate?: "account" | "owner";
 };
 
 /** An installation's own secrets and settings, by the names its source's `fields` give. */

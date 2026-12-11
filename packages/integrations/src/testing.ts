@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { Activity, Auth, SessionEvent, WorkSource } from "./ports.ts";
 
-export { fakeFeishu } from "./feishu/testing.ts";
+export { commentEvent, fakeComments, fakeFeishu } from "./feishu/testing.ts";
 export { fakeGitHub } from "./github/testing.ts";
 export * from "./linear/testing.ts";
 export { memoryOrrery } from "./orrery/testing.ts";
