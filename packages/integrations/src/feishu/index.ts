@@ -58,6 +58,8 @@ const BOT_SCOPES = [
 	"im:message:send_as_bot",
 	"im:message.reactions:write_only",
 	"contact:user.base:readonly",
+	"docs:document.comment:read",
+	"docs:document.comment:create",
 ];
 const DOC_SCOPES = [
 	"contact:user:search",
@@ -110,6 +112,16 @@ const messageContent = z.object({
 	content: z.array(z.array(postElement)).optional(),
 });
 
+class FeishuError extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+		readonly code?: number,
+	) {
+		super(message);
+	}
+}
+
 /** One request to Feishu's open API, with the tenant token when given: the answer's body; throws unless it answered code 0. */
 async function feishuApi(
 	path: string,
@@ -118,8 +130,17 @@ async function feishuApi(
 		method = "POST",
 		body,
 		fetch = globalThis.fetch,
-	}: { token?: string; method?: string; body?: unknown; fetch?: Fetch },
+		signal,
+	}: {
+		token?: string;
+		method?: string;
+		body?: unknown;
+		fetch?: Fetch;
+		/** Ends the request early, such as when an event's acknowledgement deadline passes. */
+		signal?: AbortSignal;
+	},
 ): Promise<Record<string, unknown>> {
+	const timeout = AbortSignal.timeout(30_000);
 	const response = await fetch(`${API}${path}`, {
 		method,
 		headers: {
@@ -127,15 +148,17 @@ async function feishuApi(
 			"content-type": "application/json; charset=utf-8",
 		},
 		body: body === undefined ? undefined : JSON.stringify(body),
-		signal: AbortSignal.timeout(30_000),
+		signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
 	});
 	const answer = (await response.json().catch(() => ({}))) as {
 		code?: number;
 		msg?: string;
 	};
 	if (!response.ok || answer.code !== 0)
-		throw new Error(
+		throw new FeishuError(
 			`Feishu's ${path.split("?")[0]} answered ${response.status}: ${answer.code ?? ""} ${answer.msg ?? ""}`,
+			response.status,
+			answer.code,
 		);
 	return answer;
 }
@@ -258,11 +281,182 @@ export function messageSessionEvent(
 			};
 }
 
+// The SDK flattens the event header and body, just as for IM. Notifications contain no comment text.
+const commentNotice = z.object({
+	event_id: z.string().min(1),
+	event_type: z.literal("drive.notice.comment_add_v1"),
+	app_id: z.string().min(1),
+	tenant_key: z.string().min(1),
+	notice_meta: z.object({
+		file_type: z.literal("docx"),
+		file_token: z.string().min(1),
+		from_user_id: ids,
+		notice_type: z.enum(["add_comment", "add_reply"]),
+	}),
+	comment_id: z.string().min(1),
+	reply_id: z.string().min(1),
+	is_mentioned: z.boolean(),
+});
+const commentReply = z.object({
+	reply_id: z.string(),
+	user_id: z.string(),
+	content: z.object({
+		elements: z.array(
+			z.object({
+				type: z.string(),
+				text_run: z.object({ text: z.string() }).optional(),
+				person: z.object({ user_id: z.string() }).optional(),
+				docs_link: z.object({ url: z.string() }).optional(),
+			}),
+		),
+	}),
+});
+const commentRoot = z.object({
+	comment_id: z.string(),
+	user_id: z.string(),
+	is_whole: z.boolean(),
+	reply_list: z.object({ replies: z.array(commentReply) }).optional(),
+});
+const commentPath = (file: string) =>
+	`/drive/v1/files/${encodeURIComponent(file)}/comments`;
+const commentQuery = "file_type=docx&user_id_type=open_id";
+
+/** A Drive comment notification, resolved against the comment API before it can hand work in. */
+export async function commentSessionEvent(
+	payload: unknown,
+	auth: Auth,
+	botOpenId: string,
+	fetch: Fetch = globalThis.fetch,
+	signal?: AbortSignal,
+): Promise<SessionEvent | null> {
+	const parsed = commentNotice.safeParse(payload);
+	if (!parsed.success) return null;
+	const notice = parsed.data;
+	const meta = notice.notice_meta;
+	if (
+		notice.app_id !== auth.credentials.appId ||
+		!notice.is_mentioned ||
+		meta.from_user_id.open_id === botOpenId
+	)
+		return null;
+	try {
+		const answer = z
+			.object({ data: z.object({ items: z.array(commentRoot) }) })
+			.parse(
+				await feishuApi(
+					`${commentPath(meta.file_token)}/batch_query?${commentQuery}`,
+					{
+						token: auth.token,
+						body: { comment_ids: [notice.comment_id] },
+						fetch,
+						signal,
+					},
+				),
+			);
+		const root = answer.data.items.find(
+			(item) => item.comment_id === notice.comment_id,
+		);
+		if (!root || (root.is_whole && meta.notice_type !== "add_comment"))
+			return null;
+		let reply = root.reply_list?.replies.find(
+			(item) => item.reply_id === notice.reply_id,
+		);
+		let pageToken: string | undefined;
+		const seen = new Set<string>();
+		let pages = 0;
+		while (!reply) {
+			if (pages++ === 10)
+				throw new Error("Feishu comment reply pagination limit reached");
+			const query = new URLSearchParams(commentQuery);
+			query.set("page_size", "100");
+			if (pageToken) query.set("page_token", pageToken);
+			const page = z
+				.object({
+					data: z.object({
+						items: z.array(commentReply).optional(),
+						has_more: z.boolean(),
+						page_token: z.string().optional(),
+					}),
+				})
+				.parse(
+					await feishuApi(
+						`${commentPath(meta.file_token)}/${encodeURIComponent(root.comment_id)}/replies?${query}`,
+						{
+							token: auth.token,
+							method: "GET",
+							fetch,
+							signal,
+						},
+					),
+				).data;
+			reply = page.items?.find((item) => item.reply_id === notice.reply_id);
+			if (!page.has_more) break;
+			if (!page.page_token || seen.has(page.page_token))
+				throw new Error("Feishu comment pagination did not advance");
+			pageToken = page.page_token;
+			seen.add(pageToken);
+		}
+		if (
+			!reply ||
+			reply.user_id !== meta.from_user_id.open_id ||
+			root.user_id !== reply.user_id ||
+			!reply.content.elements.some(
+				(element) =>
+					element.type === "person" && element.person?.user_id === botOpenId,
+			)
+		)
+			return null;
+		const sessionId = `comment:${JSON.stringify([notice.app_id, notice.tenant_key, meta.file_token, root.comment_id, root.is_whole ? "whole" : "local"])}`;
+		const text = reply.content.elements
+			.map((element) =>
+				element.type === "text_run"
+					? (element.text_run?.text ?? "")
+					: // the bot's own mention is the app being addressed; anyone else's is a task object, kept as the person's id
+						element.type === "person"
+						? element.person?.user_id === botOpenId
+							? ""
+							: `@${element.person?.user_id ?? ""}`
+						: element.type === "docs_link"
+							? (element.docs_link?.url ?? "")
+							: "",
+			)
+			.join("")
+			.trim();
+		if (!text) return null;
+		return {
+			id: `${sessionId}:${reply.reply_id}`,
+			sessionId,
+			action: root.is_whole ? "created" : "prompted",
+			from: { id: reply.user_id, name: reply.user_id },
+			issue: null,
+			scope: meta.file_token,
+			shared: true,
+			text,
+			stop: false,
+		};
+	} catch (error) {
+		// Permission loss and deleted/unreachable resources are final; throttling, migration locks and internal errors retry upstream.
+		if (
+			error instanceof FeishuError &&
+			([401, 403, 404].includes(error.status) ||
+				[1069303, 1069304, 1069305, 1069307].includes(error.code ?? 0))
+		)
+			return null;
+		throw error;
+	}
+}
+
 /**
  * How long an event waits for its sender's name: Feishu pushes an event again unless it is answered within 3 s, and the WSClient
  * answers only once the handler resolves (larksuite node-sdk's ws-client/index.ts).
  */
 const NAME_WAIT_MS = 500;
+
+/**
+ * How long a Drive notification may take before it is failed instead: Feishu answers within 3 s, and a notification it did not get an
+ * answer to is sent again, which the event id makes idempotent. Failing it is better than a late acknowledgement, which loses it.
+ */
+const COMMENT_ACK_MS = 2_500;
 
 /**
  * Names an event's sender, when the app may read them (contact:user.base:readonly): each person's name is read once and kept, and
@@ -343,6 +537,17 @@ function send({ token }: Auth, chatId: string, body: string, fetch: Fetch) {
 	});
 }
 
+const commentAddress = z.tuple([
+	z.string().min(1),
+	z.string().min(1),
+	z.string().min(1),
+	z.string().min(1),
+	z.enum(["local", "whole"]),
+]);
+function readCommentAddress(sessionId: string) {
+	return commentAddress.parse(JSON.parse(sessionId.slice("comment:".length)));
+}
+
 export const feishu: WorkSource = {
 	kind: "feishu",
 	name: "Feishu",
@@ -352,7 +557,7 @@ export const feishu: WorkSource = {
 			url: "https://open.feishu.cn/app",
 		},
 		{
-			text: "Under permissions (权限管理), import these through 批量导入/导出权限: the bot's own scopes, and as user scopes (用户身份权限) offline_access and those of Feishu's doc Tools, which a User grants when they connect Feishu.",
+			text: "Under permissions (权限管理), import these through 批量导入/导出权限: application identity (应用身份) scopes include reading and creating doc comments; user scopes (用户身份权限) include offline_access and Feishu's doc Tools, granted when a User connects. Grant the app comment access only to the target docx documents.",
 			copy: [
 				JSON.stringify({
 					scopes: {
@@ -370,7 +575,7 @@ export const feishu: WorkSource = {
 			text: "Create a version and publish it (创建版本, 发布), then enter the app's App ID and App Secret below and save, so Orqestra connects.",
 		},
 		{
-			text: "Under events and callbacks (事件与回调), choose to receive events through the long connection (使用长连接接收事件), which saves only while Orqestra is connected, and add the event im.message.receive_v1.",
+			text: "Under events and callbacks (事件与回调), choose to receive events through the long connection (使用长连接接收事件), which saves only while Orqestra is connected, and add im.message.receive_v1 and drive.notice.comment_add_v1. Docx comments must explicitly mention the app: local comments continue in their thread; each whole-document comment starts separately and gets a new status comment.",
 		},
 		{ text: "Publish a new version, so the event takes effect." },
 	],
@@ -426,9 +631,42 @@ export const feishu: WorkSource = {
 			const name = namer(auth);
 			// the WSClient runs handlers as frames arrive; the port takes one event at a time
 			let last = Promise.resolve();
+			// Drive needs HTTP lookups; it must not hold IM's bounded acknowledgement path.
+			let lastComment = Promise.resolve();
 			const dispatcher = new EventDispatcher({
 				loggerLevel: LoggerLevel.warn,
 			}).register({
+				"drive.notice.comment_add_v1": (payload: unknown) => {
+					// the deadline starts at receipt, so the wait behind another comment and every read share it
+					const deadline = AbortSignal.timeout(COMMENT_ACK_MS);
+					const done = lastComment.then(async () => {
+						const current = await auth();
+						const work = (async () => {
+							const event = await commentSessionEvent(
+								payload,
+								current,
+								bot.open_id,
+								globalThis.fetch,
+								deadline,
+							);
+							if (!event) return;
+							await onEvent(await name(event));
+						})();
+						const late = new Promise<never>((_, reject) => {
+							deadline.addEventListener(
+								"abort",
+								() =>
+									reject(
+										new Error("Feishu comment was not acknowledged in time"),
+									),
+								{ once: true },
+							);
+						});
+						await Promise.race([work, late]);
+					});
+					lastComment = done.catch(() => {});
+					return done;
+				},
 				// Feishu pushes an event again unless answered within 3 s, as the WSClient does once this resolves: it waits only on the
 				// name (bounded) and onEvent, which queues. A rejection makes the WSClient answer 500, and Feishu delivers the event again
 				"im.message.receive_v1": (payload: unknown) => {
@@ -513,8 +751,52 @@ export const feishu: WorkSource = {
 	},
 
 	// a thought shows nothing: the OnIt reaction connect adds on receipt already says the bot is at work
-	async post(auth, sessionId, { type, body }: Activity, fetch) {
+	async post(
+		auth,
+		sessionId,
+		{ type, body, conversationUrl, gate }: Activity,
+		fetch,
+	) {
 		if (type === "thought") return;
+		if (sessionId.startsWith("comment:")) {
+			const [appId, , file, root, kind] = readCommentAddress(sessionId);
+			if (appId !== auth.credentials.appId)
+				throw new Error("Feishu comment belongs to a different app");
+			const status =
+				gate === "account"
+					? "请先在 Orqestra 的「连接」页关联你的飞书账号，然后再 @ 我。"
+					: gate === "owner"
+						? "只有这个任务的发起人可以继续。"
+						: {
+								response: "本轮已结束，请在 Orqestra 查看结果。",
+								elicitation: "需要你的回复，请在 Orqestra 查看问题。",
+								error: "本轮未能完成，请在 Orqestra 查看状态。",
+							}[type];
+			const content = {
+				elements: [
+					{
+						type: "text_run",
+						text_run: {
+							text: [status, conversationUrl].filter(Boolean).join("\n"),
+						},
+					},
+				],
+			};
+			// Whole-document comments have no reply thread; their explicit outlet is another whole comment, never an error fallback.
+			const path =
+				kind === "whole"
+					? commentPath(file)
+					: `${commentPath(file)}/${encodeURIComponent(root)}/replies`;
+			await feishuApi(`${path}?${commentQuery}`, {
+				token: auth.token,
+				body:
+					kind === "whole"
+						? { reply_list: { replies: [{ content }] } }
+						: { content },
+				fetch,
+			});
+			return;
+		}
 		if (sessionId.startsWith("chat:")) {
 			await send(auth, sessionId.slice("chat:".length), body, fetch);
 			return;

@@ -1,8 +1,18 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { CredentialsInstall, OAuthProof } from "../ports.ts";
-import { feishu, messageSessionEvent, namer } from "./index.ts";
-import { fakeFeishu, messageEvent } from "./testing.ts";
+import {
+	commentSessionEvent,
+	feishu,
+	messageSessionEvent,
+	namer,
+} from "./index.ts";
+import {
+	commentEvent,
+	fakeComments,
+	fakeFeishu,
+	messageEvent,
+} from "./testing.ts";
 
 const install = feishu.install as Required<CredentialsInstall>;
 const bot = { openId: "ou_bot", name: "Orqestra" };
@@ -213,6 +223,437 @@ describe("feishu events", () => {
 		await vi.waitFor(async () =>
 			expect((await named(acted(messageEvent()))).from?.name).toBe("Uma"),
 		);
+	});
+});
+
+describe("feishu document comments", () => {
+	const auth = { token: "tenant-token", credentials: { appId: "cli_app" } };
+
+	it("resolves a local mention's exact reply and author, never the recipient, quote or other replies", async () => {
+		const fake = fakeComments();
+		const event = await commentSessionEvent(
+			commentEvent(),
+			auth,
+			bot.openId,
+			fake.fetch,
+		);
+		expect(event).toEqual({
+			id: 'comment:["cli_app","tenant-1","doc-test","root-1","local"]:reply-1',
+			sessionId: 'comment:["cli_app","tenant-1","doc-test","root-1","local"]',
+			action: "prompted",
+			from: { id: "ou_uma", name: "ou_uma" },
+			issue: null,
+			scope: "doc-test",
+			shared: true,
+			text: "research this",
+			stop: false,
+		});
+		expect(
+			fake.requests.map(({ url, method, body }) => [
+				url.pathname,
+				url.search,
+				method,
+				body,
+			]),
+		).toEqual([
+			[
+				"/open-apis/drive/v1/files/doc-test/comments/batch_query",
+				"?file_type=docx&user_id_type=open_id",
+				"POST",
+				{ comment_ids: ["root-1"] },
+			],
+		]);
+	});
+	it("keeps other people the sender named as ids, dropping only the app's own mention", async () => {
+		const fake = fakeComments();
+		fake.reply.content.elements = [
+			{ type: "person", person: { user_id: bot.openId } },
+			{ type: "text_run", text_run: { text: "compare " } },
+			{ type: "person", person: { user_id: "ou_alice" } },
+			{ type: "text_run", text_run: { text: " with " } },
+			{ type: "person", person: { user_id: "ou_bob" } },
+		];
+		const event = await commentSessionEvent(
+			commentEvent(),
+			auth,
+			bot.openId,
+			fake.fetch,
+		);
+		expect(event?.text).toBe("compare @ou_alice with @ou_bob");
+	});
+	it("requires this app's explicit mention by the root author, corroborated by the exact reply", async () => {
+		for (const invalid of [
+			"app",
+			"not-mentioned",
+			"bot-author",
+			"notification-author",
+			"collaborator",
+			"no-person",
+			"empty",
+		] as const) {
+			const fake = fakeComments();
+			const payload = commentEvent();
+			if (invalid === "app") payload.app_id = "other-app";
+			if (invalid === "not-mentioned") payload.is_mentioned = false;
+			if (invalid === "bot-author") {
+				payload.notice_meta.from_user_id.open_id = "ou_bot";
+				fake.reply.user_id = "ou_bot";
+				fake.root.user_id = "ou_bot";
+			}
+			if (invalid === "notification-author")
+				payload.notice_meta.from_user_id.open_id = "ou_other";
+			if (invalid === "collaborator") {
+				payload.notice_meta.from_user_id.open_id = "ou_other";
+				fake.reply.user_id = "ou_other";
+			}
+			if (invalid === "no-person")
+				fake.reply.content.elements = [
+					{ type: "text_run", text_run: { text: "@ou_bot do this" } },
+				];
+			if (invalid === "empty")
+				fake.reply.content.elements = [
+					{ type: "person", person: { user_id: "ou_bot" } },
+				];
+			expect
+				.soft(
+					await commentSessionEvent(payload, auth, bot.openId, fake.fetch),
+					invalid,
+				)
+				.toBeNull();
+		}
+	});
+	it("finds only the notified reply through pages, continuing the root with a distinct deduplication id", async () => {
+		const fake = fakeComments();
+		const first = await commentSessionEvent(
+			commentEvent(),
+			auth,
+			bot.openId,
+			fake.fetch,
+		);
+		const next = {
+			...fake.reply,
+			reply_id: "reply-2",
+			content: {
+				elements: [
+					{ type: "person", person: { user_id: "ou_bot" } },
+					{ type: "text_run", text_run: { text: " continue" } },
+				],
+			},
+		};
+		fake.pages.set("", {
+			items: [fake.reply],
+			has_more: true,
+			page_token: "next-page",
+		});
+		fake.pages.set("next-page", { items: [next], has_more: false });
+		const payload = commentEvent({
+			replyId: "reply-2",
+			noticeType: "add_reply",
+		});
+		const later = await commentSessionEvent(
+			payload,
+			auth,
+			bot.openId,
+			fake.fetch,
+		);
+		expect(later).toMatchObject({
+			sessionId: first?.sessionId,
+			action: "prompted",
+			text: "continue",
+		});
+		expect(later?.id).not.toBe(first?.id);
+		expect(
+			(
+				await commentSessionEvent(
+					{ ...payload, event_id: "redelivery" },
+					auth,
+					bot.openId,
+					fake.fetch,
+				)
+			)?.id,
+		).toBe(later?.id);
+		expect(
+			fake.requests
+				.filter((r) => r.method === "GET")
+				.map((r) => r.url.searchParams.get("page_token")),
+		).toEqual([null, "next-page", null, "next-page"]);
+	});
+	it("posts only fixed status and trusted private link to the local root, including questions and failures", async () => {
+		const fake = fakeComments();
+		const event = await commentSessionEvent(
+			commentEvent(),
+			auth,
+			bot.openId,
+			fake.fetch,
+		);
+		if (!event) throw new Error("mention ignored");
+		const conversationUrl = "https://orqestra.example/c/private-id";
+		for (const type of ["response", "elicitation", "error", "thought"] as const)
+			await feishu.post(
+				auth,
+				event.sessionId,
+				{
+					type,
+					body: "PRIVATE report / question / tool output https://evil.example/",
+					conversationUrl,
+				},
+				fake.fetch,
+			);
+		const posts = fake.requests.filter(
+			(r) => r.method === "POST" && !r.url.pathname.endsWith("batch_query"),
+		);
+		expect(
+			posts.map(({ url, body }) => [url.pathname, url.search, body]),
+		).toEqual([
+			[
+				"/open-apis/drive/v1/files/doc-test/comments/root-1/replies",
+				"?file_type=docx&user_id_type=open_id",
+				{
+					content: {
+						elements: [
+							{
+								type: "text_run",
+								text_run: {
+									text: `本轮已结束，请在 Orqestra 查看结果。\n${conversationUrl}`,
+								},
+							},
+						],
+					},
+				},
+			],
+			[
+				"/open-apis/drive/v1/files/doc-test/comments/root-1/replies",
+				"?file_type=docx&user_id_type=open_id",
+				{
+					content: {
+						elements: [
+							{
+								type: "text_run",
+								text_run: {
+									text: `需要你的回复，请在 Orqestra 查看问题。\n${conversationUrl}`,
+								},
+							},
+						],
+					},
+				},
+			],
+			[
+				"/open-apis/drive/v1/files/doc-test/comments/root-1/replies",
+				"?file_type=docx&user_id_type=open_id",
+				{
+					content: {
+						elements: [
+							{
+								type: "text_run",
+								text_run: {
+									text: `本轮未能完成，请在 Orqestra 查看状态。\n${conversationUrl}`,
+								},
+							},
+						],
+					},
+				},
+			],
+		]);
+	});
+	it("tells an unlinked sender to connect, and another person to leave it to the owner, instead of implying a question", async () => {
+		const fake = fakeComments();
+		const event = await commentSessionEvent(
+			commentEvent(),
+			auth,
+			bot.openId,
+			fake.fetch,
+		);
+		if (!event) throw new Error("mention ignored");
+		await feishu.post(
+			auth,
+			event.sessionId,
+			{ type: "elicitation", body: "PRIVATE", gate: "account" },
+			fake.fetch,
+		);
+		await feishu.post(
+			auth,
+			event.sessionId,
+			{ type: "error", body: "PRIVATE", gate: "owner" },
+			fake.fetch,
+		);
+		const posts = fake.requests.filter(
+			(r) => r.method === "POST" && !r.url.pathname.endsWith("batch_query"),
+		);
+		expect(posts.map((r) => r.body)).toEqual([
+			{
+				content: {
+					elements: [
+						{
+							type: "text_run",
+							text_run: {
+								text: "请先在 Orqestra 的「连接」页关联你的飞书账号，然后再 @ 我。",
+							},
+						},
+					],
+				},
+			},
+			{
+				content: {
+					elements: [
+						{
+							type: "text_run",
+							text_run: { text: "只有这个任务的发起人可以继续。" },
+						},
+					],
+				},
+			},
+		]);
+	});
+	it("starts each whole-document root independently and acknowledges via a new whole comment, never a reply", async () => {
+		const fake = fakeComments();
+		fake.root.is_whole = true;
+		const payload = commentEvent();
+		const first = await commentSessionEvent(
+			payload,
+			auth,
+			bot.openId,
+			fake.fetch,
+		);
+		expect.soft(first).toMatchObject({
+			action: "created",
+			sessionId: 'comment:["cli_app","tenant-1","doc-test","root-1","whole"]',
+		});
+		if (!first) throw new Error("whole mention ignored");
+		await feishu.post(
+			auth,
+			first.sessionId,
+			{
+				type: "response",
+				body: "PRIVATE",
+				conversationUrl: "https://orqestra.example/c/whole-id",
+			},
+			fake.fetch,
+		);
+		expect.soft(fake.requests.at(-1)).toMatchObject({
+			method: "POST",
+			url: new URL(
+				"https://open.feishu.cn/open-apis/drive/v1/files/doc-test/comments?file_type=docx&user_id_type=open_id",
+			),
+			body: {
+				reply_list: {
+					replies: [
+						{
+							content: {
+								elements: [
+									{
+										type: "text_run",
+										text_run: {
+											text: "本轮已结束，请在 Orqestra 查看结果。\nhttps://orqestra.example/c/whole-id",
+										},
+									},
+								],
+							},
+						},
+					],
+				},
+			},
+		});
+		expect
+			.soft(
+				(
+					await commentSessionEvent(
+						{ ...payload, event_id: "redelivered" },
+						auth,
+						bot.openId,
+						fake.fetch,
+					)
+				)?.id,
+			)
+			.toBe(first.id);
+		expect
+			.soft(
+				await commentSessionEvent(
+					commentEvent({ noticeType: "add_reply" }),
+					auth,
+					bot.openId,
+					fake.fetch,
+				),
+			)
+			.toBeNull();
+		fake.root.comment_id = "root-2";
+		const second = await commentSessionEvent(
+			commentEvent({ commentId: "root-2" }),
+			auth,
+			bot.openId,
+			fake.fetch,
+		);
+		expect
+			.soft(second?.sessionId)
+			.toBe('comment:["cli_app","tenant-1","doc-test","root-2","whole"]');
+	});
+	it("refuses malformed or old-app comment addresses before posting, never redirecting to IM", async () => {
+		const fake = fakeComments();
+		for (const sessionId of [
+			'comment:["old-app","tenant-1","doc-test","root-1","local"]',
+			'comment:["cli_app","tenant-1","doc-test","root-1"]',
+			'comment:["cli_app","tenant-1","doc-test","root-1","unknown"]',
+		])
+			await expect
+				.soft(
+					feishu.post(
+						auth,
+						sessionId,
+						{ type: "error", body: "PRIVATE" },
+						fake.fetch,
+					),
+				)
+				.rejects.toThrow();
+		expect(fake.requests).toHaveLength(0);
+	});
+	it("drops inaccessible comment reads, but leaves transient HTTP and business errors retryable", async () => {
+		for (const [status, code] of [
+			[403, 1069303],
+			[400, 1069304],
+			[400, 1069305],
+			[404, 1069307],
+		]) {
+			await expect
+				.soft(
+					commentSessionEvent(commentEvent(), auth, bot.openId, async () =>
+						Response.json({ code }, { status }),
+					),
+				)
+				.resolves.toBeNull();
+		}
+		for (const [status, code] of [
+			[429, 99991400],
+			[503, 1069399],
+			[400, 1069399],
+			[400, 1064230],
+		]) {
+			await expect
+				.soft(
+					commentSessionEvent(commentEvent(), auth, bot.openId, async () =>
+						Response.json({ code }, { status }),
+					),
+				)
+				.rejects.toThrow();
+		}
+	});
+	it("bounds reply pagination even if Feishu keeps returning fresh cursors", async () => {
+		const fake = fakeComments();
+		let pages = 0;
+		await expect(
+			commentSessionEvent(
+				commentEvent({ replyId: "missing" }),
+				auth,
+				bot.openId,
+				async (input, init) => {
+					if (init?.method !== "GET") return fake.fetch(input, init);
+					if (++pages > 10) throw new Error("boundary exceeded ten pages");
+					return Response.json({
+						code: 0,
+						data: { items: [], has_more: true, page_token: `page-${pages}` },
+					});
+				},
+			),
+		).rejects.toThrow("Feishu comment reply pagination limit reached");
+		expect(pages).toBe(10);
 	});
 });
 

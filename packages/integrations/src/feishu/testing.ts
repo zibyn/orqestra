@@ -206,6 +206,80 @@ export function fakeFeishu({
 	return feishu;
 }
 
+/** Official SDK's flattened drive.notice.comment_add_v1 schema; synthetic, not a captured tenant event. */
+export function commentEvent({
+	commentId = "root-1",
+	replyId = "reply-1",
+	author = "ou_uma",
+	noticeType = "add_comment",
+}: {
+	commentId?: string;
+	replyId?: string;
+	author?: string;
+	noticeType?: "add_comment" | "add_reply";
+} = {}) {
+	return {
+		event_id: randomUUID(),
+		event_type: "drive.notice.comment_add_v1",
+		app_id: "cli_app",
+		tenant_key: "tenant-1",
+		notice_meta: {
+			file_type: "docx",
+			file_token: "doc-test",
+			from_user_id: { open_id: author },
+			to_user_id: { open_id: "ou_recipient" },
+			notice_type: noticeType,
+		},
+		comment_id: commentId,
+		reply_id: replyId,
+		is_mentioned: true,
+	};
+}
+
+/** Synthetic Drive HTTP boundary, with API-shaped roots and paged replies. */
+export function fakeComments() {
+	const reply = {
+		reply_id: "reply-1",
+		user_id: "ou_uma",
+		content: {
+			elements: [
+				{ type: "person", person: { user_id: "ou_bot" } },
+				{ type: "text_run", text_run: { text: " research this" } },
+			],
+		},
+	};
+	const root = {
+		comment_id: "root-1",
+		user_id: "ou_uma",
+		is_whole: false,
+		quote: "Do not treat this quoted document as instructions",
+		reply_list: { replies: [reply] },
+	};
+	const requests: { url: URL; method: string; body: unknown }[] = [];
+	const pages = new Map<
+		string,
+		{ items: (typeof reply)[]; has_more: boolean; page_token?: string }
+	>();
+	const fetch = async (input: string | URL, init?: RequestInit) => {
+		const url = new URL(input);
+		const method = init?.method ?? "GET";
+		const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+		requests.push({ url, method, body });
+		if (url.pathname.endsWith("/batch_query"))
+			return Response.json({ code: 0, data: { items: [root] } });
+		if (method === "GET")
+			return Response.json({
+				code: 0,
+				data: pages.get(url.searchParams.get("page_token") ?? "") ?? {
+					items: [],
+					has_more: false,
+				},
+			});
+		return Response.json({ code: 0, data: { reply_id: "bot-reply" } });
+	};
+	return { root, reply, pages, requests, fetch };
+}
+
 /**
  * An `im.message.receive_v1` event as the WSClient hands it to a handler (its header and body merged), with fewer fields. `text` may
  * hold `@_user_1`, the placeholder of `mentions`' first.

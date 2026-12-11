@@ -74,12 +74,12 @@ export async function startAgentWorker(
 					telemetry,
 					captureContent,
 				}),
-			{ fetch },
+			{ fetch, orqestraUrl },
 		),
 		{
 			...options,
 			onFailed: (id, error, jobId) =>
-				reportSessionFailure(id, error, jobId, { fetch }),
+				reportSessionFailure(id, error, jobId, { fetch, orqestraUrl }),
 		},
 	);
 	// each source's events, however they arrive, are worked on from its queue; a held connection only queues them

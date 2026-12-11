@@ -24,7 +24,13 @@ import {
 import type { AgentDefinition } from "@orqestra/agents";
 import type { ConversationEvent } from "@orqestra/conversations";
 import { memoryStore } from "@orqestra/db/store";
-import { fakeLinear, memoryOrrery } from "@orqestra/integrations/testing";
+import {
+	commentEvent,
+	fakeComments,
+	fakeFeishu,
+	fakeLinear,
+	memoryOrrery,
+} from "@orqestra/integrations/testing";
 import {
 	fakeAuthorizationServer,
 	fakeMcpServer,
@@ -33,6 +39,20 @@ import {
 import { zip } from "@orqestra/skills/test-zip";
 import { createPostgresBackend, Worker } from "bullmq";
 import { openToolbox } from "./runtime/toolbox.ts";
+
+// No real Feishu socket in worker seam tests; SDK transport is an external boundary.
+mock.module("@larksuiteoapi/node-sdk", () => ({
+	LoggerLevel: { warn: 2 },
+	EventDispatcher: class {
+		register() {
+			return this;
+		}
+	},
+	WSClient: class {
+		async start() {}
+		close() {}
+	},
+}));
 
 // the push service, as web-push reaches it from @orqestra/conversations: each Alert recorded
 const pushed: { status: string; url: string }[] = [];
@@ -56,6 +76,7 @@ const { db } = await import("@orqestra/db");
 const { asc, eq, sql } = await import("drizzle-orm");
 const {
 	limits,
+	integrationAccount,
 	integrationInstallation,
 	integrationSession,
 	pushSubscription,
@@ -71,6 +92,10 @@ const {
 	MAX_SUBAGENTS_PER_USER_MESSAGE,
 } = await import("@orqestra/conversations");
 const { linear: linearSource } = await import("@orqestra/integrations/linear");
+const { feishu: feishuSource, commentSessionEvent } = await import(
+	"@orqestra/integrations/feishu"
+);
+const { queueEvent } = await import("@orqestra/integrations");
 const { createCapabilities } = await import("./capabilities.ts");
 // one store, as the api and worker share one
 const { store } = memoryStore();
@@ -178,9 +203,15 @@ let slow = newSlow();
 let as: ReturnType<typeof fakeAuthorizationServer> | undefined;
 /** Linear, which the app posts its Agent Sessions' activities to. */
 let linear = fakeLinear();
+let feishu = fakeFeishu();
+let comments = fakeComments();
 const fetchFake = (async (input: string | URL, init?: RequestInit) => {
 	const host = new URL(String(input)).hostname;
 	if (host === "api.linear.app") return linear.fetch(input, init);
+	if (host === "open.feishu.cn")
+		return String(input).includes("/drive/")
+			? comments.fetch(input, init)
+			: feishu.fetch(input, init);
 	if (host === "slow.example.com")
 		return as ? as.guard(slow.fetch)(input, init) : slow.fetch(input, init);
 	if (as && host === "as.example.com") return as.fetch(input, init);
@@ -399,6 +430,7 @@ describe.skipIf(!url)(
 					fetch: fetchFake,
 					connections,
 					telemetry,
+					orqestraUrl: "https://orqestra.example/ignored-base-path",
 				},
 			);
 		};
@@ -1163,6 +1195,134 @@ describe.skipIf(!url)(
 			expect(row.purpose).toBe("step");
 			expect(row.outputTokens).toBeGreaterThan(0);
 			expect(await usageOf(unreached)).toEqual([]);
+		});
+
+		describe("Feishu document comment sessions", () => {
+			let defaultAgent: AgentDefinition;
+			let originalFetch: typeof globalThis.fetch;
+			let tenantKey: string;
+			beforeEach(async () => {
+				tenantKey = crypto.randomUUID();
+				feishu = fakeFeishu();
+				comments = fakeComments();
+				originalFetch = globalThis.fetch;
+				globalThis.fetch = fetchFake;
+				const loaded = await current();
+				defaultAgent = loaded.defaultAgent;
+				loaded.defaultAgent = fauxAgent;
+				await db.insert(integrationInstallation).values({
+					kind: "feishu",
+					credentials: encryptSecret(
+						JSON.stringify({
+							appId: feishu.appId,
+							appSecret: feishu.appSecret,
+						}),
+					),
+					workspace: "Test tenant",
+				});
+				await db
+					.insert(user)
+					.values({ id: userId, name: "Uma", lastActiveAt: new Date() });
+				await db.insert(integrationAccount).values({
+					kind: "feishu",
+					externalId: "ou_uma",
+					userId,
+					name: "Uma",
+				});
+			});
+			afterEach(async () => {
+				globalThis.fetch = originalFetch;
+				(await current()).defaultAgent = defaultAgent;
+			});
+			const deliverComment = async (payload = commentEvent()) => {
+				const event = await commentSessionEvent(
+					{ ...payload, tenant_key: tenantKey },
+					{ token: "test-token", credentials: { appId: feishu.appId } },
+					feishu.bot.open_id,
+					fetchFake,
+				);
+				if (event) await queueEvent(feishuSource, event);
+				return event;
+			};
+			const commentPosts = () =>
+				comments.requests.filter(
+					(request) =>
+						request.method === "POST" &&
+						!request.url.pathname.endsWith("/batch_query"),
+				);
+
+			it("queues a comment once, owns a private Conversation, and posts only its fixed status and private URL", async () => {
+				script({
+					parent: [
+						fauxAssistantMessage(
+							"PRIVATE research report https://untrusted.example/",
+						),
+					],
+				});
+				const payload = commentEvent();
+				await deliverComment(payload);
+				await deliverComment({ ...payload, event_id: crypto.randomUUID() });
+				const listed = await waitFor(
+					() => conversations.list(userId),
+					(v) => v.length === 1 && v[0].status === "idle",
+				);
+				const id = listed[0].id;
+				const view = await conversations.get(userId, id);
+				expect(JSON.stringify(view?.messages)).toContain(
+					"PRIVATE research report",
+				);
+				expect(await conversations.get("other-user", id)).toBeFalsy();
+				await waitFor(
+					async () => commentPosts(),
+					(v) => v.length > 0,
+				);
+				expect(commentPosts().map((r) => [r.url.pathname, r.body])).toEqual([
+					[
+						"/open-apis/drive/v1/files/doc-test/comments/root-1/replies",
+						{
+							content: {
+								elements: [
+									{
+										type: "text_run",
+										text_run: {
+											text: `本轮已结束，请在 Orqestra 查看结果。\nhttps://orqestra.example/c/${id}`,
+										},
+									},
+								],
+							},
+						},
+					],
+				]);
+				expect(
+					view?.messages.filter((m) => m.message.role === "user"),
+				).toHaveLength(1);
+			});
+			it("tells an unlinked author to connect, and opens no Conversation", async () => {
+				comments.reply.user_id = "ou_stranger";
+				comments.root.user_id = "ou_stranger";
+				expect(
+					await deliverComment(commentEvent({ author: "ou_stranger" })),
+				).toBeTruthy();
+				await waitFor(
+					async () => commentPosts(),
+					(v) => v.length > 0,
+				);
+				expect(commentPosts().map((r) => r.body)).toEqual([
+					{
+						content: {
+							elements: [
+								{
+									type: "text_run",
+									text_run: {
+										text: "请先在 Orqestra 的「连接」页关联你的飞书账号，然后再 @ 我。",
+									},
+								},
+							],
+						},
+					},
+				]);
+				expect(await conversations.list(userId)).toEqual([]);
+			});
 		});
 
 		describe("a Linear Agent Session's Conversation", () => {

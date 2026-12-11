@@ -549,6 +549,7 @@ describe.skipIf(!url)("a chat's sessions", () => {
 			{
 				type: "elicitation",
 				body: "I sent you a link where only you can read it: open it while signed in to Orqestra to connect your Fake Chat account, then write here again.",
+				gate: "account",
 			},
 		]);
 		await send({ text: "Did you?" });
@@ -556,6 +557,7 @@ describe.skipIf(!url)("a chat's sessions", () => {
 		expect(posted().at(-1)).toEqual({
 			type: "elicitation",
 			body: "I sent you a link a few minutes ago where only you can read it: open it while signed in to Orqestra to connect your Fake Chat account, then write here again.",
+			gate: "account",
 		});
 
 		const reachable = chat.source;
@@ -576,6 +578,7 @@ describe.skipIf(!url)("a chat's sessions", () => {
 		expect(posted().at(-1)).toEqual({
 			type: "elicitation",
 			body: "Message me directly first, so I can send you a link to connect your Fake Chat account to Orqestra, then write here again.",
+			gate: "account",
 		});
 		expect(JSON.stringify(chat.posted)).not.toContain("link=");
 		// not counted as sent: once Ugo can be reached, he is sent one
@@ -642,10 +645,12 @@ describe.skipIf(!url)("a chat's sessions", () => {
 			{
 				type: "error",
 				body: "Only the person who started this session can direct it.",
+				gate: "owner",
 			},
 			{
 				type: "error",
 				body: "Only the person who started this session can direct it.",
+				gate: "owner",
 			},
 		]);
 		expect(await db.select().from(integrationSession)).toHaveLength(1);
