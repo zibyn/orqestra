@@ -430,6 +430,12 @@ export async function commentSessionEvent(
 			from: { id: reply.user_id, name: reply.user_id },
 			issue: null,
 			scope: meta.file_token,
+			context: {
+				kind: "doc-comment",
+				docToken: meta.file_token,
+				commentId: root.comment_id,
+				whole: root.is_whole,
+			},
 			shared: true,
 			text,
 			stop: false,
@@ -768,8 +774,8 @@ export const feishu: WorkSource = {
 					: gate === "owner"
 						? "只有这个任务的发起人可以继续。"
 						: {
-								response: "本轮已结束，请在 Orqestra 查看结果。",
-								elicitation: "需要你的回复，请在 Orqestra 查看问题。",
+								response: "本轮已结束，结果见文档或 Orqestra。",
+								elicitation: "需要你的回复，请在文档或 Orqestra 查看。",
 								error: "本轮未能完成，请在 Orqestra 查看状态。",
 							}[type];
 			const content = {
@@ -811,12 +817,22 @@ export const feishu: WorkSource = {
 		});
 	},
 
-	// who wrote, where, and what they wrote
-	firstMessage: (event: SessionEvent) =>
-		[
-			`${event.from?.name ?? "Someone"} wrote to the bot in Feishu, ${event.shared ? `in the group chat ${event.scope}` : "one-to-one"}:`,
+	// who wrote, where, and what they wrote; a document comment names its document, whose tools take the token
+	firstMessage: (event: SessionEvent) => {
+		const where =
+			event.context?.kind === "doc-comment"
+				? `in a comment on the Feishu document ${event.context.docToken}`
+				: event.shared
+					? `in the group chat ${event.scope}`
+					: "one-to-one";
+		return [
+			`${event.from?.name ?? "Someone"} wrote to the bot in Feishu, ${where}:`,
 			event.text,
+			event.context?.kind === "doc-comment"
+				? "The Feishu document tools take this token; write long results to the document."
+				: undefined,
 		]
 			.filter(Boolean)
-			.join("\n\n"),
+			.join("\n\n");
+	},
 };

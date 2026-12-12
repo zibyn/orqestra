@@ -1285,7 +1285,7 @@ describe.skipIf(!url)(
 									{
 										type: "text_run",
 										text_run: {
-											text: `本轮已结束，请在 Orqestra 查看结果。\nhttps://orqestra.example/c/${id}`,
+											text: `本轮已结束，结果见文档或 Orqestra。\nhttps://orqestra.example/c/${id}`,
 										},
 									},
 								],

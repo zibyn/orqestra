@@ -11,7 +11,7 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 - **Subagent**：Agent 可以把任务交给后台运行的 Subagent，完成后结果自动交回。
 - **Provider 与 Model**：内置 pi 的 Provider 目录，填 API Key 即可启用；密钥在数据库中加密保存。
 - **Tool**：Search / Scrape（Tavily、Firecrawl、DeepSeek）、MCP Server。
-- **Integration**：Admin 把 Orqestra 作为应用安装到 Linear workspace，在 Linear 里指派 issue 或提及它就会开一个 Conversation，Run 的回复、提问或失败回到 Linear。
+- **Integration**：Admin 把 Orqestra 作为应用安装到 Linear、GitHub、飞书、企微或邮箱；在那里指派 issue、在文档评论里 @、在群里 @ 或写信给它，就会开一个 Conversation，Run 的回复、提问或失败回到原处。共享位置只发固定状态和私有链接，不发 Agent 正文。
 - **Skill**：遵循 Agent Skills 标准，脚本在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行。
 - **配置热加载**：控制台保存后 api 与 worker 自动重新加载，无需重启。
 
