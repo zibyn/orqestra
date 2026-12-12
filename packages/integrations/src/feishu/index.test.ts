@@ -244,6 +244,12 @@ describe("feishu document comments", () => {
 			from: { id: "ou_uma", name: "ou_uma" },
 			issue: null,
 			scope: "doc-test",
+			context: {
+				kind: "doc-comment",
+				docToken: "doc-test",
+				commentId: "root-1",
+				whole: false,
+			},
 			shared: true,
 			text: "research this",
 			stop: false,
@@ -414,7 +420,7 @@ describe("feishu document comments", () => {
 							{
 								type: "text_run",
 								text_run: {
-									text: `本轮已结束，请在 Orqestra 查看结果。\n${conversationUrl}`,
+									text: `本轮已结束，结果见文档或 Orqestra。\n${conversationUrl}`,
 								},
 							},
 						],
@@ -430,7 +436,7 @@ describe("feishu document comments", () => {
 							{
 								type: "text_run",
 								text_run: {
-									text: `需要你的回复，请在 Orqestra 查看问题。\n${conversationUrl}`,
+									text: `需要你的回复，请在文档或 Orqestra 查看。\n${conversationUrl}`,
 								},
 							},
 						],
@@ -543,7 +549,7 @@ describe("feishu document comments", () => {
 									{
 										type: "text_run",
 										text_run: {
-											text: "本轮已结束，请在 Orqestra 查看结果。\nhttps://orqestra.example/c/whole-id",
+											text: "本轮已结束，结果见文档或 Orqestra。\nhttps://orqestra.example/c/whole-id",
 										},
 									},
 								],
@@ -799,6 +805,29 @@ describe("feishu firstMessage", () => {
 		};
 		expect(feishu.firstMessage(event)).toBe(
 			"Uma wrote to the bot in Feishu, in the group chat oc_group:\n\nfix it",
+		);
+	});
+	it("names the document a comment is on, not a group chat", () => {
+		expect(
+			feishu.firstMessage({
+				id: 'comment:["cli_app","tenant-1","doc-test","root-1","local"]:reply-1',
+				sessionId: 'comment:["cli_app","tenant-1","doc-test","root-1","local"]',
+				action: "prompted",
+				from: { id: "ou_uma", name: "Uma" },
+				issue: null,
+				scope: "doc-test",
+				context: {
+					kind: "doc-comment",
+					docToken: "doc-test",
+					commentId: "root-1",
+					whole: false,
+				},
+				shared: true,
+				text: "research this",
+				stop: false,
+			}),
+		).toBe(
+			"Uma wrote to the bot in Feishu, in a comment on the Feishu document doc-test:\n\nresearch this\n\nThe Feishu document tools take this token; write long results to the document.",
 		);
 	});
 });

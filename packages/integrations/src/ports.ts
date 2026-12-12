@@ -156,6 +156,20 @@ export interface SandboxClient {
 	): Promise<void>;
 }
 
+/**
+ * Where in the Integration the work was handed in, when `scope` alone cannot say it: a document comment names the document its
+ * token belongs to and the comment thread it continues, so the Agent can read and write the document with the Integration's tools.
+ */
+export type SurfaceContext = {
+	kind: "doc-comment";
+	/** The document's token, which the Integration's document tools take. */
+	docToken: string;
+	/** The root comment the reply belongs to; a whole-document comment is its own root. */
+	commentId: string;
+	/** True for a whole-document comment, which has no reply thread. */
+	whole: boolean;
+};
+
 /** An Integration Session started (`created`: the app was delegated an issue, mentioned or written to), prompted again, or asked to start afresh (`reset`, a chat's `/new`), as the worker acts on it. */
 export type SessionEvent = {
 	/** One per session start or prompt: a redelivery is the same job. */
@@ -171,8 +185,10 @@ export type SessionEvent = {
 		description: string | null;
 		url: string;
 	} | null;
-	/** Where in the Integration the work was handed in (a Linear team's key, a repository, a chat), which the Admin maps to a repository; null when nowhere. */
+	/** Where in the Integration the work was handed in (a Linear team's key, a repository, a chat, a document), which the Admin maps to a repository; null when nowhere. */
 	scope: string | null;
+	/** The shape of that place, when the source can say more than `scope` does. */
+	context?: SurfaceContext;
 	/** People other than the sender read what is posted into the session: an issue, a group chat. */
 	shared: boolean;
 	/** The comment that mentioned the app, the message, or the prompt. */
