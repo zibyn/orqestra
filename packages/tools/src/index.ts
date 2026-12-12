@@ -1,7 +1,7 @@
 // The built-in Tools: which are available, and those of one Run. An MCP Server's Tools are @orqestra/mcp's.
 // A leaf: knows nothing of how the services are stored or configured.
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type TSchema, Type } from "@earendil-works/pi-ai";
+import { int, obj, opt, type Schema, str } from "@earendil-works/pi-schema";
 import { cut } from "@orqestra/db/cut";
 import type { Fetch } from "@orqestra/integrations";
 import { deepseek } from "@orqestra/integrations/deepseek";
@@ -52,7 +52,7 @@ export const availableBuiltinTools = (services: ToolServices): ToolName[] =>
 const text = (t: string) => [{ type: "text" as const, text: t }];
 
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
-const tool = <T extends TSchema>(t: AgentTool<T>) => t as unknown as AgentTool;
+const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
 /** Search, Scrape and Parse, those of them `offered` that are available; Parse only with the Run's `files`. */
 export function builtinTools(
@@ -81,10 +81,10 @@ export function builtinTools(
 				label: "Search",
 				description:
 					"Search the web. Returns matching pages with their title, URL and a snippet.",
-				parameters: Type.Object({
-					query: Type.String({ description: "What to search for" }),
-					count: Type.Optional(
-						Type.Integer({
+				parameters: obj({
+					query: str({ description: "What to search for" }),
+					count: opt(
+						int({
 							minimum: 1,
 							maximum: 20,
 							description: "How many results, 5 by default",
@@ -113,8 +113,8 @@ export function builtinTools(
 				name: "scrape",
 				label: "Scrape",
 				description: "Read one web page and return its content as Markdown.",
-				parameters: Type.Object({
-					url: Type.String({ description: "The page's http(s) URL" }),
+				parameters: obj({
+					url: str({ description: "The page's http(s) URL" }),
 				}),
 				execute: async (_id, { url }, signal) => ({
 					content: text(cut(await provider.scrape(url, signal))),

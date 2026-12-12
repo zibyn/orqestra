@@ -1,5 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { Type } from "@earendil-works/pi-ai";
+import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { ObjectStore } from "@orqestra/db/store";
 import type { ParserClient } from "@orqestra/integrations";
 
@@ -110,23 +110,23 @@ export function parseTool(client: ParserClient, files: ParseFiles) {
 }
 
 const parameters = () =>
-	Type.Object({
-		name: Type.String({ description: "The attachment's file name" }),
-		pages: Type.Optional(
-			Type.String({
+	obj({
+		name: str({ description: "The attachment's file name" }),
+		pages: opt(
+			str({
 				description:
 					'Which pages to parse, e.g. "1-50" or "2,4-6"; all by default. Needed for documents over the page limit of MinerU',
 			}),
 		),
-		offset: Type.Optional(
-			Type.Integer({
+		offset: opt(
+			int({
 				minimum: 0,
 				description:
 					"Where in the Markdown to start, in characters; 0 by default",
 			}),
 		),
-		limit: Type.Optional(
-			Type.Integer({
+		limit: opt(
+			int({
 				minimum: 1,
 				maximum: PAGE_CHARS,
 				description: `How many characters to return, ${PAGE_CHARS} by default`,

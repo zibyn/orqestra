@@ -96,7 +96,8 @@ async function putFiles(
 		[...missing.values()].map((f) =>
 			store.put(
 				objectKey(name, f.sha256),
-				new Response(f.content).body as ReadableStream<Uint8Array>,
+				new Response(f.content as Uint8Array<ArrayBuffer>)
+					.body as ReadableStream<Uint8Array>,
 				{ signal, keepOnFailure: true },
 			),
 		),

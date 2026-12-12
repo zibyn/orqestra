@@ -280,23 +280,22 @@ describe("openMcpTools with MCP Servers", () => {
 		await close();
 	});
 
-	it.each<McpEra>([
-		"legacy",
-		"dual",
-		"modern",
-	])("calls the Tools of a %s server", async (era) => {
-		const fake = fakeServer([echo], era);
-		const { tools, close } = await openMcpTools(config("s"), ["mcp:s"], {
-			signal: never,
-			fetch: fake.fetch,
-		});
-		const result = await tools[0].execute("1", { text: "hi" }, never);
-		expect(result).toMatchObject({
-			isError: false,
-			content: [{ type: "text", text: "hi" }],
-		});
-		await close();
-	});
+	it.each<McpEra>(["legacy", "dual", "modern"])(
+		"calls the Tools of a %s server",
+		async (era) => {
+			const fake = fakeServer([echo], era);
+			const { tools, close } = await openMcpTools(config("s"), ["mcp:s"], {
+				signal: never,
+				fetch: fake.fetch,
+			});
+			const result = await tools[0].execute("1", { text: "hi" }, never);
+			expect(result).toMatchObject({
+				isError: false,
+				content: [{ type: "text", text: "hi" }],
+			});
+			await close();
+		},
+	);
 
 	it("fails a call whose service asks for more input, saying Orqestra does not support that", async () => {
 		const fake = fakeServer(
@@ -744,24 +743,23 @@ describe("openMcpTools with Background Calls", () => {
 			"io.modelcontextprotocol/tasks",
 		);
 
-	it.each([
-		"legacy",
-		"dual",
-		"modern",
-	] as const)("answers an immediate result as before on a %s server", async (era) => {
-		const fake = fakeServer([echo], era);
-		const { tools, close } = await openMcpTools(config("s"), ["mcp:s"], {
-			signal: never,
-			fetch: fake.fetch,
-			backgroundCall,
-		});
-		const result = await tools[0].execute("1", { text: "hi" }, never);
-		expect(result).toMatchObject({
-			content: [{ type: "text", text: "hi" }],
-			isError: false,
-		});
-		await close();
-	});
+	it.each(["legacy", "dual", "modern"] as const)(
+		"answers an immediate result as before on a %s server",
+		async (era) => {
+			const fake = fakeServer([echo], era);
+			const { tools, close } = await openMcpTools(config("s"), ["mcp:s"], {
+				signal: never,
+				fetch: fake.fetch,
+				backgroundCall,
+			});
+			const result = await tools[0].execute("1", { text: "hi" }, never);
+			expect(result).toMatchObject({
+				content: [{ type: "text", text: "hi" }],
+				isError: false,
+			});
+			await close();
+		},
+	);
 
 	it("declares the Tasks extension on every Tool call, and not without a way to start a Background Call", async () => {
 		const fake = fakeServer([echo], "modern");

@@ -22,26 +22,25 @@ const tools = [
 ];
 
 describe("MCP Server connection test", () => {
-	it.each<McpEra>([
-		"legacy",
-		"dual",
-		"modern",
-	])("lists the Tools of a %s server by name and description, sending the server's headers on every request", async (era) => {
-		const fake = fakeMcpServer({ era, tools });
-		const result = await testMcpServer(server, { fetch: fake.fetch });
-		expect(result).toEqual({
-			ok: true,
-			tools: [
-				{ name: "search_docs", description: "Search the docs" },
-				{ name: "no_description", description: undefined },
-			],
-		});
-		expect(fake.requests.map((r) => r.method)).toContain("tools/list");
-		for (const r of fake.requests) {
-			expect(r.url).toBe("http://mcp.internal/mcp");
-			expect(r.headers.get("authorization")).toBe("Bearer s3cret");
-		}
-	});
+	it.each<McpEra>(["legacy", "dual", "modern"])(
+		"lists the Tools of a %s server by name and description, sending the server's headers on every request",
+		async (era) => {
+			const fake = fakeMcpServer({ era, tools });
+			const result = await testMcpServer(server, { fetch: fake.fetch });
+			expect(result).toEqual({
+				ok: true,
+				tools: [
+					{ name: "search_docs", description: "Search the docs" },
+					{ name: "no_description", description: undefined },
+				],
+			});
+			expect(fake.requests.map((r) => r.method)).toContain("tools/list");
+			for (const r of fake.requests) {
+				expect(r.url).toBe("http://mcp.internal/mcp");
+				expect(r.headers.get("authorization")).toBe("Bearer s3cret");
+			}
+		},
+	);
 
 	it("talks 2026-07-28 to a server that speaks both", async () => {
 		const fake = fakeMcpServer({ era: "dual", tools });

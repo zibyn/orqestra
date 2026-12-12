@@ -116,7 +116,7 @@ export async function pollBackgroundCall(
 	const row = await db.query.backgroundCall.findFirst({
 		where: eq(backgroundCall.id, id),
 	});
-	if (!row || row.status !== "running" || row.jobId !== jobId) return;
+	if (row?.status !== "running" || row.jobId !== jobId) return;
 	const cfg = await config();
 	const server = cfg.mcpServers[row.mcpServerId];
 	if (!server)

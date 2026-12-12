@@ -1,5 +1,5 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { Type } from "@earendil-works/pi-ai";
+import { unsafe } from "@earendil-works/pi-schema";
 import {
 	type AuthProvider,
 	type CallToolResult,
@@ -197,7 +197,7 @@ export async function mcpTools(
 						label: t.title ?? t.name,
 						description: t.description ?? t.name,
 						// Providers require an object schema, and some reject one without `properties`
-						parameters: Type.Unsafe({
+						parameters: unsafe({
 							...t.inputSchema,
 							type: "object",
 							properties: t.inputSchema.properties ?? {},

@@ -281,10 +281,7 @@ function LibraryPage() {
 												size="icon-sm"
 												nativeButton={false}
 												className="text-muted-foreground"
-												render={
-													// biome-ignore lint/a11y/useAnchorContent: labelled by aria-label; the icon is its content
-													<a href={`/api/files/${file.id}`} download />
-												}
+												render={<a href={`/api/files/${file.id}`} download />}
 												aria-label={m.file_download({
 													name: displayName(file.name),
 												})}

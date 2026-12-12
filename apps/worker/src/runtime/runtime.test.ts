@@ -289,7 +289,7 @@ describe("runAgent", () => {
 
 		// a Subagent at the deepest level cannot start Subagents in turn
 		const offered = JSON.stringify(
-			(first?.messages[0] as { toolsAdded?: unknown }).toolsAdded,
+			(first?.messages[0] as { toolsAdded?: unknown } | undefined)?.toolsAdded,
 		);
 		expect(offered).toContain("search");
 		expect(offered).not.toContain("subagent");
@@ -325,7 +325,8 @@ describe("runAgent", () => {
 
 		expect(
 			JSON.stringify(
-				(first?.messages[0] as { toolsAdded?: unknown }).toolsAdded,
+				(first?.messages[0] as { toolsAdded?: unknown } | undefined)
+					?.toolsAdded,
 			),
 		).toContain("subagent_message");
 	});
@@ -712,7 +713,8 @@ describe("runAgent with Skills", () => {
 		r.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 	// pi carries the prompt in the transcript's first, system, message
 	const systemPrompt = (c?: Context) =>
-		(c?.messages[0] as unknown as { role: string; content: string }).content;
+		(c?.messages[0] as unknown as { role: string; content: string } | undefined)
+			?.content ?? "";
 	// besides the Subagent, Question and Timer Tools every top-level Agent has
 	const offeredTools = (c?: Context) =>
 		(
@@ -1031,10 +1033,13 @@ describe("runAgent with memory", () => {
 			...options,
 		});
 	const prompt = (c?: Context) =>
-		(c?.messages[0] as unknown as { content: string }).content;
+		(c?.messages[0] as unknown as { content: string } | undefined)?.content ??
+		"";
 	const tools = (c?: Context) =>
 		String(
-			JSON.stringify((c?.messages[0] as { toolsAdded?: unknown }).toolsAdded),
+			JSON.stringify(
+				(c?.messages[0] as { toolsAdded?: unknown } | undefined)?.toolsAdded,
+			),
 		);
 	const results = (m: ReturnType<typeof memoryRun>) =>
 		m.saved.filter((s): s is ToolResultMessage => s.role === "toolResult");
@@ -1398,7 +1403,8 @@ describe("runAgent with memory", () => {
 		await runAgent(later.run, memDeps);
 		expect(roles(later.saved)).toEqual(["assistant", "memory", "assistant"]);
 		expect(later.saved[1]).toMatchObject({ role: "memory", kind: "changes" });
-		const changes = (last?.messages.at(-1) as { content: string }).content;
+		const changes =
+			(last?.messages.at(-1) as { content: string } | undefined)?.content ?? "";
 		expect(changes).toMatch(/^<memory_changes rev="[0-9a-f]+">/);
 		expect(changes).toContain("- added prefs/drink: Drinks tea");
 		expect(changes).toContain(`changed since rev ${snapshot.rev}`);

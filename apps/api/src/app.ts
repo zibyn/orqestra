@@ -27,8 +27,8 @@ import { usageRoutes } from "./usage.ts";
 import { users } from "./users.ts";
 
 export type { ConversationEvent } from "@orqestra/conversations";
-export type { User };
 export type { SaveError, SaveErrors } from "./saved.ts";
+export type { User };
 
 /**
  * Reads the signed-in User from a request, refreshing the session when due. Every cookie in

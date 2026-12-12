@@ -6,7 +6,7 @@ import {
 	scheduledTask,
 } from "@orqestra/db/schema";
 import { and, eq, or, sql } from "drizzle-orm";
-import webpush from "web-push";
+import { sendNotification } from "web-push";
 
 /** How what an Alert tells of ended: a Run (a Question waits for the User), or a Scheduled Task that paused or finished on its own. */
 export type AlertStatus =
@@ -43,19 +43,17 @@ export async function sendAlert(userId: string, alert: Alert) {
 			.where(eq(pushSubscription.userId, userId));
 		await Promise.all(
 			subs.map((s) =>
-				webpush
-					.sendNotification(s, JSON.stringify(alert), {
-						vapidDetails,
-						// a day late is still worth knowing
-						TTL: 86_400,
-					})
-					.catch(async (error: { statusCode?: number }) => {
-						if (error.statusCode === 404 || error.statusCode === 410)
-							await db
-								.delete(pushSubscription)
-								.where(eq(pushSubscription.id, s.id));
-						else console.error(`could not push an Alert to ${s.id}`, error);
-					}),
+				sendNotification(s, JSON.stringify(alert), {
+					vapidDetails,
+					// a day late is still worth knowing
+					TTL: 86_400,
+				}).catch(async (error: { statusCode?: number }) => {
+					if (error.statusCode === 404 || error.statusCode === 410)
+						await db
+							.delete(pushSubscription)
+							.where(eq(pushSubscription.id, s.id));
+					else console.error(`could not push an Alert to ${s.id}`, error);
+				}),
 			),
 		);
 	} catch (error) {

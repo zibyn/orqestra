@@ -740,14 +740,14 @@ describe.skipIf(!url)(
 					v.subagents.length === 3 &&
 					v.subagents.every((s) => s.outcome === "completed"),
 			);
-			const ran = turns.map((t) => `${t.model.id} ${t.thinking}`).toSorted();
+			const ran = [...turns.map((t) => `${t.model.id} ${t.thinking}`)].sort();
 			expect(ran).toEqual(
 				[
 					// faux-small offers no thinking, so the template's level falls to its default
 					"faux-small off",
 					"faux-1 high",
 					`faux-1 ${parentTurn?.thinking}`,
-				].toSorted(),
+				].sort(),
 			);
 		});
 

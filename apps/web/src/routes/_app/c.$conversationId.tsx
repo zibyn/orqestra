@@ -704,7 +704,6 @@ function FileDownload({
 			<DownloadIcon className="mr-1 size-4 text-muted-foreground" />
 			<AttachmentTrigger
 				render={
-					// biome-ignore lint/a11y/useAnchorContent: labelled by aria-label; the visible name sits beside it
 					<a
 						href={href}
 						aria-label={m.file_download({ name: attachment.name })}

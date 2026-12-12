@@ -63,7 +63,10 @@ export const skills = (
 					return status(422, {
 						errors: { file: { code: "skill_zip_invalid" } },
 					});
-				const zip = await readAtMost(request.body, SKILL_ZIP_MAX_BYTES);
+				const zip = await readAtMost(
+					request.body as unknown as ReadableStream<Uint8Array>,
+					SKILL_ZIP_MAX_BYTES,
+				);
 				if (!zip) return tooLarge();
 				return saved(await skills.upload(zip, query.replace === "true"));
 			},

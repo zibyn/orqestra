@@ -112,7 +112,8 @@ export const memoryRoutes = (
 					)
 					.delete("/:path", async ({ mine, params, status }) => {
 						try {
-							await mine.delete(params.path);
+							// Elysia leaves %2F encoded in a path parameter; a Memory's path is the whole segment, slashes included
+							await mine.delete(params.path.replace(/%2f/gi, "/"));
 							return status(204);
 						} catch (e) {
 							// such as a write of the Agent's landing meanwhile

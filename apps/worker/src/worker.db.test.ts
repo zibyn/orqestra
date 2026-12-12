@@ -61,10 +61,8 @@ mock.module(
 		paths: [require.resolve("@orqestra/conversations")],
 	}),
 	() => ({
-		default: {
-			sendNotification: async (_: unknown, payload: string) => {
-				pushed.push(JSON.parse(payload));
-			},
+		sendNotification: async (_: unknown, payload: string) => {
+			pushed.push(JSON.parse(payload));
 		},
 	}),
 );
@@ -502,7 +500,9 @@ describe.skipIf(!url)(
 			]);
 			const reply = view?.messages[1];
 			expect(reply?.model).toBe("faux/faux-1");
-			expect((reply?.message as AssistantMessage).content).toMatchObject([
+			expect(
+				(reply?.message as AssistantMessage | undefined)?.content,
+			).toMatchObject([
 				{ type: "thinking", thinking: "let me think" },
 				{ type: "text", text: "Hello there" },
 			]);
@@ -2085,7 +2085,9 @@ describe.skipIf(!url)(
 				(r) => r.length === 2,
 			);
 			const cut = rows.find((r) => r.purpose === "step");
-			expect(cut?.inputTokens).toBeGreaterThan(0);
+			// pi's faux reports a session-cached prompt as a cache write, and the stopped reply's output as it went
+			expect(cut?.cacheWriteTokens).toBeGreaterThan(0);
+			expect(cut?.outputTokens).toBeGreaterThan(0);
 			expect(
 				(await conversations.get(userId, stopped))?.messages[1],
 			).toMatchObject({

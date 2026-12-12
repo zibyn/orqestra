@@ -233,7 +233,7 @@ export async function fire(
 				? jobId === onceJob(task.id, s.at)
 				: jobId.startsWith(`repeat:${taskId}:`);
 		// a scheduler left behind by a delete or pause that failed to remove it goes now
-		if (!task || task.state !== "active")
+		if (task?.state !== "active")
 			return { stop: jobId.startsWith(`repeat:${taskId}:`) };
 		if (!current) return {};
 		const finish = async () => {

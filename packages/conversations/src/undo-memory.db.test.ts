@@ -108,7 +108,12 @@ describe.skipIf(!url)(
 				new AbortController().signal,
 			);
 			const reader = (stream as ReadableStream<Uint8Array>)
-				.pipeThrough(new TextDecoderStream())
+				.pipeThrough(
+					new TextDecoderStream() as unknown as TransformStream<
+						Uint8Array,
+						string
+					>,
+				)
 				.getReader();
 			await conversations.undoMemory("u1", conversationId, id);
 			expect((await reader.read()).value).toContain('"saved"');

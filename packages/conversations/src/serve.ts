@@ -391,11 +391,7 @@ async function execute(
 		where: eq(conversation.id, conversationId),
 	});
 	// deleted while queued, or a job the startup requeue added again after its Run ended: not this Conversation's Run
-	if (
-		!conv ||
-		conv.status !== "running" ||
-		(conv.jobId && conv.jobId !== jobId)
-	) {
+	if (conv?.status !== "running" || (conv.jobId && conv.jobId !== jobId)) {
 		// the real Run, if this process runs it, keeps listening for its Stop
 		if (prev) active.set(conversationId, prev);
 		else active.delete(conversationId);

@@ -1,5 +1,14 @@
 import type { AgentEvent, AgentTool } from "@earendil-works/pi-agent-core";
-import { type TSchema, Type } from "@earendil-works/pi-ai";
+import {
+	arr,
+	int,
+	lit,
+	obj,
+	opt,
+	type Schema,
+	str,
+	union,
+} from "@earendil-works/pi-schema";
 import { thinkingLevel } from "@orqestra/agents/shared";
 import type { Limits, RunConfig } from "@orqestra/conversations";
 import {
@@ -20,7 +29,7 @@ import { modelRef } from "@orqestra/models";
 const text = (t: string) => [{ type: "text" as const, text: t }];
 
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
-const tool = <T extends TSchema>(t: AgentTool<T>) => t as unknown as AgentTool;
+const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
 /** Relays an Agent's reply as it streams. */
 export async function relay(
@@ -51,11 +60,9 @@ export function questionTool() {
 		label: "Ask the user",
 		description:
 			"Ask the user a question you cannot go on without, and end your reply: their answer comes as their next message. At most once per reply. Offer a few likely answers as suggestions when there are some; the user may always answer in their own words.",
-		parameters: Type.Object({
-			question: Type.String(),
-			suggestions: Type.Optional(
-				Type.Array(Type.String(), { minItems: 2, maxItems: 4 }),
-			),
+		parameters: obj({
+			question: str(),
+			suggestions: opt(arr(str(), { minItems: 2, maxItems: 4 })),
 		}),
 		execute: async () => {
 			if (asked)
@@ -94,8 +101,8 @@ export function quietTool() {
 		label: "Nothing to report",
 		description:
 			"End your reply without telling the user anything, when this run found nothing new or worth their attention: they get no alert and the conversation is not marked unread. Use it only when you have nothing to report; anything the user should see belongs in a normal reply instead.",
-		parameters: Type.Object({
-			reason: Type.String({
+		parameters: obj({
+			reason: str({
 				description: "Why there is nothing to report, in a sentence",
 			}),
 		}),
@@ -121,13 +128,13 @@ export function timerTools(timer: NonNullable<RunHandle["timer"]>) {
 		name: "set_timer",
 		label: "Set a timer",
 		description: `Come back to this conversation later, such as to check on a long command or an outside result: after \`delay\` seconds (${MIN_TIMER_DELAY} to ${MAX_TIMER_DELAY}, a minute to a day) \`note\` comes to you as an input, and you carry on from there without the user. Write the note to yourself, saying what to check and why. The conversation has one timer: setting one replaces the last. The user sees when it rings and may cancel it.`,
-		parameters: Type.Object({
-			delay: Type.Integer({
+		parameters: obj({
+			delay: int({
 				minimum: MIN_TIMER_DELAY,
 				maximum: MAX_TIMER_DELAY,
 				description: "Seconds from now",
 			}),
-			note: Type.String({ minLength: 1 }),
+			note: str({ minLength: 1 }),
 		}),
 		execute: async (_, { delay, note }) => {
 			const ringsAt = await timer.set(delay, note).catch((error) => {
@@ -147,7 +154,7 @@ export function timerTools(timer: NonNullable<RunHandle["timer"]>) {
 		name: "cancel_timer",
 		label: "Cancel the timer",
 		description: "Cancel the timer you set, if it has yet to ring.",
-		parameters: Type.Object({}),
+		parameters: obj({}),
 		execute: async () => ({
 			content: text(
 				(await timer.cancel()) ? "Cancelled." : "No timer was set.",
@@ -170,18 +177,18 @@ export function draftTool(limits: Pick<Limits, "minFiringInterval">) {
 		name: "draft_scheduled_task",
 		label: "Draft a scheduled task",
 		description: `Draft a scheduled task for the user: they see it as a card and decide whether to create it. On each run, \`prompt\` is sent to a new conversation as the user's message, with no one watching, so write it to stand on its own. A schedule runs once at an ISO time with its UTC offset, every so many seconds, or by a 5-field cron expression read in the user's time zone; runs must be at least ${limits.minFiringInterval} seconds apart. \`ends_at\` (ISO, with its offset) ends a recurring one.`,
-		parameters: Type.Object({
-			name: Type.String({ minLength: 1, maxLength: 100 }),
-			prompt: Type.String({ minLength: 1, maxLength: 20_000 }),
-			schedule: Type.Union([
-				Type.Object({ kind: Type.Literal("once"), at: Type.String() }),
-				Type.Object({
-					kind: Type.Literal("every"),
-					seconds: Type.Integer({ minimum: 1 }),
+		parameters: obj({
+			name: str({ minLength: 1, maxLength: 100 }),
+			prompt: str({ minLength: 1, maxLength: 20_000 }),
+			schedule: union([
+				obj({ kind: lit("once"), at: str() }),
+				obj({
+					kind: lit("every"),
+					seconds: int({ minimum: 1 }),
 				}),
-				Type.Object({ kind: Type.Literal("cron"), expr: Type.String() }),
+				obj({ kind: lit("cron"), expr: str() }),
 			]),
-			ends_at: Type.Optional(Type.String()),
+			ends_at: opt(str()),
 		}),
 		execute: async (_, { schedule, ends_at }) => {
 			// a time without its offset would be read in the worker's time zone, not the user's
@@ -276,22 +283,16 @@ export function subagentTools(
 		name: "subagent",
 		label: "Subagent",
 		description: `Start a subagent on a task. It works in the background from a blank context, so you can keep working; to start several in parallel, call this tool once per task in the same step.${handover} Use subagents for self-contained work such as research. The brief must contain everything the subagent needs, including the role it should take. Optionally pick a template by id; without one a general worker does the task. It runs on the Model and thinking level you name, else its template's, else yours. ${NOTIFIED}\n\nTemplates:\n${templates}${models}`,
-		parameters: Type.Object({
-			title: Type.String({
+		parameters: obj({
+			title: str({
 				description: "The task in 3 to 7 words, shown to the user",
 			}),
-			brief: Type.String({
+			brief: str({
 				description: "The complete task, with all needed context",
 			}),
-			template: Type.Optional(
-				Type.String({ description: "A template id from the list" }),
-			),
-			model: Type.Optional(
-				Type.String({ description: "A Model id from the list" }),
-			),
-			thinking: Type.Optional(
-				Type.Union(thinkingLevel.options.map((l) => Type.Literal(l))),
-			),
+			template: opt(str({ description: "A template id from the list" })),
+			model: opt(str({ description: "A Model id from the list" })),
+			thinking: opt(union(thinkingLevel.options.map((l) => lit(l)))),
 		}),
 		execute: async (toolCallId, task) => {
 			const [number] = await subagents
@@ -308,9 +309,9 @@ export function subagentTools(
 		name: "subagent_message",
 		label: "Message subagent",
 		description: `Send a subagent more instructions or context. A running one reads them after its current step; a finished one continues where it left off, and notifies you again when done.`,
-		parameters: Type.Object({
-			number: Type.Integer({ minimum: 1 }),
-			message: Type.String(),
+		parameters: obj({
+			number: int({ minimum: 1 }),
+			message: str(),
 		}),
 		execute: async (toolCallId, { number, message }) => {
 			const { continued } = await subagents
@@ -328,8 +329,8 @@ export function subagentTools(
 		label: "Stop subagents",
 		description:
 			"Stop subagents you no longer need. Each one stopped notifies you with what it had produced.",
-		parameters: Type.Object({
-			numbers: Type.Array(Type.Integer({ minimum: 1 }), {
+		parameters: obj({
+			numbers: arr(int({ minimum: 1 }), {
 				description: "Subagent numbers, as the subagent Tool returned them",
 			}),
 		}),

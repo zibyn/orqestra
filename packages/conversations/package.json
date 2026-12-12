@@ -11,7 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.4.0",
+    "@earendil-works/pi-ai": "1.9.1",
     "@orqestra/agents": "workspace:*",
     "@orqestra/db": "workspace:*",
     "@orqestra/integrations": "workspace:*",
@@ -20,18 +20,18 @@
     "@orqestra/models": "workspace:*",
     "@orqestra/skills": "workspace:*",
     "@orqestra/tools": "workspace:*",
-    "bullmq": "^6.5.0",
-    "cron-parser": "5.10.2",
+    "bullmq": "^6.7.13",
+    "cron-parser": "5.10.7",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.23.1",
-    "web-push": "3.6.7",
+    "web-push": "4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^22.10.2",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "@types/web-push": "^3.6.4",
-    "typescript": "^6.0.2",
-    "vitest": "^5.0.5"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }

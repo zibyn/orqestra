@@ -22,20 +22,18 @@ const push = vi.hoisted(() => ({
 	refused: 0,
 }));
 vi.mock("web-push", () => ({
-	default: {
-		sendNotification: async (
-			sub: { endpoint: string },
-			payload: string,
-			options: { vapidDetails: { publicKey: string } },
-		) => {
-			if (options.vapidDetails.publicKey !== "public") throw new Error("keys");
-			const status = push.refuse.get(sub.endpoint);
-			if (status) {
-				push.refused++;
-				throw Object.assign(new Error("refused"), { statusCode: status });
-			}
-			push.sent.push({ endpoint: sub.endpoint, payload: JSON.parse(payload) });
-		},
+	sendNotification: async (
+		sub: { endpoint: string },
+		payload: string,
+		options: { vapidDetails: { publicKey: string } },
+	) => {
+		if (options.vapidDetails.publicKey !== "public") throw new Error("keys");
+		const status = push.refuse.get(sub.endpoint);
+		if (status) {
+			push.refused++;
+			throw Object.assign(new Error("refused"), { statusCode: status });
+		}
+		push.sent.push({ endpoint: sub.endpoint, payload: JSON.parse(payload) });
 	},
 }));
 

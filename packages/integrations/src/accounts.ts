@@ -137,7 +137,7 @@ export type FinishAccountError = "state_invalid" | "denied" | "failed";
 export async function finishAccount(
 	source: WorkSource,
 	userId: string,
-	query: URLSearchParams,
+	query: Pick<URLSearchParams, "get">,
 	{
 		orqestraUrl,
 		fetch = globalThis.fetch,

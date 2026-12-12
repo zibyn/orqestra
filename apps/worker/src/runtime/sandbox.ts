@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type TSchema, Type } from "@earendil-works/pi-ai";
 import {
 	formatSkillsForPrompt,
 	type Skill,
 } from "@earendil-works/pi-coding-agent";
+import { int, obj, opt, type Schema, str } from "@earendil-works/pi-schema";
 import type { turnSkills } from "@orqestra/agents";
 import type { RunHandle } from "@orqestra/conversations";
 import type { ExecRequest, Fetch, SandboxClient } from "@orqestra/integrations";
@@ -52,7 +52,7 @@ function explain(error: unknown) {
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
-const tool = <T extends TSchema>(t: AgentTool<T>) => t as unknown as AgentTool;
+const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
 /** Where an Agent's relative paths and commands start: a Subagent's own folder, so the Agents of one tree do not write over one another's files by default. */
 export const workdir = (
@@ -241,8 +241,8 @@ export function sandboxTools(
 			label: "Read",
 			description:
 				"Read a text file in your sandbox under /workspace, such as a skill's SKILL.md. Use bash for anything else.",
-			parameters: Type.Object({
-				path: Type.String({
+			parameters: obj({
+				path: str({
 					description: `Absolute, or relative to ${dir}`,
 				}),
 			}),
@@ -271,10 +271,10 @@ export function sandboxTools(
 			name: "bash",
 			label: "Bash",
 			description: `Run a bash command in your sandbox, with ${dir} as the working directory and internet access. It is stopped after ${DEFAULT_COMMAND_TIMEOUT / 60} minutes unless you give a longer timeout, up to ${MAX_COMMAND_TIMEOUT / 60} minutes; run longer work in the background (nohup … &) and check on it. Returns its exit code, stdout and stderr.${gitHint}${own}`,
-			parameters: Type.Object({
-				command: Type.String({ description: "The command" }),
-				timeout: Type.Optional(
-					Type.Integer({
+			parameters: obj({
+				command: str({ description: "The command" }),
+				timeout: opt(
+					int({
 						minimum: 1,
 						maximum: MAX_COMMAND_TIMEOUT,
 						description: `Seconds; ${DEFAULT_COMMAND_TIMEOUT} if omitted`,
@@ -328,8 +328,8 @@ export function sandboxTools(
 			label: "Attach",
 			description:
 				"Attach a file in your sandbox under /workspace to your reply, for the user to download: a copy of it as it is now, so attach it once it is final.",
-			parameters: Type.Object({
-				path: Type.String({
+			parameters: obj({
+				path: str({
 					description: `An existing file; absolute, or relative to ${dir}`,
 				}),
 			}),

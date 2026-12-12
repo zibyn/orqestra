@@ -177,7 +177,8 @@ export function orrery({
 			});
 			const length = response.headers.get("content-length");
 			return {
-				body: response.body ?? new ReadableStream<Uint8Array>(),
+				body: (response.body ??
+					new ReadableStream<Uint8Array>()) as ReadableStream<Uint8Array>,
 				size: length === null ? undefined : Number(length),
 			};
 		},

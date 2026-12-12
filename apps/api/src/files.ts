@@ -27,9 +27,13 @@ export async function upload(
 	if (!request.body) return error(400, "file", "required");
 	const name = new URL(request.url).searchParams.get("name") ?? "";
 	try {
-		const file = await conversations.upload(userId, id, name, request.body, {
-			signal: request.signal,
-		});
+		const file = await conversations.upload(
+			userId,
+			id,
+			name,
+			request.body as unknown as ReadableStream<Uint8Array>,
+			{ signal: request.signal },
+		);
 		return file ?? error(404, "conversation", "not_found");
 	} catch (e) {
 		if (e instanceof UploadTooLarge) return error(413, "file", "too_large");

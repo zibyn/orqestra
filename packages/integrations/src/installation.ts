@@ -516,7 +516,7 @@ export type FinishInstallationError = "state_invalid" | "denied" | "failed";
  */
 export async function finishInstallation(
 	source: WorkSource,
-	query: URLSearchParams,
+	query: Pick<URLSearchParams, "get">,
 	{
 		orqestraUrl,
 		fetch = globalThis.fetch,

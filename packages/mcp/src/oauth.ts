@@ -567,7 +567,7 @@ export async function finishConnection(
 			serverId: string,
 		) => Promise<ConnectionContext["server"] | undefined>;
 	},
-	query: URLSearchParams,
+	query: Pick<URLSearchParams, "get">,
 ): Promise<{ serverId?: string; error?: FinishConnectionError }> {
 	const pending = await store.takePending(query.get("state") ?? "");
 	if (
