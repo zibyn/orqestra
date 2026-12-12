@@ -13,7 +13,7 @@
 > - ChatGPT / Codex：`https://developers.openai.com/plugins/build/extensions.md`、`.../plugins/build/mcp-events.md`、`https://learn.chatgpt.com/docs/extend/mcp.md`
 > - Cursor：官方文档和 changelog 都没能读取（请求被拒），只引用了论坛里 Cursor 员工的答复
 >
-> 背景（不再重复）：规范要点和 pi-mcp 不支持 Tasks 的结论，见 `origin/research/mcp-2026-07-28` 分支上的 `docs/research/mcp-2026-07-28.md`。
+> 背景（不再重复）：规范要点和 pi-mcp 1.9.1 仍不支持 Tasks 的结论，见 `docs/research/mcp-2026-07-28.md`。
 >
 > 标「推断」的内容没有直接出处。
 
