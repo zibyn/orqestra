@@ -20,6 +20,7 @@ const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
+const { addCollaborator, createProject } = await import("@orqestra/projects");
 const { storeAttachment } = await import("./uploads.ts");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -95,6 +96,12 @@ const upload = (
 	user = userId,
 ) => conversations.upload(user, id, name, body);
 
+/** A User who has signed in at least once, as the email lookup reads them. */
+const addUser = (id: string, email: string) =>
+	db
+		.insert(schema.user)
+		.values({ id, name: id, email, lastActiveAt: new Date() });
+
 /** A File row as the Library reads it, for list tests that do not need a Conversation. */
 const makeFile = async (
 	name: string,
@@ -104,12 +111,14 @@ const makeFile = async (
 		body = "data",
 		sourceConversationId = null,
 		user = userId,
+		projectId = null,
 	}: {
 		origin?: "upload" | "agent";
 		scope?: "pending" | "library" | "conversation";
 		body?: string;
 		sourceConversationId?: string | null;
 		user?: string;
+		projectId?: string | null;
 	} = {},
 ) => {
 	const key = `files/${crypto.randomUUID()}`;
@@ -118,6 +127,7 @@ const makeFile = async (
 		.insert(schema.libraryFile)
 		.values({
 			userId: user,
+			projectId,
 			name,
 			size: Buffer.byteLength(body),
 			key,
@@ -141,7 +151,9 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		handler = async () => {};
 		o = memoryOrrery();
 		s.objects.clear();
-		await db.execute(sql`truncate conversation, library_file cascade`);
+		await db.execute(
+			sql`truncate project, conversation, library_file, "user" cascade`,
+		);
 	});
 
 	/** Sends `names` and waits for the do-nothing Run to fail, so the message stays put rather than moving from the Inbox. */
@@ -168,6 +180,73 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		}
 		return view;
 	};
+
+	it("records the Conversation's Project on a User's upload and an Agent's attach, and none personally", async () => {
+		const projectId = await createProject(userId, { name: "Paper" });
+		const id = await conversations.start(userId, "plain", { projectId });
+		await upload(id, "by-user.txt", stream("user"));
+		await storeAttachment(
+			s.store,
+			{ id, rootId: id, userId, projectId },
+			"by-agent.txt",
+			stream("agent"),
+			{ origin: "agent" },
+		);
+		const personal = await newConversation();
+		await upload(personal, "personal.txt", stream("personal"));
+
+		const rows = await db
+			.select({
+				name: schema.libraryFile.name,
+				projectId: schema.libraryFile.projectId,
+			})
+			.from(schema.libraryFile);
+		expect(
+			Object.fromEntries(rows.map((row) => [row.name, row.projectId])),
+		).toEqual({
+			"by-user.txt": projectId,
+			"by-agent.txt": projectId,
+			"personal.txt": null,
+		});
+	});
+
+	it("refuses an Attachment that belongs to the other Library scope", async () => {
+		const projectId = await createProject(userId, { name: "Paper" });
+		const projectConversation = await conversations.start(userId, "plain", {
+			projectId,
+		});
+		const personalConversation = await newConversation();
+
+		// a personal File put in a Project Conversation
+		const personal = await makeFile("personal.txt");
+		await db.insert(schema.attachment).values({
+			conversationId: projectConversation,
+			fileId: personal.id,
+			name: "personal.txt",
+		});
+		await expect(
+			conversations.send(userId, {
+				conversationId: projectConversation,
+				text: "hi",
+				attachments: ["personal.txt"],
+			}),
+		).rejects.toMatchObject({ code: "project_mismatch" });
+
+		// a Project File put in a personal Conversation
+		const shared = await makeFile("shared.txt", { projectId });
+		await db.insert(schema.attachment).values({
+			conversationId: personalConversation,
+			fileId: shared.id,
+			name: "shared.txt",
+		});
+		await expect(
+			conversations.send(userId, {
+				conversationId: personalConversation,
+				text: "hi",
+				attachments: ["shared.txt"],
+			}),
+		).rejects.toMatchObject({ code: "project_mismatch" });
+	});
 
 	it("lists a sent upload, not one still pending, and sweeps the pending one a day later", async () => {
 		const id = await newConversation();
@@ -218,6 +297,115 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			"report (1).pdf",
 			"report.pdf",
 		]);
+	});
+
+	it("lists a Project's Library to its Collaborators, apart from personal and other Projects", async () => {
+		await addUser("viewer", "viewer@x.io");
+		const projectId = await createProject(userId, { name: "Paper" });
+		await addCollaborator(userId, projectId, "viewer@x.io", "viewer");
+		const otherProject = await createProject(userId, { name: "Other" });
+		await makeFile("mine.txt");
+		await makeFile("theirs.txt", { user: "u2" });
+		await makeFile("project.txt", { projectId });
+		await makeFile("other.txt", { projectId: otherProject });
+		await makeFile("pending.txt", { projectId, scope: "pending" });
+
+		const listed = async (user: string, project?: string) =>
+			(await conversations.listFiles(user, { projectId: project }))?.files
+				.map((file) => file.name)
+				.sort();
+
+		// personal: the User's own Files only, never a Project's
+		expect(await listed(userId)).toEqual(["mine.txt"]);
+		// a Collaborator, Viewer included, sees exactly that Project's Library Files
+		expect(await listed(userId, projectId)).toEqual(["project.txt"]);
+		expect(await listed("viewer", projectId)).toEqual(["project.txt"]);
+		// another Project's Files stay out of it
+		expect(await listed(userId, otherProject)).toEqual(["other.txt"]);
+		// a non-Collaborator cannot list it
+		expect(
+			await conversations.listFiles("other", { projectId }),
+		).toBeUndefined();
+	});
+
+	it("opens a Project File for every Collaborator and for no one else", async () => {
+		await addUser("viewer", "viewer@x.io");
+		const projectId = await createProject(userId, { name: "Paper" });
+		await addCollaborator(userId, projectId, "viewer@x.io", "viewer");
+		const shared = await makeFile("shared.txt", {
+			projectId,
+			body: "shared bytes",
+		});
+		const personal = await makeFile("private.txt", { user: "u2" });
+
+		for (const user of [userId, "viewer"]) {
+			const opened = await conversations.openLibraryFile(user, shared.id);
+			if (!opened) throw new Error(`${user} cannot open the Project File`);
+			expect(await new Response(opened.body).text()).toBe("shared bytes");
+		}
+		expect(
+			await conversations.openLibraryFile("other", shared.id),
+		).toBeUndefined();
+		// personal Files still belong to their own User alone
+		expect(
+			await conversations.openLibraryFile(userId, personal.id),
+		).toBeUndefined();
+	});
+
+	it("deletes a Project File for an Owner or Editor, refusing a Viewer and a non-Collaborator", async () => {
+		await addUser("editor", "editor@x.io");
+		await addUser("viewer", "viewer@x.io");
+		const projectId = await createProject(userId, { name: "Paper" });
+		await addCollaborator(userId, projectId, "editor@x.io", "editor");
+		await addCollaborator(userId, projectId, "viewer@x.io", "viewer");
+		const file = await makeFile("shared.txt", { projectId, body: "shared" });
+		const conversation = await conversations.start(userId, "plain", {
+			projectId,
+		});
+		await db.insert(schema.attachment).values({
+			conversationId: conversation,
+			fileId: file.id,
+			name: "shared.txt",
+		});
+
+		expect(await conversations.deleteLibraryFile("viewer", file.id)).toBe(
+			"forbidden",
+		);
+		expect(await conversations.deleteLibraryFile("other", file.id)).toBe(
+			"not_found",
+		);
+		expect(s.objects.has(file.key)).toBe(true);
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: eq(schema.libraryFile.id, file.id),
+			}),
+		).toBeDefined();
+
+		// the creator is not the point: the Editor's role is
+		expect(await conversations.deleteLibraryFile("editor", file.id)).toBe(
+			"deleted",
+		);
+		expect(s.objects.has(file.key)).toBe(false);
+		expect(
+			await db.query.libraryFile.findFirst({
+				where: eq(schema.libraryFile.id, file.id),
+			}),
+		).toBeUndefined();
+		expect(await db.select().from(schema.attachment)).toHaveLength(0);
+	});
+
+	it("refuses deleting a Project File in an archived Project", async () => {
+		const projectId = await createProject(userId, { name: "Paper" });
+		const file = await makeFile("shared.txt", { projectId });
+		await db
+			.update(schema.project)
+			.set({ state: "archived" })
+			.where(eq(schema.project.id, projectId));
+
+		expect(await conversations.deleteLibraryFile(userId, file.id)).toBe(
+			"archived",
+		);
+		expect(s.objects.has(file.key)).toBe(true);
 	});
 
 	it("sweeps a conversation File whose source Conversation is gone", async () => {
@@ -408,7 +596,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			.returning();
 		const attached = await storeAttachment(
 			s.store,
-			{ id: sub.id, rootId: top, userId },
+			{ id: sub.id, rootId: top, userId, projectId: null },
 			"sub.txt",
 			stream("sub"),
 			{ origin: "agent" },
@@ -548,7 +736,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			subId = sub.id;
 			await storeAttachment(
 				s.store,
-				{ id: sub.id, rootId: run.rootConversationId, userId },
+				{ id: sub.id, rootId: run.rootConversationId, userId, projectId: null },
 				"sub.txt",
 				stream("sub"),
 				{ origin: "agent" },

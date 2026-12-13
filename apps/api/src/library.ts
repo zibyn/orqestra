@@ -16,6 +16,8 @@ const listQuery = z.object({
 	origin: z.enum(FILE_ORIGINS).optional(),
 	kind: z.enum(FILE_KINDS).optional(),
 	cursor: z.string().optional(),
+	/** A Project's Library; without it, the User's personal one. */
+	projectId: z.uuid().optional(),
 });
 
 /**
@@ -91,9 +93,9 @@ const inline = (name: string) =>
 	`inline; filename*=UTF-8''${encodeURIComponent(name)}`;
 
 /**
- * A User's Library: list, search and filter it, download and preview a File, delete one. Every route is
- * the User's alone and only sees `scope='library'`; anything else is 404. Previews are whitelisted by
- * extension and typed by this route, never by the upload's Content-Type.
+ * A Library: list, search and filter it, download and preview a File, delete one. Without `projectId` it is the
+ * User's personal one; with it, a Project's, which only its Collaborators see (`scope='library'` either way). Previews
+ * are whitelisted by extension and typed by this route, never by the upload's Content-Type.
  */
 export const libraryRoutes = (
 	signedIn: SignedIn,
@@ -104,7 +106,12 @@ export const libraryRoutes = (
 		.derive(signedInOnly)
 		.get(
 			"/files",
-			({ user, query }) => conversations.listFiles(user.id, query),
+			async ({ user, query, status }) => {
+				const library = await conversations.listFiles(user.id, query);
+				// a Project the User is not a Collaborator of
+				if (!library) return status(404, notFound);
+				return library;
+			},
 			{ query: listQuery },
 		)
 		.get(
@@ -157,6 +164,10 @@ export const libraryRoutes = (
 					params.id,
 				);
 				if (result === "not_found") return status(404, notFound);
+				// a Viewer may read a Project File but not delete it
+				if (result === "forbidden") return status(403, fileError("forbidden"));
+				// an archived Project is read-only until its Owner unarchives it
+				if (result === "archived") return status(409, fileError("archived"));
 				// the row stays, so a retry can delete the object and then the row
 				if (result === "storage_failed")
 					return status(502, fileError("storage_failed"));

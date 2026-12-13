@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { useState } from "react";
 import { Composer } from "#/components/Composer";
+import { LibraryFiles } from "#/components/LibraryFiles";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { Field, FieldLabel } from "#/components/ui/field";
@@ -268,6 +269,20 @@ function ProjectView() {
 					</ul>
 				</div>
 			)}
+			<section className="flex flex-col gap-3 pb-6">
+				<div>
+					<h2 className="text-sm font-medium text-muted-foreground">
+						{m.project_files()}
+					</h2>
+					<p className="text-sm text-muted-foreground">
+						{m.project_files_hint()}
+					</p>
+				</div>
+				<LibraryFiles
+					projectId={project.id}
+					canDelete={project.state === "active" && project.role !== "viewer"}
+				/>
+			</section>
 			{project.role === "viewer" ? (
 				<p className="mt-auto pb-6 text-center text-sm text-muted-foreground">
 					{m.project_viewer_read_only()}
