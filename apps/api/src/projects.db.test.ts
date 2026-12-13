@@ -20,6 +20,7 @@ import { memoryStore } from "@orqestra/db/store";
 import { eq, sql } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
+import { seedGeneralAgent } from "./test-agent.ts";
 
 // Needs a migrated, throwaway Postgres: TEST_DATABASE_URL, wiped before every test (see test-env.ts)
 const url = process.env.TEST_DATABASE_URL;
@@ -79,7 +80,6 @@ const addUser = (user: User) =>
 const addAgentRow = (id: string, name: string, description: string) =>
 	db.execute(sql`insert into agent (id, definition)
 		values (${id}, ${JSON.stringify({
-			id,
 			name,
 			description,
 			instructions: "",
@@ -187,6 +187,7 @@ describe.skipIf(!url)("Projects through the api", () => {
 		await db.$client.query(
 			'truncate project, conversation, usage, limits, agent, "user" cascade',
 		);
+		await seedGeneralAgent(db);
 	});
 	afterAll(() => stopWorker?.());
 

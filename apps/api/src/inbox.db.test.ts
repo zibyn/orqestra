@@ -18,6 +18,7 @@ import { db } from "@orqestra/db";
 import { memoryStore } from "@orqestra/db/store";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
+import { seedGeneralAgent } from "./test-agent.ts";
 
 // Needs a migrated, throwaway Postgres: TEST_DATABASE_URL, wiped before every test (see test-env.ts)
 const url = process.env.TEST_DATABASE_URL;
@@ -68,7 +69,6 @@ const addUser = (user: User) =>
 const addAgentRow = (id: string, name: string) =>
 	db.execute(
 		`insert into agent (id, definition) values ('${id}', '${JSON.stringify({
-			id,
 			name,
 			description: "test Agent",
 			instructions: "",
@@ -123,6 +123,7 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		await db.$client.query(
 			'truncate project, conversation, usage, limits, agent, "user" cascade',
 		);
+		await seedGeneralAgent(db);
 	});
 
 	it("collects a User's Attention, filters it and marks it read, never another User's", async () => {
