@@ -87,8 +87,8 @@ An immutable Project event: a Thread created, updated or linked, an Issue create
 _Avoid_: Comment, log, message, Issue Activity
 
 **Artifact**:
-A project deliverable linked to one or more objects: an Issue, a Thread or a Decision. It is a Project File, a URL, a pull request or a document. One File may be referenced by more than one Artifact. Deleting an object removes its links, not the Files themselves; an Artifact with no links is removed.
-_Avoid_: Attachment (a File's appearance in a message), output, Issue Artifact
+A lightweight titled link/file attached to exactly one Issue, Thread or Decision: a Project File, a URL, a pull request or a document. It carries no version, lineage or metadata; those stay in the source system (Git/CI/release, MLflow/W&B/DVC, DOI/Zenodo). Attaching the same file or link to a second object creates a second Artifact. Deleting the object removes its Artifacts, not the Files.
+_Avoid_: Attachment (a File's appearance in a message), evidence store, versioned artifact
 
 **Decision**:
 A first-class record of a choice a Project made, kept as shared context: a title, a Markdown body, a status (`proposed`, `accepted` or `superseded`), who proposed and who decided it, and optional links to Threads and an Issue. Owners and Editors, User or Agent, may propose it; an Owner or Editor accepts it. Once accepted it is immutable; it can only be superseded by a newer Decision. It is not an Issue: it has no Status, Participants, Board column or Review.
