@@ -70,6 +70,7 @@ export async function startAgentWorker(
 				runAgent(run, {
 					config,
 					openToolbox: toolbox,
+					threads: conversations,
 					governor,
 					telemetry,
 					captureContent,

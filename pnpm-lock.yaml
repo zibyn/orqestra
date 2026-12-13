@@ -304,6 +304,9 @@ importers:
       '@orqestra/models':
         specifier: workspace:*
         version: link:../../packages/models
+      '@orqestra/projects':
+        specifier: workspace:*
+        version: link:../../packages/projects
       '@orqestra/skills':
         specifier: workspace:*
         version: link:../../packages/skills

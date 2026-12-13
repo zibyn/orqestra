@@ -65,9 +65,11 @@ export {
 	deleteField,
 	detachField,
 	listFields,
+	listTypeFields,
 	type ProjectField,
 	type ResolvedFieldValue,
 	resolveFieldValues,
+	type TypeField,
 	type UpdateFieldInput,
 	updateField,
 } from "./fields.ts";

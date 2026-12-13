@@ -38,6 +38,7 @@ import { zip } from "@orqestra/skills/test-zip";
 import { otelTelemetry, tracing } from "../tracing.ts";
 import { runAgent, titlesSettled } from "./index.ts";
 import { memoryMessage, toLlm } from "./memory.ts";
+import type { ThreadsAccess } from "./thread.ts";
 import { openToolbox } from "./toolbox.ts";
 
 // The runtime replying to a Run kept in memory, against pi's faux provider: no Postgres, no BullMQ
@@ -2408,6 +2409,58 @@ describe("runAgent in a Project", () => {
 		} finally {
 			await memories.cleanup();
 		}
+	});
+
+	it("gives a Subagent of a Thread no Thread or Issue Tools", async () => {
+		const project = projectOf("Goal.");
+		let context: Context | undefined;
+		script([
+			(c) => {
+				context = c;
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("dig")),
+			turn: turn(),
+			isSubagent: true,
+			project: project.handle,
+		});
+		// what serve.ts hands a Subagent of an Agent Thread too
+		Object.assign(m.run, {
+			thread: {
+				id: "t1",
+				title: "Plan",
+				visibility: "project" as const,
+				agentId: "faux",
+				participants: [],
+			},
+			agentMember: {
+				id: "faux",
+				name: "Faux",
+				role: "editor" as const,
+				sponsorUserId: "u1",
+			},
+		});
+		const unused = async (): Promise<never> => {
+			throw new Error("a Subagent reaches no Thread Tool");
+		};
+		const threads = {
+			createThread: unused,
+			listThreads: unused,
+			getThread: unused,
+			assignAgent: unused,
+		} as unknown as ThreadsAccess;
+
+		await runAgent(m.run, { ...deps(), threads });
+
+		const offered = JSON.stringify(
+			(context?.messages[0] as { toolsAdded?: unknown } | undefined)
+				?.toolsAdded,
+		);
+		expect(offered).not.toContain("thread_");
+		expect(offered).not.toContain("issue_");
+		expect(offered).not.toContain("link_");
 	});
 
 	it("gives a personal Run no Project block", async () => {

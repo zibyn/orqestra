@@ -160,6 +160,7 @@ export type RunHandle = {
 	/** The Project Thread this Run works in: its audience, Agent and private participants; none for a personal Conversation. */
 	thread?: {
 		id: string;
+		title: string | null;
 		visibility: "project" | "private";
 		agentId: string | null;
 		participants: (typeof threadParticipant.$inferSelect)[];
@@ -676,6 +677,7 @@ async function open(
 			isThread && rootThread
 				? {
 						id: rootThread.id,
+						title: rootThread.title,
 						visibility: rootThread.visibility,
 						agentId: rootThread.agentId,
 						participants: threadParticipants,

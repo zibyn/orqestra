@@ -36,6 +36,50 @@ export type AttachFieldInput = {
 /** A Field's attachment to an Issue Type. */
 export type AttachedField = typeof issueTypeField.$inferSelect;
 
+/** A Field a Type shows, with its definition and whether the form requires it. */
+export type TypeField = {
+	id: string;
+	key: string;
+	name: string;
+	type: FieldType;
+	options: FieldOption[];
+	required: boolean;
+	position: number;
+};
+
+/**
+ * The Fields an Issue Type shows, in order: what a form asks for, and what an Agent's `issue_schema` reads.
+ * Any Member may read them.
+ */
+export async function listTypeFields(
+	actorKind: ProjectMemberKind,
+	actorId: string,
+	projectId: string,
+	typeId: string,
+): Promise<TypeField[]> {
+	await requireMember(actorKind, actorId, projectId);
+	const [type] = await db
+		.select({ id: issueType.id })
+		.from(issueType)
+		.where(and(eq(issueType.id, typeId), eq(issueType.projectId, projectId)));
+	if (!type)
+		throw new ProjectError("Issue Type not found", "typeId", "not_found");
+	return db
+		.select({
+			id: fieldDefinition.id,
+			key: fieldDefinition.key,
+			name: fieldDefinition.name,
+			type: fieldDefinition.type,
+			options: fieldDefinition.options,
+			required: issueTypeField.required,
+			position: issueTypeField.position,
+		})
+		.from(issueTypeField)
+		.innerJoin(fieldDefinition, eq(fieldDefinition.id, issueTypeField.fieldId))
+		.where(eq(issueTypeField.issueTypeId, typeId))
+		.orderBy(asc(issueTypeField.position), asc(fieldDefinition.name));
+}
+
 /** One Field's value, resolved and validated but not yet written. */
 export type ResolvedFieldValue = {
 	fieldId: string;

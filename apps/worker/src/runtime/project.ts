@@ -1,6 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, opt, type Schema, str } from "@earendil-works/pi-schema";
-import type { RunHandle } from "@orqestra/conversations";
+import type { Ended, RunHandle } from "@orqestra/conversations";
+import { recordEvent } from "@orqestra/projects";
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
@@ -49,5 +50,74 @@ export function projectBriefTool(
 				details: undefined,
 			};
 		},
+	});
+}
+
+/** The Thread a Run's Activity belongs to, when it is a top-level Agent's on that Thread. */
+const runThread = (run: RunHandle) => {
+	const { project, thread, agentMember } = run;
+	if (!project || !thread || !agentMember || run.isSubagent) return undefined;
+	if (thread.agentId !== agentMember.id) return undefined;
+	return { projectId: project.id, thread, agentMember };
+};
+
+/**
+ * Appends `run_started` to the Project Activity of the Thread and its linked Issue. The Agent is the actor;
+ * nothing of the Thread's title or messages goes into the payload, only ids and the Thread's visibility.
+ */
+export async function recordRunStarted(run: RunHandle): Promise<void> {
+	const context = runThread(run);
+	if (!context) return;
+	const actor = {
+		actorKind: "agent" as const,
+		actorId: context.agentMember.id,
+	};
+	const payload = { agentId: context.agentMember.id };
+	if (run.issue)
+		await recordEvent(context.projectId, {
+			...actor,
+			kind: "run_started",
+			subjectKind: "issue",
+			subjectId: run.issue.id,
+			payload,
+		});
+	await recordEvent(context.projectId, {
+		...actor,
+		kind: "run_started",
+		subjectKind: "thread",
+		subjectId: context.thread.id,
+		payload: { ...payload, visibility: context.thread.visibility },
+	});
+}
+
+/**
+ * Appends `run_ended` with its `outcome` to the Project Activity of the Thread and its linked Issue. It changes
+ * no Status: a Run ending, a failure included, never moves one.
+ */
+export async function recordRunEnded(
+	run: RunHandle,
+	outcome: Ended["outcome"],
+): Promise<void> {
+	const context = runThread(run);
+	if (!context) return;
+	const actor = {
+		actorKind: "agent" as const,
+		actorId: context.agentMember.id,
+	};
+	const payload = { agentId: context.agentMember.id, outcome };
+	if (run.issue)
+		await recordEvent(context.projectId, {
+			...actor,
+			kind: "run_ended",
+			subjectKind: "issue",
+			subjectId: run.issue.id,
+			payload,
+		});
+	await recordEvent(context.projectId, {
+		...actor,
+		kind: "run_ended",
+		subjectKind: "thread",
+		subjectId: context.thread.id,
+		payload: { ...payload, visibility: context.thread.visibility },
 	});
 }
