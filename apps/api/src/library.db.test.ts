@@ -8,7 +8,11 @@ import * as schema from "@orqestra/db/schema";
 import { IMAGE_EXTENSIONS } from "@orqestra/db/schema";
 import { memoryStore, type ObjectStore } from "@orqestra/db/store";
 import { memoryOrrery } from "@orqestra/integrations/testing";
-import { addUserMember, createProject } from "@orqestra/projects";
+import {
+	addAgentMember,
+	addUserMember,
+	createProject,
+} from "@orqestra/projects";
 import { eq, sql } from "drizzle-orm";
 import { createApp } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
@@ -423,6 +427,7 @@ describe.skipIf(skip)("the Library's api", () => {
 
 	it("refuses a message whose Attachment crosses the Project boundary with 422", async () => {
 		const projectId = await createProject("u1", { name: "Paper" });
+		await addAgentMember("u1", projectId, { agentId: "a", role: "editor" });
 		const conversationId = await conversations.start("u1", "a", { projectId });
 		const personal = await makeFile({ name: "personal.txt" });
 		await db.insert(schema.attachment).values({

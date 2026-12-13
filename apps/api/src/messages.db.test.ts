@@ -214,7 +214,7 @@ describe.skipIf(!url)(
 				},
 			]);
 			// a comment starts no Run
-			expect(afterComment.body.status).toBeUndefined();
+			expect(afterComment.body.status).toBe("idle");
 			expect((await conversations.get("ada", threadId))?.status).not.toBe(
 				"running",
 			);

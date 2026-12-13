@@ -315,6 +315,11 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 		const call = app(ada);
 		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
 			.id as string;
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
 		const conversationId = (
 			await call("POST", "/api/conversations", {
 				agentId: "faux",

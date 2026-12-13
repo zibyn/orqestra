@@ -1044,7 +1044,8 @@ describe.skipIf(!url)("Thread access (Postgres)", () => {
 				visibility: "private",
 			});
 			expect(await noticed).not.toBe("timeout");
-			if (!stream) throw new Error("the Thread is readable, so it has a stream");
+			if (!stream)
+				throw new Error("the Thread is readable, so it has a stream");
 			const reader = stream.getReader();
 			try {
 				const read = await Promise.race([

@@ -338,6 +338,11 @@ describe.skipIf(!url)("Projects through the api", () => {
 			email: "bob@x.io",
 			role: "viewer",
 		});
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
 		const id = (
 			await call("POST", "/api/conversations", {
 				agentId: "faux",
@@ -390,6 +395,11 @@ describe.skipIf(!url)("Projects through the api", () => {
 		const projectId = (
 			await app(ada)("POST", "/api/projects", { name: "Paper" })
 		).body.id as string;
+		await app(ada)("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
 		const started = await app(ada)("POST", "/api/conversations", {
 			agentId: "faux",
 			incognito: false,
@@ -553,6 +563,11 @@ describe.skipIf(!url)("Projects through the api", () => {
 		const call = app(ada);
 		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
 			.body.id as string;
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
 		const id = (
 			await call("POST", "/api/conversations", {
 				agentId: "faux",
