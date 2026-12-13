@@ -224,6 +224,9 @@ export const projectRoutes = (
 					actorKind: params.kind,
 					actorId: params.actorId,
 				});
+				// an Agent's Threads stop and become Discussion Threads; none is not an error
+				if (params.kind === "agent")
+					await conversations.detachAgent(params.id, params.actorId);
 			},
 			{ params: memberParams },
 		)

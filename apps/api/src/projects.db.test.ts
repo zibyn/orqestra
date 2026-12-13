@@ -541,8 +541,13 @@ describe.skipIf(!url)("Projects through the api", () => {
 			markBegun = resolve;
 		});
 		expect(
-			(await call("POST", "/api/messages", { conversationId: id, text: "hi" }))
-				.status,
+			(
+				await call("POST", "/api/messages", {
+					conversationId: id,
+					text: "hi",
+					wakeAgent: true,
+				})
+			).status,
 		).toBe(200);
 		// the worker really has the Run, not merely a queued job
 		await begun;

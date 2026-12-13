@@ -13,7 +13,9 @@ import { conversationRoutes, notFound } from "./conversations.ts";
 import { documentParser } from "./document-parser.ts";
 import { download, upload } from "./files.ts";
 import type { User } from "./identity.ts";
+import { inboxRoutes } from "./inbox.ts";
 import { integrationRoutes, integrationWebhooks } from "./integrations.ts";
+import { issueRoutes } from "./issues.ts";
 import { libraryRoutes } from "./library.ts";
 import { limits } from "./limits.ts";
 import { mcpServers } from "./mcp-servers.ts";
@@ -25,6 +27,7 @@ import { sandboxProvider } from "./sandbox-provider.ts";
 import { scheduledTaskRoutes } from "./scheduled-tasks.ts";
 import { searchProviders } from "./search-providers.ts";
 import { skills } from "./skills.ts";
+import { threadRoutes } from "./threads.ts";
 import { usageRoutes } from "./usage.ts";
 import { users } from "./users.ts";
 
@@ -105,6 +108,9 @@ export function createApp({
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
 				.use(projectRoutes(user, conversations))
+				.use(threadRoutes(user, conversations))
+				.use(issueRoutes(user, conversations))
+				.use(inboxRoutes(user, conversations))
 				.use(adminProjectRoutes(user, conversations))
 				.use(scheduledTaskRoutes(user, conversations))
 				.use(pushRoutes(user, conversations))

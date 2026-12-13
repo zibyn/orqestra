@@ -4,6 +4,7 @@ import {
 	type Conversations,
 	spendingLimitStatus,
 } from "@orqestra/conversations";
+import { listProjects, ProjectError } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
 import { signedInOnly } from "./admin.ts";
@@ -13,6 +14,31 @@ const idParams = z.object({ id: z.uuid() });
 export const notFound = {
 	errors: { conversation: { code: "not_found" } },
 } as const;
+
+/** A Project Thread as the Conversation list shows it, beside the personal Conversations. */
+async function projectThreads(conversations: Conversations, userId: string) {
+	const rows: Record<string, unknown>[] = [];
+	for (const project of await listProjects(userId)) {
+		const page = await conversations.listThreads("user", userId, project.id, {
+			limit: 100,
+		});
+		for (const thread of page.items)
+			rows.push({
+				id: thread.id,
+				title: thread.title,
+				projectId: project.id,
+				projectName: project.name,
+				visibility: thread.visibility,
+				agentId: thread.agentId,
+				agent: thread.agent,
+				participants: thread.participants,
+				issueId: thread.issueId,
+				issueTitle: thread.issue?.title ?? null,
+				unreadCount: thread.unreadCount,
+			});
+	}
+	return rows;
+}
 
 /** Everything a User does with their Conversations; another User's reads as not found. */
 export const conversationRoutes = (
@@ -37,25 +63,102 @@ export const conversationRoutes = (
 		})
 		.get("/agent-options", () => conversations.agentOptions())
 		.get("/model-options", () => conversations.modelOptions())
-		.get("/conversations", ({ user }) => conversations.list(user.id))
+		.get("/conversations", async ({ user }) => [
+			...(await conversations.list(user.id)),
+			...(await projectThreads(conversations, user.id)),
+		])
 		/** An empty Conversation to upload attachments into before its first message. */
 		.post(
 			"/conversations",
-			async ({ user, body }) => ({
-				id: await conversations.start(user.id, body.agentId, body),
-			}),
+			async ({ user, body }) => {
+				if (body.incognito && (body.projectId || body.threadId))
+					throw new ConversationError(
+						"A Project Conversation cannot be Incognito",
+						"incognito",
+						"incognito_project",
+					);
+				if (body.threadId)
+					return {
+						id: await conversations.start(user.id, body.agentId, {
+							threadId: body.threadId,
+						}),
+					};
+				// a Thread created with its visibility, Issue or access list is made whole or not at all
+				if (
+					body.projectId &&
+					(body.visibility !== undefined ||
+						body.issueId !== undefined ||
+						body.participantIds?.length)
+				) {
+					if (body.participantIds?.length && body.visibility !== "private")
+						throw new ConversationError(
+							"A project Thread has no participant list",
+							"participantIds",
+							"thread_not_private",
+						);
+					return {
+						id: (
+							await conversations.createThread(
+								"user",
+								user.id,
+								body.projectId,
+								{
+									visibility: body.visibility ?? "project",
+									agentId: body.agentId,
+									participantIds: body.participantIds,
+									issueId: body.issueId,
+								},
+							)
+						).id,
+					};
+				}
+				return {
+					id: await conversations.start(user.id, body.agentId, {
+						incognito: body.incognito,
+						projectId: body.projectId,
+					}),
+				};
+			},
 			{
 				body: z.object({
 					agentId: z.string(),
 					incognito: z.boolean(),
 					projectId: z.uuid().optional(),
+					threadId: z.uuid().optional(),
+					issueId: z.uuid().optional(),
+					visibility: z.enum(["project", "private"]).optional(),
+					participantIds: z.array(z.string().min(1)).max(100).optional(),
 				}),
 			},
 		)
 		.get(
 			"/conversations/:id",
-			async ({ user, params, status }) =>
-				(await conversations.get(user.id, params.id)) ?? status(404, notFound),
+			async ({ user, params, status }) => {
+				const view = await conversations.get(user.id, params.id);
+				if (!view) return status(404, notFound);
+				if (!view.project) return view;
+				// a Project row exposes its Thread shape; a Subagent's Conversation has none
+				try {
+					const thread = await conversations.getThread(
+						"user",
+						user.id,
+						view.project.id,
+						params.id,
+					);
+					return {
+						...view,
+						visibility: thread.visibility,
+						participants: thread.participants,
+						issueId: thread.issueId,
+						issueTitle: thread.issue?.title ?? null,
+						unreadCount: thread.unreadCount,
+					};
+				} catch (error) {
+					if (error instanceof ProjectError && error.code === "not_found")
+						return view;
+					throw error;
+				}
+			},
 			{ params: idParams },
 		)
 		.patch(
@@ -93,6 +196,8 @@ export const conversationRoutes = (
 			{
 				body: z.object({
 					conversationId: z.uuid().optional(),
+					/** The Thread, as the newer name for `conversationId`. */
+					threadId: z.uuid().optional(),
 					agentId: z.string().optional(),
 					text: z.string().trim().min(1),
 					model: z.string().optional(),
@@ -102,6 +207,18 @@ export const conversationRoutes = (
 					incognito: z.boolean().optional(),
 					// starts the Conversation in a Project
 					projectId: z.uuid().optional(),
+					/** Who the message names; a User gets Attention, an Agent is woken. */
+					mentions: z
+						.array(
+							z.object({
+								actorKind: z.enum(["user", "agent"]),
+								actorId: z.string().min(1),
+							}),
+						)
+						.max(100)
+						.optional(),
+					/** Ask an Agent in the Thread to reply; the default is a comment that wakes nobody. */
+					wakeAgent: z.boolean().optional(),
 				}),
 			},
 		)

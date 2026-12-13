@@ -270,6 +270,7 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 				await call("POST", "/api/messages", {
 					conversationId,
 					text: "hi",
+					wakeAgent: true,
 				})
 			).status,
 		).toBe(200);
