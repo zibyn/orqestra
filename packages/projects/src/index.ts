@@ -3,6 +3,7 @@ import {
 	agent,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
+	issueStatus,
 	limits,
 	type ProjectMemberKind,
 	type ProjectRole,
@@ -32,6 +33,14 @@ export {
 	type RecordEventInput,
 	recordEvent,
 } from "./events.ts";
+export {
+	createStatus,
+	defaultStatusId,
+	deleteStatus,
+	listStatuses,
+	type ProjectStatus,
+	updateStatus,
+} from "./statuses.ts";
 export type { ProjectMemberKind, ProjectRole };
 
 /** A request about a Project that may not be made as it stands; `field` and `code` say why, for the api's error body. */
@@ -176,6 +185,11 @@ export async function createProject(
 			actorId: userId,
 			role: "owner",
 		});
+		await tx.insert(issueStatus).values([
+			{ projectId: id, name: "Todo", type: "todo", position: 0 },
+			{ projectId: id, name: "Doing", type: "active", position: 1 },
+			{ projectId: id, name: "Done", type: "done", position: 2 },
+		]);
 		return id;
 	});
 }
