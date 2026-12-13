@@ -5,7 +5,7 @@ const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
-const { sql } = await import("drizzle-orm");
+const { and, eq, sql } = await import("drizzle-orm");
 const { createProject, addAgentMember, addUserMember } = await import(
 	"./index.ts"
 );
@@ -38,12 +38,17 @@ const addAgent = (id: string, name: string) =>
 		},
 	});
 
-/** An Issue Type, needed only so an Issue can point at one in the "Status in use" test. */
-const addIssueType = (projectId: string, name = "Task") =>
+/** The Project's seeded default Issue Type, needed only so an Issue can point at one in the "Status in use" test. */
+const addIssueType = (projectId: string) =>
 	db
-		.insert(schema.issueType)
-		.values({ projectId, name, position: 0 })
-		.returning({ id: schema.issueType.id });
+		.select({ id: schema.issueType.id })
+		.from(schema.issueType)
+		.where(
+			and(
+				eq(schema.issueType.projectId, projectId),
+				eq(schema.issueType.isDefault, true),
+			),
+		);
 
 describe.skipIf(!url)("Project Statuses (Postgres)", () => {
 	beforeEach(async () => {

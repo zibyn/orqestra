@@ -4,6 +4,7 @@ import {
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
 	issueStatus,
+	issueType,
 	limits,
 	type ProjectMemberKind,
 	type ProjectRole,
@@ -34,6 +35,59 @@ export {
 	recordEvent,
 } from "./events.ts";
 export {
+	type AttachedField,
+	type AttachFieldInput,
+	attachField,
+	type CreateFieldInput,
+	createField,
+	deleteField,
+	detachField,
+	listFields,
+	type ProjectField,
+	type ResolvedFieldValue,
+	resolveFieldValues,
+	type UpdateFieldInput,
+	updateField,
+} from "./fields.ts";
+export {
+	type CreateIssueTypeInput,
+	createIssueType,
+	deleteIssueType,
+	listIssueTypes,
+	type ProjectIssueType,
+	type UpdateIssueTypeInput,
+	updateIssueType,
+} from "./issue-types.ts";
+export {
+	addParticipant,
+	addParticipantIn,
+	type CreateIssueInput,
+	changeStatus,
+	createIssue,
+	createIssueIn,
+	deleteIssue,
+	getIssue,
+	type IssuePage,
+	type IssueParticipantInput,
+	type IssueWithTypeAndStatus,
+	type ListIssuesQuery,
+	listIssues,
+	listParticipants,
+	type ProjectIssue,
+	removeParticipant,
+	type UpdateIssueInput,
+	updateIssue,
+} from "./issues.ts";
+export {
+	type AddLinkInput,
+	addLink,
+	type LinkSubjectKind,
+	type ListLinksQuery,
+	listLinks,
+	type ProjectLink,
+	removeLink,
+} from "./links.ts";
+export {
 	createStatus,
 	defaultStatusId,
 	deleteStatus,
@@ -56,7 +110,7 @@ export class ProjectError extends Error {
 }
 
 /** A transaction, or the database itself, for the membership changes that must read and write together. */
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
  * NOTIFY channel telling the open streams of a Project's Conversations to re-check their reader's access;
@@ -189,6 +243,11 @@ export async function createProject(
 			{ projectId: id, name: "Todo", type: "todo", position: 0 },
 			{ projectId: id, name: "Doing", type: "active", position: 1 },
 			{ projectId: id, name: "Done", type: "done", position: 2 },
+		]);
+		await tx.insert(issueType).values([
+			{ projectId: id, name: "Task", position: 0, isDefault: true },
+			{ projectId: id, name: "Bug", position: 1 },
+			{ projectId: id, name: "Feature", position: 2 },
 		]);
 		return id;
 	});
@@ -1053,6 +1112,47 @@ export async function projectRole(
 			),
 		);
 	return row?.role;
+}
+
+/** Refuses unless the Actor is a Member: a non-Member reads as a missing Project. Returns their role. */
+export async function requireMember(
+	actorKind: ProjectMemberKind,
+	actorId: string,
+	projectId: string,
+): Promise<ProjectRole> {
+	const role = await projectRole(actorKind, actorId, projectId);
+	if (!role)
+		throw new ProjectError("Project not found", "project", "not_found");
+	return role;
+}
+
+/**
+ * Refuses unless the Actor may write: a non-Member reads as missing, a Viewer as forbidden, an archived Project as
+ * read-only. Returns their role. The same shape as a Status write.
+ */
+export async function requireWriter(
+	actorKind: ProjectMemberKind,
+	actorId: string,
+	projectId: string,
+): Promise<ProjectRole> {
+	const role = await requireMember(actorKind, actorId, projectId);
+	if (role === "viewer")
+		throw new ProjectError(
+			"Only the Owner or an Editor may change this Project",
+			"project",
+			"forbidden",
+		);
+	const [row] = await db
+		.select({ state: project.state })
+		.from(project)
+		.where(eq(project.id, projectId));
+	if (row?.state !== "active")
+		throw new ProjectError(
+			"This Project is archived and read-only",
+			"project",
+			"archived",
+		);
+	return role;
 }
 
 /**
