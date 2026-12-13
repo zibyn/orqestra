@@ -35,7 +35,7 @@ A User or an Agent in a Project, with one of three roles: Owner, Editor or Viewe
 _Avoid_: Collaborator (the v1 term), participant (a Participant is an Issue's or Thread's)
 
 **Project Owner**:
-The one Project Member with role Owner, always a User. They add and remove Members, change roles, transfer ownership, and archive or delete the Project. Status definitions and the Review Policy are managed by Owners or Editors.
+The one Project Member with role Owner, always a User. They add and remove Members, change roles, transfer ownership, and archive or delete the Project. Status definitions are managed by Owners or Editors.
 _Avoid_: Admin, owner (unqualified), creator
 
 **Agent Member**:
@@ -47,7 +47,7 @@ The User behind an Agent Member: the Agent's Runs use this User's Spending Limit
 _Avoid_: Owner (the Project's), delegate, parent
 
 **Issue**:
-An optional contract in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, Links, Activity, and links to 0..n Threads. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: a Thread exists without it, and an Issue is created from a Thread or on its own. Any Project Member may read it; an Owner or Editor may create and write it; a Viewer may not. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; deleting it unlinks its Threads but keeps them, and whether an Agent may move it to a done-type Status depends only on the Review Policy, never on its being an Agent.
+An optional contract in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, Links, Activity, and links to 0..n Threads. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: a Thread exists without it, and an Issue is created from a Thread or on its own. Any Project Member may read it; an Owner or Editor may create and write it; a Viewer may not. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; deleting it unlinks its Threads but keeps them. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment/Pin for sign-off, with no Review object or policy.
 _Avoid_: Task (unless it is an Issue Type's name), ticket, card
 
 **Issue Type**:
@@ -67,7 +67,7 @@ A Project Member attached to an Issue, either a User or an Agent. An Issue may h
 _Avoid_: Assignee (the v2 term), owner, delegate
 
 **Issue Status**:
-One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, and may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses.
+One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, and may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Project may define a `Review` Status; sign-off is a normal Status change plus a comment/Pin, with no Review object or policy.
 _Avoid_: State (a fixed state machine), workflow stage, column
 
 **Thread**:
@@ -83,7 +83,7 @@ A Project Member explicitly attached to a Thread, either a User or an Agent. In 
 _Avoid_: Issue Participant (that is the Issue's), member
 
 **Activity**:
-An immutable Project event: a Thread created, updated or linked, an Issue created or its Status changed, a Participant added or removed, a Link added or removed, a Review requested/approved/changes requested, a Run started or ended, a Member added, removed or their role changed, or a Pin added or removed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Project event: a Thread created, updated or linked, an Issue created or its Status changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or a Pin added or removed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:
@@ -95,16 +95,12 @@ A Project-level marker putting one object at the top of the Project's shared con
 _Avoid_: Star, favorite, bookmark
 
 **Attention**:
-A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a Thread they take part in, being added to an Issue, a Review request, an Agent Question or a failed Run, or being invited to a private Thread. It records the Project, a reason and a subject (Thread/Issue/message), and the actor; `conversationId`/`messageId` are navigation context. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a Thread they take part in, being added to an Issue, an Agent Question or a failed Run, or being invited to a private Thread. It records the Project, a reason and a subject (Thread/Issue/message), and the actor; `conversationId`/`messageId` are navigation context. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Thread Comment**:
 A message in a Thread that does not wake its Agent; the Agent reads it in its next Run. Only a message that mentions the Agent or is sent with Ask agent wakes it. It is how Members discuss work on the same surface as the Agents, without every remark becoming a Turn.
 _Avoid_: Message (a message may be a Turn), note, Issue Comment
-
-**Review Policy**:
-A Project's optional rule (`requires_review`, off by default). When on, an Agent moving an Issue to a `done`-type Status does not move it at once: a Review record is opened with the target Status, and a human Owner or Editor must approve before the Issue enters that Status. A human moving it to a done-type Status needs no such approval and cancels any pending Review. Each request is a Review record with a target Status, requester, decision and comment; the Issue's `review_state` is that record's projection. It is a policy, not a Status or a fixed workflow.
-_Avoid_: Workflow, approval state, Review (a Review Status may exist, but the policy is separate)
 
 **Project Chat**:
 A Project Thread with no Issue: a shared discussion among Members and the Agent, started from the Project page. It is a Thread like any other; when the discussion produces work, an Issue can be created from it and linked, and the Chat keeps being a Thread.
@@ -133,11 +129,11 @@ The input that hands a finished Subagent's work, or how a Background Call ended,
 _Avoid_: Callback, event, result message
 
 **Alert**:
-What Orqestra sends to a User's browser, once they have turned Alerts on there, when work needs their attention or has a result for them: a top-level Conversation's Run ended other than by the User stopping it, an Agent asked a Question, a Firing failed, a Scheduled Task was paused or finished on its own, or a Project Thread or Issue added them, an Issue changed Status, a Review was requested or decided, or a Run failed. A Run that completes with no reply the User has not seen, such as an Unattended Run with nothing to report, sends none. It names the Thread, Issue or Scheduled Task and how it stands, never what the Agent wrote, and opening it shows that Thread, that Issue, or the Scheduled Task when no Conversation came of it. A browser already showing that Thread or Issue shows no Alert. A Subagent finishing, a Background Call ending or a Timer ringing sends none of its own; the Run they lead to does. A Scheduled Task can be set not to alert when it completes, but its failures and Questions always alert.
+What Orqestra sends to a User's browser, once they have turned Alerts on there, when work needs their attention or has a result for them: a top-level Conversation's Run ended other than by the User stopping it, an Agent asked a Question, a Firing failed, a Scheduled Task was paused or finished on its own, or a Project Thread or Issue added them, an Issue changed Status, or a Run failed. A Run that completes with no reply the User has not seen, such as an Unattended Run with nothing to report, sends none. It names the Thread, Issue or Scheduled Task and how it stands, never what the Agent wrote, and opening it shows that Thread, that Issue, or the Scheduled Task when no Conversation came of it. A browser already showing that Thread or Issue shows no Alert. A Subagent finishing, a Background Call ending or a Timer ringing sends none of its own; the Run they lead to does. A Scheduled Task can be set not to alert when it completes, but its failures and Questions always alert.
 _Avoid_: Notification (that is a Subagent's or Background Call's result), Attention (that is a Project Inbox entry), push, notice, message
 
 **Unread**:
-How a top-level Conversation stands once a Run has ended with a reply the User has not seen, until they open it. A Run the User stopped, or an Unattended Run that ended with nothing to report, leaves it as it was, and a Subagent's Conversation is never unread itself. A Project Thread's unread is per User (`thread_read`), counted from the last message they read; an Issue has no Unread of its own: its attention is its Activity, its review state and its related Threads.
+How a top-level Conversation stands once a Run has ended with a reply the User has not seen, until they open it. A Run the User stopped, or an Unattended Run that ended with nothing to report, leaves it as it was, and a Subagent's Conversation is never unread itself. A Project Thread's unread is per User (`thread_read`), counted from the last message they read; an Issue has no Unread of its own: its attention is its Activity, its Status and its related Threads.
 _Avoid_: New, unseen, badge
 
 **Timer**:
