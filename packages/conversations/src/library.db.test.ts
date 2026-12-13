@@ -59,6 +59,16 @@ const conversations = createConversations({
 });
 const userId = "u1";
 
+/** A Library listing that must exist; undefined is a non-Collaborator's, which the API answers 404. */
+const library = async (
+	user: string,
+	query?: Parameters<typeof conversations.listFiles>[1],
+) => {
+	const page = await conversations.listFiles(user, query);
+	if (!page) throw new Error(`${user} has no Library`);
+	return page;
+};
+
 const stream = (...chunks: (string | Uint8Array)[]) =>
 	new ReadableStream<Uint8Array>({
 		start(c) {
@@ -252,10 +262,10 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		const id = await newConversation();
 		await upload(id, "sent.txt", stream("sent"));
 		await upload(id, "draft.txt", stream("draft"));
-		expect((await conversations.listFiles(userId)).files).toEqual([]);
+		expect((await library(userId)).files).toEqual([]);
 
 		await sendWith(id, ["sent.txt"]);
-		const { files } = await conversations.listFiles(userId);
+		const { files } = await library(userId);
 		expect(files).toEqual([
 			expect.objectContaining({
 				name: "sent.txt",
@@ -272,7 +282,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 
 		await conversations.sweepPendingFiles(new Date(Date.now() + 25 * 3600_000));
 		expect(stored()).toEqual(["sent"]);
-		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+		expect((await library(userId)).files).toHaveLength(1);
 		expect(
 			await db.query.libraryFile.findFirst({
 				where: sql`${schema.libraryFile.name} = 'draft.txt'`,
@@ -285,7 +295,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		await upload(id, "report.pdf", stream("one"));
 		await upload(id, "report.pdf", stream("two"));
 		await sendWith(id, ["report.pdf", "report (1).pdf"]);
-		const { files } = await conversations.listFiles(userId, { q: "report" });
+		const { files } = await library(userId, { q: "report" });
 		expect(files.map((file) => file.name)).toEqual([
 			"report.pdf",
 			"report.pdf",
@@ -443,7 +453,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			sourceConversationId: sub.id,
 		});
 
-		const { files } = await conversations.listFiles(userId, { limit: 20 });
+		const { files } = await library(userId, { limit: 20 });
 		expect(files).toHaveLength(7);
 		for (const [kind, name] of Object.entries(samples))
 			expect(files.find((file) => file.name === name)?.kind).toBe(kind);
@@ -453,28 +463,24 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		});
 
 		// search, filter and page
+		expect((await library(userId, { q: "re%ort" })).files).toEqual([]);
 		expect(
-			(await conversations.listFiles(userId, { q: "re%ort" })).files,
-		).toEqual([]);
-		expect(
-			(await conversations.listFiles(userId, { q: "port" })).files.map(
-				(f) => f.name,
-			),
+			(await library(userId, { q: "port" })).files.map((f) => f.name),
 		).toEqual(["report.pdf"]);
 		expect(
 			(
-				await conversations.listFiles(userId, {
+				await library(userId, {
 					origin: "agent",
 					kind: "pdf",
 				})
 			).files.map((f) => f.name),
 		).toEqual(["agent.pdf"]);
 		// paging with a cursor reaches every File exactly once and stops at the last page
-		const all = await conversations.listFiles(userId, { limit: 20 });
+		const all = await library(userId, { limit: 20 });
 		const seen: string[] = [];
 		let cursor: string | undefined;
 		for (let page = 0; page < all.files.length + 1; page++) {
-			const result = await conversations.listFiles(userId, {
+			const result = await library(userId, {
 				limit: 2,
 				cursor,
 			});
@@ -509,7 +515,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		const seen: string[] = [];
 		let cursor: string | undefined;
 		for (let page = 0; page < ids.length + 1; page++) {
-			const result = await conversations.listFiles(userId, {
+			const result = await library(userId, {
 				limit: 2,
 				cursor,
 			});
@@ -545,7 +551,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		await sendWith(id, ["kept.txt"]);
 
 		expect(await conversations.delete(userId, id)).toBe(true);
-		const { files } = await conversations.listFiles(userId);
+		const { files } = await library(userId);
 		expect(files.map((f) => f.name)).toEqual(["kept.txt"]);
 		expect(files[0].conversation).toBeNull();
 		const row = await db.query.libraryFile.findFirst({
@@ -607,7 +613,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 				where: sql`${schema.libraryFile.name} = 'sub.txt'`,
 			}),
 		).toMatchObject({ scope: "conversation", sourceConversationId: sub.id });
-		expect((await conversations.listFiles(userId)).files).toEqual([]);
+		expect((await library(userId)).files).toEqual([]);
 
 		expect(await conversations.delete(userId, top)).toBe(true);
 		expect(stored()).toEqual([]);
@@ -619,7 +625,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		const b = await newConversation();
 		await upload(a, "shared.txt", stream("shared"));
 		await sendWith(a, ["shared.txt"]);
-		const [file] = await conversations.listFiles(userId).then((r) => r.files);
+		const [file] = await library(userId).then((r) => r.files);
 		// the second Appearance, as the next phase's `fileIds` will make one
 		await db.insert(schema.attachment).values({
 			conversationId: b,
@@ -636,7 +642,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		const still = await conversations.openFile(userId, b, "shared.txt");
 		if (!("file" in still)) throw new Error(still.error);
 		expect(await new Response(still.file.body).text()).toBe("shared");
-		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+		expect((await library(userId)).files).toHaveLength(1);
 	});
 
 	it("deletes a Library File from every Conversation and its object, and only for its owner", async () => {
@@ -644,7 +650,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		const b = await newConversation();
 		await upload(a, "gone.txt", stream("gone"));
 		await sendWith(a, ["gone.txt"]);
-		const [file] = await conversations.listFiles(userId).then((r) => r.files);
+		const [file] = await library(userId).then((r) => r.files);
 		await db.insert(schema.attachment).values({
 			conversationId: b,
 			fileId: file.id,
@@ -662,7 +668,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 				error: "not_found",
 			});
 		expect(stored()).toEqual([]);
-		expect(await conversations.listFiles(userId)).toEqual({ files: [] });
+		expect(await library(userId)).toEqual({ files: [] });
 		expect(
 			await db.query.libraryFile.findFirst({
 				where: sql`${schema.libraryFile.id} = ${file.id}`,
@@ -675,7 +681,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			const id = await newConversation();
 			await upload(id, "stuck.txt", stream("stuck"));
 			await sendWith(id, ["stuck.txt"]);
-			return conversations.listFiles(userId).then((r) => r.files);
+			return library(userId).then((r) => r.files);
 		})();
 		const { delete: del } = s.store;
 		s.store.delete = async () => {
@@ -688,7 +694,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		} finally {
 			s.store.delete = del;
 		}
-		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+		expect((await library(userId)).files).toHaveLength(1);
 		expect(await conversations.deleteLibraryFile(userId, file.id)).toBe(
 			"deleted",
 		);
@@ -721,9 +727,9 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		expect(await conversations.retry(userId, id)).toBe(true);
 		await settle(id);
 		expect(stored()).toEqual(["out"]);
-		expect(
-			(await conversations.listFiles(userId)).files.map((f) => f.name),
-		).toEqual(["out.txt"]);
+		expect((await library(userId)).files.map((f) => f.name)).toEqual([
+			"out.txt",
+		]);
 
 		// an Incognito tree: the Subagent's File is the Conversation's, so Retry takes its row and object
 		const secret = await newConversation({ incognito: true });
@@ -780,7 +786,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		}
 		expect(text(o.files("sb1").get("uploads/old.txt"))).toBe("old");
 		expect(stored()).toEqual(["old"]);
-		expect((await conversations.listFiles(userId)).files).toHaveLength(1);
+		expect((await library(userId)).files).toHaveLength(1);
 	});
 
 	it("makes the sweep wait on a sender's lock, then skip the File it promoted", async () => {
