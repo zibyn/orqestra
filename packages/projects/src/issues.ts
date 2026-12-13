@@ -488,7 +488,11 @@ export async function createIssueIn(
 	if (fieldValues.length) await tx.insert(issueFieldValue).values(fieldValues);
 	if (input.threadId) {
 		const [thread] = await tx
-			.select({ id: conversation.id, issueId: conversation.issueId })
+			.select({
+				id: conversation.id,
+				issueId: conversation.issueId,
+				visibility: conversation.visibility,
+			})
 			.from(conversation)
 			.where(
 				and(
@@ -517,10 +521,9 @@ export async function createIssueIn(
 			"thread_linked",
 			"thread",
 			thread.id,
-			{ issueId: created.id },
+			{ issueId: created.id, visibility: thread.visibility },
 		);
 	}
-	// fields are added below as the acceptance criteria land
 	return created;
 }
 

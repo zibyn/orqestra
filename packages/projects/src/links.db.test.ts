@@ -245,4 +245,75 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 			).events.map((event) => event.kind),
 		).toEqual(["link_removed", "link_added"]);
 	});
+
+	it("keeps a private Thread's Links and their Activity to its Participants", async () => {
+		await db.insert(schema.user).values([
+			{
+				id: "ada",
+				name: "ada",
+				email: "ada@x.io",
+				lastActiveAt: new Date(),
+			},
+			{
+				id: "bob",
+				name: "bob",
+				email: "bob@x.io",
+				lastActiveAt: new Date(),
+			},
+		]);
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", projectId, {
+			email: "bob@x.io",
+			role: "editor",
+		});
+		const [thread] = await db
+			.insert(schema.conversation)
+			.values({ userId: "owner", projectId, visibility: "private" })
+			.returning({ id: schema.conversation.id });
+		await db.insert(schema.threadParticipant).values({
+			conversationId: thread.id,
+			actorKind: "user",
+			actorId: "ada",
+			addedByKind: "user",
+			addedById: "owner",
+		});
+		const query = { subjectKind: "thread" as const, subjectId: thread.id };
+
+		const link = await addLink("user", "ada", projectId, {
+			...query,
+			url: "https://example.com/private",
+		});
+		await expect(listLinks("user", "ada", projectId, query)).resolves.toEqual([
+			link,
+		]);
+		// a non-participant cannot read, add to or remove from it, and its Activity stays hidden
+		await expect(
+			listLinks("user", "bob", projectId, query),
+		).rejects.toMatchObject({
+			field: "subjectId",
+			code: "not_found",
+		});
+		await expect(
+			addLink("user", "bob", projectId, {
+				...query,
+				url: "https://example.com/intruder",
+			}),
+		).rejects.toMatchObject({ field: "subjectId", code: "not_found" });
+		await expect(
+			removeLink("user", "bob", projectId, link.id),
+		).rejects.toMatchObject({ field: "subjectId", code: "not_found" });
+		expect(
+			(await listActivity("user", "bob", projectId, { subjectKind: "link" }))
+				.events,
+		).toEqual([]);
+		expect(
+			(
+				await listActivity("user", "ada", projectId, { subjectKind: "link" })
+			).events.map((event) => event.kind),
+		).toEqual(["link_added"]);
+	});
 });
