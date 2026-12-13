@@ -19,11 +19,11 @@ A User allowed to sign in to Orqestra who is not an Admin.
 _Avoid_: Normal user, regular user
 
 **Project**:
-A durable shared space where Members and Agents work together: it owns its Members, Threads, Issues, Status definitions, Files, Pins, a Brief, Activity, Attention and Usage. A Thread is the default collaboration surface; an Issue is an optional contract that may link several Threads. Every Member may read the Threads visible to them and its Issues; an Owner or Editor may write in it, and a Viewer may not. Project Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
+A durable shared space where Members and Agents work together: it owns its Members, Threads, Issues, Status definitions, Files, a Brief, Activity, Attention and Usage. A Thread is the default collaboration surface; an Issue is an optional contract that may link several Threads. Every Member may read the Threads visible to them and its Issues; an Owner or Editor may write in it, and a Viewer may not. Project Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
 _Avoid_: Workspace, Space (the domain term is Project), Folder, Team, Organization
 
 **Shared Context**:
-What a Project keeps for everyone to work from, as opposed to one person's Memory: the Brief, Files, Pins, Threads and Issues. Project Runs read it; they never read a User's personal Memory.
+What a Project keeps for everyone to work from, as opposed to one person's Memory: the Brief, Files, Threads and Issues. Project Runs read it; they never read a User's personal Memory.
 _Avoid_: Project memory (Phase C), knowledge base
 
 **Project Brief**:
@@ -47,7 +47,7 @@ The User behind an Agent Member: the Agent's Runs use this User's Spending Limit
 _Avoid_: Owner (the Project's), delegate, parent
 
 **Issue**:
-An optional contract in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, Links, Activity, and links to 0..n Threads. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: a Thread exists without it, and an Issue is created from a Thread or on its own. Any Project Member may read it; an Owner or Editor may create and write it; a Viewer may not. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; deleting it unlinks its Threads but keeps them. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment/Pin for sign-off, with no Review object or policy.
+An optional contract in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, Links, Activity, and links to 0..n Threads. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: a Thread exists without it, and an Issue is created from a Thread or on its own. Any Project Member may read it; an Owner or Editor may create and write it; a Viewer may not. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; deleting it unlinks its Threads but keeps them. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
 _Avoid_: Task (unless it is an Issue Type's name), ticket, card
 
 **Issue Type**:
@@ -67,35 +67,31 @@ A Project Member attached to an Issue, either a User or an Agent. An Issue may h
 _Avoid_: Assignee (the v2 term), owner, delegate
 
 **Issue Status**:
-One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, and may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Project may define a `Review` Status; sign-off is a normal Status change plus a comment/Pin, with no Review object or policy.
+One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, and may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Project may define a `Review` Status; sign-off is a normal Status change plus a comment, with no Review object or policy.
 _Avoid_: State (a fixed state machine), workflow stage, column
 
 **Thread**:
-A first-class Conversation in a Project: a title, a visibility (`project` or `private`), Participants, messages, an optional Agent (at most one in A2), and an optional link to one Issue. A Thread exists without one; it is the default surface where Members and Agents talk, share files and make progress. A Project Chat is a Thread with no Issue. Every message records its author (User or Agent); a Run belongs to the Thread's Agent. A Thread's Run uses no personal Memory or Recall. A Thread may be deleted; its Issue remains.
+A first-class Conversation in a Project: a title, a visibility (`project` or `private`), messages, an optional Agent (at most one in A2), and an optional link to one Issue. A Thread exists without one; it is the default surface where Members and Agents talk, share files and make progress. A Project Chat is a Thread with no Issue. A `project` Thread is readable by every Member and stores no participant list; a `private` Thread has a participant access list. Every message records its author (User or Agent); a Run belongs to the Thread's Agent. A Thread's Run uses no personal Memory or Recall. A Thread may be deleted; its Issue remains.
 _Avoid_: Session, chat (a chat is a Project Chat), Issue Thread
 
 **Thread Visibility**:
-Whether a Thread is `project` or `private`. Every Project Member may read a `project` Thread; only its Participants may read a `private` one, and a non-Participant sees 404, never that it exists. The Owner has no special read access to a private Thread. An Owner or Editor may change it.
+Whether a Thread is `project` or `private`. Every Project Member may read a `project` Thread; only the participants on a `private` Thread's access list may read it, and a non-Participant sees 404, never that it exists. The Owner has no special read access to a private Thread. An Owner or Editor may change it.
 _Avoid_: Public/private channel, access mode
 
 **Thread Participant**:
-A Project Member explicitly attached to a Thread, either a User or an Agent. In a `project` Thread every Member may read; Participants are the people and Agent the Thread is about, and receive its Attention. In a `private` Thread Participants are the access list: only they may read it. The creator and the Thread's Agent are Participants; a mentioned Member is added. Being a Participant is not a permission: the Project role still decides what its holder may do.
+A Project Member on a `private` Thread's access list, either a User or an Agent. A `private` Thread can be read only by its Participants; the creator and the Thread's Agent are Participants, and a mentioned Member is added (an invite). A `project` Thread stores no participant list: every Member may read it, and its people appear as message authors and mentions. Being a Participant is not a permission: the Project role still decides what its holder may do.
 _Avoid_: Issue Participant (that is the Issue's), member
 
 **Activity**:
-An immutable Project event: a Thread created, updated or linked, an Issue created or its Status changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or a Pin added or removed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Project event: a Thread created, updated or linked, an Issue created or its Status changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:
 A titled URL, pull request or document attached to exactly one Issue or Thread. It carries no version, lineage or metadata; those stay in the source system (Git/CI/release, MLflow/W&B/DVC, DOI/Zenodo). The same URL attached to a second object is a second Link. Files are not Links: a file is an Attachment in a message (or a Project File).
 _Avoid_: Artifact, evidence store, versioned link
 
-**Pin**:
-A Project-level marker putting one object at the top of the Project's shared context: a Link, an Issue, a Thread or a message. Any Member may read Pins; an Owner or Editor adds or removes one. Pinning does not change the object.
-_Avoid_: Star, favorite, bookmark
-
 **Attention**:
-A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a Thread they take part in, being added to an Issue, an Agent Question or a failed Run, or being invited to a private Thread. It records the Project, a reason and a subject (Thread/Issue/message), and the actor; `conversationId`/`messageId` are navigation context. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a private Thread they are on, being added to an Issue, an Agent Question or a failed Run, or being invited to a private Thread. It records the Project, a reason and a subject (Thread/Issue/message), and the actor; `conversationId`/`messageId` are navigation context. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Thread Comment**:
@@ -257,7 +253,7 @@ The most a User may spend on Model requests in a calendar month, reset at the st
 _Avoid_: Quota, budget, balance, credit
 
 **Conversation**:
-An ordered series of messages, the substrate of a Thread. In a Project it is a Thread (first-class, with visibility and Participants); an Issue's Conversation is a Thread linked to the Issue, and a Thread exists without one. A Project Chat is a Thread with no Issue. A personal Conversation is owned by and visible only to its User. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
+An ordered series of messages, the substrate of a Thread. In a Project it is a Thread (first-class, with visibility and, for private Threads, a participant access list); an Issue's Conversation is a Thread linked to the Issue, and a Thread exists without one. A Project Chat is a Thread with no Issue. A personal Conversation is owned by and visible only to its User. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
 _Avoid_: Session, chat (a chat is a Project Chat)
 
 **File**:
