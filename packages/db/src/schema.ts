@@ -31,6 +31,9 @@ export type RunFailure = "spending_limit" | "error";
 /** A Collaborator's role in a Project. */
 export type ProjectRole = "owner" | "editor" | "viewer";
 
+/** Who a Project Member is: a User, or an Agent the Project added. */
+export type ProjectMemberKind = "user" | "agent";
+
 /** Projects a User may own until an Admin saves another value. */
 export const DEFAULT_MAX_PROJECTS_PER_USER = 20;
 
@@ -77,31 +80,336 @@ export const project = pgTable(
 	],
 );
 
-// A User in a Project, with one role; exactly one Owner per Project, enforced by the partial unique index
-export const projectCollaborator = pgTable(
-	"project_collaborator",
+// A User or Agent in a Project, with one role; exactly one Owner per Project, and only a User may be Owner
+export const projectMember = pgTable(
+	"project_member",
 	{
 		projectId: uuid("project_id")
 			.notNull()
 			.references(() => project.id, { onDelete: "cascade" }),
-		// the User's Polaris `sub`
-		userId: text("user_id").notNull(),
+		// the User's Polaris `sub`, or the Agent Definition's id
+		actorKind: text("actor_kind").$type<ProjectMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
 		role: text("role").$type<ProjectRole>().notNull(),
-		createdAt: timestamp("created_at").defaultNow().notNull(),
+		// the Sponsor of an Agent Member; null for a User
+		sponsorUserId: text("sponsor_user_id"),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
 	},
 	(table) => [
-		primaryKey({ columns: [table.projectId, table.userId] }),
+		primaryKey({ columns: [table.projectId, table.actorKind, table.actorId] }),
 		check(
-			"project_collaborator_role",
+			"project_member_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		check(
+			"project_member_role",
 			sql`${table.role} in ('owner', 'editor', 'viewer')`,
 		),
-		uniqueIndex("project_collaborator_one_owner")
+		// an Agent cannot own a Project
+		check(
+			"project_member_owner_is_user",
+			sql`${table.role} <> 'owner' or ${table.actorKind} = 'user'`,
+		),
+		// an Agent Member always has a Sponsor; a User Member never has one
+		check(
+			"project_member_agent_sponsor",
+			sql`${table.actorKind} <> 'agent' or ${table.sponsorUserId} is not null`,
+		),
+		check(
+			"project_member_user_sponsor",
+			sql`${table.actorKind} <> 'user' or ${table.sponsorUserId} is null`,
+		),
+		uniqueIndex("project_member_one_owner")
 			.on(table.projectId)
 			.where(sql`${table.role} = 'owner'`),
-		// the Projects a User takes part in
-		index("project_collaborator_user_idx").on(table.userId, table.projectId),
+		// the Projects an Actor takes part in
+		index("project_member_actor_idx").on(
+			table.actorKind,
+			table.actorId,
+			table.projectId,
+		),
 	],
 );
+
+/** A Status's semantics: it starts the work, keeps it moving, finishes it, or drops it. */
+export type IssueStatusType = "todo" | "active" | "done" | "canceled";
+
+/** An Issue's priority. */
+export type IssuePriority = "low" | "normal" | "high" | "urgent";
+
+/** The controlled types a Project-defined Field may have. */
+export type FieldType =
+	| "text"
+	| "number"
+	| "select"
+	| "multi_select"
+	| "date"
+	| "person"
+	| "url"
+	| "checkbox";
+
+/** A select / multi_select Field's choice. */
+export type FieldOption = { id: string; label: string; color?: string };
+
+// A Project's Issue Statuses, managed by the Project itself
+export const issueStatus = pgTable(
+	"issue_status",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		name: text("name").notNull(),
+		type: text("type").$type<IssueStatusType>().notNull(),
+		position: integer("position").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		unique().on(table.projectId, table.name),
+		check(
+			"issue_status_type",
+			sql`${table.type} in ('todo', 'active', 'done', 'canceled')`,
+		),
+		check(
+			"issue_status_name_length",
+			sql`char_length(${table.name}) between 1 and 50`,
+		),
+		index("issue_status_project_idx").on(table.projectId, table.position),
+	],
+);
+
+// A Project's Issue Types; its default decides the Type of a new Issue
+export const issueType = pgTable(
+	"issue_type",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		name: text("name").notNull(),
+		icon: text("icon"),
+		color: text("color"),
+		position: integer("position").notNull(),
+		isDefault: boolean("is_default").default(false).notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		unique().on(table.projectId, table.name),
+		check(
+			"issue_type_name_length",
+			sql`char_length(${table.name}) between 1 and 50`,
+		),
+		uniqueIndex("issue_type_one_default")
+			.on(table.projectId)
+			.where(sql`${table.isDefault}`),
+	],
+);
+
+// A Project-level custom Field; `key` is the stable slug API and Agent calls use
+export const fieldDefinition = pgTable(
+	"field_definition",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		key: text("key").notNull(),
+		name: text("name").notNull(),
+		type: text("type").$type<FieldType>().notNull(),
+		options: jsonb("options").$type<FieldOption[]>().default([]).notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		unique().on(table.projectId, table.key),
+		check(
+			"field_definition_type",
+			sql`${table.type} in ('text', 'number', 'select', 'multi_select', 'date', 'person', 'url', 'checkbox')`,
+		),
+		check(
+			"field_definition_key_length",
+			sql`char_length(${table.key}) between 1 and 40`,
+		),
+		check(
+			"field_definition_name_length",
+			sql`char_length(${table.name}) between 1 and 80`,
+		),
+		index("field_definition_project_idx").on(table.projectId, table.name),
+	],
+);
+
+// Which Fields an Issue Type shows, which of them are required, and in what order
+export const issueTypeField = pgTable(
+	"issue_type_field",
+	{
+		issueTypeId: uuid("issue_type_id")
+			.notNull()
+			.references(() => issueType.id, { onDelete: "cascade" }),
+		fieldId: uuid("field_id")
+			.notNull()
+			.references(() => fieldDefinition.id, { onDelete: "cascade" }),
+		required: boolean("required").default(false).notNull(),
+		position: integer("position").default(0).notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.issueTypeId, table.fieldId] })],
+);
+
+// A token of work in a Project; its Type decides which custom Fields apply
+export const issue = pgTable(
+	"issue",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		// no cascade: a Type in use cannot be deleted
+		typeId: uuid("type_id")
+			.notNull()
+			.references(() => issueType.id),
+		title: text("title").notNull(),
+		body: text("body").default("").notNull(),
+		// no cascade: a Status in use cannot be deleted
+		statusId: uuid("status_id")
+			.notNull()
+			.references(() => issueStatus.id),
+		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
+		createdById: text("created_by_id").notNull(),
+		priority: text("priority")
+			.$type<IssuePriority>()
+			.default("normal")
+			.notNull(),
+		dueAt: timestamp("due_at", { withTimezone: true }),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"issue_created_by_kind",
+			sql`${table.createdByKind} in ('user', 'agent')`,
+		),
+		check(
+			"issue_priority",
+			sql`${table.priority} in ('low', 'normal', 'high', 'urgent')`,
+		),
+		check(
+			"issue_title_length",
+			sql`char_length(${table.title}) between 1 and 200`,
+		),
+		check("issue_body_length", sql`char_length(${table.body}) <= 20000`),
+		index("issue_project_idx").on(
+			table.projectId,
+			table.statusId,
+			table.updatedAt.desc(),
+			table.id.desc(),
+		),
+		index("issue_type_idx").on(
+			table.projectId,
+			table.typeId,
+			table.updatedAt.desc(),
+		),
+		index("issue_creator_idx").on(
+			table.createdByKind,
+			table.createdById,
+			table.updatedAt.desc(),
+		),
+	],
+);
+
+// Who takes part in an Issue's contract, apart from its Thread's participants
+export const issueParticipant = pgTable(
+	"issue_participant",
+	{
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		actorKind: text("actor_kind").$type<ProjectMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+		addedByKind: text("added_by_kind").$type<ProjectMemberKind>().notNull(),
+		addedById: text("added_by_id").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.issueId, table.actorKind, table.actorId] }),
+		check(
+			"issue_participant_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		check(
+			"issue_participant_added_by_kind",
+			sql`${table.addedByKind} in ('user', 'agent')`,
+		),
+		index("issue_participant_actor_idx").on(
+			table.actorKind,
+			table.actorId,
+			table.issueId,
+		),
+	],
+);
+
+// A custom Field's value on an Issue; the service allows only Fields its Type shows
+export const issueFieldValue = pgTable(
+	"issue_field_value",
+	{
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		fieldId: uuid("field_id")
+			.notNull()
+			.references(() => fieldDefinition.id, { onDelete: "cascade" }),
+		value: jsonb("value").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.issueId, table.fieldId] })],
+);
+
+/** A Project Thread's audience: every Member, or only its participants. */
+export type ProjectVisibility = "project" | "private";
+
+/** What a Link points at. */
+export type LinkKind = "url" | "pull_request" | "document";
+
+/** Why a User was put in their Inbox. */
+export type AttentionReason =
+	| "mention"
+	| "reply"
+	| "assigned"
+	| "question"
+	| "run_failed"
+	| "thread_invite";
+
+/** What a Project Event records. */
+export type ProjectEventKind =
+	| "thread_created"
+	| "thread_updated"
+	| "thread_linked"
+	| "thread_unlinked"
+	| "thread_deleted"
+	| "thread_participant_added"
+	| "thread_participant_removed"
+	| "issue_created"
+	| "issue_deleted"
+	| "status_changed"
+	| "issue_participant_added"
+	| "issue_participant_removed"
+	| "link_added"
+	| "link_removed"
+	| "run_started"
+	| "run_ended"
+	| "member_added"
+	| "member_removed"
+	| "member_role_changed";
 
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
@@ -115,6 +423,15 @@ export const conversation = pgTable(
 		// the Project it belongs to, fixed when it starts; null for a personal Conversation. A Subagent copies its parent's
 		projectId: uuid("project_id").references(() => project.id, {
 			onDelete: "cascade",
+		}),
+		// a Project Thread's audience: every Member, or only its participants; personal Conversations are unaffected
+		visibility: text("visibility")
+			.$type<ProjectVisibility>()
+			.default("project")
+			.notNull(),
+		// the Thread's optional Issue; deleting the Issue leaves the Thread
+		issueId: uuid("issue_id").references(() => issue.id, {
+			onDelete: "set null",
 		}),
 		// a Subagent's Conversation sits under the one that started it; null for top-level ones
 		parentId: uuid("parent_id").references((): AnyPgColumn => conversation.id, {
@@ -180,7 +497,72 @@ export const conversation = pgTable(
 			.where(
 				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
 			),
+		check(
+			"conversation_visibility",
+			sql`${table.visibility} in ('project', 'private')`,
+		),
+		// an Issue's Threads, newest first
+		index("conversation_issue_idx")
+			.on(table.issueId, table.createdAt.desc())
+			.where(sql`${table.issueId} is not null`),
 	],
+);
+
+// A private Thread's access list: a project Thread is readable by every Member and stores no participants
+export const threadParticipant = pgTable(
+	"thread_participant",
+	{
+		conversationId: uuid("conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		actorKind: text("actor_kind").$type<ProjectMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+		addedByKind: text("added_by_kind")
+			.$type<ProjectMemberKind | "system">()
+			.notNull(),
+		addedById: text("added_by_id").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.conversationId, table.actorKind, table.actorId],
+		}),
+		check(
+			"thread_participant_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		check(
+			"thread_participant_added_by_kind",
+			sql`${table.addedByKind} in ('user', 'agent', 'system')`,
+		),
+		index("thread_participant_actor_idx").on(
+			table.actorKind,
+			table.actorId,
+			table.conversationId,
+		),
+	],
+);
+
+// How far a User has read a Thread; its unread count is the messages after lastReadMessageId
+export const threadRead = pgTable(
+	"thread_read",
+	{
+		conversationId: uuid("conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		// the User's Polaris `sub`
+		userId: text("user_id").notNull(),
+		lastReadMessageId: bigint("last_read_message_id", {
+			mode: "number",
+		}).notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.$onUpdate(() => new Date())
+			.notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.conversationId, table.userId] })],
 );
 
 export type InputOrigin = "task" | "timer" | IntegrationKind;
@@ -266,6 +648,9 @@ export const message = pgTable(
 		conversationId: uuid("conversation_id")
 			.notNull()
 			.references(() => conversation.id, { onDelete: "cascade" }),
+		// who wrote it; null on messages from before authorship was recorded
+		authorKind: text("author_kind").$type<ProjectMemberKind>(),
+		authorId: text("author_id"),
 		// pi's UserMessage / AssistantMessage as-is, including DeepSeek reasoning_content (thinkingSignature)
 		message: jsonb("message").notNull(),
 		// `provider/id` and thinking level picked for (user) or used by (assistant) this message
@@ -285,6 +670,188 @@ export const message = pgTable(
 		index("message_conversationId_idx").on(table.conversationId),
 		// ILIKE rather than tsvector, which does not segment Chinese
 		index("message_text_trgm_idx").using("gin", table.text.op("gin_trgm_ops")),
+	],
+);
+
+// A User or Agent a message names; the sender resolves the names and writes these rows
+export const messageMention = pgTable(
+	"message_mention",
+	{
+		messageId: bigint("message_id", { mode: "number" })
+			.notNull()
+			.references(() => message.id, { onDelete: "cascade" }),
+		actorKind: text("actor_kind").$type<ProjectMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.messageId, table.actorKind, table.actorId] }),
+		check(
+			"message_mention_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		index("message_mention_actor_idx").on(
+			table.actorKind,
+			table.actorId,
+			table.messageId,
+		),
+	],
+);
+
+// A titled URL, pull request or document attached to one Thread or Issue; files are a message's Attachments
+export const link = pgTable(
+	"link",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		subjectKind: text("subject_kind").$type<"thread" | "issue">().notNull(),
+		// the Thread's or Issue's id; no foreign key, since it points at one of two tables
+		subjectId: uuid("subject_id").notNull(),
+		kind: text("kind").$type<LinkKind>().default("url").notNull(),
+		url: text("url").notNull(),
+		title: text("title").default("").notNull(),
+		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
+		createdById: text("created_by_id").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"link_subject_kind",
+			sql`${table.subjectKind} in ('thread', 'issue')`,
+		),
+		check(
+			"link_kind",
+			sql`${table.kind} in ('url', 'pull_request', 'document')`,
+		),
+		check("link_url_not_empty", sql`${table.url} <> ''`),
+		check(
+			"link_created_by_kind",
+			sql`${table.createdByKind} in ('user', 'agent')`,
+		),
+		index("link_subject_idx").on(
+			table.subjectKind,
+			table.subjectId,
+			table.createdAt.desc(),
+		),
+		index("link_project_idx").on(table.projectId, table.createdAt.desc()),
+	],
+);
+
+// One User's reason for an Inbox item; Agents have no Inbox
+export const attention = pgTable(
+	"attention",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		// the recipient's Polaris `sub`
+		userId: text("user_id").notNull(),
+		projectId: uuid("project_id").references(() => project.id, {
+			onDelete: "cascade",
+		}),
+		reason: text("reason").$type<AttentionReason>().notNull(),
+		subjectKind: text("subject_kind")
+			.$type<"thread" | "issue" | "message">()
+			.notNull(),
+		subjectId: text("subject_id").notNull(),
+		// the Thread and message to navigate to; not what the Attention is about
+		conversationId: uuid("conversation_id").references(() => conversation.id, {
+			onDelete: "cascade",
+		}),
+		messageId: bigint("message_id", { mode: "number" }).references(
+			() => message.id,
+			{ onDelete: "cascade" },
+		),
+		actorKind: text("actor_kind")
+			.$type<ProjectMemberKind | "system">()
+			.notNull(),
+		actorId: text("actor_id").notNull(),
+		readAt: timestamp("read_at", { withTimezone: true }),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"attention_reason",
+			sql`${table.reason} in ('mention', 'reply', 'assigned', 'question', 'run_failed', 'thread_invite')`,
+		),
+		check(
+			"attention_subject_kind",
+			sql`${table.subjectKind} in ('thread', 'issue', 'message')`,
+		),
+		check(
+			"attention_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent', 'system')`,
+		),
+		index("attention_user_idx").on(
+			table.userId,
+			table.readAt,
+			table.createdAt.desc(),
+		),
+		index("attention_project_idx").on(
+			table.projectId,
+			table.userId,
+			table.readAt,
+		),
+		index("attention_subject_idx").on(table.subjectKind, table.subjectId),
+	],
+);
+
+// A Project's append-only Activity log; messages are not Events
+export const projectEvent = pgTable(
+	"project_event",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		actorKind: text("actor_kind")
+			.$type<ProjectMemberKind | "system">()
+			.notNull(),
+		actorId: text("actor_id").notNull(),
+		kind: text("kind").$type<ProjectEventKind>().notNull(),
+		subjectKind: text("subject_kind")
+			.$type<"thread" | "issue" | "link" | "member">()
+			.notNull(),
+		subjectId: text("subject_id").notNull(),
+		payload: jsonb("payload").default({}).notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"project_event_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent', 'system')`,
+		),
+		check(
+			"project_event_kind",
+			sql`${table.kind} in (
+				'thread_created', 'thread_updated', 'thread_linked', 'thread_unlinked', 'thread_deleted',
+				'thread_participant_added', 'thread_participant_removed',
+				'issue_created', 'issue_deleted', 'status_changed',
+				'issue_participant_added', 'issue_participant_removed',
+				'link_added', 'link_removed',
+				'run_started', 'run_ended',
+				'member_added', 'member_removed', 'member_role_changed'
+			)`,
+		),
+		check(
+			"project_event_subject_kind",
+			sql`${table.subjectKind} in ('thread', 'issue', 'link', 'member')`,
+		),
+		index("project_event_project_idx").on(
+			table.projectId,
+			table.createdAt,
+			table.id,
+		),
+		index("project_event_subject_idx").on(
+			table.subjectKind,
+			table.subjectId,
+			table.createdAt,
+		),
 	],
 );
 
@@ -682,6 +1249,10 @@ export const limits = pgTable(
 		maxCollaboratorsPerProject: integer("max_collaborators_per_project")
 			.default(DEFAULT_MAX_COLLABORATORS_PER_PROJECT)
 			.notNull(),
+		// Issues a Project may hold, done and canceled included
+		maxIssuesPerProject: integer("max_issues_per_project")
+			.default(500)
+			.notNull(),
 	},
 	(table) => [
 		check("limits_single_row", sql`${table.id} = 1`),
@@ -1006,6 +1577,8 @@ export const usage = pgTable(
 		conversationId: uuid("conversation_id").notNull(),
 		// the Project the Run worked in; no foreign key, so its Usage outlives it; null for personal Runs
 		projectId: uuid("project_id"),
+		// the Issue the Run's context held; no foreign key, so its Usage outlives it
+		issueId: uuid("issue_id"),
 		purpose: text("purpose").$type<UsagePurpose>().notNull(),
 		// the Scheduled Task whose Firing started the Conversation; no foreign key either
 		scheduledTaskId: uuid("scheduled_task_id"),
