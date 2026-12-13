@@ -13,8 +13,10 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as ConsoleRouteImport } from './routes/console'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppConnectionsRouteImport } from './routes/_app/connections'
+import { Route as AppInboxRouteImport } from './routes/_app/inbox'
 import { Route as AppLibraryRouteImport } from './routes/_app/library'
 import { Route as AppMemoryRouteImport } from './routes/_app/memory'
+import { Route as AppMyWorkRouteImport } from './routes/_app/my-work'
 import { Route as AppProjectsRouteImport } from './routes/_app/projects'
 import { Route as AppTasksRouteImport } from './routes/_app/tasks'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
@@ -56,6 +58,11 @@ const AppConnectionsRoute = AppConnectionsRouteImport.update({
   path: '/connections',
   getParentRoute: () => AppRoute,
 } as any)
+const AppInboxRoute = AppInboxRouteImport.update({
+  id: '/inbox',
+  path: '/inbox',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppLibraryRoute = AppLibraryRouteImport.update({
   id: '/library',
   path: '/library',
@@ -64,6 +71,11 @@ const AppLibraryRoute = AppLibraryRouteImport.update({
 const AppMemoryRoute = AppMemoryRouteImport.update({
   id: '/memory',
   path: '/memory',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMyWorkRoute = AppMyWorkRouteImport.update({
+  id: '/my-work',
+  path: '/my-work',
   getParentRoute: () => AppRoute,
 } as any)
 const AppProjectsRoute = AppProjectsRouteImport.update({
@@ -178,8 +190,10 @@ export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/console': typeof ConsoleRouteWithChildren
   '/connections': typeof AppConnectionsRoute
+  '/inbox': typeof AppInboxRoute
   '/library': typeof AppLibraryRoute
   '/memory': typeof AppMemoryRoute
+  '/my-work': typeof AppMyWorkRoute
   '/projects': typeof AppProjectsRoute
   '/tasks': typeof AppTasksRoute
   '/usage': typeof AppUsageRoute
@@ -204,8 +218,10 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/connections': typeof AppConnectionsRoute
+  '/inbox': typeof AppInboxRoute
   '/library': typeof AppLibraryRoute
   '/memory': typeof AppMemoryRoute
+  '/my-work': typeof AppMyWorkRoute
   '/projects': typeof AppProjectsRoute
   '/tasks': typeof AppTasksRoute
   '/usage': typeof AppUsageRoute
@@ -234,8 +250,10 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/console': typeof ConsoleRouteWithChildren
   '/_app/connections': typeof AppConnectionsRoute
+  '/_app/inbox': typeof AppInboxRoute
   '/_app/library': typeof AppLibraryRoute
   '/_app/memory': typeof AppMemoryRoute
+  '/_app/my-work': typeof AppMyWorkRoute
   '/_app/projects': typeof AppProjectsRoute
   '/_app/tasks': typeof AppTasksRoute
   '/_app/usage': typeof AppUsageRoute
@@ -265,8 +283,10 @@ export interface FileRouteTypes {
     | '/'
     | '/console'
     | '/connections'
+    | '/inbox'
     | '/library'
     | '/memory'
+    | '/my-work'
     | '/projects'
     | '/tasks'
     | '/usage'
@@ -291,8 +311,10 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/connections'
+    | '/inbox'
     | '/library'
     | '/memory'
+    | '/my-work'
     | '/projects'
     | '/tasks'
     | '/usage'
@@ -320,8 +342,10 @@ export interface FileRouteTypes {
     | '/_app'
     | '/console'
     | '/_app/connections'
+    | '/_app/inbox'
     | '/_app/library'
     | '/_app/memory'
+    | '/_app/my-work'
     | '/_app/projects'
     | '/_app/tasks'
     | '/_app/usage'
@@ -381,6 +405,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppConnectionsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/inbox': {
+      id: '/_app/inbox'
+      path: '/inbox'
+      fullPath: '/inbox'
+      preLoaderRoute: typeof AppInboxRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/library': {
       id: '/_app/library'
       path: '/library'
@@ -393,6 +424,13 @@ declare module '@tanstack/react-router' {
       path: '/memory'
       fullPath: '/memory'
       preLoaderRoute: typeof AppMemoryRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/my-work': {
+      id: '/_app/my-work'
+      path: '/my-work'
+      fullPath: '/my-work'
+      preLoaderRoute: typeof AppMyWorkRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/projects': {
@@ -547,8 +585,10 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppConnectionsRoute: typeof AppConnectionsRoute
+  AppInboxRoute: typeof AppInboxRoute
   AppLibraryRoute: typeof AppLibraryRoute
   AppMemoryRoute: typeof AppMemoryRoute
+  AppMyWorkRoute: typeof AppMyWorkRoute
   AppProjectsRoute: typeof AppProjectsRoute
   AppTasksRoute: typeof AppTasksRoute
   AppUsageRoute: typeof AppUsageRoute
@@ -561,8 +601,10 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppConnectionsRoute: AppConnectionsRoute,
+  AppInboxRoute: AppInboxRoute,
   AppLibraryRoute: AppLibraryRoute,
   AppMemoryRoute: AppMemoryRoute,
+  AppMyWorkRoute: AppMyWorkRoute,
   AppProjectsRoute: AppProjectsRoute,
   AppTasksRoute: AppTasksRoute,
   AppUsageRoute: AppUsageRoute,

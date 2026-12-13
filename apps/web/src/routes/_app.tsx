@@ -16,21 +16,31 @@ export const Route = createFileRoute("/_app")({
 		return { user: context.user };
 	},
 	loader: async () => {
-		const [conversations, projects, tasks, agents, models] = await Promise.all([
-			ok(api().api.conversations.get()),
-			ok(api().api.projects.get()),
-			ok(api().api["scheduled-tasks"].get()),
-			ok(api().api["agent-options"].get()),
-			ok(api().api["model-options"].get()),
-		]);
-		return { conversations, projects, tasks, agents, models };
+		const [conversations, projects, tasks, agents, models, attention] =
+			await Promise.all([
+				ok(api().api.conversations.get()),
+				ok(api().api.projects.get()),
+				ok(api().api["scheduled-tasks"].get()),
+				ok(api().api["agent-options"].get()),
+				ok(api().api["model-options"].get()),
+				// the sidebar marks how much Attention waits; the Inbox itself pages its rows
+				ok(api().api.inbox.get({ query: { unread: true, limit: 100 } })),
+			]);
+		return {
+			conversations,
+			projects,
+			tasks,
+			agents,
+			models,
+			attention: attention.items.length,
+		};
 	},
 	component: AppLayout,
 });
 
 function AppLayout() {
 	const { user } = Route.useRouteContext();
-	const { conversations, projects, tasks } = Route.useLoaderData();
+	const { conversations, projects, tasks, attention } = Route.useLoaderData();
 	return (
 		<SidebarProvider>
 			<AppSidebar
@@ -38,6 +48,7 @@ function AppLayout() {
 				conversations={conversations}
 				projects={projects}
 				tasks={tasks}
+				attention={attention}
 			/>
 			<SidebarInset className="h-svh overflow-hidden md:h-[calc(100svh-1rem)]">
 				<header className="flex h-12 shrink-0 items-center px-2">

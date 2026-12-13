@@ -1,0 +1,320 @@
+import { Link, useRouter } from "@tanstack/react-router";
+import {
+	CheckCheckIcon,
+	InboxIcon,
+	Loader2Icon,
+	RefreshCwIcon,
+} from "lucide-react";
+import { useState } from "react";
+import { Badge } from "#/components/ui/badge";
+import { Button } from "#/components/ui/button";
+import {
+	Select,
+	SelectContent,
+	SelectGroup,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "#/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
+import { api } from "#/lib/api";
+import {
+	type AttentionItem,
+	type AttentionReason,
+	attentionReasonLabels,
+} from "#/lib/collaboration";
+import { threadTime } from "#/lib/threads";
+import { cn } from "#/lib/utils";
+import { m } from "#/paraglide/messages";
+import { getLocale } from "#/paraglide/runtime";
+
+export type InboxFilter = {
+	projectId?: string;
+	reason?: AttentionReason;
+	unread?: boolean;
+};
+
+const all = "all";
+
+/** The User's Attention, newest first, with a Project, reason and unread filter and a way to clear it. */
+export function InboxView({
+	items,
+	projects,
+	titles,
+	filter,
+	onFilter,
+}: {
+	items: AttentionItem[];
+	projects: { id: string; name: string }[];
+	titles: Record<string, string>;
+	filter: InboxFilter;
+	onFilter: (filter: InboxFilter) => void;
+}) {
+	const router = useRouter();
+	const [busy, setBusy] = useState(false);
+	const locale = getLocale();
+	const projectNames = new Map(projects.map((p) => [p.id, p.name]));
+
+	async function markAllRead() {
+		setBusy(true);
+		try {
+			await api().api.inbox["read-all"].post({
+				query: {
+					projectId: filter.projectId,
+					reason: filter.reason,
+				},
+			});
+			await router.invalidate();
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	return (
+		<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
+			<div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
+				<header className="flex flex-wrap items-end justify-between gap-4">
+					<div className="flex flex-col gap-1">
+						<h1 className="text-2xl font-semibold tracking-tight">
+							{m.inbox_page()}
+						</h1>
+						<p className="text-sm text-muted-foreground">{m.inbox_hint()}</p>
+					</div>
+					<div className="flex flex-wrap items-center gap-2">
+						<Button
+							variant="outline"
+							size="sm"
+							aria-label={m.inbox_refresh()}
+							disabled={busy}
+							onClick={() => void router.invalidate()}
+						>
+							<RefreshCwIcon data-icon="inline-start" />
+							{m.inbox_refresh()}
+						</Button>
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={busy || !items.some((item) => !item.readAt)}
+							onClick={() => void markAllRead()}
+						>
+							{busy ? (
+								<Loader2Icon
+									data-icon="inline-start"
+									className="animate-spin"
+								/>
+							) : (
+								<CheckCheckIcon data-icon="inline-start" />
+							)}
+							{m.inbox_mark_all_read()}
+						</Button>
+					</div>
+				</header>
+
+				<div className="flex flex-wrap items-center gap-2">
+					<Select
+						items={[
+							{ value: all, label: m.inbox_filter_all_projects() },
+							...projects.map((project) => ({
+								value: project.id,
+								label: project.name,
+							})),
+						]}
+						value={filter.projectId ?? all}
+						onValueChange={(value) =>
+							onFilter({
+								...filter,
+								projectId: value === all ? undefined : (value ?? undefined),
+							})
+						}
+					>
+						<SelectTrigger
+							className="w-52"
+							aria-label={m.inbox_filter_project()}
+						>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectGroup>
+								<SelectItem value={all}>
+									{m.inbox_filter_all_projects()}
+								</SelectItem>
+								{projects.map((project) => (
+									<SelectItem key={project.id} value={project.id}>
+										{project.name}
+									</SelectItem>
+								))}
+							</SelectGroup>
+						</SelectContent>
+					</Select>
+					<Select
+						items={[
+							{ value: all, label: m.inbox_filter_all_reasons() },
+							...(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
+								(reason) => ({
+									value: reason,
+									label: attentionReasonLabels[reason](),
+								}),
+							),
+						]}
+						value={filter.reason ?? all}
+						onValueChange={(value) =>
+							onFilter({
+								...filter,
+								reason:
+									value === all
+										? undefined
+										: ((value ?? undefined) as AttentionReason | undefined),
+							})
+						}
+					>
+						<SelectTrigger
+							className="w-48"
+							aria-label={m.inbox_filter_reason()}
+						>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectGroup>
+								<SelectItem value={all}>
+									{m.inbox_filter_all_reasons()}
+								</SelectItem>
+								{(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
+									(reason) => (
+										<SelectItem key={reason} value={reason}>
+											{attentionReasonLabels[reason]()}
+										</SelectItem>
+									),
+								)}
+							</SelectGroup>
+						</SelectContent>
+					</Select>
+					<ToggleGroup
+						variant="outline"
+						size="sm"
+						spacing={0}
+						value={[filter.unread ? "unread" : "all"]}
+						onValueChange={([value]) =>
+							onFilter({ ...filter, unread: value === "unread" || undefined })
+						}
+					>
+						<ToggleGroupItem value="all">
+							{m.inbox_filter_all()}
+						</ToggleGroupItem>
+						<ToggleGroupItem value="unread">
+							{m.inbox_filter_unread()}
+						</ToggleGroupItem>
+					</ToggleGroup>
+				</div>
+
+				{items.length ? (
+					<ul className="flex flex-col divide-y rounded-xl border">
+						{items.map((item) => (
+							<li key={item.id}>
+								<InboxRow
+									item={item}
+									projectName={
+										item.projectId
+											? projectNames.get(item.projectId)
+											: undefined
+									}
+									title={inboxTitle(item, titles)}
+									locale={locale}
+								/>
+							</li>
+						))}
+					</ul>
+				) : (
+					<div className="flex flex-col items-center gap-2 rounded-xl border border-dashed py-12 text-center">
+						<InboxIcon className="size-8 text-muted-foreground" />
+						<p className="text-lg font-medium">{m.inbox_empty_title()}</p>
+						<p className="max-w-md text-sm text-muted-foreground">
+							{m.inbox_empty_hint()}
+						</p>
+					</div>
+				)}
+			</div>
+		</div>
+	);
+}
+
+/** The Thread or Issue title an Attention is about, when the loader found it. */
+function inboxTitle(item: AttentionItem, titles: Record<string, string>) {
+	if (item.conversationId) return titles[`thread:${item.conversationId}`];
+	return titles[`${item.subjectKind}:${item.subjectId}`];
+}
+
+/** One Attention: why it was recorded, its subject, the Project and when; opening it marks it read. */
+function InboxRow({
+	item,
+	projectName,
+	title,
+	locale,
+}: {
+	item: AttentionItem;
+	projectName?: string;
+	title?: string;
+	locale: string;
+}) {
+	const router = useRouter();
+	const unread = !item.readAt;
+	const body = (
+		<>
+			<span
+				className={cn(
+					"mt-1.5 size-2 shrink-0 rounded-full",
+					unread ? "bg-foreground" : "bg-transparent",
+				)}
+			/>
+			<div className="min-w-0 flex-1">
+				<p className="font-medium">{attentionReasonLabels[item.reason]()}</p>
+				<p className="truncate text-sm text-muted-foreground">
+					{title ?? m.untitled_conversation()}
+					{projectName ? ` · ${projectName}` : ""}
+				</p>
+			</div>
+			<time className="shrink-0 text-xs text-muted-foreground">
+				{threadTime(item.createdAt, locale)}
+			</time>
+			{unread && <Badge variant="default">{m.inbox_unread()}</Badge>}
+		</>
+	);
+
+	const markRead = () => {
+		if (!unread) return;
+		void api()
+			.api.inbox({ id: item.id })
+			.read.post()
+			// the sidebar's marker and the Inbox row both follow the new state
+			.then(() => router.invalidate())
+			.catch(() => {});
+	};
+
+	const className = cn(
+		"flex items-start gap-3 px-4 py-3 hover:bg-accent",
+		unread && "bg-muted/40",
+	);
+
+	if (item.projectId && item.conversationId)
+		return (
+			<Link
+				to="/projects/$projectId/threads/$threadId"
+				params={{ projectId: item.projectId, threadId: item.conversationId }}
+				className={className}
+				onClick={markRead}
+			>
+				{body}
+			</Link>
+		);
+	if (item.projectId && item.subjectKind === "issue")
+		return (
+			<Link
+				to="/projects/$projectId/issues/$issueId"
+				params={{ projectId: item.projectId, issueId: item.subjectId }}
+				className={className}
+				onClick={markRead}
+			>
+				{body}
+			</Link>
+		);
+	return <div className={className}>{body}</div>;
+}

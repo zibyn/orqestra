@@ -5,7 +5,7 @@ import {
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
-import { BotIcon, ClipboardListIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { ClipboardListIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { IssueBoard } from "#/components/IssueBoard";
 import { IssueForm } from "#/components/IssueForm";
@@ -13,6 +13,8 @@ import { IssueList } from "#/components/IssueList";
 import { IssueTypeFieldsSettings } from "#/components/IssueTypeFieldsSettings";
 import { LibraryFiles } from "#/components/LibraryFiles";
 import { ProjectActivity } from "#/components/ProjectActivity";
+import { ProjectMembers } from "#/components/ProjectMembers";
+import { ProjectStatuses } from "#/components/ProjectStatuses";
 import { ThreadsList } from "#/components/ThreadsList";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -40,12 +42,35 @@ import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
 import type { TypeFields } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
-import type { ProjectMember } from "#/lib/threads";
 import { type UsagePreset, usageRange } from "#/lib/usage";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
+type Tab =
+	| "threads"
+	| "issues"
+	| "activity"
+	| "files"
+	| "members"
+	| "statuses"
+	| "settings";
+
+const tabs: { value: Tab; label: () => string }[] = [
+	{ value: "threads", label: m.project_tab_threads },
+	{ value: "issues", label: m.project_tab_issues },
+	{ value: "activity", label: m.project_tab_activity },
+	{ value: "files", label: m.project_tab_files },
+	{ value: "members", label: m.project_tab_members },
+	{ value: "statuses", label: m.status_tab },
+	{ value: "settings", label: m.project_tab_settings },
+];
+
 export const Route = createFileRoute("/_app/projects_/$projectId")({
+	// the sidebar links to a tab; the default is Threads
+	validateSearch: (search): { tab?: Tab } =>
+		tabs.some((tab) => tab.value === search.tab)
+			? { tab: search.tab as Tab }
+			: {},
 	loader: async ({ params }) => {
 		const project = await api().api.projects({ id: params.projectId }).get();
 		// not a Member, or no such Project
@@ -118,17 +143,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 
 const app = getRouteApi("/_app");
 
-type Tab = "threads" | "issues" | "activity" | "files" | "members" | "settings";
-
-const tabs: { value: Tab; label: () => string }[] = [
-	{ value: "threads", label: m.project_tab_threads },
-	{ value: "issues", label: m.project_tab_issues },
-	{ value: "activity", label: m.project_tab_activity },
-	{ value: "files", label: m.project_tab_files },
-	{ value: "members", label: m.project_tab_members },
-	{ value: "settings", label: m.project_tab_settings },
-];
-
 const roleLabels = {
 	owner: m.project_role_owner,
 	editor: m.project_role_editor,
@@ -149,9 +163,17 @@ function ProjectView() {
 		typeFields,
 	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
+	const { agents } = app.useLoaderData();
 	const navigate = useNavigate();
+	const routeNavigate = Route.useNavigate();
 	const router = useRouter();
-	const [tab, setTab] = useState<Tab>("threads");
+	const { tab: tabParam } = Route.useSearch();
+	const tab = tabParam ?? "threads";
+	const setTab = (value: Tab) =>
+		void routeNavigate({
+			search: (prev) => ({ ...prev, tab: value }),
+			replace: true,
+		});
 	const [newThread, setNewThread] = useState(false);
 	const [newIssue, setNewIssue] = useState(false);
 	const [issueView, setIssueView] = useState<"board" | "list">("board");
@@ -466,10 +488,42 @@ function ProjectView() {
 				</section>
 			)}
 
-			{tab === "members" && <Members members={members} />}
+			{tab === "members" && (
+				<ProjectMembers
+					projectId={project.id}
+					members={members}
+					agents={agents}
+					currentUserId={user.id}
+					isOwner={owner}
+					canWrite={canWrite}
+					readOnlyNotice={
+						project.state !== "active"
+							? m.project_archived_read_only()
+							: project.myRole !== "owner"
+								? m.member_read_only()
+								: undefined
+					}
+				/>
+			)}
+
+			{tab === "statuses" && (
+				<ProjectStatuses
+					projectId={project.id}
+					statuses={statuses}
+					canWrite={canWrite}
+					readOnlyNotice={
+						project.state !== "active"
+							? m.project_archived_read_only()
+							: project.myRole === "viewer"
+								? m.status_read_only()
+								: undefined
+					}
+				/>
+			)}
 
 			{tab === "settings" && (
 				<section className="flex flex-col gap-6">
+					<ProjectDetails project={project} canWrite={canWrite} />
 					<div className="rounded-lg border p-4">
 						<h2 className="pb-2 text-sm font-medium">{m.project_brief()}</h2>
 						{canWrite ? (
@@ -583,50 +637,102 @@ function ProjectView() {
 	);
 }
 
-/** The Project's Members of both kinds, read-only until the Members work lands. */
-function Members({ members }: { members: ProjectMember[] }) {
-	const name = (member: ProjectMember) =>
-		member.name ?? member.email ?? member.actorId;
+/** The Project's name and description, editable by an Owner or Editor while it is active. */
+function ProjectDetails({
+	project,
+	canWrite,
+}: {
+	project: { id: string; name: string; description: string | null };
+	canWrite: boolean;
+}) {
+	const router = useRouter();
+	const [name, setName] = useState(project.name);
+	const [description, setDescription] = useState(project.description ?? "");
+	const [saving, setSaving] = useState(false);
+	const [status, setStatus] = useState<"saved" | "failed">();
+
+	async function save(event: React.FormEvent) {
+		event.preventDefault();
+		if (saving || !name.trim()) return;
+		setSaving(true);
+		setStatus(undefined);
+		try {
+			const { error } = await api()
+				.api.projects({ id: project.id })
+				.patch({ name: name.trim(), description });
+			setStatus(error ? "failed" : "saved");
+			if (!error) await router.invalidate();
+		} finally {
+			setSaving(false);
+		}
+	}
+
 	return (
-		<section className="flex flex-col gap-3">
-			<ul className="flex flex-col divide-y rounded-xl border">
-				{members.map((member) => (
-					<li
-						key={`${member.actorKind}:${member.actorId}`}
-						className="flex items-center gap-3 px-4 py-3"
-					>
-						<span className="flex size-8 shrink-0 items-center justify-center rounded-full border bg-muted text-sm font-medium uppercase">
-							{member.actorKind === "agent" ? (
-								<BotIcon className="size-4" />
-							) : (
-								name(member).charAt(0)
-							)}
-						</span>
-						<div className="min-w-0 flex-1">
-							<p className="truncate font-medium">{name(member)}</p>
-							<p className="truncate text-xs text-muted-foreground">
-								{member.description ?? member.email ?? member.actorId}
+		<div className="rounded-lg border p-4">
+			<h2 className="pb-1 text-sm font-medium">{m.project_settings()}</h2>
+			<p className="pb-3 text-sm text-muted-foreground">{m.settings_hint()}</p>
+			{canWrite ? (
+				<form onSubmit={save} className="flex flex-col gap-3">
+					<Field>
+						<FieldLabel htmlFor="settings-project-name">
+							{m.settings_name()}
+						</FieldLabel>
+						<Input
+							id="settings-project-name"
+							value={name}
+							maxLength={100}
+							onChange={(event) => {
+								setName(event.currentTarget.value);
+								setStatus(undefined);
+							}}
+						/>
+					</Field>
+					<Field>
+						<FieldLabel htmlFor="settings-project-description">
+							{m.settings_description()}
+						</FieldLabel>
+						<Textarea
+							id="settings-project-description"
+							value={description}
+							maxLength={500}
+							rows={3}
+							onChange={(event) => {
+								setDescription(event.currentTarget.value);
+								setStatus(undefined);
+							}}
+						/>
+					</Field>
+					<div className="flex items-center gap-3">
+						<Button
+							type="submit"
+							disabled={
+								saving ||
+								!name.trim() ||
+								(name.trim() === project.name &&
+									description === (project.description ?? ""))
+							}
+						>
+							{m.settings_save()}
+						</Button>
+						{status === "saved" && (
+							<p className="text-sm text-muted-foreground">
+								{m.settings_saved()}
 							</p>
-							{member.actorKind === "agent" && member.sponsorUserId && (
-								<p className="truncate text-xs text-muted-foreground">
-									{member.sponsorUserId}
-								</p>
-							)}
-						</div>
-						{member.actorKind === "agent" && (
-							<Badge variant="secondary">
-								<BotIcon />
-								{m.thread_agent_badge()}
-							</Badge>
 						)}
-						<Badge variant="outline">{roleLabels[member.role]()}</Badge>
-					</li>
-				))}
-			</ul>
-			<p className="text-sm text-muted-foreground">
-				{m.project_tab_members_placeholder()}
-			</p>
-		</section>
+						{status === "failed" && (
+							<p className="text-sm text-destructive">{m.settings_failed()}</p>
+						)}
+					</div>
+				</form>
+			) : (
+				<div className="flex flex-col gap-1 text-sm">
+					<p className="font-medium">{project.name}</p>
+					{project.description && (
+						<p className="text-muted-foreground">{project.description}</p>
+					)}
+				</div>
+			)}
+		</div>
 	);
 }
 
