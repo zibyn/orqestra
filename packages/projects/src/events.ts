@@ -162,18 +162,28 @@ export async function listActivity(
 		cursor
 			? sql`(${projectEvent.createdAt}, ${projectEvent.id}) < (${cursor.at}::timestamp, ${cursor.id}::uuid)`
 			: undefined,
-		// a private Thread is its Participants' alone; its events are hidden from every other Member
+		// a private Thread is its Participants' alone; its events are hidden from every other Member. A deleted
+		// Thread keeps its events, but its participant list is gone, so only a `project` Thread's events survive
+		// deletion in Activity; every thread-subject event carries the Thread's visibility in its payload.
 		sql`(
-			${projectEvent.subjectKind} <> 'thread' or not exists (
+			${projectEvent.subjectKind} <> 'thread' or exists (
 				select 1 from conversation c
 				where c.id::text = ${projectEvent.subjectId}
-					and c.visibility = 'private'
-					and not exists (
-						select 1 from thread_participant tp
-						where tp.conversation_id = c.id
-							and tp.actor_kind = ${actorKind}
-							and tp.actor_id = ${actorId}
+					and (
+						c.visibility <> 'private'
+						or exists (
+							select 1 from thread_participant tp
+							where tp.conversation_id = c.id
+								and tp.actor_kind = ${actorKind}
+								and tp.actor_id = ${actorId}
+						)
 					)
+			) or (
+				not exists (
+					select 1 from conversation c
+					where c.id::text = ${projectEvent.subjectId}
+				)
+				and ${projectEvent.payload}->>'visibility' = 'project'
 			)
 		)`,
 	];

@@ -824,6 +824,7 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 			kind: "thread_created",
 			subjectKind: "thread",
 			subjectId: threadId,
+			payload: { visibility: "project" },
 		});
 		await recordEvent(id, {
 			actorKind: "agent",
@@ -900,6 +901,7 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 			kind: "thread_created",
 			subjectKind: "thread",
 			subjectId: thread.id,
+			payload: { visibility: "private" },
 		});
 		await recordEvent(id, {
 			actorKind: "user",
@@ -923,5 +925,30 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 		expect(
 			(await listActivity("user", "bob", id, { subjectKind: "member" })).events,
 		).toHaveLength(3);
+
+		// once a private Thread is deleted its participant list is gone, so its Events stay hidden
+		const [open] = await db
+			.insert(schema.conversation)
+			.values({ userId: "owner", projectId: id })
+			.returning({ id: schema.conversation.id });
+		await recordEvent(id, {
+			actorKind: "user",
+			actorId: "owner",
+			kind: "thread_created",
+			subjectKind: "thread",
+			subjectId: open.id,
+			payload: { visibility: "project" },
+		});
+		await db
+			.delete(schema.conversation)
+			.where(eq(schema.conversation.id, thread.id));
+		await db
+			.delete(schema.conversation)
+			.where(eq(schema.conversation.id, open.id));
+		expect(
+			(
+				await listActivity("user", "ada", id, { subjectKind: "thread" })
+			).events.map((event) => event.subjectId),
+		).toEqual([open.id]);
 	});
 });
