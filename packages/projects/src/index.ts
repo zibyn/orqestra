@@ -168,6 +168,30 @@ async function requireOwner(tx: Tx, userId: string, projectId: string) {
 		);
 }
 
+/**
+ * Refuses a Member change unless the User owns an active Project: an archived one is read-only and one being
+ * purged is gone. Archive, unarchive and the purge keep using `requireOwner`, which they need to work.
+ */
+async function requireOwnerOfActive(tx: Tx, userId: string, projectId: string) {
+	await requireOwner(tx, userId, projectId);
+	const [row] = await tx
+		.select({ state: project.state })
+		.from(project)
+		.where(eq(project.id, projectId));
+	if (row?.state === "deleting")
+		throw new ProjectError(
+			"This Project is being deleted",
+			"project",
+			"deleting",
+		);
+	if (row?.state !== "active")
+		throw new ProjectError(
+			"This Project is archived and read-only",
+			"project",
+			"archived",
+		);
+}
+
 /** Refuses a new Member past the Limits' maxCollaboratorsPerProject, counted over User and Agent Members. */
 async function requireWithinMemberLimit(
 	tx: Tx,
@@ -519,7 +543,7 @@ export async function addUserMember(
 	input: AddUserMemberInput,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
-		await requireOwner(tx, ownerId, projectId);
+		await requireOwnerOfActive(tx, ownerId, projectId);
 		const [target] = await tx
 			.select({ id: user.id })
 			.from(user)
@@ -600,7 +624,7 @@ export async function addAgentMember(
 	input: AddAgentMemberInput,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
-		await requireOwner(tx, ownerId, projectId);
+		await requireOwnerOfActive(tx, ownerId, projectId);
 		const sponsorUserId = input.sponsorUserId ?? ownerId;
 		const [sponsor] = await tx
 			.select({ role: projectMember.role })
@@ -682,7 +706,7 @@ export async function updateMemberRole(
 	input: UpdateMemberRoleInput,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
-		await requireOwner(tx, ownerId, projectId);
+		await requireOwnerOfActive(tx, ownerId, projectId);
 		// the type already excludes it; this refuses a caller that bypassed the type
 		if ((input.role as ProjectRole) === "owner")
 			throw new ProjectError(
@@ -740,7 +764,8 @@ export type RemoveMemberInput = {
 
 /**
  * Removes a Member; the Owner must transfer first, so may not remove themselves, and a User who still sponsors an
- * Agent is refused. Removing an Agent's Threads is a later ticket's: this deletes only the Member row.
+ * Agent is refused. Only the Member row goes: the api calls `conversations.detachAgent` afterwards for an Agent, so
+ * its Threads stop and become Discussion Threads.
  */
 export async function removeMember(
 	ownerId: string,
@@ -748,7 +773,7 @@ export async function removeMember(
 	input: RemoveMemberInput,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
-		await requireOwner(tx, ownerId, projectId);
+		await requireOwnerOfActive(tx, ownerId, projectId);
 		if (input.actorKind === "user" && input.actorId === ownerId)
 			throw new ProjectError(
 				"The Owner may not remove themselves; transfer ownership first",
@@ -812,7 +837,7 @@ export async function transferOwner(
 	userId: string,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
-		await requireOwner(tx, ownerId, projectId);
+		await requireOwnerOfActive(tx, ownerId, projectId);
 		if (userId === ownerId) return;
 		const [agentMember] = await tx
 			.select({ actorId: projectMember.actorId })

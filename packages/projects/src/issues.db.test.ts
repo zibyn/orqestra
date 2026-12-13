@@ -281,6 +281,51 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 		).rejects.toMatchObject({ field: "threadId", code: "thread_in_use" });
 	});
 
+	it("hides a private Thread from a non-participant's Issue detail and refuses linking one", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		for (const email of ["ada@x.io", "bob@x.io"])
+			await addUserMember("owner", projectId, { email, role: "editor" });
+
+		const [thread] = await db
+			.insert(schema.conversation)
+			.values({ userId: "owner", projectId, visibility: "private" })
+			.returning({ id: schema.conversation.id });
+		for (const actorId of ["owner", "bob"])
+			await db.insert(schema.threadParticipant).values({
+				conversationId: thread.id,
+				actorKind: "user",
+				actorId,
+				addedByKind: "user",
+				addedById: "owner",
+			});
+
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "From a private Thread",
+			threadId: thread.id,
+		});
+
+		// a participant sees the Thread on the Issue; a non-participant does not even learn it exists
+		expect(
+			(await getIssue("user", "bob", projectId, issue.id)).threads,
+		).toEqual([
+			expect.objectContaining({ id: thread.id, visibility: "private" }),
+		]);
+		expect(
+			(await getIssue("user", "ada", projectId, issue.id)).threads,
+		).toEqual([]);
+
+		// nor may a non-participant link an Issue to it, even knowing its id
+		await expect(
+			createIssue("user", "ada", projectId, {
+				title: "Peek",
+				threadId: thread.id,
+			}),
+		).rejects.toMatchObject({ field: "threadId", code: "not_found" });
+	});
+
 	it("rolls the Issue and its Thread link back together when the caller's transaction fails", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		const [thread] = await db
@@ -700,6 +745,16 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 			createdByKind: "user",
 			createdById: "owner",
 		});
+		// assigning Ada wrote an Inbox row that points at the Issue
+		await db.insert(schema.attention).values({
+			userId: "ada",
+			projectId,
+			reason: "assigned",
+			subjectKind: "issue",
+			subjectId: issue.id,
+			actorKind: "user",
+			actorId: "owner",
+		});
 
 		await deleteIssue("user", "owner", projectId, issue.id);
 
@@ -723,6 +778,13 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				.select()
 				.from(schema.link)
 				.where(eq(schema.link.subjectId, issue.id)),
+		).toEqual([]);
+		// its Inbox rows go with it, so no row opens a deleted Issue
+		expect(
+			await db
+				.select()
+				.from(schema.attention)
+				.where(eq(schema.attention.subjectId, issue.id)),
 		).toEqual([]);
 		const [keptThread] = await db
 			.select({

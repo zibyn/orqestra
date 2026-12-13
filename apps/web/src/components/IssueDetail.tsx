@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { TypeMark } from "#/components/IssueCard";
-import { IssueFieldInputs, issueFieldParams } from "#/components/IssueForm";
+import { IssueFieldInputs } from "#/components/IssueForm";
 import { Links } from "#/components/Links";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -35,6 +35,7 @@ import {
 	type IssuePriority,
 	type IssueType,
 	issueErrorText,
+	issueFieldParamsForUpdate,
 	memberLabel,
 	type ProjectMember,
 	type ProjectStatus,
@@ -178,7 +179,7 @@ export function IssueDetailView({
 						statusId,
 						priority,
 						dueAt: due ? dueDateParam(due) : null,
-						fields: issueFieldParams(fields, values),
+						fields: issueFieldParamsForUpdate(fields, values),
 					}),
 			);
 			setSaved(true);

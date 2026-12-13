@@ -18,6 +18,8 @@ const threadListQuery = z.object({
 	issueId: z.uuid().optional(),
 	participantKind: actor.optional(),
 	participantId: z.string().min(1).optional(),
+	/** Only the Threads the caller takes part in; computed from the signed-in User, never named by the client. */
+	involving: unread.optional(),
 	unread: unread.optional(),
 	q: z.string().optional(),
 	cursor: z.string().optional(),
@@ -30,6 +32,7 @@ export function projectErrorStatus(error: ProjectError): number {
 	if (error.code === "forbidden") return 403;
 	if (
 		error.code === "archived" ||
+		error.code === "deleting" ||
 		error.code === "status_in_use" ||
 		error.code === "field_in_use" ||
 		error.code === "issue_type_in_use" ||
@@ -56,8 +59,13 @@ export const threadRoutes = (
 		})
 		.get(
 			"/projects/:id/threads",
-			({ user, params, query }) =>
-				conversations.listThreads("user", user.id, params.id, query),
+			({ user, params, query }) => {
+				const { involving, ...filters } = query;
+				return conversations.listThreads("user", user.id, params.id, {
+					...filters,
+					...(involving ? { involvingKind: "user", involvingId: user.id } : {}),
+				});
+			},
 			{ params: idParams, query: threadListQuery },
 		)
 		.post(

@@ -17,11 +17,11 @@ import { api, ok } from "#/lib/api";
 import {
 	dueDateParam,
 	fieldMissing,
-	fieldParam,
 	fieldTypeLabels,
 	type IssuePriority,
 	type IssueType,
 	issueErrorText,
+	issueFieldParams,
 	memberLabel,
 	type ProjectMember,
 	type ProjectStatus,
@@ -205,23 +205,6 @@ function FieldInput({
 			onChange={(event) => onChange(event.currentTarget.value)}
 		/>
 	);
-}
-
-/** The values of the shown Fields as the api takes them, omitting empty optional ones. */
-export function issueFieldParams(
-	fields: TypeField[],
-	values: Record<string, unknown>,
-) {
-	const params: Record<string, unknown> = {};
-	for (const field of fields) {
-		const value = values[field.key];
-		if (fieldMissing(field.type, value)) {
-			if (field.required) continue;
-			if (field.type !== "checkbox") continue;
-		}
-		params[field.key] = fieldParam(field.type, value);
-	}
-	return params;
 }
 
 function defaultStatusId(statuses: ProjectStatus[]) {

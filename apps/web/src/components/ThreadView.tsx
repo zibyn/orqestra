@@ -74,12 +74,6 @@ type ProjectSummary = {
 	myRole: "owner" | "editor" | "viewer";
 };
 
-type ConversationState = {
-	status: string;
-	awaitingReply: boolean;
-	createdBy: string;
-};
-
 type FileAttachment = { path: string; name: string; size: number };
 
 /** The file an `attach` call put in the Sandbox, if it did. */
@@ -512,7 +506,6 @@ export function ThreadView({
 	statuses,
 	types,
 	typeFields,
-	conversation,
 	currentUserId,
 }: {
 	project: ProjectSummary;
@@ -522,7 +515,6 @@ export function ThreadView({
 	statuses: ProjectStatus[];
 	types: IssueType[];
 	typeFields: TypeFields;
-	conversation: ConversationState;
 	currentUserId: string;
 }) {
 	const router = useRouter();
@@ -533,10 +525,13 @@ export function ThreadView({
 	const [participant, setParticipant] = useState("");
 	const [creatingIssue, setCreatingIssue] = useState(false);
 	const canWrite = project.state === "active" && project.myRole !== "viewer";
+	// the delete control is the Thread's creator's (a User) or the Project Owner's
 	const canDelete =
 		canWrite &&
-		(conversation.createdBy === currentUserId || project.myRole === "owner");
-	const running = conversation.status === "running";
+		(project.myRole === "owner" ||
+			(thread.creator?.actorKind === "user" &&
+				thread.creator.actorId === currentUserId));
+	const running = thread.status === "running";
 
 	// the live Run: a reply landing reloads the Thread, and a failure with it
 	useEffect(() => {
@@ -931,7 +926,7 @@ export function ThreadView({
 				members={members}
 				canWrite={canWrite}
 				running={running}
-				awaitingReply={conversation.awaitingReply}
+				awaitingReply={thread.awaitingReply}
 			/>
 		</div>
 	);

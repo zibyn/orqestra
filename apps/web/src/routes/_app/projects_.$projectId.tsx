@@ -195,14 +195,6 @@ function ProjectView() {
 				member.actorKind === "agent" && member.sponsorUserId === user.id,
 		)
 		.map((member) => member.actorId);
-	const myThreadIds = activity
-		.filter(
-			(event) =>
-				event.kind === "thread_created" &&
-				event.actorKind === "user" &&
-				event.actorId === user.id,
-		)
-		.map((event) => event.subjectId);
 
 	const visibleIssues = useMemo(() => {
 		const q = issueSearch.trim().toLowerCase();
@@ -328,7 +320,6 @@ function ProjectView() {
 					issues={issues}
 					currentUserId={user.id}
 					myAgentIds={myAgentIds}
-					myThreadIds={myThreadIds}
 					canWrite={canWrite}
 					newOpen={newThread}
 					onNewOpen={setNewThread}

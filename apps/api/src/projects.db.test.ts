@@ -502,6 +502,30 @@ describe.skipIf(!url)("Projects through the api", () => {
 		expect((await call("GET", `/api/projects/${id}`)).body.state).toBe(
 			"archived",
 		);
+		// Member changes are writes: an archived Project refuses them with 409
+		expect(
+			(
+				await call("POST", `/api/projects/${id}/members`, {
+					kind: "user",
+					email: "cara@x.io",
+					role: "viewer",
+				})
+			).status,
+		).toBe(409);
+		expect(
+			(
+				await call("PATCH", `/api/projects/${id}/members/user/bob`, {
+					role: "viewer",
+				})
+			).status,
+		).toBe(409);
+		expect(
+			(await call("DELETE", `/api/projects/${id}/members/user/bob`)).status,
+		).toBe(409);
+		expect(
+			(await call("POST", `/api/projects/${id}/owner`, { userId: "bob" }))
+				.status,
+		).toBe(409);
 
 		expect(
 			(await app(bob)("POST", `/api/projects/${id}/unarchive`)).status,

@@ -2,6 +2,7 @@ import { createFileRoute, getRouteApi, notFound } from "@tanstack/react-router";
 import { ThreadView } from "#/components/ThreadView";
 import { api, ok } from "#/lib/api";
 import type { TypeFields } from "#/lib/issues";
+import type { ThreadDetail } from "#/lib/threads";
 
 export const Route = createFileRoute(
 	"/_app/projects_/$projectId_/threads/$threadId",
@@ -23,14 +24,13 @@ export const Route = createFileRoute(
 			throw thread.error;
 		}
 		if (!project.data || !thread.data) throw notFound();
-		const [members, issues, conversation, statuses, types] = await Promise.all([
+		const [members, issues, statuses, types] = await Promise.all([
 			ok(api().api.projects({ id: params.projectId }).members.get()),
 			ok(
 				api()
 					.api.projects({ id: params.projectId })
 					.issues.get({ query: { limit: 100 } }),
 			),
-			ok(api().api.conversations({ id: params.threadId }).get()),
 			ok(api().api.projects({ id: params.projectId }).statuses.get()),
 			ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
 		]);
@@ -49,17 +49,13 @@ export const Route = createFileRoute(
 		);
 		return {
 			project: project.data,
-			thread: thread.data,
+			// the Thread carries its own creator, status and awaitingReply
+			thread: thread.data as unknown as ThreadDetail,
 			members,
 			issues: issues.issues,
 			statuses,
 			types,
 			typeFields,
-			conversation: {
-				status: conversation.status,
-				awaitingReply: conversation.awaitingReply,
-				createdBy: conversation.createdBy,
-			},
 		};
 	},
 	component: ThreadPage,
@@ -68,16 +64,8 @@ export const Route = createFileRoute(
 const app = getRouteApi("/_app");
 
 function ThreadPage() {
-	const {
-		project,
-		thread,
-		members,
-		issues,
-		statuses,
-		types,
-		typeFields,
-		conversation,
-	} = Route.useLoaderData();
+	const { project, thread, members, issues, statuses, types, typeFields } =
+		Route.useLoaderData();
 	const { user } = app.useRouteContext();
 	return (
 		<ThreadView
@@ -88,7 +76,6 @@ function ThreadPage() {
 			statuses={statuses}
 			types={types}
 			typeFields={typeFields}
-			conversation={conversation}
 			currentUserId={user.id}
 		/>
 	);

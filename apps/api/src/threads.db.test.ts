@@ -426,6 +426,66 @@ describe.skipIf(!url)("Threads through the api", () => {
 		).toMatchObject({ status: 200 });
 	});
 
+	it("filters Threads to the caller's own with involving", async () => {
+		await addUser(bob);
+		const call = app(ada);
+		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
+			.body.id as string;
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+
+		const mine = (
+			await call("POST", `/api/projects/${projectId}/threads`, {
+				visibility: "project",
+				title: "Mine",
+			})
+		).body.id as string;
+		const theirs = (
+			await app(bob)("POST", `/api/projects/${projectId}/threads`, {
+				visibility: "project",
+				title: "Theirs",
+			})
+		).body.id as string;
+
+		// created by the caller
+		expect(
+			(
+				await call("GET", `/api/projects/${projectId}/threads?involving=true`)
+			).body.items.map((thread: { id: string }) => thread.id),
+		).toEqual([mine]);
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/projects/${projectId}/threads?involving=true`,
+				)
+			).body.items.map((thread: { id: string }) => thread.id),
+		).toEqual([theirs]);
+
+		// a reply counts as taking part, though the caller created neither
+		await conversations.send("bob", {
+			threadId: mine,
+			text: "on it",
+			wakeAgent: false,
+		});
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/projects/${projectId}/threads?involving=true`,
+				)
+			).body.items.map((thread: { id: string }) => thread.id),
+		).toEqual(expect.arrayContaining([mine, theirs]));
+
+		// the plain list still shows every Thread to a Member
+		expect(
+			(await call("GET", `/api/projects/${projectId}/threads`)).body.items,
+		).toHaveLength(2);
+	});
+
 	it("creates a project Thread and lists it for Members only", async () => {
 		await addUser(bob);
 		const call = app(ada);

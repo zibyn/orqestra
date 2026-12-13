@@ -239,6 +239,8 @@ export function InboxView({
 
 /** The Thread or Issue title an Attention is about, when the loader found it. */
 function inboxTitle(item: AttentionItem, titles: Record<string, string>) {
+	// an Issue subject opens (and reads) by the Issue, even when the Thread it sits in is not readable
+	if (item.subjectKind === "issue") return titles[`issue:${item.subjectId}`];
 	if (item.conversationId) return titles[`thread:${item.conversationId}`];
 	return titles[`${item.subjectKind}:${item.subjectId}`];
 }
@@ -294,22 +296,23 @@ function InboxRow({
 		unread && "bg-muted/40",
 	);
 
-	if (item.projectId && item.conversationId)
+	// an Issue subject goes to the Issue: an Issue Participant need not be a Thread participant
+	if (item.projectId && item.subjectKind === "issue")
 		return (
 			<Link
-				to="/projects/$projectId/threads/$threadId"
-				params={{ projectId: item.projectId, threadId: item.conversationId }}
+				to="/projects/$projectId/issues/$issueId"
+				params={{ projectId: item.projectId, issueId: item.subjectId }}
 				className={className}
 				onClick={markRead}
 			>
 				{body}
 			</Link>
 		);
-	if (item.projectId && item.subjectKind === "issue")
+	if (item.projectId && item.conversationId)
 		return (
 			<Link
-				to="/projects/$projectId/issues/$issueId"
-				params={{ projectId: item.projectId, issueId: item.subjectId }}
+				to="/projects/$projectId/threads/$threadId"
+				params={{ projectId: item.projectId, threadId: item.conversationId }}
 				className={className}
 				onClick={markRead}
 			>

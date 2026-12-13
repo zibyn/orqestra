@@ -16,6 +16,7 @@ import {
 	createFileRoute,
 	getRouteApi,
 	notFound,
+	redirect,
 	useRouter,
 } from "@tanstack/react-router";
 import {
@@ -122,6 +123,16 @@ export const Route = createFileRoute("/_app/c/$conversationId")({
 		// another User's, or no Conversation's id at all
 		if (error?.status === 404 || error?.status === 422) throw notFound();
 		if (error) throw error;
+		// a Project Thread has its own page: visibility, Participants, Issue, and Comment vs Ask-agent.
+		// A Subagent's Conversation has a Project too but no Thread shape (no `visibility`), so it stays here.
+		const view = data as typeof data & {
+			visibility?: "project" | "private";
+		};
+		if (view.project && view.visibility)
+			throw redirect({
+				to: "/projects/$projectId/threads/$threadId",
+				params: { projectId: view.project.id, threadId: view.id },
+			});
 		return data;
 	},
 	component: ConversationView,

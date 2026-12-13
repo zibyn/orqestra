@@ -1,6 +1,7 @@
 import { db } from "@orqestra/db";
 import {
 	agent,
+	attention,
 	conversation,
 	fieldDefinition,
 	type IssuePriority,
@@ -17,9 +18,10 @@ import {
 	project,
 	projectEvent,
 	projectMember,
+	threadParticipant,
 	user,
 } from "@orqestra/db/schema";
-import { and, asc, desc, eq, isNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { resolveFieldValues } from "./fields.ts";
 import {
 	ProjectError,
@@ -503,6 +505,21 @@ export async function createIssueIn(
 			);
 		if (!thread)
 			throw new ProjectError("Thread not found", "threadId", "not_found");
+		// a private Thread is linkable only by a participant; everyone else reads it as missing
+		if (thread.visibility === "private") {
+			const [participant] = await tx
+				.select({ actorId: threadParticipant.actorId })
+				.from(threadParticipant)
+				.where(
+					and(
+						eq(threadParticipant.conversationId, thread.id),
+						eq(threadParticipant.actorKind, actorKind),
+						eq(threadParticipant.actorId, actorId),
+					),
+				);
+			if (!participant)
+				throw new ProjectError("Thread not found", "threadId", "not_found");
+		}
 		if (thread.issueId)
 			throw new ProjectError(
 				"This Thread is already linked to an Issue",
@@ -625,7 +642,21 @@ export async function getIssue(
 			updatedAt: conversation.updatedAt,
 		})
 		.from(conversation)
-		.where(eq(conversation.issueId, issueId))
+		.where(
+			and(
+				eq(conversation.issueId, issueId),
+				// the same predicate as `listThreads`: a private Thread shows only to its participants
+				or(
+					ne(conversation.visibility, "private"),
+					sql`exists (
+						select 1 from thread_participant tp
+						where tp.conversation_id = ${conversation.id}
+							and tp.actor_kind = ${actorKind}
+							and tp.actor_id = ${actorId}
+					)`,
+				),
+			),
+		)
 		.orderBy(desc(conversation.createdAt), desc(conversation.id));
 	return {
 		issue: found,
@@ -901,6 +932,16 @@ export async function deleteIssue(
 					eq(link.projectId, projectId),
 					eq(link.subjectKind, "issue"),
 					eq(link.subjectId, issueId),
+				),
+			);
+		// its Inbox rows go too, so no Attention opens a deleted Issue
+		await tx
+			.delete(attention)
+			.where(
+				and(
+					eq(attention.projectId, projectId),
+					eq(attention.subjectKind, "issue"),
+					eq(attention.subjectId, issueId),
 				),
 			);
 		// conversation.issue_id is ON DELETE SET NULL: the Thread stays, unlinked

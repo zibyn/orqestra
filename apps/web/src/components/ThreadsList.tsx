@@ -8,7 +8,7 @@ import {
 	SearchIcon,
 	UsersIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { Field, FieldLabel } from "#/components/ui/field";
@@ -148,7 +148,6 @@ export function ThreadsList({
 	issues,
 	currentUserId,
 	myAgentIds,
-	myThreadIds,
 	canWrite,
 	newOpen,
 	onNewOpen,
@@ -159,13 +158,14 @@ export function ThreadsList({
 	issues: IssueSummary[];
 	currentUserId: string;
 	myAgentIds: string[];
-	myThreadIds: string[];
 	canWrite: boolean;
 	newOpen: boolean;
 	onNewOpen: (open: boolean) => void;
 }) {
 	const navigate = useNavigate();
 	const [filter, setFilter] = useState<Filter>("all");
+	// the Threads the server counts as the caller's, loaded when that filter is first picked
+	const [myThreadIds, setMyThreadIds] = useState<string[] | null>(null);
 	const [search, setSearch] = useState("");
 	const [title, setTitle] = useState("");
 	const [visibility, setVisibility] = useState<"project" | "private">(
@@ -182,26 +182,35 @@ export function ThreadsList({
 		(member) => member.actorKind === "user" && member.actorId !== currentUserId,
 	);
 
+	// "My threads" is the server's `involving` set: created, written in, or a private Thread's participant
+	useEffect(() => {
+		if (filter !== "mine") return;
+		let live = true;
+		ok(
+			api()
+				.api.projects({ id: projectId })
+				.threads.get({ query: { involving: true, limit: 100 } }),
+		).then(
+			(page) => live && setMyThreadIds(page.items.map((thread) => thread.id)),
+			() => live && setMyThreadIds([]),
+		);
+		return () => {
+			live = false;
+		};
+	}, [filter, projectId]);
+
 	const visible = useMemo(() => {
 		const q = search.trim().toLowerCase();
 		return threads.filter((thread) => {
 			if (q && !(thread.title ?? "").toLowerCase().includes(q)) return false;
-			if (filter === "mine")
-				return (
-					myThreadIds.includes(thread.id) ||
-					thread.participants.some(
-						(participant) =>
-							participant.actorKind === "user" &&
-							participant.actorId === currentUserId,
-					)
-				);
+			if (filter === "mine") return (myThreadIds ?? []).includes(thread.id);
 			if (filter === "agents")
 				return !!thread.agentId && myAgentIds.includes(thread.agentId);
 			if (filter === "unread") return thread.unreadCount > 0;
 			if (filter === "issues") return !!thread.issueId;
 			return true;
 		});
-	}, [threads, search, filter, currentUserId, myAgentIds, myThreadIds]);
+	}, [threads, search, filter, myAgentIds, myThreadIds]);
 
 	async function create(event: React.FormEvent) {
 		event.preventDefault();

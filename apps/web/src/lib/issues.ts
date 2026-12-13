@@ -246,6 +246,43 @@ export function fieldParam(type: FieldType, value: unknown): unknown {
 	return value === "" || value === undefined ? null : value;
 }
 
+/** The values of the shown Fields as creation takes them, omitting empty optional ones. */
+export function issueFieldParams(
+	fields: TypeField[],
+	values: Record<string, unknown>,
+) {
+	const params: Record<string, unknown> = {};
+	for (const field of fields) {
+		const value = values[field.key];
+		if (fieldMissing(field.type, value)) {
+			if (field.required) continue;
+			if (field.type !== "checkbox") continue;
+		}
+		params[field.key] = fieldParam(field.type, value);
+	}
+	return params;
+}
+
+/**
+ * The values of the shown Fields as an edit takes them: an empty optional Field is sent as `null`, so the api
+ * deletes its stored value. An empty required Field is left to the form's check.
+ */
+export function issueFieldParamsForUpdate(
+	fields: TypeField[],
+	values: Record<string, unknown>,
+) {
+	const params: Record<string, unknown> = {};
+	for (const field of fields) {
+		const value = values[field.key];
+		if (fieldMissing(field.type, value)) {
+			if (!field.required) params[field.key] = null;
+			continue;
+		}
+		params[field.key] = fieldParam(field.type, value);
+	}
+	return params;
+}
+
 /** Parses option lines (`id|label`, or a label whose id is its slug) for a select Field. */
 export function parseOptions(text: string): FieldOption[] {
 	return text

@@ -501,6 +501,42 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		expect((await getProject("owner", id))?.brief).toBe("");
 	});
 
+	it("refuses Member changes on an archived or deleting Project", async () => {
+		await addUser("ada", "ada@x.io");
+		await addUser("eve", "eve@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+
+		await archiveProject("owner", id);
+		for (const change of [
+			() => addUserMember("owner", id, { email: "eve@x.io", role: "viewer" }),
+			() => addAgentMember("owner", id, { agentId: "helper", role: "editor" }),
+			() =>
+				updateMemberRole("owner", id, {
+					actorKind: "user",
+					actorId: "ada",
+					role: "viewer",
+				}),
+			() => removeMember("owner", id, { actorKind: "user", actorId: "ada" }),
+			() => transferOwner("owner", id, "ada"),
+		])
+			await expect(change()).rejects.toMatchObject({
+				field: "project",
+				code: "archived",
+			});
+		// the refused changes wrote nothing
+		expect(await projectRole("user", "ada", id)).toBe("editor");
+
+		// unarchive and the purge still work, and a Project being deleted refuses Member writes too
+		await unarchiveProject("owner", id);
+		expect((await getProject("owner", id))?.state).toBe("active");
+		await archiveProject("owner", id);
+		await markDeleting("owner", id);
+		await expect(
+			addUserMember("owner", id, { email: "eve@x.io", role: "viewer" }),
+		).rejects.toMatchObject({ field: "project", code: "deleting" });
+	});
+
 	it("validates the Brief, name and description, leaving absent fields alone", async () => {
 		const id = await createProject("owner", { name: "Paper" });
 		await updateProject("owner", id, { brief: "Started." });

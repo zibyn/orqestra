@@ -50,12 +50,18 @@ export type ThreadItem = {
 	createdAt: Date | string;
 	updatedAt: Date | string;
 	lastMessageAt?: Date | string | null;
+	/** Who created the Thread, from its `thread_created` event; null when it cannot be known. */
+	creator?: ActorRef | null;
 };
 
 export type ThreadDetail = ThreadItem & {
 	projectId: string;
 	messages: ThreadMessage[];
 	read: { lastReadMessageId: number } | null;
+	/** The Thread's own Run state, so its page need not read the whole Conversation. */
+	status: string;
+	awaitingReply: boolean;
+	creator: ActorRef | null;
 };
 
 export type ActivityEvent = {
