@@ -19,23 +19,27 @@ A User allowed to sign in to Orqestra who is not an Admin.
 _Avoid_: Normal user, regular user
 
 **Project**:
-A durable shared scope that owns its Members, Work Items, Status definitions, Conversations and Files, a Brief, and Usage. A Work Item is its primary unit of work; a Conversation is either a Work Item's Thread or a Project Chat. Every Project Member may read its Work Items and top-level Conversations; an Owner or Editor may write in it, and a Viewer may not. A Project Conversation's Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
-_Avoid_: Workspace, Space, Folder, Team, Organization
+A durable shared space where Members and Agents work together: it owns its Members, Threads, Work Items, Decisions, Status definitions, Files, Pins, a Brief, Activity, Attention and Usage. A Thread is the default collaboration surface; a Work Item is an optional contract that may link several Threads. Every Member may read the Threads visible to them, its Work Items and its Decisions; an Owner or Editor may write in it, and a Viewer may not. Project Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
+_Avoid_: Workspace, Space (the domain term is Project), Folder, Team, Organization
+
+**Shared Context**:
+What a Project keeps for everyone to work from, as opposed to one person's Memory: the Brief, Decisions, Files, Pins, Threads and Work Items. Project Runs read it; they never read a User's personal Memory.
+_Avoid_: Project memory (Phase C), knowledge base
 
 **Project Brief**:
-A Project's Markdown description of what it is: goals, scope, conventions, and where it stands. An Owner or Editor edits it, and a top-level Project Agent may read or replace it whole with the `project_brief` tool; last writer wins. Every Run of a Project Conversation starts with the Brief as it stood then, in its system prompt; an edit applies from the next Run. It differs from an Agent Definition's `instructions`, which say how to work rather than what the Project is, and from a Work Item's body, which says what one piece of work is and what counts as done.
+A Project's Markdown description of what it is: goals, scope, conventions, and where it stands. An Owner or Editor edits it, and the Agent of a Project Thread may read or replace it whole with the `project_brief` tool; last writer wins. Every Project Run starts with the Brief as it stood then, in its system prompt; an edit applies from the next Run. It differs from an Agent Definition's `instructions`, which say how to work rather than what the Project is, and from a Work Item's or Decision's body, which says what one piece of work or one choice is.
 _Avoid_: Project memory, system prompt, description (the Project's short `description` is separate)
 
 **Project Member**:
-A User or an Agent in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, always a User and enforced by the database; Editor and Viewer may be a User or an Agent. The same role has the same permissions whether its holder is a User or an Agent: an Editor creates Work Items, writes, adds Participants, changes Status and comments, and a Viewer reads without writing. The Owner adds and removes Members, changes roles and transfers ownership. Admins have no content access to a Project unless they are Members.
-_Avoid_: Collaborator (the v1 term), participant (a Participant is a Work Item's)
+A User or an Agent in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, always a User and enforced by the database; Editor and Viewer may be a User or an Agent. The same role has the same permissions whether its holder is a User or an Agent: an Editor creates Threads and Work Items, writes, adds Participants, changes Status, proposes and accepts Decisions and comments, and a Viewer reads without writing. The Owner adds and removes Members, changes roles and transfers ownership. Admins have no content access to a Project unless they are Members, and an Owner has no special read access to a private Thread.
+_Avoid_: Collaborator (the v1 term), participant (a Participant is a Work Item's or Thread's)
 
 **Project Owner**:
 The one Project Member with role Owner, always a User. They add and remove Members, change roles, transfer ownership, and archive or delete the Project. Status definitions and the Review Policy are managed by Owners or Editors.
 _Avoid_: Admin, owner (unqualified), creator
 
 **Agent Member**:
-An Agent that is a Project Member: it has its own Agent Definition id, identity, role and Participants, and appears in messages and Activity as itself. An Owner or Editor adds it to a Project and names its Sponsor. It runs with its own Project role, not as another User's delegate.
+An Agent that is a Project Member: it has its own Agent Definition id, identity and role, can be a Participant in Threads and Work Items, and appears in messages and Activity as itself. An Owner or Editor adds it to a Project and names its Sponsor. It runs with its own Project role, not as another User's delegate.
 _Avoid_: Bot, delegate, worker
 
 **Sponsor**:
@@ -43,40 +47,60 @@ The User behind an Agent Member: the Agent's Runs use this User's Spending Limit
 _Avoid_: Owner (the Project's), delegate, parent
 
 **Work Item**:
-A unit of work in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, a Status, Participants, a priority, an optional due time, Artifacts, one or more Threads, and Activity. Any Project Member may read it; an Owner or Editor may create and write it; a Viewer may not. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; whether an Agent may move it to a done-type Status depends only on the Review Policy, never on its being an Agent.
+An optional contract in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, a Status, Participants, a priority, an optional due time, Artifacts, Activity, and links to 0..n Threads. It is not the Project's entry point: a Thread exists without it, and a Work Item is created from a Thread or on its own. Any Project Member may read it; an Owner or Editor may create and write it; a Viewer may not. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; deleting it unlinks its Threads but keeps them, and whether an Agent may move it to a done-type Status depends only on the Review Policy, never on its being an Agent.
 _Avoid_: Task (a Scheduled Task is different), ticket, issue, card
 
 **Participant**:
-A Project Member attached to a Work Item, either a User or an Agent. A Work Item may have several or none; Participants appear in My Work and notifications. Being a Participant is not a permission: the Project role still decides what its holder may do. Any Owner or Editor may add or remove one.
+A Project Member attached to a Work Item, either a User or an Agent. A Work Item may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Project role still decides what its holder may do. Any Owner or Editor may add or remove one. It is distinct from a Thread Participant: a Work Item links Threads, but its Participants are not automatically in them.
 _Avoid_: Assignee (the v2 term), owner, delegate
 
 **Work Item Status**:
 One Status a Project defines for its Work Items: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, and may add, rename, reorder or delete Statuses. Status is a field of a Work Item, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses.
 _Avoid_: State (a fixed state machine), workflow stage, column
 
-**Work Item Thread**:
-A Conversation attached to a Work Item, with at most one Agent. A Work Item may have several: one Discussion Thread with no Agent, and one Thread for each Agent that works on it. Every message records whether its author is a User or an Agent; Activity gathers all Threads.
-_Avoid_: Session, chat (a chat is a Project Chat)
+**Thread**:
+A first-class Conversation in a Project: a title, a visibility (`project` or `private`), Participants, messages, an optional Agent (at most one in A2), and optional links to one Work Item and one Decision. A Thread exists without either; it is the default surface where Members and Agents talk, share files and make progress. A Project Chat is a Thread with no Work Item or Decision. Every message records its author (User or Agent); a Run belongs to the Thread's Agent. A Thread's Run uses no personal Memory or Recall. A Thread may be deleted; its Work Item and Decision remain.
+_Avoid_: Session, chat (a chat is a Project Chat), Work Item Thread
 
-**Work Item Activity**:
-An immutable event in a Work Item's history: created, Status changed, Participant added or removed, Artifact added or removed, Thread created, Run started or ended, Review requested, approved or changes requested. Comments are not Activities; they are messages in a Thread. The UI shows Activities and all Threads' messages together as one timeline.
-_Avoid_: Comment, log, message
+**Thread Visibility**:
+Whether a Thread is `project` or `private`. Every Project Member may read a `project` Thread; only its Participants may read a `private` one, and a non-Participant sees 404, never that it exists. The Owner has no special read access to a private Thread. An Owner or Editor may change it.
+_Avoid_: Public/private channel, access mode
 
-**Work Item Artifact**:
-A deliverable linked to a Work Item: a Project File, a URL, a pull request or a document. One File may be an Artifact of more than one Work Item. Deleting a Work Item removes its Artifact links, not the Files themselves.
-_Avoid_: Attachment (a File's appearance in a message), output
+**Thread Participant**:
+A Project Member explicitly attached to a Thread, either a User or an Agent. In a `project` Thread every Member may read; Participants are the people and Agent the Thread is about, and receive its Attention. In a `private` Thread Participants are the access list: only they may read it. The creator and the Thread's Agent are Participants; a mentioned Member is added. Being a Participant is not a permission: the Project role still decides what its holder may do.
+_Avoid_: Work Item Participant (that is the Work Item's), member
 
-**Work Item Comment**:
-A message in a Work Item Thread that does not wake its Agent; the Agent reads it in its next Run. Only a message that mentions the Agent or is sent with Ask agent wakes it. It is how Members discuss work on the same surface as the Agents, without every remark becoming a Turn.
-_Avoid_: Message (a message may be a Turn), note
+**Activity**:
+An immutable Project event: a Thread created, updated or linked, a Work Item created or its Status changed, a Participant added or removed, an Artifact added or removed, a Decision proposed/accepted/superseded, a Review requested/approved/changes requested, a Run started or ended, a Member added or removed, or a Pin added or removed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
+_Avoid_: Comment, log, message, Work Item Activity
+
+**Artifact**:
+A project deliverable attached to exactly one object: a Work Item, a Thread or a Decision. It is a Project File, a URL, a pull request or a document. One File may be referenced by more than one Artifact. Deleting the object removes its Artifact links, not the Files themselves.
+_Avoid_: Attachment (a File's appearance in a message), output, Work Item Artifact
+
+**Decision**:
+A first-class record of a choice a Project made, kept as shared context: a title, a Markdown body, a status (`proposed`, `accepted` or `superseded`), who proposed and who decided it, and optional links to Threads and a Work Item. Owners and Editors, User or Agent, may propose it; an Owner or Editor accepts it. Once accepted it is immutable; it can only be superseded by a newer Decision. It is not a Work Item: it has no Status, Participants, Board column or Review.
+_Avoid_: Work Item (a Decision is not work to do), ADR, note
+
+**Pin**:
+A Project-level marker putting one object at the top of the Project's shared context: a Decision, an Artifact, a Thread or a message. Any Member may read Pins; an Owner or Editor adds or removes one. Pinning does not change the object.
+_Avoid_: Star, favorite, bookmark
+
+**Attention**:
+A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a Thread they take part in, being added to a Work Item, a Review request, a Decision proposed or decided, an Agent Question or a failed Run, or being invited to a private Thread. It records the Project, the Thread/Work Item/Decision/message and the actor, and can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+_Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
+
+**Thread Comment**:
+A message in a Thread that does not wake its Agent; the Agent reads it in its next Run. Only a message that mentions the Agent or is sent with Ask agent wakes it. It is how Members discuss work on the same surface as the Agents, without every remark becoming a Turn.
+_Avoid_: Message (a message may be a Turn), note, Work Item Comment
 
 **Review Policy**:
-A Project's optional rule (`requires_review`, off by default). When on, an Agent moving a Work Item to a `done`-type Status does not move it at once: the Work Item is marked `review requested` and a human Owner or Editor must approve before it enters that Status. A human moving it to a done-type Status needs no such approval. It is a policy, not a Status or a fixed workflow.
+A Project's optional rule (`requires_review`, off by default). When on, an Agent moving a Work Item to a `done`-type Status does not move it at once: the Work Item is marked `review requested` and a human Owner or Editor must approve before it enters that Status. A human moving it to a done-type Status needs no such approval. It is a policy, not a Status or a fixed workflow. Decisions have their own `proposed`/`accepted` states, not this policy.
 _Avoid_: Workflow, approval state, Review (a Review Status may exist, but the policy is separate)
 
 **Project Chat**:
-A Project's Conversation with no Work Item: a temporary discussion among Members and the Agent, started from the Project page. It is not a unit of work; when the discussion produces work, it can be converted to a Work Item and becomes one of that Work Item's Threads.
-_Avoid_: Project conversation (every Conversation in a Project is a Project Conversation), chat room
+A Project Thread with no Work Item and no Decision: a shared discussion among Members and the Agent, started from the Project page. It is a Thread like any other; when the discussion produces work, a Work Item can be created from it and linked, and the Chat keeps being a Thread.
+_Avoid_: Project conversation, chat room, temporary chat
 
 **Identity Provider**:
 Polaris, the external OIDC server that owns the User pool and signs Users in on Orqestra's behalf.
@@ -101,11 +125,11 @@ The input that hands a finished Subagent's work, or how a Background Call ended,
 _Avoid_: Callback, event, result message
 
 **Alert**:
-What Orqestra sends to a User's browser, once they have turned Alerts on there, when work needs their attention or has a result for them: a top-level Conversation's Run ended other than by the User stopping it, an Agent asked a Question, a Firing failed, a Scheduled Task was paused or finished on its own, or a Work Item added them as a Participant, changed Status, requested their review, recorded a review decision, or failed a Run. A Run that completes with no reply the User has not seen, such as an Unattended Run with nothing to report, sends none. It names the Conversation, Work Item or Scheduled Task and how it stands, never what the Agent wrote, and opening it shows that Conversation, that Work Item, or the Scheduled Task when no Conversation came of it. A browser already showing that Conversation or Work Item shows no Alert. A Subagent finishing, a Background Call ending or a Timer ringing sends none of its own; the Run they lead to does. A Scheduled Task can be set not to alert when it completes, but its failures and Questions always alert.
-_Avoid_: Notification (that is a Subagent's or Background Call's result), push, notice, message
+What Orqestra sends to a User's browser, once they have turned Alerts on there, when work needs their attention or has a result for them: a top-level Conversation's Run ended other than by the User stopping it, an Agent asked a Question, a Firing failed, a Scheduled Task was paused or finished on its own, or a Project Thread or Work Item added them, a Work Item changed Status, a Review was requested or decided, a Decision was proposed or decided, or a Run failed. A Run that completes with no reply the User has not seen, such as an Unattended Run with nothing to report, sends none. It names the Thread, Work Item, Decision or Scheduled Task and how it stands, never what the Agent wrote, and opening it shows that Thread, that Work Item, that Decision, or the Scheduled Task when no Conversation came of it. A browser already showing that Thread, Work Item or Decision shows no Alert. A Subagent finishing, a Background Call ending or a Timer ringing sends none of its own; the Run they lead to does. A Scheduled Task can be set not to alert when it completes, but its failures and Questions always alert.
+_Avoid_: Notification (that is a Subagent's or Background Call's result), Attention (that is a Project Inbox entry), push, notice, message
 
 **Unread**:
-How a top-level Conversation stands once a Run has ended with a reply the User has not seen, until they open it. A Run the User stopped, or an Unattended Run that ended with nothing to report, leaves it as it was, and a Subagent's Conversation is never unread itself. A Work Item has no Unread of its own: its attention is its Activity, its review state and its unread messages.
+How a top-level Conversation stands once a Run has ended with a reply the User has not seen, until they open it. A Run the User stopped, or an Unattended Run that ended with nothing to report, leaves it as it was, and a Subagent's Conversation is never unread itself. A Project Thread's unread is per User (`thread_read`), counted from the last message they read; a Work Item has no Unread of its own: its attention is its Activity, its review state and its related Threads.
 _Avoid_: New, unseen, badge
 
 **Timer**:
@@ -114,7 +138,7 @@ _Avoid_: Reminder, wakeup, alarm, one-time Scheduled Task
 
 **Question**:
 What an Agent asks the User when it cannot go on without them, one per Turn, optionally with a few suggested answers. Asking it ends the Run, and the Conversation waits for the User, showing so after it is no longer Unread, until their next message arrives as the answer; a suggested answer is sent as that message. It never expires; retrying the Turn that asked it, or deleting the Conversation, withdraws it. While it waits, Notifications wait with it, and a Firing whose Conversation ends on one has not failed. Only a top-level Agent asks one; a Subagent that needs something from the User says so in its result.
-_Avoid_: Attention, approval, prompt, waiting state
+_Avoid_: Approval, prompt, waiting state (a Question creates an Attention entry, but is not one)
 
 **Scheduled Task**:
 A prompt a User sets to be sent to an Agent on a schedule, owned by and visible only to that User: its name, prompt (text only), Agent (one the User can pick), Model and thinking level, schedule (once at a time, every interval, or a cron expression, in the time zone stored on the task), whether its Conversations are Incognito, whether it alerts the User when it completes, and whether it is enabled. Only the User creates it, from scratch or from a Task Draft. Each Firing starts a new Conversation; pausing stops future Firings without stopping one under way, an edit applies from the next Firing, and deleting it leaves the Conversations it started as ordinary ones. Three Firings failing in a row pause it on its own. A one-time task, or one past its end, is finished once it has fired, and is kept until the User reschedules or deletes it.
@@ -129,11 +153,11 @@ One time a Scheduled Task comes due: it starts a new Conversation, with its own 
 _Avoid_: Trigger, occurrence, scheduled run, execution
 
 **Inbox**:
-Where every input to a Conversation waits, a User message that wakes the Agent, a Notification, a Timer's note or further instructions to a Subagent, until its Run delivers them between two steps, in the order they arrived. A Work Item Comment that does not wake the Agent is not an input; it is written to the thread for the next Run to read.
-_Avoid_: Queue, mailbox, pending messages
+Where every input to a Conversation waits, a User message that wakes the Agent, a Notification, a Timer's note or further instructions to a Subagent, until its Run delivers them between two steps, in the order they arrived. A Thread Comment that does not wake the Agent is not an input; it is written to the Thread for the next Run to read. The UI's Inbox page lists Attention; this Inbox is a Conversation's input queue.
+_Avoid_: Queue, mailbox, pending messages, Attention (the Project Inbox page)
 
 **Wake**:
-What an input does when it arrives in the Inbox of a Conversation that has no Run going: it starts one. Every input wakes its Conversation, except a Work Item Comment (not an input), the Notification of a Subagent that was stopped or a Background Call that was cancelled, which waits for the next one. A Work Item's `@agent` message or an Agent Thread start is an input and wakes it. A stopped Subagent, or a Background Call the User cancelled, still wakes an Agent that waits for its own Subagents or Background Calls when it is the last of them to end, so it can sum up; one that arrives while the Agent waits on a Question waits for the answer.
+What an input does when it arrives in the Inbox of a Conversation that has no Run going: it starts one. Every input wakes its Conversation, except a Thread Comment (not an input), the Notification of a Subagent that was stopped or a Background Call that was cancelled, which waits for the next one. A Thread's `@agent` message, or the start of a Thread that has an Agent, is an input and wakes it. A stopped Subagent, or a Background Call the User cancelled, still wakes an Agent that waits for its own Subagents or Background Calls when it is the last of them to end, so it can sum up; one that arrives while the Agent waits on a Question waits for the answer.
 _Avoid_: Trigger, resume
 
 **Outcome**:
@@ -229,7 +253,7 @@ The most a User may spend on Model requests in a calendar month, reset at the st
 _Avoid_: Quota, budget, balance, credit
 
 **Conversation**:
-An ordered series of messages. A Work Item's Conversation is one of its Threads, read by the Project's Members and written by its Owner or Editor and the Agent; a Work Item may have several Threads, one Discussion Thread and one per Agent. A Project Chat is a Conversation of the Project with no Work Item; a personal Conversation is owned by and visible only to its User. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
+An ordered series of messages, the substrate of a Thread. In a Project it is a Thread (first-class, with visibility and Participants); a Work Item's Conversation is a Thread linked to the Work Item, and a Thread exists without one. A Project Chat is a Thread with no Work Item or Decision. A personal Conversation is owned by and visible only to its User. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
 _Avoid_: Session, chat (a chat is a Project Chat)
 
 **File**:
@@ -245,7 +269,7 @@ A File's appearance in one message of a Conversation: the file the User sends wi
 _Avoid_: Upload, artifact, document
 
 **Turn**:
-One input, a user message that wakes the Agent, a Notification, a Timer's note or an Agent Thread start, and the Agent's reply to it, with the Model and thinking level picked for that input. A Work Item Comment that does not wake the Agent is not a Turn. Compaction never splits a Turn.
+One input, a user message that wakes the Agent, a Notification, a Timer's note or the start of a Thread that has an Agent, and the Agent's reply to it, with the Model and thinking level picked for that input. A Thread Comment that does not wake the Agent is not a Turn. Compaction never splits a Turn.
 _Avoid_: Exchange, round
 
 **Compaction**:
@@ -253,11 +277,11 @@ What replaces a Conversation's earlier Turns with a summary once it nears its Mo
 _Avoid_: Handoff note, Memory, truncation
 
 **Run**:
-The work of producing one Turn's reply: a queued job a worker picks up, which streams the reply, saves it and can be stopped, or retried once it has failed. A Conversation has at most one Run at a time; inputs that arrive meanwhile are delivered between its steps, and it ends only once none are left. A Work Item's Run records Activity; it does not move the Work Item's Status by itself. Each Subagent runs in Runs of its own, and the User stopping a Conversation stops its Subagents too and cancels its Timer and its Background Calls; a Run that fails cancels no Background Call.
+The work of producing one Turn's reply: a queued job a worker picks up, which streams the reply, saves it and can be stopped, or retried once it has failed. A Conversation has at most one Run at a time; inputs that arrive meanwhile are delivered between its steps, and it ends only once none are left. A Project Thread's Run records Activity (and, when the Thread is linked to a Work Item, that Work Item's); it does not move a Work Item's Status by itself. Each Subagent runs in Runs of its own, and the User stopping a Conversation stops its Subagents too and cancels its Timer and its Background Calls; a Run that fails cancels no Background Call.
 _Avoid_: Job, task, generation
 
 **Unattended Run**:
-A Run started by a Firing's prompt, a Timer's note, a message from an Integration Session, or an Agent Thread start, in a Conversation where no User message has arrived in Orqestra since, together with the Runs of the Subagents it starts. It stops after a limited number of steps or a limited time, set by the Admin, ending with what it has so far, and is never retried on its own. It may end with nothing to report instead of a reply: it has completed, but its Conversation is not made Unread and no Alert goes out. The User's next message in that Conversation makes its later Runs ordinary ones again.
+A Run started by a Firing's prompt, a Timer's note, a message from an Integration Session, or the start of a Thread that has an Agent, in a Conversation where no User message has arrived in Orqestra since, together with the Runs of the Subagents it starts. It stops after a limited number of steps or a limited time, set by the Admin, ending with what it has so far, and is never retried on its own. It may end with nothing to report instead of a reply: it has completed, but its Conversation is not made Unread and no Alert goes out. The User's next message in that Conversation makes its later Runs ordinary ones again.
 _Avoid_: Background run, headless run, autonomous run
 
 ### Memory
