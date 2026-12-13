@@ -2042,10 +2042,18 @@ export function createConversations({
 							.onConflictDoNothing();
 			}
 			if (running) {
-				// a running Run reads this at its next step; the inbox carries no author
+				// a running Run reads this at its next step; the inbox row carries the author and mentions
+				// (as `_threadAuthor`) so `drain`, which writes the message, records them with it
 				await tx.insert(inbox).values({
 					conversationId: id,
-					message: messageValue,
+					message: {
+						...messageValue,
+						_threadAuthor: {
+							actorKind: "user",
+							actorId: userId,
+							mentions,
+						},
+					},
 					model: modelRef(turn.model),
 					thinkingLevel: turn.thinking,
 					origin: input.origin,

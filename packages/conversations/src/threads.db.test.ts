@@ -946,6 +946,10 @@ describe.skipIf(!url)("Thread sends (Postgres, scripted Runs)", () => {
 			delivered.map((m) => (m.role === "user" ? m.content : "")),
 		).toContain("while running");
 		expect(runs).toEqual([thread.id]);
+		expect(view.messages[1]).toMatchObject({
+			authorKind: "user",
+			authorId: "ada",
+		});
 		expect(view.messages[2]).toMatchObject({
 			authorKind: "agent",
 			authorId: "plain",

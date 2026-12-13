@@ -9,11 +9,17 @@ import {
 	type InputOrigin,
 	inbox,
 	message,
+	messageMention,
+	type ProjectMemberKind,
 	type RunFailure,
 	scheduledTask,
 	subagent,
 	timer,
 } from "@orqestra/db/schema";
+import {
+	recordMentionAttention,
+	recordReplyAttention,
+} from "@orqestra/projects";
 import { createPostgresBackend, Queue } from "bullmq";
 import {
 	and,
@@ -957,12 +963,36 @@ export async function endSubagent(
  * That is checked under the same lock a sender starts a Run under, so no input is left behind.
  * `job`, the job whose Run it is, delivers or ends only while that is still the Run going (see `claim`); undefined when it is not.
  */
+/** What a Thread send stages on its inbox row: the author and mentions to write onto the message it becomes. */
+type StagedAuthor = {
+	actorKind: ProjectMemberKind;
+	actorId: string;
+	mentions: { actorKind: ProjectMemberKind; actorId: string }[];
+};
+
+/** A staged inbox message's body without the transport metadata, and that metadata when it carries it. */
+function staged(value: unknown): { body: unknown; author?: StagedAuthor } {
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		return { body: value };
+	const { _threadAuthor, ...body } = value as Record<string, unknown> & {
+		_threadAuthor?: StagedAuthor;
+	};
+	return { body, author: _threadAuthor };
+}
+
 export async function drain(
 	conversationId: string,
 	finish: boolean | "question" | "partial" | "quiet" | (() => Ended) = false,
 	job?: string,
 ) {
 	let parentId: string | undefined;
+	/** User messages drained for a Project Thread, whose mention and reply Attention is written once they commit. */
+	const attention: {
+		projectId: string;
+		conversationId: string;
+		messageId: number;
+		author: StagedAuthor;
+	}[] = [];
 	const delivered = await db.transaction(async (tx) => {
 		await lockRoot(tx, conversationId);
 		// a start that could not queue it may have failed it since execute's check, and a stalled worker's job failed it since;
@@ -991,19 +1021,53 @@ export async function drain(
 						.returning()
 				).sort((a, b) => a.id - b.id)
 			: [];
-		if (inputs.length)
-			await tx.insert(message).values(
-				inputs.map((i) => ({
-					conversationId,
-					message: i.message,
-					model: i.model,
-					thinkingLevel: i.thinkingLevel,
-					subagentId: i.subagentId,
-					backgroundCallId: i.backgroundCallId,
-					origin: i.origin,
-				})),
-			);
-		else if (typeof finish === "function") {
+		const sent: Message[] = [];
+		if (inputs.length) {
+			// only a Thread send stages an author; the conversation's Project then scopes its Attention
+			const authored = inputs.some((i) => staged(i.message).author);
+			const [thread] = authored
+				? await tx
+						.select({ projectId: conversation.projectId })
+						.from(conversation)
+						.where(eq(conversation.id, conversationId))
+				: [];
+			for (const input of inputs) {
+				const { body, author } = staged(input.message);
+				const [row] = await tx
+					.insert(message)
+					.values({
+						conversationId,
+						message: body,
+						model: input.model,
+						thinkingLevel: input.thinkingLevel,
+						subagentId: input.subagentId,
+						backgroundCallId: input.backgroundCallId,
+						origin: input.origin,
+						authorKind: author?.actorKind ?? null,
+						authorId: author?.actorId ?? null,
+					})
+					.returning({ id: message.id });
+				if (author?.mentions.length)
+					await tx
+						.insert(messageMention)
+						.values(
+							author.mentions.map((mention) => ({
+								messageId: row.id,
+								actorKind: mention.actorKind,
+								actorId: mention.actorId,
+							})),
+						)
+						.onConflictDoNothing();
+				sent.push(body as Message);
+				if (author && thread?.projectId && author.actorKind === "user")
+					attention.push({
+						projectId: thread.projectId,
+						conversationId,
+						messageId: row.id,
+						author,
+					});
+			}
+		} else if (typeof finish === "function") {
 			// its own Subagents or Background Calls still work: it waits for them idle, freeing its slot, and ends with a summary Run once they are done;
 			// a stopped one has nothing to sum up for
 			const own = await tx.query.subagent.findFirst({
@@ -1043,8 +1107,33 @@ export async function drain(
 			);
 		}
 		// pi UserMessages
-		return inputs.map((i) => i.message);
+		return sent;
 	});
+	for (const item of attention) {
+		try {
+			for (const mention of item.author.mentions)
+				if (mention.actorKind === "user")
+					await recordMentionAttention(
+						mention.actorId,
+						{
+							projectId: item.projectId,
+							conversationId: item.conversationId,
+							messageId: item.messageId,
+						},
+						{ actorKind: "user", actorId: item.author.actorId },
+					);
+			await recordReplyAttention(
+				{
+					projectId: item.projectId,
+					conversationId: item.conversationId,
+					messageId: item.messageId,
+				},
+				{ actorKind: "user", actorId: item.author.actorId },
+			);
+		} catch {
+			// Attention is a projection: a Thread that vanished meanwhile must not fail the Run
+		}
+	}
 	if (parentId) await wakeAfter(parentId);
 	return delivered;
 }
