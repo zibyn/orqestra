@@ -18,6 +18,7 @@ import {
 	integrationSession,
 	libraryFile,
 	message,
+	project,
 	subagent,
 	timer,
 } from "@orqestra/db/schema";
@@ -41,6 +42,11 @@ import {
 	resolveThinking,
 	type ThinkingLevel,
 } from "@orqestra/models";
+import {
+	getProject,
+	readableProject,
+	writableProject,
+} from "@orqestra/projects";
 import { skillInstructions } from "@orqestra/skills";
 import {
 	invokedSkill,
@@ -48,7 +54,17 @@ import {
 	skillBlock,
 } from "@orqestra/skills/shared";
 import { mcpServerOf, mcpToolRef } from "@orqestra/tools/shared";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	inArray,
+	isNotNull,
+	isNull,
+	or,
+	sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pg from "pg";
 import { alerts } from "./alerts.ts";
@@ -163,9 +179,34 @@ export { listUsers, rememberUser, setSpendingLimit } from "./users.ts";
 // The only module that reads and writes Conversations, their Inbox, messages, Subagents and compactions.
 // The User's side takes the signed-in user's id everywhere: nobody else, Admins included, can see a Conversation.
 
+/** Read access to a Conversation: its own User's, or a Collaborator's of the Project it belongs to. */
+const readable = (userId: string) =>
+	or(
+		and(isNull(conversation.projectId), eq(conversation.userId, userId)),
+		and(
+			isNotNull(conversation.projectId),
+			readableProject(userId, conversation.projectId),
+		),
+	) ?? sql`false`;
+
+/** Write access to a Conversation: its own User's, or an Owner's or Editor's of an active Project. */
+const writable = (userId: string) =>
+	or(
+		and(isNull(conversation.projectId), eq(conversation.userId, userId)),
+		and(
+			isNotNull(conversation.projectId),
+			writableProject(userId, conversation.projectId),
+		),
+	) ?? sql`false`;
+
 const owned = (userId: string, id: string) =>
 	db.query.conversation.findFirst({
-		where: and(eq(conversation.id, id), eq(conversation.userId, userId)),
+		where: and(eq(conversation.id, id), readable(userId)),
+	});
+
+const writableOwned = (userId: string, id: string) =>
+	db.query.conversation.findFirst({
+		where: and(eq(conversation.id, id), writable(userId)),
 	});
 
 /** A message or inbox input as a Conversation's view shows it. */
@@ -195,6 +236,7 @@ type Read = Pick<
 	| "unread"
 	| "awaitingReply"
 > & {
+	projectId: string | null;
 	messages: Shown[];
 	pending: Shown[];
 	compactedBefore: number[];
@@ -225,12 +267,52 @@ const ownedSubagent = async (userId: string, id: string) => {
 	const [row] = await db
 		.select({ parentId: conversation.parentId, number: subagent.number })
 		.from(subagent)
-		// a Subagent's Conversation is its parent's user's
+		// a Subagent's Conversation carries its parent's User and Project
 		.innerJoin(conversation, eq(conversation.id, subagent.conversationId))
-		.where(
-			and(eq(subagent.conversationId, id), eq(conversation.userId, userId)),
-		);
+		.where(and(eq(subagent.conversationId, id), readable(userId)));
 	return row as { parentId: string; number: number } | undefined;
+};
+
+/**
+ * Throws what the api answers when the User may not write in the Project: not_found when they are not a Collaborator,
+ * archived when it is not active, forbidden otherwise (a Viewer).
+ */
+async function writableProjectOrThrow(userId: string, projectId: string) {
+	const [row] = await db
+		.select({ id: project.id })
+		.from(project)
+		.where(and(eq(project.id, projectId), writableProject(userId, project.id)));
+	if (row) return;
+	const seen = await getProject(userId, projectId);
+	if (!seen)
+		throw new ConversationError("Project not found", "projectId", "not_found");
+	if (seen.state !== "active")
+		throw new ConversationError(
+			"This Project is archived",
+			"projectId",
+			"archived",
+		);
+	throw new ConversationError(
+		"You may not write in this Project",
+		"projectId",
+		"forbidden",
+	);
+}
+
+/** What a Conversation's list shows; `projectName` comes from the Project joined beside it. */
+const listed = {
+	id: conversation.id,
+	title: conversation.title,
+	status: conversation.status,
+	incognito: conversation.incognito,
+	unread: conversation.unread,
+	awaitingReply: conversation.awaitingReply,
+	// Subagents queued or at work, which the sidebar marks while the parent itself is idle
+	// (spelled out: drizzle leaves the columns of a select's fields unqualified)
+	background: sql<boolean>`exists (select 1 from subagent s join conversation child on child.id = s.conversation_id where child.parent_id = conversation.id and s.outcome in ('queued', 'running'))`,
+	// both null for a personal Conversation
+	projectId: conversation.projectId,
+	projectName: project.name,
 };
 
 /** What of the capabilities Conversations use. */
@@ -389,27 +471,37 @@ export function createConversations({
 
 		list: (userId: string) =>
 			db
-				.select({
-					id: conversation.id,
-					title: conversation.title,
-					status: conversation.status,
-					incognito: conversation.incognito,
-					unread: conversation.unread,
-					awaitingReply: conversation.awaitingReply,
-					// Subagents queued or at work, which the sidebar marks while the parent itself is idle
-					// (spelled out: drizzle leaves the columns of a select's fields unqualified)
-					background: sql<boolean>`exists (select 1 from subagent s join conversation child on child.id = s.conversation_id where child.parent_id = conversation.id and s.outcome in ('queued', 'running'))`,
-				})
+				.select(listed)
 				.from(conversation)
-				// a Subagent's Conversation shows only within its parent, a Firing's under its Scheduled Task
+				.leftJoin(project, eq(project.id, conversation.projectId))
+				// a Subagent's Conversation shows only within its parent, a Firing's under its Scheduled Task;
+				// an archived Project's Conversations show only on its own page
 				.where(
 					and(
-						eq(conversation.userId, userId),
+						readable(userId),
+						isNull(conversation.parentId),
+						isNull(conversation.scheduledTaskId),
+						or(isNull(conversation.projectId), eq(project.state, "active")),
+					),
+				)
+				.orderBy(desc(conversation.updatedAt)),
+
+		/** A Project's top-level Conversations, archived included, for one of its Collaborators; undefined when they are not one. */
+		async listProject(userId: string, projectId: string) {
+			if (!(await getProject(userId, projectId))) return undefined;
+			return db
+				.select(listed)
+				.from(conversation)
+				.leftJoin(project, eq(project.id, conversation.projectId))
+				.where(
+					and(
+						eq(conversation.projectId, projectId),
 						isNull(conversation.parentId),
 						isNull(conversation.scheduledTaskId),
 					),
 				)
-				.orderBy(desc(conversation.updatedAt)),
+				.orderBy(desc(conversation.updatedAt));
+		},
 
 		async get(userId: string, id: string) {
 			// one statement, so one snapshot: a write across tables shows whole or not at all, such as a Background Call's end and its Notification
@@ -418,7 +510,7 @@ export function createConversations({
 				rows: [read],
 			} = await db.execute<Read>(sql`
 				select ${conversation.id}, ${conversation.agentId} "agentId", ${conversation.title}, ${conversation.status}, ${conversation.failure},
-					${conversation.incognito}, ${conversation.unread}, ${conversation.awaitingReply} "awaitingReply",
+					${conversation.incognito}, ${conversation.unread}, ${conversation.awaitingReply} "awaitingReply", ${conversation.projectId} "projectId",
 					(select coalesce(json_agg(json_build_object('id', ${message.id}, 'message', ${message.message}, 'model', ${message.model},
 						'thinkingLevel', ${message.thinkingLevel}, 'subagentId', ${message.subagentId}, 'backgroundCallId', ${message.backgroundCallId},
 						'origin', ${message.origin}, 'queued', false) order by ${message.id}), '[]')
@@ -442,7 +534,7 @@ export function createConversations({
 						'toolCallId', ${backgroundCall.toolCallId}, 'mcpServerId', ${backgroundCall.mcpServerId}, 'toolName', ${backgroundCall.toolName},
 						'status', ${backgroundCall.status}) order by ${backgroundCall.startedAt}), '[]')
 						from ${backgroundCall} join ${conversation} ${tree} on ${tree.id} = ${backgroundCall.conversationId} where ${tree.rootId} = ${conversation.id}) calls
-				from ${conversation} where ${conversation.id} = ${id} and ${conversation.userId} = ${userId}`);
+				from ${conversation} where ${conversation.id} = ${id} and ${readable(userId)}`);
 			if (!read) return undefined;
 			const {
 				messages,
@@ -451,8 +543,10 @@ export function createConversations({
 				subagents,
 				timer: set,
 				calls,
+				projectId,
 				...conv
 			} = read;
+			const owner = projectId ? await getProject(userId, projectId) : undefined;
 			const cfg = await config();
 			return {
 				id: conv.id,
@@ -464,6 +558,11 @@ export function createConversations({
 				incognito: conv.incognito,
 				unread: conv.unread,
 				awaitingReply: conv.awaitingReply,
+				/** The Project and the User's role in it; null for a personal Conversation. */
+				project:
+					owner && projectId
+						? { id: projectId, name: owner.name, role: owner.role }
+						: null,
 				// the Agent was removed from config or has no Model left
 				readOnly: !resolveTurn(cfg, conv.agentId),
 				messages: [...messages, ...pending].map((m) => ({
@@ -487,8 +586,18 @@ export function createConversations({
 		async start(
 			userId: string,
 			agentId: string,
-			{ incognito = false }: { incognito?: boolean } = {},
+			{
+				incognito = false,
+				projectId,
+			}: { incognito?: boolean; projectId?: string } = {},
 		) {
+			if (projectId && incognito)
+				throw new ConversationError(
+					"A Project Conversation cannot be Incognito",
+					"incognito",
+					"incognito_project",
+				);
+			if (projectId) await writableProjectOrThrow(userId, projectId);
 			const cfg = await config();
 			const turn = resolveTurn(cfg, agentId);
 			if (!turn)
@@ -505,7 +614,7 @@ export function createConversations({
 				);
 			const [{ id }] = await db
 				.insert(conversation)
-				.values({ userId, agentId, incognito })
+				.values({ userId, agentId, incognito, projectId })
 				.returning({ id: conversation.id });
 			return id;
 		},
@@ -554,6 +663,8 @@ export function createConversations({
 				attachments?: string[];
 				/** Starts an Incognito Conversation; an existing one keeps what it started as. */
 				incognito?: boolean;
+				/** Starts a Project Conversation; only while starting one. */
+				projectId?: string;
 				/** Sent on the User's behalf from elsewhere: its Runs are Unattended Runs until the User's next message here. */
 				origin?: InputOrigin;
 				/**
@@ -563,9 +674,18 @@ export function createConversations({
 				session?: { kind: IntegrationKind; id: string };
 			},
 		) {
+			if (!input.conversationId && input.projectId) {
+				if (input.incognito)
+					throw new ConversationError(
+						"A Project Conversation cannot be Incognito",
+						"incognito",
+						"incognito_project",
+					);
+				await writableProjectOrThrow(userId, input.projectId);
+			}
 			const cfg = await config();
 			const existing = input.conversationId
-				? await owned(userId, input.conversationId)
+				? await writableOwned(userId, input.conversationId)
 				: undefined;
 			// the User cannot write to a Subagent: only the Agent that started it can
 			if (input.conversationId && (!existing || existing.parentId))
@@ -630,6 +750,7 @@ export function createConversations({
 							userId,
 							agentId,
 							incognito: input.incognito,
+							projectId: input.projectId,
 							unattended: !!input.origin,
 						})
 						.returning({ id: conversation.id });

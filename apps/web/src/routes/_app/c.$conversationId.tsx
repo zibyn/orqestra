@@ -27,6 +27,7 @@ import {
 	DownloadIcon,
 	EyeOffIcon,
 	FileIcon,
+	FolderKanbanIcon,
 	Loader2Icon,
 	RotateCcwIcon,
 	SquareIcon,
@@ -310,6 +311,14 @@ function ConversationView() {
 							</Badge>
 						</MessageScrollerItem>
 					)}
+					{conversation.project && (
+						<MessageScrollerItem messageId="project" className="self-center">
+							<Badge variant="outline">
+								<FolderKanbanIcon />
+								{m.project_shared({ name: conversation.project.name })}
+							</Badge>
+						</MessageScrollerItem>
+					)}
 					{delivered.map((row) => (
 						<MessageScrollerItem
 							key={row.id}
@@ -431,26 +440,35 @@ function ConversationView() {
 						{m.agent_offline()}
 					</p>
 				) : (
-					<Composer
-						// remount when the Conversation changes so picks don't leak between them
-						key={conversation.id}
-						agents={agents}
-						// null only for a Subagent's Conversation, which is read-only and shows no Composer
-						agentId={conversation.agentId ?? ""}
-						// only worth naming when the User had others to pick from
-						manyAgents={agents.filter((a) => a.pickable).length > 1}
-						initial={
-							lastUser && {
-								model: lastUser.model,
-								thinking: lastUser.thinkingLevel as Choice["thinking"],
+					<>
+						{conversation.project && (
+							<p className="mx-auto w-full max-w-3xl px-4 pb-2 text-center text-xs text-muted-foreground">
+								{m.project_shared_hint()}
+							</p>
+						)}
+						<Composer
+							// remount when the Conversation changes so picks don't leak between them
+							key={conversation.id}
+							agents={agents}
+							// null only for a Subagent's Conversation, which is read-only and shows no Composer
+							agentId={conversation.agentId ?? ""}
+							// only worth naming when the User had others to pick from
+							manyAgents={agents.filter((a) => a.pickable).length > 1}
+							initial={
+								lastUser && {
+									model: lastUser.model,
+									thinking: lastUser.thinkingLevel as Choice["thinking"],
+								}
 							}
-						}
-						running={running}
-						onStop={() =>
-							void api().api.conversations({ id: conversation.id }).stop.post()
-						}
-						onSend={send}
-					/>
+							running={running}
+							onStop={() =>
+								void api()
+									.api.conversations({ id: conversation.id })
+									.stop.post()
+							}
+							onSend={send}
+						/>
+					</>
 				)}
 			</div>
 			<SubagentPanel

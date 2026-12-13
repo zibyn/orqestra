@@ -17,6 +17,7 @@ import { libraryRoutes } from "./library.ts";
 import { limits } from "./limits.ts";
 import { mcpServers } from "./mcp-servers.ts";
 import { memoryRoutes } from "./memories.ts";
+import { projectRoutes } from "./projects.ts";
 import { providers } from "./providers.ts";
 import { pushRoutes } from "./push.ts";
 import { sandboxProvider } from "./sandbox-provider.ts";
@@ -102,6 +103,7 @@ export function createApp({
 				.use(user)
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
+				.use(projectRoutes(user, conversations))
 				.use(scheduledTaskRoutes(user, conversations))
 				.use(pushRoutes(user, conversations))
 				.use(providers(user, config.models))

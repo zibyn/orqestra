@@ -18,6 +18,14 @@ _Avoid_: Superuser, owner
 A User allowed to sign in to Orqestra who is not an Admin.
 _Avoid_: Normal user, regular user
 
+**Project**:
+A durable shared scope that owns Conversations and Files, a Brief, and its Collaborators. Every Collaborator may read its top-level Conversations; an Owner or Editor may write in it, and a Viewer may not. A Project Conversation's Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
+_Avoid_: Workspace, Space, Folder, Team, Organization
+
+**Collaborator**:
+A User in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, enforced by the database. Admins have no content access to a Project unless they are Collaborators.
+_Avoid_: Member (an Orqestra Member is a User who is not an Admin), participant
+
 **Identity Provider**:
 Polaris, the external OIDC server that owns the User pool and signs Users in on Orqestra's behalf.
 _Avoid_: IdP, SSO server, auth server

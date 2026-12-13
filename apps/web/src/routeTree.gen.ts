@@ -15,6 +15,7 @@ import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppConnectionsRouteImport } from './routes/_app/connections'
 import { Route as AppLibraryRouteImport } from './routes/_app/library'
 import { Route as AppMemoryRouteImport } from './routes/_app/memory'
+import { Route as AppProjectsRouteImport } from './routes/_app/projects'
 import { Route as AppTasksRouteImport } from './routes/_app/tasks'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
 import { Route as ConsoleIndexRouteImport } from './routes/console/index'
@@ -31,6 +32,7 @@ import { Route as ConsoleSkillsRouteImport } from './routes/console/skills'
 import { Route as ConsoleUsageRouteImport } from './routes/console/usage'
 import { Route as ConsoleUsersRouteImport } from './routes/console/users'
 import { Route as AppCConversationIdRouteImport } from './routes/_app/c.$conversationId'
+import { Route as AppProjectsProjectIdRouteImport } from './routes/_app/projects_.$projectId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -59,6 +61,11 @@ const AppLibraryRoute = AppLibraryRouteImport.update({
 const AppMemoryRoute = AppMemoryRouteImport.update({
   id: '/memory',
   path: '/memory',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppProjectsRoute = AppProjectsRouteImport.update({
+  id: '/projects',
+  path: '/projects',
   getParentRoute: () => AppRoute,
 } as any)
 const AppTasksRoute = AppTasksRouteImport.update({
@@ -141,6 +148,11 @@ const AppCConversationIdRoute = AppCConversationIdRouteImport.update({
   path: '/c/$conversationId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppProjectsProjectIdRoute = AppProjectsProjectIdRouteImport.update({
+  id: '/projects_/$projectId',
+  path: '/projects/$projectId',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -148,6 +160,7 @@ export interface FileRoutesByFullPath {
   '/connections': typeof AppConnectionsRoute
   '/library': typeof AppLibraryRoute
   '/memory': typeof AppMemoryRoute
+  '/projects': typeof AppProjectsRoute
   '/tasks': typeof AppTasksRoute
   '/usage': typeof AppUsageRoute
   '/console/$kind': typeof ConsoleKindRoute
@@ -164,11 +177,13 @@ export interface FileRoutesByFullPath {
   '/console/users': typeof ConsoleUsersRoute
   '/console/': typeof ConsoleIndexRoute
   '/c/$conversationId': typeof AppCConversationIdRoute
+  '/projects/$projectId': typeof AppProjectsProjectIdRoute
 }
 export interface FileRoutesByTo {
   '/connections': typeof AppConnectionsRoute
   '/library': typeof AppLibraryRoute
   '/memory': typeof AppMemoryRoute
+  '/projects': typeof AppProjectsRoute
   '/tasks': typeof AppTasksRoute
   '/usage': typeof AppUsageRoute
   '/console/$kind': typeof ConsoleKindRoute
@@ -186,6 +201,7 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/console': typeof ConsoleIndexRoute
   '/c/$conversationId': typeof AppCConversationIdRoute
+  '/projects/$projectId': typeof AppProjectsProjectIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -194,6 +210,7 @@ export interface FileRoutesById {
   '/_app/connections': typeof AppConnectionsRoute
   '/_app/library': typeof AppLibraryRoute
   '/_app/memory': typeof AppMemoryRoute
+  '/_app/projects': typeof AppProjectsRoute
   '/_app/tasks': typeof AppTasksRoute
   '/_app/usage': typeof AppUsageRoute
   '/console/$kind': typeof ConsoleKindRoute
@@ -211,6 +228,7 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/console/': typeof ConsoleIndexRoute
   '/_app/c/$conversationId': typeof AppCConversationIdRoute
+  '/_app/projects_/$projectId': typeof AppProjectsProjectIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -220,6 +238,7 @@ export interface FileRouteTypes {
     | '/connections'
     | '/library'
     | '/memory'
+    | '/projects'
     | '/tasks'
     | '/usage'
     | '/console/$kind'
@@ -236,11 +255,13 @@ export interface FileRouteTypes {
     | '/console/users'
     | '/console/'
     | '/c/$conversationId'
+    | '/projects/$projectId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/connections'
     | '/library'
     | '/memory'
+    | '/projects'
     | '/tasks'
     | '/usage'
     | '/console/$kind'
@@ -258,6 +279,7 @@ export interface FileRouteTypes {
     | '/'
     | '/console'
     | '/c/$conversationId'
+    | '/projects/$projectId'
   id:
     | '__root__'
     | '/_app'
@@ -265,6 +287,7 @@ export interface FileRouteTypes {
     | '/_app/connections'
     | '/_app/library'
     | '/_app/memory'
+    | '/_app/projects'
     | '/_app/tasks'
     | '/_app/usage'
     | '/console/$kind'
@@ -282,6 +305,7 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/console/'
     | '/_app/c/$conversationId'
+    | '/_app/projects_/$projectId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -331,6 +355,13 @@ declare module '@tanstack/react-router' {
       path: '/memory'
       fullPath: '/memory'
       preLoaderRoute: typeof AppMemoryRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/projects': {
+      id: '/_app/projects'
+      path: '/projects'
+      fullPath: '/projects'
+      preLoaderRoute: typeof AppProjectsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/tasks': {
@@ -445,6 +476,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppCConversationIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/projects_/$projectId': {
+      id: '/_app/projects_/$projectId'
+      path: '/projects/$projectId'
+      fullPath: '/projects/$projectId'
+      preLoaderRoute: typeof AppProjectsProjectIdRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -452,20 +490,24 @@ interface AppRouteChildren {
   AppConnectionsRoute: typeof AppConnectionsRoute
   AppLibraryRoute: typeof AppLibraryRoute
   AppMemoryRoute: typeof AppMemoryRoute
+  AppProjectsRoute: typeof AppProjectsRoute
   AppTasksRoute: typeof AppTasksRoute
   AppUsageRoute: typeof AppUsageRoute
   AppIndexRoute: typeof AppIndexRoute
   AppCConversationIdRoute: typeof AppCConversationIdRoute
+  AppProjectsProjectIdRoute: typeof AppProjectsProjectIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppConnectionsRoute: AppConnectionsRoute,
   AppLibraryRoute: AppLibraryRoute,
   AppMemoryRoute: AppMemoryRoute,
+  AppProjectsRoute: AppProjectsRoute,
   AppTasksRoute: AppTasksRoute,
   AppUsageRoute: AppUsageRoute,
   AppIndexRoute: AppIndexRoute,
   AppCConversationIdRoute: AppCConversationIdRoute,
+  AppProjectsProjectIdRoute: AppProjectsProjectIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
@@ -512,12 +554,3 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-  }
-}

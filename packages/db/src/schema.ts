@@ -28,6 +28,75 @@ const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
 /** Why a Run failed: the User's Spending Limit was used up, or anything else. */
 export type RunFailure = "spending_limit" | "error";
 
+/** A Collaborator's role in a Project. */
+export type ProjectRole = "owner" | "editor" | "viewer";
+
+// A durable shared scope: its Conversations and Files, a Brief, and its Collaborators; Admins do not read its content
+export const project = pgTable(
+	"project",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		name: text("name").notNull(),
+		description: text("description").default("").notNull(),
+		// Markdown, injected into a Project Conversation's Run (a later ticket)
+		brief: text("brief").default("").notNull(),
+		// active: read and write; archived: read only; deleting: a purge is under way
+		state: text("state")
+			.$type<"active" | "archived" | "deleting">()
+			.default("active")
+			.notNull(),
+		// the shared Workspace's Sandbox, in a later phase; null until then
+		sandboxId: text("sandbox_id"),
+		volumeId: text("volume_id"),
+		createdAt: timestamp("created_at").defaultNow().notNull(),
+		updatedAt: timestamp("updated_at")
+			.defaultNow()
+			.$onUpdate(() => new Date())
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"project_state",
+			sql`${table.state} in ('active', 'archived', 'deleting')`,
+		),
+		check(
+			"project_name_length",
+			sql`char_length(${table.name}) between 1 and 100`,
+		),
+		check(
+			"project_description_length",
+			sql`char_length(${table.description}) <= 500`,
+		),
+		check("project_brief_length", sql`char_length(${table.brief}) <= 20000`),
+	],
+);
+
+// A User in a Project, with one role; exactly one Owner per Project, enforced by the partial unique index
+export const projectCollaborator = pgTable(
+	"project_collaborator",
+	{
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		// the User's Polaris `sub`
+		userId: text("user_id").notNull(),
+		role: text("role").$type<ProjectRole>().notNull(),
+		createdAt: timestamp("created_at").defaultNow().notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.projectId, table.userId] }),
+		check(
+			"project_collaborator_role",
+			sql`${table.role} in ('owner', 'editor', 'viewer')`,
+		),
+		uniqueIndex("project_collaborator_one_owner")
+			.on(table.projectId)
+			.where(sql`${table.role} = 'owner'`),
+		// the Projects a User takes part in
+		index("project_collaborator_user_idx").on(table.userId, table.projectId),
+	],
+);
+
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
 	"conversation",
@@ -35,6 +104,10 @@ export const conversation = pgTable(
 		id: uuid("id").primaryKey().defaultRandom(),
 		// the owner's Polaris `sub`; Polaris owns the User pool, so there is no local user table
 		userId: text("user_id").notNull(),
+		// the Project it belongs to, fixed when it starts; null for a personal Conversation. A Subagent copies its parent's
+		projectId: uuid("project_id").references(() => project.id, {
+			onDelete: "cascade",
+		}),
 		// a Subagent's Conversation sits under the one that started it; null for top-level ones
 		parentId: uuid("parent_id").references((): AnyPgColumn => conversation.id, {
 			onDelete: "cascade",
@@ -93,6 +166,12 @@ export const conversation = pgTable(
 		index("conversation_userId_idx").on(table.userId),
 		index("conversation_scheduledTaskId_idx").on(table.scheduledTaskId),
 		index("conversation_rootId_idx").on(table.rootId),
+		// a Project's top-level list, newest first; Subagents and Firings stay under their parent
+		index("conversation_project_idx")
+			.on(table.projectId, table.updatedAt.desc(), table.id.desc())
+			.where(
+				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
+			),
 	],
 );
 
@@ -239,6 +318,10 @@ export const libraryFile = pgTable(
 		id: uuid("id").primaryKey().defaultRandom(),
 		// the owner's Polaris `sub`, as a Conversation's
 		userId: text("user_id").notNull(),
+		// the Project it belongs to, fixed when it enters it; null for a personal File
+		projectId: uuid("project_id").references(() => project.id, {
+			onDelete: "cascade",
+		}),
 		// as uploaded; not unique within a User
 		name: text("name").notNull(),
 		size: integer("size").notNull(),
@@ -294,6 +377,10 @@ export const libraryFile = pgTable(
 			.where(sql`${table.scope} in ('pending', 'conversation')`),
 		// the pending sweep
 		index("library_file_scope_created_idx").on(table.scope, table.createdAt),
+		// a Project's Library, newest first
+		index("library_file_project_library_idx")
+			.on(table.projectId, table.createdAt.desc(), table.id.desc())
+			.where(sql`${table.scope} = 'library'`),
 	],
 );
 
@@ -579,6 +666,11 @@ export const limits = pgTable(
 			.notNull(),
 		compactionKeepRecentTokens: integer("compaction_keep_recent_tokens")
 			.default(20000)
+			.notNull(),
+		// Projects a User may own; Collaborators may be this many, including the Owner
+		maxProjectsPerUser: integer("max_projects_per_user").default(20).notNull(),
+		maxCollaboratorsPerProject: integer("max_collaborators_per_project")
+			.default(20)
 			.notNull(),
 	},
 	(table) => [
@@ -902,6 +994,8 @@ export const usage = pgTable(
 		modelId: text("model_id").notNull(),
 		// the top-level Conversation; no foreign key, so deleting the Conversation keeps its Usage
 		conversationId: uuid("conversation_id").notNull(),
+		// the Project the Run worked in; no foreign key, so its Usage outlives it; null for personal Runs
+		projectId: uuid("project_id"),
 		purpose: text("purpose").$type<UsagePurpose>().notNull(),
 		// the Scheduled Task whose Firing started the Conversation; no foreign key either
 		scheduledTaskId: uuid("scheduled_task_id"),
@@ -913,7 +1007,10 @@ export const usage = pgTable(
 		cost: doublePrecision("cost").notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 	},
-	(table) => [index().on(table.userId, table.createdAt)],
+	(table) => [
+		index().on(table.userId, table.createdAt),
+		index("usage_project_idx").on(table.projectId, table.createdAt),
+	],
 );
 
 /** The kinds of Integration: each has its adapter in @orqestra/integrations. */

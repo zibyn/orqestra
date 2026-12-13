@@ -18,6 +18,7 @@
     "@orqestra/mcp": "workspace:*",
     "@orqestra/memory": "workspace:*",
     "@orqestra/models": "workspace:*",
+    "@orqestra/projects": "workspace:*",
     "@orqestra/skills": "workspace:*",
     "@orqestra/tools": "workspace:*",
     "bullmq": "^6.7.13",

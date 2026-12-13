@@ -10,11 +10,13 @@ import {
 	BrainIcon,
 	CalendarClockIcon,
 	EyeOffIcon,
+	FolderKanbanIcon,
 	LibraryIcon,
 	Loader2Icon,
 	MoreHorizontalIcon,
 	PencilIcon,
 	PlugIcon,
+	PlusIcon,
 	SquarePenIcon,
 	Trash2Icon,
 	XCircleIcon,
@@ -62,13 +64,19 @@ type Listed = NonNullable<
 	>["data"]
 >[number];
 
+type Project = NonNullable<
+	Awaited<ReturnType<ReturnType<typeof api>["api"]["projects"]["get"]>>["data"]
+>[number];
+
 export function AppSidebar({
 	user,
 	conversations,
+	projects,
 	tasks,
 }: {
 	user: User;
 	conversations: Listed[];
+	projects: Project[];
 	tasks: Task[];
 }) {
 	const { pathname } = useLocation();
@@ -115,11 +123,36 @@ export function AppSidebar({
 					</SidebarGroup>
 				)}
 				<SidebarGroup>
+					<SidebarGroupLabel>{m.projects()}</SidebarGroupLabel>
+					<SidebarMenu>
+						<SidebarMenuItem>
+							<SidebarMenuButton
+								isActive={pathname === "/projects"}
+								render={<Link to="/projects" />}
+							>
+								<PlusIcon />
+								{m.project_new()}
+							</SidebarMenuButton>
+						</SidebarMenuItem>
+						{projects.map((project) => (
+							<ProjectItem
+								key={project.id}
+								project={project}
+								conversations={conversations.filter(
+									(c) => c.projectId === project.id,
+								)}
+							/>
+						))}
+					</SidebarMenu>
+				</SidebarGroup>
+				<SidebarGroup>
 					<SidebarGroupLabel>{m.conversations()}</SidebarGroupLabel>
 					<SidebarMenu>
-						{conversations.map((c) => (
-							<ConversationItem key={c.id} conversation={c} />
-						))}
+						{conversations
+							.filter((c) => c.projectId === null)
+							.map((c) => (
+								<ConversationItem key={c.id} conversation={c} />
+							))}
 					</SidebarMenu>
 				</SidebarGroup>
 			</SidebarContent>
@@ -127,6 +160,52 @@ export function AppSidebar({
 				<NavUser user={user} />
 			</SidebarFooter>
 		</Sidebar>
+	);
+}
+
+/** A Project in the sidebar, with the Conversations it holds. */
+function ProjectItem({
+	project,
+	conversations,
+}: {
+	project: Project;
+	conversations: Listed[];
+}) {
+	const params = useParams({ strict: false });
+	return (
+		<SidebarMenuItem>
+			<SidebarMenuButton
+				isActive={params.projectId === project.id}
+				render={
+					<Link to="/projects/$projectId" params={{ projectId: project.id }} />
+				}
+			>
+				<FolderKanbanIcon className="text-muted-foreground" />
+				<span className="truncate">{project.name}</span>
+			</SidebarMenuButton>
+			{!!conversations.length && (
+				<SidebarMenuSub>
+					{conversations.map((c) => (
+						<SidebarMenuSubItem key={c.id}>
+							<SidebarMenuSubButton
+								isActive={params.conversationId === c.id}
+								render={
+									<Link
+										to="/c/$conversationId"
+										params={{ conversationId: c.id }}
+									/>
+								}
+							>
+								<span className={cn("truncate", c.unread && "font-medium")}>
+									{c.title ?? m.untitled_conversation()}
+								</span>
+								<UnreadMark unread={c.unread} awaitingReply={c.awaitingReply} />
+							</SidebarMenuSubButton>
+						</SidebarMenuSubItem>
+					))}
+				</SidebarMenuSub>
+			)}
+		</SidebarMenuItem>
 	);
 }
 

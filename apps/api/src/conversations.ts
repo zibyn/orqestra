@@ -24,8 +24,13 @@ export const conversationRoutes = (
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
 			if (!(error instanceof ConversationError)) return;
-			// sent to a Conversation that is not the User's
+			// sent to a Conversation that is not the User's, or one in a Project they are not in
 			if (error.code === "not_found") return status(404, notFound);
+			// a Viewer, or an archived Project
+			if (error.code === "forbidden" || error.code === "archived")
+				return status(error.code === "forbidden" ? 403 : 409, {
+					errors: { [error.field]: { code: error.code } },
+				});
 			return status(422, {
 				errors: { [error.field]: { code: error.code } },
 			});
@@ -39,7 +44,13 @@ export const conversationRoutes = (
 			async ({ user, body }) => ({
 				id: await conversations.start(user.id, body.agentId, body),
 			}),
-			{ body: z.object({ agentId: z.string(), incognito: z.boolean() }) },
+			{
+				body: z.object({
+					agentId: z.string(),
+					incognito: z.boolean(),
+					projectId: z.uuid().optional(),
+				}),
+			},
 		)
 		.get(
 			"/conversations/:id",
@@ -89,6 +100,8 @@ export const conversationRoutes = (
 					// names the uploads route answered
 					attachments: z.array(z.string()).max(20).optional(),
 					incognito: z.boolean().optional(),
+					// starts the Conversation in a Project
+					projectId: z.uuid().optional(),
 				}),
 			},
 		)

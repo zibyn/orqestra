@@ -90,8 +90,8 @@ export function createLimits(db: Db) {
 		async get(): Promise<Limits> {
 			const row = await db.query.limits.findFirst();
 			if (!row) return DEFAULT_LIMITS;
-			const { id: _, ...saved } = row;
-			return saved;
+			// the editable Limits only: the row also carries columns a later ticket exposes
+			return limitsInput.parse(row);
 		},
 		/** The next Run reads them. */
 		async save(

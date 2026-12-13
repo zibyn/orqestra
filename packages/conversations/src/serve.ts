@@ -439,6 +439,7 @@ async function execute(
 			{
 				incognito: !!root?.incognito,
 				unattended,
+				projectId: root?.projectId ?? null,
 				scheduledTaskId: root?.scheduledTaskId ?? null,
 				firingId: rootFiring ? rootFiring.id : undefined,
 			},
@@ -486,6 +487,7 @@ async function open(
 	root: {
 		incognito: boolean;
 		unattended: boolean;
+		projectId: string | null;
 		scheduledTaskId: string | null;
 		firingId?: number;
 	},
@@ -538,7 +540,7 @@ async function open(
 		orderBy: desc(compaction.id),
 	});
 	const saved = () => emit({ type: "saved" });
-	const { incognito, unattended } = root;
+	const { incognito, unattended, projectId } = root;
 
 	return {
 		conversationId,
@@ -665,6 +667,8 @@ async function open(
 					agentId: conv.agentId,
 					agentName: conv.agentId === null ? null : turn.agent.name,
 					conversationId: conv.rootId,
+					// the Project the Run worked in; null for a personal Run
+					projectId,
 					scheduledTaskId: root.scheduledTaskId,
 					...counted,
 				}),
@@ -709,9 +713,10 @@ async function open(
 			);
 			return rows[0] && { key: rows[0].key };
 		},
-		// an Incognito Conversation's Runs, its Subagents' too, have no memory
+		// an Incognito Conversation's Runs, its Subagents' too, have no memory; nor a Project's, whose other
+		// Collaborators would otherwise read one User's private Memory through the Agent
 		memory:
-			memoryService && !incognito && (await memoryOn(conv.userId))
+			memoryService && !incognito && !projectId && (await memoryOn(conv.userId))
 				? memoryService.forRun({
 						userId: conv.userId,
 						conversationId,
@@ -794,6 +799,8 @@ function subagentsOf(
 					.values(
 						picked.map((t) => ({
 							userId: conv.userId,
+							// a Subagent copies its parent's Project, as its User
+							projectId: conv.projectId,
 							parentId,
 							agentId: t.template?.id ?? null,
 							// the parent's title, so the Subagent is not titled by a Model request
