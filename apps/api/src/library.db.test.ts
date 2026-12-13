@@ -8,7 +8,7 @@ import * as schema from "@orqestra/db/schema";
 import { IMAGE_EXTENSIONS } from "@orqestra/db/schema";
 import { memoryStore, type ObjectStore } from "@orqestra/db/store";
 import { memoryOrrery } from "@orqestra/integrations/testing";
-import { addCollaborator, createProject } from "@orqestra/projects";
+import { addUserMember, createProject } from "@orqestra/projects";
 import { eq, sql } from "drizzle-orm";
 import { createApp } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
@@ -335,7 +335,10 @@ describe.skipIf(skip)("the Library's api", () => {
 	it("lists a Project's Library to its Collaborators only, apart from the personal one", async () => {
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("u1", { name: "Paper" });
-		await addCollaborator("u1", projectId, "viewer@x.io", "viewer");
+		await addUserMember("u1", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const otherProject = await createProject("u1", { name: "Other" });
 		await makeFile({ name: "mine.txt" });
 		await makeFile({ name: "shared.txt", projectId });
@@ -357,7 +360,10 @@ describe.skipIf(skip)("the Library's api", () => {
 	it("serves a Project File to a Collaborator and 404s a non-member", async () => {
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("u1", { name: "Paper" });
-		await addCollaborator("u1", projectId, "viewer@x.io", "viewer");
+		await addUserMember("u1", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const file = await makeFile({
 			name: "shared.txt",
 			body: "shared",
@@ -381,8 +387,14 @@ describe.skipIf(skip)("the Library's api", () => {
 		await addUser("editor", "editor@x.io");
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("u1", { name: "Paper" });
-		await addCollaborator("u1", projectId, "editor@x.io", "editor");
-		await addCollaborator("u1", projectId, "viewer@x.io", "viewer");
+		await addUserMember("u1", projectId, {
+			email: "editor@x.io",
+			role: "editor",
+		});
+		await addUserMember("u1", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const file = await makeFile({ name: "shared.txt", projectId });
 
 		const refused = await remove(`/api/files/${file.id}`, "viewer");

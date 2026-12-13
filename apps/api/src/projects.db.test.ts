@@ -35,8 +35,9 @@ const agent = (id: string): AgentDefinition => ({
 	tools: [],
 	skills: [],
 });
+const hidden = { ...agent("hidden"), pickable: false };
 const config = {
-	agents: [agent("faux")],
+	agents: [agent("faux"), hidden],
 	models: faux.models,
 	defaultAgent: agent("faux"),
 	skills: {},
@@ -73,6 +74,19 @@ const addUser = (user: User) =>
 	db.execute(sql`insert into "user" (id, name, email, last_active_at)
 		values (${user.id}, ${user.name}, ${user.email ?? null}, now())
 		on conflict (id) do update set email = excluded.email`);
+
+/** An Agent Definition as the console stores it, for the Member list's display fields. */
+const addAgentRow = (id: string, name: string, description: string) =>
+	db.execute(sql`insert into agent (id, definition)
+		values (${id}, ${JSON.stringify({
+			id,
+			name,
+			description,
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: [],
+		})}::jsonb)`);
 
 /** A Usage row: one request, ten input and twenty output tokens, at a cost. */
 const used = (
@@ -171,7 +185,7 @@ describe.skipIf(!url)("Projects through the api", () => {
 		begun = Promise.resolve();
 		markBegun = () => {};
 		await db.$client.query(
-			'truncate project, conversation, usage, limits, "user" cascade',
+			'truncate project, conversation, usage, limits, agent, "user" cascade',
 		);
 	});
 	afterAll(() => stopWorker?.());
@@ -204,23 +218,29 @@ describe.skipIf(!url)("Projects through the api", () => {
 		expect((await app(bob)("GET", `/api/projects/${id}`)).status).toBe(404);
 	});
 
-	it("adds a User by exact email, lists the Collaborators, changes and removes them", async () => {
+	it("adds a User by exact email, lists the Members, changes and removes them", async () => {
 		await addUser(bob);
 		const call = app(ada);
 		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
 			.id as string;
 		expect(
-			await call("POST", `/api/projects/${id}/collaborators`, {
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "user",
 				email: "BOB@X.IO",
 				role: "editor",
 			}),
 		).toMatchObject({ status: 200 });
-		expect(await app(bob)("GET", `/api/projects/${id}/collaborators`)).toEqual({
+		expect(await app(bob)("GET", `/api/projects/${id}/members`)).toEqual({
 			status: 200,
 			body: [
-				expect.objectContaining({ userId: "ada", role: "owner" }),
 				expect.objectContaining({
-					userId: "bob",
+					actorKind: "user",
+					actorId: "ada",
+					role: "owner",
+				}),
+				expect.objectContaining({
+					actorKind: "user",
+					actorId: "bob",
 					email: "bob@x.io",
 					role: "editor",
 				}),
@@ -228,62 +248,62 @@ describe.skipIf(!url)("Projects through the api", () => {
 		});
 		// an Editor is not the Owner
 		expect(
-			await app(bob)("PATCH", `/api/projects/${id}/collaborators/ada`, {
+			await app(bob)("PATCH", `/api/projects/${id}/members/user/ada`, {
 				role: "viewer",
 			}),
 		).toMatchObject({ status: 403 });
 		expect(
-			await call("PATCH", `/api/projects/${id}/collaborators/bob`, {
+			await call("PATCH", `/api/projects/${id}/members/user/bob`, {
 				role: "viewer",
 			}),
 		).toMatchObject({ status: 200 });
 		expect(
-			(await app(bob)("GET", `/api/projects/${id}/collaborators`)).body.find(
-				(c: { userId: string }) => c.userId === "bob",
+			(await app(bob)("GET", `/api/projects/${id}/members`)).body.find(
+				(c: { actorId: string }) => c.actorId === "bob",
 			),
 		).toMatchObject({ role: "viewer" });
 		expect(
-			await call("DELETE", `/api/projects/${id}/collaborators/bob`),
+			await call("DELETE", `/api/projects/${id}/members/user/bob`),
 		).toMatchObject({ status: 200 });
 		expect((await app(bob)("GET", `/api/projects/${id}`)).status).toBe(404);
 		// a non-Collaborator cannot list them either
-		expect(
-			(await app(cara)("GET", `/api/projects/${id}/collaborators`)).status,
-		).toBe(404);
+		expect((await app(cara)("GET", `/api/projects/${id}/members`)).status).toBe(
+			404,
+		);
 	});
 
-	it("transfers ownership to an existing Collaborator", async () => {
+	it("transfers ownership to an existing Member", async () => {
 		await addUser(bob);
 		const call = app(ada);
 		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
 			.id as string;
-		await call("POST", `/api/projects/${id}/collaborators`, {
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
 		expect(
 			await call("POST", `/api/projects/${id}/owner`, { userId: "bob" }),
 		).toMatchObject({ status: 200 });
-		const collaborators = (
-			await app(bob)("GET", `/api/projects/${id}/collaborators`)
-		).body as { userId: string; role: string }[];
+		const collaborators = (await app(bob)("GET", `/api/projects/${id}/members`))
+			.body as { actorId: string; role: string }[];
 		expect(
-			Object.fromEntries(collaborators.map((c) => [c.userId, c.role])),
+			Object.fromEntries(collaborators.map((c) => [c.actorId, c.role])),
 		).toEqual({ ada: "editor", bob: "owner" });
 		// the old Owner no longer changes membership
 		expect(
-			(await app(ada)("DELETE", `/api/projects/${id}/collaborators/bob`))
-				.status,
+			(await app(ada)("DELETE", `/api/projects/${id}/members/user/bob`)).status,
 		).toBe(403);
 	});
 
-	it("answers an unknown email 404 and the Collaborator limit 422", async () => {
+	it("answers an unknown email 404 and the Member limit 422", async () => {
 		await addUser(bob);
 		const call = app(ada);
 		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
 			.id as string;
 		expect(
-			await call("POST", `/api/projects/${id}/collaborators`, {
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "user",
 				email: "nobody@x.io",
 				role: "editor",
 			}),
@@ -297,7 +317,8 @@ describe.skipIf(!url)("Projects through the api", () => {
 			values (1, 10, 3600, 10, 50, 1800, 2, '{"mode":"unlimited"}', 'UTC', 20, 1)`);
 		// the Owner already fills the one place
 		expect(
-			await call("POST", `/api/projects/${id}/collaborators`, {
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "user",
 				email: "bob@x.io",
 				role: "viewer",
 			}),
@@ -312,7 +333,8 @@ describe.skipIf(!url)("Projects through the api", () => {
 		const call = app(ada);
 		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
 			.body.id as string;
-		await call("POST", `/api/projects/${projectId}/collaborators`, {
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
 			email: "bob@x.io",
 			role: "viewer",
 		});
@@ -463,7 +485,8 @@ describe.skipIf(!url)("Projects through the api", () => {
 		const call = app(ada);
 		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
 			.id as string;
-		await call("POST", `/api/projects/${id}/collaborators`, {
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
@@ -580,11 +603,13 @@ describe.skipIf(!url)("Projects through the api", () => {
 		await addUser(cara);
 		const id = (await app(ada)("POST", "/api/projects", { name: "Paper" })).body
 			.id as string;
-		await app(ada)("POST", `/api/projects/${id}/collaborators`, {
+		await app(ada)("POST", `/api/projects/${id}/members`, {
+			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
-		await app(ada)("POST", `/api/projects/${id}/collaborators`, {
+		await app(ada)("POST", `/api/projects/${id}/members`, {
+			kind: "user",
 			email: "cara@x.io",
 			role: "viewer",
 		});
@@ -645,7 +670,8 @@ describe.skipIf(!url)("Projects through the api", () => {
 		await addUser(bob);
 		const id = (await app(ada)("POST", "/api/projects", { name: "Paper" })).body
 			.id as string;
-		await app(ada)("POST", `/api/projects/${id}/collaborators`, {
+		await app(ada)("POST", `/api/projects/${id}/members`, {
+			kind: "user",
 			email: "bob@x.io",
 			role: "viewer",
 		});
@@ -751,13 +777,216 @@ describe.skipIf(!url)("Projects through the api", () => {
 		});
 		// the Owner fills the only Collaborator place
 		expect(
-			await call("POST", `/api/projects/${id}/collaborators`, {
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "user",
 				email: "bob@x.io",
 				role: "viewer",
 			}),
 		).toEqual({
 			status: 422,
 			body: { errors: { email: { code: "limit" } } },
+		});
+	});
+
+	it("adds, lists, changes, removes and transfers User and Agent Members", async () => {
+		await addUser(bob);
+		await addAgentRow("faux", "Faux", "the test Agent");
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+
+		expect(
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "user",
+				email: "bob@x.io",
+				role: "editor",
+			}),
+		).toMatchObject({ status: 200 });
+		expect(
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "agent",
+				agentId: "faux",
+				role: "viewer",
+			}),
+		).toMatchObject({ status: 200 });
+
+		// both kinds, with the Agent's Sponsor and display fields from its definition
+		expect(await call("GET", `/api/projects/${id}/members`)).toEqual({
+			status: 200,
+			body: expect.arrayContaining([
+				expect.objectContaining({
+					actorKind: "user",
+					actorId: "ada",
+					role: "owner",
+				}),
+				expect.objectContaining({
+					actorKind: "user",
+					actorId: "bob",
+					role: "editor",
+					email: "bob@x.io",
+				}),
+				expect.objectContaining({
+					actorKind: "agent",
+					actorId: "faux",
+					role: "viewer",
+					sponsorUserId: "ada",
+					name: "Faux",
+					description: "the test Agent",
+					email: null,
+				}),
+			]),
+		});
+		// the Project itself now names the caller's role and counts both kinds
+		expect((await call("GET", `/api/projects/${id}`)).body).toMatchObject({
+			myRole: "owner",
+			memberCount: 3,
+			userMemberCount: 2,
+			agentMemberCount: 1,
+		});
+
+		expect(
+			await call("PATCH", `/api/projects/${id}/members/agent/faux`, {
+				role: "editor",
+			}),
+		).toMatchObject({ status: 200 });
+		expect(
+			(await call("GET", `/api/projects/${id}/members`)).body.find(
+				(m: { actorId: string }) => m.actorId === "faux",
+			),
+		).toMatchObject({ role: "editor" });
+
+		expect(
+			await call("DELETE", `/api/projects/${id}/members/user/bob`),
+		).toMatchObject({ status: 200 });
+		expect(
+			await call("DELETE", `/api/projects/${id}/members/agent/faux`),
+		).toMatchObject({ status: 200 });
+		expect(
+			(await call("GET", `/api/projects/${id}/members`)).body,
+		).toHaveLength(1);
+
+		// only the Owner changes membership; a non-member reads 404
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		expect(
+			await app(bob)("POST", `/api/projects/${id}/members`, {
+				kind: "user",
+				email: "bob@x.io",
+				role: "viewer",
+			}),
+		).toMatchObject({ status: 403 });
+		expect((await app(cara)("GET", `/api/projects/${id}/members`)).status).toBe(
+			404,
+		);
+
+		// an invalid role is refused by the request schema
+		const invalid = await call(
+			"PATCH",
+			`/api/projects/${id}/members/user/bob`,
+			{ role: "owner" },
+		);
+		expect(invalid.status).toBe(422);
+		expect(invalid.body.errors.role.code).toBe("invalid");
+
+		// ownership moves to a User Member; an Agent id cannot receive it
+		expect(
+			await call("POST", `/api/projects/${id}/owner`, { userId: "bob" }),
+		).toMatchObject({ status: 200 });
+		expect((await app(bob)("GET", `/api/projects/${id}`)).body.myRole).toBe(
+			"owner",
+		);
+		await app(bob)("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "viewer",
+		});
+		expect(
+			await app(bob)("POST", `/api/projects/${id}/owner`, {
+				userId: "faux",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { userId: { code: "owner_must_be_user" } } },
+		});
+	});
+
+	it("enforces Agent pickability, the Sponsor rule and the Sponsor's removal", async () => {
+		await addUser(bob);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+
+		// an unknown Agent and one not pickable
+		expect(
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "agent",
+				agentId: "nobody",
+				role: "viewer",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { agentId: { code: "not_found" } } },
+		});
+		expect(
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "agent",
+				agentId: "hidden",
+				role: "viewer",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { agentId: { code: "agent_not_pickable" } } },
+		});
+
+		// an unknown User
+		expect(
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "user",
+				email: "nobody@x.io",
+				role: "viewer",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { email: { code: "email_not_found" } } },
+		});
+
+		// a Sponsor must be an Owner or Editor Member
+		expect(
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "agent",
+				agentId: "faux",
+				role: "viewer",
+				sponsorUserId: "bob",
+			}),
+		).toEqual({
+			status: 422,
+			body: {
+				errors: { sponsorUserId: { code: "sponsor_invalid" } },
+			},
+		});
+
+		// a User who still sponsors an Agent cannot be removed
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		expect(
+			await call("POST", `/api/projects/${id}/members`, {
+				kind: "agent",
+				agentId: "faux",
+				role: "viewer",
+				sponsorUserId: "bob",
+			}),
+		).toMatchObject({ status: 200 });
+		expect(
+			await call("DELETE", `/api/projects/${id}/members/user/bob`),
+		).toEqual({
+			status: 409,
+			body: { errors: { actorId: { code: "sponsor_has_agents" } } },
 		});
 	});
 });

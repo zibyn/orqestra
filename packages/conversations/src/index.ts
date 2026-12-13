@@ -189,7 +189,7 @@ const readable = (userId: string) =>
 		and(isNull(conversation.projectId), eq(conversation.userId, userId)),
 		and(
 			isNotNull(conversation.projectId),
-			readableProject(userId, conversation.projectId),
+			readableProject("user", userId, conversation.projectId),
 		),
 	) ?? sql`false`;
 
@@ -226,7 +226,7 @@ async function requireCreatorOrOwner(
 	conv: { userId: string; projectId: string | null },
 ) {
 	if (!conv.projectId || conv.userId === userId) return;
-	if ((await projectRole(userId, conv.projectId)) !== "owner")
+	if ((await projectRole("user", userId, conv.projectId)) !== "owner")
 		throw new ConversationError(
 			"Only the Owner may do this to another Collaborator's Conversation",
 			"id",
@@ -320,7 +320,12 @@ async function writableProjectOrThrow(userId: string, projectId: string) {
 	const [row] = await db
 		.select({ id: project.id })
 		.from(project)
-		.where(and(eq(project.id, projectId), writableProject(userId, project.id)));
+		.where(
+			and(
+				eq(project.id, projectId),
+				writableProject("user", userId, project.id),
+			),
+		);
 	if (row) return;
 	const seen = await getProject(userId, projectId);
 	if (!seen)

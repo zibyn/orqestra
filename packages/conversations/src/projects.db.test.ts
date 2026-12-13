@@ -21,11 +21,11 @@ const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
 const { testMemoryService } = await import("@orqestra/memory/testing");
 const {
-	addCollaborator,
+	addUserMember,
 	archiveProject,
 	createProject,
 	markDeleting,
-	removeCollaborator,
+	removeMember,
 	updateProject,
 } = await import("@orqestra/projects");
 
@@ -96,7 +96,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	it("refuses a Viewer's write with forbidden and a non-member's with not found", async () => {
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "viewer@x.io", "viewer");
+		await addUserMember("owner", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const id = await conversations.start("owner", "plain", { projectId });
 		await expect(
 			conversations.send("viewer", { conversationId: id, text: "hi" }),
@@ -159,7 +162,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	it("lets a Viewer read but refuses every write with forbidden", async () => {
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "viewer@x.io", "viewer");
+		await addUserMember("owner", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const id = await conversations.start("owner", "plain", { projectId });
 		expect(await conversations.get("viewer", id)).toBeTruthy();
 		const body = () =>
@@ -231,8 +237,14 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		await addUser("ed1", "ed1@x.io");
 		await addUser("ed2", "ed2@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "ed1@x.io", "editor");
-		await addCollaborator("owner", projectId, "ed2@x.io", "editor");
+		await addUserMember("owner", projectId, {
+			email: "ed1@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", projectId, {
+			email: "ed2@x.io",
+			role: "editor",
+		});
 		const byEd1 = await conversations.start("ed1", "plain", { projectId });
 		for (const action of [
 			() => conversations.rename("ed2", byEd1, "mine"),
@@ -254,10 +266,16 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	it("removes a Collaborator's access while the Project's Conversations stay", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
 		const id = await conversations.start("ada", "plain", { projectId });
 		expect(await conversations.get("ada", id)).toBeTruthy();
-		await removeCollaborator("owner", projectId, "ada");
+		await removeMember("owner", projectId, {
+			actorKind: "user",
+			actorId: "ada",
+		});
 		expect(await conversations.get("ada", id)).toBeUndefined();
 		// the Conversation is still there for the Owner
 		expect(await conversations.get("owner", id)).toBeTruthy();
@@ -317,7 +335,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	it("returns no stream to a non-member and closes a removed Collaborator's", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
 		const id = await conversations.start("owner", "plain", { projectId });
 		const aborted = new AbortController();
 		expect(
@@ -327,7 +348,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		const stream = await conversations.subscribe("ada", id, aborted.signal);
 		expect(stream).toBeDefined();
 		const reader = stream?.getReader();
-		await removeCollaborator("owner", projectId, "ada");
+		await removeMember("owner", projectId, {
+			actorKind: "user",
+			actorId: "ada",
+		});
 		const done = await Promise.race([
 			reader?.read().then((r) => r.done),
 			new Promise<"timeout">((resolve) =>
@@ -613,7 +637,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		});
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "viewer@x.io", "viewer");
+		await addUserMember("owner", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const id = await conversations.send("owner", {
 			agentId: "plain",
 			text: "hi",
@@ -647,7 +674,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	it("runs a Project Conversation as the User whose message started the Run", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
 		const seen: { conversationId: string; userId: string }[] = [];
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
 			seen.push({ conversationId: run.conversationId, userId: run.userId });
@@ -663,7 +693,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	it("records a Project Run's Usage for the User whose message started it", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
 		stopWorker = await conversations.serveRuns(
 			async (run: RunHandle) => {
 				faux.setResponses([fauxAssistantMessage("counted")]);
@@ -691,7 +724,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	it("attributes the Run a Retry starts to the Retrier", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
 		const seen: string[] = [];
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
 			seen.push(run.userId);
@@ -713,7 +749,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	it("runs a Project Conversation's Subagent as the User whose message started the parent Run", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
 		const seen: { id: string; userId: string }[] = [];
 		let started = false;
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {

@@ -1,11 +1,14 @@
 import { db } from "@orqestra/db";
 import {
+	agent,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
 	limits,
+	type ProjectMemberKind,
 	type ProjectRole,
 	project,
-	projectCollaborator,
+	projectEvent,
+	projectMember,
 	user,
 } from "@orqestra/db/schema";
 import {
@@ -14,10 +17,22 @@ import {
 	asc,
 	desc,
 	eq,
+	inArray,
 	ne,
 	type SQL,
 	sql,
 } from "drizzle-orm";
+
+export {
+	type ActivityPage,
+	type ListActivityQuery,
+	listActivity,
+	type ProjectEvent,
+	type ProjectEventSubjectKind,
+	type RecordEventInput,
+	recordEvent,
+} from "./events.ts";
+export type { ProjectMemberKind, ProjectRole };
 
 /** A request about a Project that may not be made as it stands; `field` and `code` say why, for the api's error body. */
 export class ProjectError extends Error {
@@ -36,7 +51,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
  * NOTIFY channel telling the open streams of a Project's Conversations to re-check their reader's access;
- * a Collaborator's removal and the start of a purge both send on it.
+ * a Member's removal and the start of a purge both send on it.
  */
 export const projectAccessChannel = (projectId: string) =>
 	`project_access_${projectId}`;
@@ -45,25 +60,67 @@ export const projectAccessChannel = (projectId: string) =>
 const notifyProjectAccess = (projectId: string) =>
 	db.execute(sql`select pg_notify(${projectAccessChannel(projectId)}, ${""})`);
 
-/** Refuses unless the User is the Project's Owner; a non-Collaborator reads as a missing Project. */
+/** Refuses unless the User is the Project's Owner; a non-Member reads as a missing Project. */
 async function requireOwner(tx: Tx, userId: string, projectId: string) {
 	const [row] = await tx
-		.select({ role: projectCollaborator.role })
-		.from(projectCollaborator)
+		.select({ role: projectMember.role })
+		.from(projectMember)
 		.where(
 			and(
-				eq(projectCollaborator.projectId, projectId),
-				eq(projectCollaborator.userId, userId),
+				eq(projectMember.projectId, projectId),
+				eq(projectMember.actorKind, "user"),
+				eq(projectMember.actorId, userId),
 			),
 		);
 	if (!row) throw new ProjectError("Project not found", "project", "not_found");
 	if (row.role !== "owner")
 		throw new ProjectError(
-			"Only the Owner may change Collaborators",
+			"Only the Owner may change Members",
 			"project",
 			"forbidden",
 		);
 }
+
+/** Refuses a new Member past the Limits' maxCollaboratorsPerProject, counted over User and Agent Members. */
+async function requireWithinMemberLimit(
+	tx: Tx,
+	projectId: string,
+	field: string,
+) {
+	const [stored] = await tx
+		.select({ max: limits.maxCollaboratorsPerProject })
+		.from(limits);
+	const max = stored?.max ?? DEFAULT_MAX_COLLABORATORS_PER_PROJECT;
+	const [{ members }] = await tx
+		.select({ members: sql<number>`count(*)::int` })
+		.from(projectMember)
+		.where(eq(projectMember.projectId, projectId));
+	if (members >= max)
+		throw new ProjectError(
+			"This Project has reached its Member limit",
+			field,
+			"limit",
+		);
+}
+
+/** Appends one Activity row for a Member change in the same transaction as the change itself. */
+const recordMemberEvent = (
+	tx: Tx,
+	projectId: string,
+	actorKind: ProjectMemberKind,
+	actorId: string,
+	kind: "member_added" | "member_removed" | "member_role_changed",
+	payload: Record<string, unknown>,
+) =>
+	tx.insert(projectEvent).values({
+		projectId,
+		actorKind,
+		actorId,
+		kind,
+		subjectKind: "member",
+		subjectId: actorId,
+		payload,
+	});
 
 export type ProjectInput = {
 	name: string;
@@ -78,7 +135,7 @@ export type ProjectUpdate = {
 };
 
 /**
- * Creates a Project and the Owner's Collaborator row in one transaction, refusing one past the Limits'
+ * Creates a Project and the Owner's Member row in one transaction, refusing one past the Limits'
  * maxProjectsPerUser, counted over the Projects the User owns.
  */
 export async function createProject(
@@ -92,11 +149,12 @@ export async function createProject(
 		const maxProjects = stored?.max ?? DEFAULT_MAX_PROJECTS_PER_USER;
 		const [{ owned }] = await tx
 			.select({ owned: sql<number>`count(*)::int` })
-			.from(projectCollaborator)
+			.from(projectMember)
 			.where(
 				and(
-					eq(projectCollaborator.userId, userId),
-					eq(projectCollaborator.role, "owner"),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, userId),
+					eq(projectMember.role, "owner"),
 				),
 			);
 		if (owned >= maxProjects)
@@ -112,9 +170,12 @@ export async function createProject(
 				description: input.description ?? "",
 			})
 			.returning({ id: project.id });
-		await tx
-			.insert(projectCollaborator)
-			.values({ projectId: id, userId, role: "owner" });
+		await tx.insert(projectMember).values({
+			projectId: id,
+			actorKind: "user",
+			actorId: userId,
+			role: "owner",
+		});
 		return id;
 	});
 }
@@ -128,16 +189,17 @@ export async function listProjects(userId: string) {
 				name: project.name,
 				description: project.description,
 				state: project.state,
-				role: projectCollaborator.role,
+				role: projectMember.role,
 				createdAt: project.createdAt,
 				updatedAt: project.updatedAt,
 			})
 			.from(project)
 			.innerJoin(
-				projectCollaborator,
+				projectMember,
 				and(
-					eq(projectCollaborator.projectId, project.id),
-					eq(projectCollaborator.userId, userId),
+					eq(projectMember.projectId, project.id),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, userId),
 				),
 			)
 			// a Project being purged is gone from every list as soon as deletion is asked for
@@ -173,18 +235,19 @@ export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 			ownerName: user.name,
 			ownerEmail: user.email,
 			collaborators: sql<number>`(
-				select count(*) from project_collaborator pc where pc.project_id = ${project.id}
+				select count(*) from project_member pm where pm.project_id = ${project.id}
 			)::int`,
 		})
 		.from(project)
 		.leftJoin(
-			projectCollaborator,
+			projectMember,
 			and(
-				eq(projectCollaborator.projectId, project.id),
-				eq(projectCollaborator.role, "owner"),
+				eq(projectMember.projectId, project.id),
+				eq(projectMember.actorKind, "user"),
+				eq(projectMember.role, "owner"),
 			),
 		)
-		.leftJoin(user, eq(user.id, projectCollaborator.userId))
+		.leftJoin(user, eq(user.id, projectMember.actorId))
 		.orderBy(desc(project.updatedAt));
 	return rows.map((row) => ({
 		id: row.id,
@@ -199,7 +262,10 @@ export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 	}));
 }
 
-/** A Project the User takes part in, with their role; undefined when they do not, so a route answers 404. */
+/**
+ * A Project the User takes part in, with their role and the Member counts; undefined when they do not, so a route
+ * answers 404. `role` stays for the Conversation view's Project summary; `myRole` is the same value.
+ */
 export async function getProject(userId: string, id: string) {
 	const [row] = await db
 		.select({
@@ -208,19 +274,32 @@ export async function getProject(userId: string, id: string) {
 			description: project.description,
 			brief: project.brief,
 			state: project.state,
-			role: projectCollaborator.role,
+			role: projectMember.role,
+			myRole: projectMember.role,
+			memberCount: sql<number>`(
+				select count(*) from project_member pm where pm.project_id = ${project.id}
+			)::int`,
+			userMemberCount: sql<number>`(
+				select count(*) from project_member pm
+				where pm.project_id = ${project.id} and pm.actor_kind = 'user'
+			)::int`,
+			agentMemberCount: sql<number>`(
+				select count(*) from project_member pm
+				where pm.project_id = ${project.id} and pm.actor_kind = 'agent'
+			)::int`,
 			createdAt: project.createdAt,
 			updatedAt: project.updatedAt,
 		})
 		.from(project)
 		.innerJoin(
-			projectCollaborator,
+			projectMember,
 			and(
-				eq(projectCollaborator.projectId, project.id),
-				eq(projectCollaborator.userId, userId),
+				eq(projectMember.projectId, project.id),
+				eq(projectMember.actorKind, "user"),
+				eq(projectMember.actorId, userId),
 			),
 		)
-		// a Project being purged is gone for its Collaborators as soon as deletion is asked for; archived stays readable
+		// a Project being purged is gone for its Members as soon as deletion is asked for; archived stays readable
 		.where(and(eq(project.id, id), ne(project.state, "deleting")));
 	return row;
 }
@@ -232,13 +311,14 @@ export async function updateProject(
 	input: ProjectUpdate,
 ) {
 	const [member] = await db
-		.select({ role: projectCollaborator.role, state: project.state })
-		.from(projectCollaborator)
-		.innerJoin(project, eq(project.id, projectCollaborator.projectId))
+		.select({ role: projectMember.role, state: project.state })
+		.from(projectMember)
+		.innerJoin(project, eq(project.id, projectMember.projectId))
 		.where(
 			and(
-				eq(projectCollaborator.projectId, id),
-				eq(projectCollaborator.userId, userId),
+				eq(projectMember.projectId, id),
+				eq(projectMember.actorKind, "user"),
+				eq(projectMember.actorId, userId),
 			),
 		);
 	if (!member)
@@ -299,22 +379,26 @@ export async function updateProject(
 	return saved;
 }
 
+export type AddUserMemberInput = {
+	email: string;
+	role: Exclude<ProjectRole, "owner">;
+};
+
 /**
- * Adds an existing User, found by exact email, to the Project as an Editor or Viewer; an existing Collaborator's
+ * Adds an existing User, found by exact email, to the Project as an Editor or Viewer; an existing User Member's
  * role is updated instead. Only the Owner may add, and the Limits' maxCollaboratorsPerProject caps membership.
  */
-export async function addCollaborator(
+export async function addUserMember(
 	ownerId: string,
 	projectId: string,
-	email: string,
-	role: Exclude<ProjectRole, "owner">,
+	input: AddUserMemberInput,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
 		await requireOwner(tx, ownerId, projectId);
 		const [target] = await tx
 			.select({ id: user.id })
 			.from(user)
-			.where(sql`lower(${user.email}) = lower(${email})`);
+			.where(sql`lower(${user.email}) = lower(${input.email})`);
 		if (!target)
 			throw new ProjectError(
 				"No User has this email",
@@ -322,12 +406,13 @@ export async function addCollaborator(
 				"email_not_found",
 			);
 		const [existing] = await tx
-			.select({ role: projectCollaborator.role })
-			.from(projectCollaborator)
+			.select({ role: projectMember.role })
+			.from(projectMember)
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, target.id),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, target.id),
 				),
 			);
 		if (existing) {
@@ -335,119 +420,266 @@ export async function addCollaborator(
 			if (existing.role === "owner")
 				throw new ProjectError(
 					"The Owner's role changes only by transfer",
-					"userId",
+					"actorId",
 					"forbidden",
 				);
 			await tx
-				.update(projectCollaborator)
-				.set({ role })
+				.update(projectMember)
+				.set({ role: input.role })
 				.where(
 					and(
-						eq(projectCollaborator.projectId, projectId),
-						eq(projectCollaborator.userId, target.id),
+						eq(projectMember.projectId, projectId),
+						eq(projectMember.actorKind, "user"),
+						eq(projectMember.actorId, target.id),
 					),
 				);
+			await recordMemberEvent(
+				tx,
+				projectId,
+				"user",
+				target.id,
+				"member_role_changed",
+				{ actorKind: "user", role: input.role },
+			);
 			return;
 		}
-		const [stored] = await tx
-			.select({ max: limits.maxCollaboratorsPerProject })
-			.from(limits);
-		const max = stored?.max ?? DEFAULT_MAX_COLLABORATORS_PER_PROJECT;
-		const [{ members }] = await tx
-			.select({ members: sql<number>`count(*)::int` })
-			.from(projectCollaborator)
-			.where(eq(projectCollaborator.projectId, projectId));
-		if (members >= max)
-			throw new ProjectError(
-				"This Project has reached its Collaborator limit",
-				"email",
-				"limit",
-			);
-		await tx
-			.insert(projectCollaborator)
-			.values({ projectId, userId: target.id, role });
+		await requireWithinMemberLimit(tx, projectId, "email");
+		await tx.insert(projectMember).values({
+			projectId,
+			actorKind: "user",
+			actorId: target.id,
+			role: input.role,
+		});
+		await recordMemberEvent(tx, projectId, "user", target.id, "member_added", {
+			actorKind: "user",
+			role: input.role,
+		});
 	});
 }
 
-/** Changes an Editor's or Viewer's role; the Owner changes only by transfer. */
-export async function updateCollaboratorRole(
+export type AddAgentMemberInput = {
+	agentId: string;
+	role: Exclude<ProjectRole, "owner">;
+	sponsorUserId?: string;
+};
+
+/**
+ * Adds an Agent Definition as a Member, sponsored by an Owner or Editor of the Project (the caller by default);
+ * an existing Agent Member has its role and Sponsor updated instead. Only the Owner may add, and the Limit counts
+ * Agent and User Members alike. Whether the Agent is pickable is the api's check, so this package never reads
+ * `@orqestra/agents`.
+ */
+export async function addAgentMember(
 	ownerId: string,
 	projectId: string,
-	userId: string,
-	role: Exclude<ProjectRole, "owner">,
+	input: AddAgentMemberInput,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
 		await requireOwner(tx, ownerId, projectId);
-		const [target] = await tx
-			.select({ role: projectCollaborator.role })
-			.from(projectCollaborator)
+		const sponsorUserId = input.sponsorUserId ?? ownerId;
+		const [sponsor] = await tx
+			.select({ role: projectMember.role })
+			.from(projectMember)
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, userId),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, sponsorUserId),
+					inArray(projectMember.role, ["owner", "editor"]),
+				),
+			);
+		if (!sponsor)
+			throw new ProjectError(
+				"The Sponsor must be an Owner or an Editor of this Project",
+				"sponsorUserId",
+				"sponsor_invalid",
+			);
+		const [existing] = await tx
+			.select({ role: projectMember.role })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "agent"),
+					eq(projectMember.actorId, input.agentId),
+				),
+			);
+		if (existing) {
+			await tx
+				.update(projectMember)
+				.set({ role: input.role, sponsorUserId })
+				.where(
+					and(
+						eq(projectMember.projectId, projectId),
+						eq(projectMember.actorKind, "agent"),
+						eq(projectMember.actorId, input.agentId),
+					),
+				);
+			await recordMemberEvent(
+				tx,
+				projectId,
+				"agent",
+				input.agentId,
+				"member_role_changed",
+				{ actorKind: "agent", role: input.role, sponsorUserId },
+			);
+			return;
+		}
+		await requireWithinMemberLimit(tx, projectId, "agentId");
+		await tx.insert(projectMember).values({
+			projectId,
+			actorKind: "agent",
+			actorId: input.agentId,
+			role: input.role,
+			sponsorUserId,
+		});
+		await recordMemberEvent(
+			tx,
+			projectId,
+			"agent",
+			input.agentId,
+			"member_added",
+			{ actorKind: "agent", role: input.role, sponsorUserId },
+		);
+	});
+}
+
+export type UpdateMemberRoleInput = {
+	actorKind: ProjectMemberKind;
+	actorId: string;
+	role: Exclude<ProjectRole, "owner">;
+};
+
+/** Changes an Editor's or Viewer's role; the Owner changes only by transfer and an Agent may never become Owner. */
+export async function updateMemberRole(
+	ownerId: string,
+	projectId: string,
+	input: UpdateMemberRoleInput,
+): Promise<void> {
+	await db.transaction(async (tx) => {
+		await requireOwner(tx, ownerId, projectId);
+		// the type already excludes it; this refuses a caller that bypassed the type
+		if ((input.role as ProjectRole) === "owner")
+			throw new ProjectError(
+				"The Owner changes only by transfer",
+				"role",
+				"forbidden",
+			);
+		const [target] = await tx
+			.select({ role: projectMember.role })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, input.actorKind),
+					eq(projectMember.actorId, input.actorId),
 				),
 			);
 		if (!target)
 			throw new ProjectError(
-				"This User is not a Collaborator",
-				"userId",
+				"This Actor is not a Member",
+				"actorId",
 				"not_found",
 			);
 		if (target.role === "owner")
 			throw new ProjectError(
 				"The Owner's role changes only by transfer",
-				"userId",
+				"actorId",
 				"forbidden",
 			);
 		await tx
-			.update(projectCollaborator)
-			.set({ role })
+			.update(projectMember)
+			.set({ role: input.role })
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, userId),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, input.actorKind),
+					eq(projectMember.actorId, input.actorId),
 				),
 			);
+		await recordMemberEvent(
+			tx,
+			projectId,
+			input.actorKind,
+			input.actorId,
+			"member_role_changed",
+			{ actorKind: input.actorKind, role: input.role },
+		);
 	});
 }
 
-/** Removes an Editor or Viewer; the Owner must transfer first, so may not remove themselves. */
-export async function removeCollaborator(
+export type RemoveMemberInput = {
+	actorKind: ProjectMemberKind;
+	actorId: string;
+};
+
+/**
+ * Removes a Member; the Owner must transfer first, so may not remove themselves, and a User who still sponsors an
+ * Agent is refused. Removing an Agent's Threads is a later ticket's: this deletes only the Member row.
+ */
+export async function removeMember(
 	ownerId: string,
 	projectId: string,
-	userId: string,
+	input: RemoveMemberInput,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
 		await requireOwner(tx, ownerId, projectId);
-		if (userId === ownerId)
+		if (input.actorKind === "user" && input.actorId === ownerId)
 			throw new ProjectError(
 				"The Owner may not remove themselves; transfer ownership first",
-				"userId",
+				"actorId",
 				"forbidden",
 			);
+		if (input.actorKind === "user") {
+			const [{ sponsored }] = await tx
+				.select({ sponsored: sql<number>`count(*)::int` })
+				.from(projectMember)
+				.where(
+					and(
+						eq(projectMember.projectId, projectId),
+						eq(projectMember.actorKind, "agent"),
+						eq(projectMember.sponsorUserId, input.actorId),
+					),
+				);
+			if (sponsored > 0)
+				throw new ProjectError(
+					"This User sponsors Agent Members; reassign or remove them first",
+					"actorId",
+					"sponsor_has_agents",
+				);
+		}
 		const [removed] = await tx
-			.delete(projectCollaborator)
+			.delete(projectMember)
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, userId),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, input.actorKind),
+					eq(projectMember.actorId, input.actorId),
 				),
 			)
-			.returning({ userId: projectCollaborator.userId });
+			.returning({ actorId: projectMember.actorId });
 		if (!removed)
 			throw new ProjectError(
-				"This User is not a Collaborator",
-				"userId",
+				"This Actor is not a Member",
+				"actorId",
 				"not_found",
 			);
+		await recordMemberEvent(
+			tx,
+			projectId,
+			input.actorKind,
+			input.actorId,
+			"member_removed",
+			{ actorKind: input.actorKind },
+		);
 	});
 	// after the commit, so a stream that re-checks sees them gone
 	await notifyProjectAccess(projectId);
 }
 
 /**
- * Hands the Project to an existing Collaborator in one transaction: the old Owner becomes an Editor, then the target
- * becomes the Owner, so the one-owner index never sees two.
+ * Hands the Project to an existing User Member in one transaction: the old Owner becomes an Editor, then the target
+ * becomes the Owner, so the one-owner index never sees two. An Agent id is refused.
  */
 export async function transferOwner(
 	ownerId: string,
@@ -457,51 +689,102 @@ export async function transferOwner(
 	await db.transaction(async (tx) => {
 		await requireOwner(tx, ownerId, projectId);
 		if (userId === ownerId) return;
-		const [target] = await tx
-			.select({ role: projectCollaborator.role })
-			.from(projectCollaborator)
+		const [agentMember] = await tx
+			.select({ actorId: projectMember.actorId })
+			.from(projectMember)
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, userId),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "agent"),
+					eq(projectMember.actorId, userId),
+				),
+			);
+		if (agentMember)
+			throw new ProjectError(
+				"Only a User may be the Owner",
+				"userId",
+				"owner_must_be_user",
+			);
+		const [target] = await tx
+			.select({ role: projectMember.role })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, userId),
 				),
 			);
 		if (!target)
 			throw new ProjectError(
-				"Only a Collaborator may become the Owner",
+				"Only a User Member may become the Owner",
 				"userId",
 				"not_found",
 			);
 		await tx
-			.update(projectCollaborator)
+			.update(projectMember)
 			.set({ role: "editor" })
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, ownerId),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, ownerId),
 				),
 			);
 		await tx
-			.update(projectCollaborator)
+			.update(projectMember)
 			.set({ role: "owner" })
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, userId),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, userId),
 				),
 			);
+		await recordMemberEvent(
+			tx,
+			projectId,
+			"user",
+			ownerId,
+			"member_role_changed",
+			{ actorKind: "user", role: "editor" },
+		);
+		await recordMemberEvent(
+			tx,
+			projectId,
+			"user",
+			userId,
+			"member_role_changed",
+			{ actorKind: "user", role: "owner" },
+		);
 	});
 }
 
 /**
- * The Admin's recovery path: hands the Project to any existing User, whether or not they are a Collaborator yet, in
- * one transaction. The old Owner becomes an Editor first, so the one-owner index never sees two.
+ * The Admin's recovery path: hands the Project to any existing User, whether or not they are a Member yet, in one
+ * transaction. An Agent id is refused. The old Owner becomes an Editor first, so the one-owner index never sees two.
  */
 export async function transferOwnerAsAdmin(
 	projectId: string,
 	userId: string,
 ): Promise<void> {
 	await db.transaction(async (tx) => {
+		const [agentMember] = await tx
+			.select({ actorId: projectMember.actorId })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "agent"),
+					eq(projectMember.actorId, userId),
+				),
+			);
+		if (agentMember)
+			throw new ProjectError(
+				"Only a User may be the Owner",
+				"userId",
+				"owner_must_be_user",
+			);
 		const [target] = await tx
 			.select({ id: user.id })
 			.from(user)
@@ -509,56 +792,77 @@ export async function transferOwnerAsAdmin(
 		if (!target)
 			throw new ProjectError("User not found", "userId", "not_found");
 		const [current] = await tx
-			.select({ userId: projectCollaborator.userId })
-			.from(projectCollaborator)
+			.select({ actorId: projectMember.actorId })
+			.from(projectMember)
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.role, "owner"),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.role, "owner"),
 				),
 			);
 		if (!current)
 			throw new ProjectError("Project not found", "project", "not_found");
-		if (current.userId === userId) return;
+		if (current.actorId === userId) return;
 		await tx
-			.update(projectCollaborator)
+			.update(projectMember)
 			.set({ role: "editor" })
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, current.userId),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, current.actorId),
 				),
 			);
+		await recordMemberEvent(
+			tx,
+			projectId,
+			"user",
+			current.actorId,
+			"member_role_changed",
+			{ actorKind: "user", role: "editor" },
+		);
 		const [existing] = await tx
-			.select({ userId: projectCollaborator.userId })
-			.from(projectCollaborator)
+			.select({ actorId: projectMember.actorId })
+			.from(projectMember)
 			.where(
 				and(
-					eq(projectCollaborator.projectId, projectId),
-					eq(projectCollaborator.userId, userId),
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "user"),
+					eq(projectMember.actorId, userId),
 				),
 			);
 		if (existing)
 			await tx
-				.update(projectCollaborator)
+				.update(projectMember)
 				.set({ role: "owner" })
 				.where(
 					and(
-						eq(projectCollaborator.projectId, projectId),
-						eq(projectCollaborator.userId, userId),
+						eq(projectMember.projectId, projectId),
+						eq(projectMember.actorKind, "user"),
+						eq(projectMember.actorId, userId),
 					),
 				);
 		else
-			await tx
-				.insert(projectCollaborator)
-				.values({ projectId, userId, role: "owner" });
+			await tx.insert(projectMember).values({
+				projectId,
+				actorKind: "user",
+				actorId: userId,
+				role: "owner",
+			});
+		await recordMemberEvent(
+			tx,
+			projectId,
+			"user",
+			userId,
+			"member_role_changed",
+			{ actorKind: "user", role: "owner" },
+		);
 	});
 }
 
-/** Refuses an archive or unarchive of a Project whose purge is under way: it must not come back. */ async function requireNotDeleting(
-	tx: Tx,
-	projectId: string,
-) {
+/** Refuses an archive or unarchive of a Project whose purge is under way: it must not come back. */
+async function requireNotDeleting(tx: Tx, projectId: string) {
 	const [row] = await tx
 		.select({ state: project.state })
 		.from(project)
@@ -571,7 +875,7 @@ export async function transferOwnerAsAdmin(
 		);
 }
 
-/** Freezes a Project for all its Collaborators; only the Owner may, and the Project stays readable. */
+/** Freezes a Project for all its Members; only the Owner may, and the Project stays readable. */
 export async function archiveProject(
 	ownerId: string,
 	id: string,
@@ -611,7 +915,7 @@ export async function archiveProjectAsAdmin(id: string): Promise<void> {
 	});
 }
 
-/** Returns an archived Project to active, so its Collaborators may write again; only the Owner may. */
+/** Returns an archived Project to active, so its Members may write again; only the Owner may. */
 export async function unarchiveProject(
 	ownerId: string,
 	id: string,
@@ -663,48 +967,73 @@ export async function deletingProjects(): Promise<string[]> {
 	return rows.map((row) => row.id);
 }
 
-/** The purge's last step: the Collaborator rows and the Project row, in one transaction; running it again deletes nothing. */
+/** The purge's last step: the Member rows and the Project row, in one transaction; running it again deletes nothing. */
 export async function finishPurge(id: string): Promise<void> {
 	await db.transaction(async (tx) => {
-		await tx
-			.delete(projectCollaborator)
-			.where(eq(projectCollaborator.projectId, id));
+		await tx.delete(projectMember).where(eq(projectMember.projectId, id));
 		await tx.delete(project).where(eq(project.id, id));
 	});
 }
 
-/** The Project's Collaborators with their roles, the Owner first. */
-export async function listCollaborators(projectId: string) {
+/**
+ * The Project's Members of both kinds with their roles, the Owner first: a User's name and email, or an Agent's name
+ * and description from its Definition. Never credentials.
+ */
+export async function listMembers(projectId: string) {
 	return (
 		db
 			.select({
-				userId: projectCollaborator.userId,
-				name: user.name,
+				actorKind: projectMember.actorKind,
+				actorId: projectMember.actorId,
+				role: projectMember.role,
+				sponsorUserId: projectMember.sponsorUserId,
+				createdAt: projectMember.createdAt,
+				name: sql<
+					string | null
+				>`coalesce(${user.name}, ${agent.definition}->>'name')`,
 				email: user.email,
-				role: projectCollaborator.role,
-				createdAt: projectCollaborator.createdAt,
+				description: sql<string | null>`${agent.definition}->>'description'`,
 			})
-			.from(projectCollaborator)
-			// a Collaborator whose `user` row is gone still counts, and still shows
-			.leftJoin(user, eq(user.id, projectCollaborator.userId))
-			.where(eq(projectCollaborator.projectId, projectId))
-			.orderBy(asc(projectCollaborator.createdAt), asc(user.name))
+			.from(projectMember)
+			// a Member whose User or Agent row is gone still counts, and still shows
+			.leftJoin(
+				user,
+				and(
+					eq(projectMember.actorKind, "user"),
+					eq(user.id, projectMember.actorId),
+				),
+			)
+			.leftJoin(
+				agent,
+				and(
+					eq(projectMember.actorKind, "agent"),
+					eq(agent.id, projectMember.actorId),
+				),
+			)
+			.where(eq(projectMember.projectId, projectId))
+			.orderBy(
+				asc(projectMember.createdAt),
+				asc(projectMember.actorKind),
+				asc(projectMember.actorId),
+			)
 	);
 }
 
-/** The User's role in the Project, or undefined when they are not a Collaborator or its purge has begun. */
+/** The Actor's role in the Project, or undefined when they are not a Member or its purge has begun. */
 export async function projectRole(
-	userId: string,
+	actorKind: ProjectMemberKind,
+	actorId: string,
 	projectId: string,
 ): Promise<ProjectRole | undefined> {
 	const [row] = await db
-		.select({ role: projectCollaborator.role })
-		.from(projectCollaborator)
-		.innerJoin(project, eq(project.id, projectCollaborator.projectId))
+		.select({ role: projectMember.role })
+		.from(projectMember)
+		.innerJoin(project, eq(project.id, projectMember.projectId))
 		.where(
 			and(
-				eq(projectCollaborator.projectId, projectId),
-				eq(projectCollaborator.userId, userId),
+				eq(projectMember.projectId, projectId),
+				eq(projectMember.actorKind, actorKind),
+				eq(projectMember.actorId, actorId),
 				// a Project being purged is unreadable at once, Files included
 				ne(project.state, "deleting"),
 			),
@@ -713,26 +1042,28 @@ export async function projectRole(
 }
 
 /**
- * The one SQL predicate for read access to a Project: any Collaborator may read it, until its purge begins.
+ * The one SQL predicate for read access to a Project: any Member may read it, until its purge begins.
  * Takes the column holding the Project id, so a Conversation's, a File's or the Projects table's all use the same check.
  */
 export const readableProject = (
-	userId: string,
+	actorKind: ProjectMemberKind,
+	actorId: string,
 	projectId: AnyColumn | SQL,
 ): SQL => sql`exists (
-	select 1 from project_collaborator pc
-	join project p on p.id = pc.project_id
-	where pc.project_id = ${projectId} and pc.user_id = ${userId}
+	select 1 from project_member pm
+	join project p on p.id = pm.project_id
+	where pm.project_id = ${projectId} and pm.actor_kind = ${actorKind} and pm.actor_id = ${actorId}
 		and p.state <> 'deleting'
 )`;
 
 /** The one SQL predicate for write access to a Project: an Owner or Editor of an active one. */
 export const writableProject = (
-	userId: string,
+	actorKind: ProjectMemberKind,
+	actorId: string,
 	projectId: AnyColumn | SQL,
 ): SQL => sql`exists (
-	select 1 from project_collaborator pc
-	join project p on p.id = pc.project_id
-	where pc.project_id = ${projectId} and pc.user_id = ${userId}
-		and pc.role in ('owner', 'editor') and p.state = 'active'
+	select 1 from project_member pm
+	join project p on p.id = pm.project_id
+	where pm.project_id = ${projectId} and pm.actor_kind = ${actorKind} and pm.actor_id = ${actorId}
+		and pm.role in ('owner', 'editor') and p.state = 'active'
 )`;

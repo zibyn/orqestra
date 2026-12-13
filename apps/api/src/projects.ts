@@ -4,18 +4,19 @@ import {
 	summarizeUsage,
 } from "@orqestra/conversations";
 import {
-	addCollaborator,
+	addAgentMember,
+	addUserMember,
 	archiveProject,
 	createProject,
 	getProject,
-	listCollaborators,
+	listMembers,
 	listProjects,
 	markDeleting,
 	ProjectError,
-	removeCollaborator,
+	removeMember,
 	transferOwner,
 	unarchiveProject,
-	updateCollaboratorRole,
+	updateMemberRole,
 	updateProject,
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
@@ -25,10 +26,13 @@ import type { SignedIn } from "./app.ts";
 import { instant } from "./usage.ts";
 
 const idParams = z.object({ id: z.uuid() });
-const collaboratorParams = idParams.extend({ userId: z.string().min(1) });
+const memberParams = idParams.extend({
+	kind: z.enum(["user", "agent"]),
+	actorId: z.string().min(1),
+});
 const role = z.enum(["editor", "viewer"]);
 
-/** A Project's Usage over a range: by the Collaborator who ran each request, or by Model. */
+/** A Project's Usage over a range: by the Member who ran each request, or by Model. */
 const projectUsageQuery = z.object({
 	from: instant,
 	to: instant,
@@ -46,16 +50,17 @@ export const projectRoutes = (
 		.onError(({ error, status }) => {
 			if (!(error instanceof ProjectError)) return;
 			const errors = { [error.field]: { code: error.code } };
-			// not a Collaborator, no such Project, or no User with that email
+			// not a Member, no such Project, or no User with that email
 			if (error.code === "not_found" || error.code === "email_not_found")
 				return status(404, { errors });
 			// an Editor or Viewer changing membership
 			if (error.code === "forbidden") return status(403, { errors });
-			// archived, or only an archived Project may be deleted, or a purge is under way
+			// archived, only an archived Project may be deleted, a purge is under way, or a Sponsor still has Agents
 			if (
 				error.code === "archived" ||
 				error.code === "not_archived" ||
-				error.code === "deleting"
+				error.code === "deleting" ||
+				error.code === "sponsor_has_agents"
 			)
 				return status(409, { errors });
 			return status(422, { errors });
@@ -97,7 +102,7 @@ export const projectRoutes = (
 			},
 		)
 		/**
-		 * Freezes the Project for every Collaborator, then stops its Runs: the state first, so a write arriving while the
+		 * Freezes the Project for every Member, then stops its Runs: the state first, so a write arriving while the
 		 * stops go out is already refused, and the Conversations stay readable.
 		 */
 		.post(
@@ -131,47 +136,96 @@ export const projectRoutes = (
 			},
 			{ params: idParams },
 		)
-		/** Every Collaborator may see who else is in the Project, and with what role. */
+		/** Every Member may see who else is in the Project, with their role and, for an Agent, its Sponsor. */
 		.get(
-			"/projects/:id/collaborators",
+			"/projects/:id/members",
 			async ({ user, params }) => {
 				if (!(await getProject(user.id, params.id)))
 					throw new ProjectError("Project not found", "project", "not_found");
-				return listCollaborators(params.id);
+				return listMembers(params.id);
 			},
 			{ params: idParams },
 		)
+		/**
+		 * The Owner adds a User by email or an Agent Definition by id. An Agent must be pickable, and its Sponsor an
+		 * Owner or Editor Member; the Sponsor defaults to the caller.
+		 */
 		.post(
-			"/projects/:id/collaborators",
+			"/projects/:id/members",
 			async ({ user, params, body }) => {
-				await addCollaborator(user.id, params.id, body.email, body.role);
+				// the Owner check comes first, so a non-Owner learns nothing about an Agent it names
+				const project = await getProject(user.id, params.id);
+				if (!project)
+					throw new ProjectError("Project not found", "project", "not_found");
+				if (project.myRole !== "owner")
+					throw new ProjectError(
+						"Only the Owner may change Members",
+						"project",
+						"forbidden",
+					);
+				if (body.kind === "user") {
+					await addUserMember(user.id, params.id, {
+						email: body.email,
+						role: body.role,
+					});
+					return;
+				}
+				const agents = await conversations.agentOptions();
+				const agent = agents.find((option) => option.id === body.agentId);
+				if (!agent)
+					throw new ProjectError("Agent not found", "agentId", "not_found");
+				if (!agent.pickable)
+					throw new ProjectError(
+						"This Agent cannot be added to a Project",
+						"agentId",
+						"agent_not_pickable",
+					);
+				await addAgentMember(user.id, params.id, {
+					agentId: body.agentId,
+					role: body.role,
+					sponsorUserId: body.sponsorUserId,
+				});
 			},
 			{
 				params: idParams,
-				body: z.object({ email: z.email(), role }),
+				body: z.discriminatedUnion("kind", [
+					z.object({
+						kind: z.literal("user"),
+						email: z.email(),
+						role,
+					}),
+					z.object({
+						kind: z.literal("agent"),
+						agentId: z.string().min(1),
+						role,
+						sponsorUserId: z.string().min(1).optional(),
+					}),
+				]),
 			},
 		)
 		.patch(
-			"/projects/:id/collaborators/:userId",
+			"/projects/:id/members/:kind/:actorId",
 			async ({ user, params, body }) => {
-				await updateCollaboratorRole(
-					user.id,
-					params.id,
-					params.userId,
-					body.role,
-				);
+				await updateMemberRole(user.id, params.id, {
+					actorKind: params.kind,
+					actorId: params.actorId,
+					role: body.role,
+				});
 			},
 			{
-				params: collaboratorParams,
+				params: memberParams,
 				body: z.object({ role }),
 			},
 		)
 		.delete(
-			"/projects/:id/collaborators/:userId",
+			"/projects/:id/members/:kind/:actorId",
 			async ({ user, params }) => {
-				await removeCollaborator(user.id, params.id, params.userId);
+				await removeMember(user.id, params.id, {
+					actorKind: params.kind,
+					actorId: params.actorId,
+				});
 			},
-			{ params: collaboratorParams },
+			{ params: memberParams },
 		)
 		.post(
 			"/projects/:id/owner",
@@ -193,7 +247,7 @@ export const projectRoutes = (
 			},
 			{ params: idParams },
 		)
-		/** Every Collaborator, a Viewer too, reads the Project's Usage over a range. */
+		/** Every Member, a Viewer too, reads the Project's Usage over a range. */
 		.get(
 			"/projects/:id/usage",
 			async ({ user, params, query }) => {

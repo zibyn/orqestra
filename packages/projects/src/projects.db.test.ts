@@ -5,26 +5,31 @@ const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
-const { sql } = await import("drizzle-orm");
+const { eq, sql } = await import("drizzle-orm");
 const {
-	addCollaborator,
+	addAgentMember,
+	addUserMember,
 	archiveProject,
 	archiveProjectAsAdmin,
 	createProject,
 	deletingProjects,
 	finishPurge,
 	getProject,
-	listCollaborators,
+	listActivity,
+	listMembers,
 	listProjects,
 	listProjectsForAdmin,
 	markDeleting,
 	projectRole,
-	removeCollaborator,
+	readableProject,
+	recordEvent,
+	removeMember,
 	transferOwner,
 	transferOwnerAsAdmin,
 	unarchiveProject,
-	updateCollaboratorRole,
+	updateMemberRole,
 	updateProject,
+	writableProject,
 } = await import("./index.ts");
 
 /** A User who has signed in at least once, as the email lookup reads them. */
@@ -32,6 +37,21 @@ const addUser = (id: string, email: string | null) =>
 	db
 		.insert(schema.user)
 		.values({ id, name: id, email, lastActiveAt: new Date() });
+
+/** An Agent Definition as the console stores it: the name and description a Member list shows live in its JSON. */
+const addAgent = (id: string, name: string, description: string) =>
+	db.insert(schema.agent).values({
+		id,
+		definition: {
+			id,
+			name,
+			description,
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: [],
+		},
+	});
 
 const limitTo = (maxProjectsPerUser: number, maxCollaboratorsPerProject = 20) =>
 	db.execute(
@@ -43,18 +63,22 @@ const limitTo = (maxProjectsPerUser: number, maxCollaboratorsPerProject = 20) =>
 
 describe.skipIf(!url)("Projects (Postgres)", () => {
 	beforeEach(async () => {
-		await db.execute(sql`truncate project, limits, "user" cascade`);
+		await db.execute(sql`truncate project, limits, agent, "user" cascade`);
 	});
 
 	it("creates a Project with its Owner, and lists it for them with the role", async () => {
 		const id = await createProject("u1", { name: "Paper" });
-		expect(await projectRole("u1", id)).toBe("owner");
+		expect(await projectRole("user", "u1", id)).toBe("owner");
 		expect(await getProject("u1", id)).toEqual(
 			expect.objectContaining({
 				id,
 				name: "Paper",
 				role: "owner",
+				myRole: "owner",
 				state: "active",
+				memberCount: 1,
+				userMemberCount: 1,
+				agentMemberCount: 0,
 			}),
 		);
 		expect(await listProjects("u1")).toEqual([
@@ -66,7 +90,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		const id = await createProject("u1", { name: "Paper" });
 		expect(await listProjects("u2")).toEqual([]);
 		expect(await getProject("u2", id)).toBeUndefined();
-		expect(await projectRole("u2", id)).toBeUndefined();
+		expect(await projectRole("user", "u2", id)).toBeUndefined();
 	});
 
 	it("refuses a Project past the User's maxProjectsPerUser, counted over the ones they own", async () => {
@@ -76,7 +100,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		// u1 owns one Project and is only an Editor in another User's
 		await createProject("u1", { name: "One" });
 		const theirs = await createProject("u2", { name: "Theirs" });
-		await addCollaborator("u2", theirs, "u1@x.io", "editor");
+		await addUserMember("u2", theirs, { email: "u1@x.io", role: "editor" });
 		// a second owned Project is within the limit: the Editor place does not count
 		const second = await createProject("u1", { name: "Two" });
 		expect(await getProject("u1", second)).toEqual(
@@ -94,8 +118,8 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 	it("adds an existing User by exact email, ignoring case, as an Editor", async () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ADA@X.IO", "editor");
-		expect(await projectRole("ada", id)).toBe("editor");
+		await addUserMember("owner", id, { email: "ADA@X.IO", role: "editor" });
+		expect(await projectRole("user", "ada", id)).toBe("editor");
 		expect(await listProjects("ada")).toEqual([
 			expect.objectContaining({ id, name: "Paper", role: "editor" }),
 		]);
@@ -105,7 +129,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
 		await expect(
-			addCollaborator("owner", id, "nobody@x.io", "viewer"),
+			addUserMember("owner", id, { email: "nobody@x.io", role: "viewer" }),
 		).rejects.toMatchObject({
 			name: "ProjectError",
 			field: "email",
@@ -113,29 +137,85 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		});
 	});
 
-	it("updates an existing Collaborator's role instead of duplicating them", async () => {
+	it("updates an existing User Member's role instead of duplicating them", async () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ada@x.io", "viewer");
-		await addCollaborator("owner", id, "ada@x.io", "editor");
-		expect(await projectRole("ada", id)).toBe("editor");
-		expect(await listCollaborators(id)).toHaveLength(2);
+		await addUserMember("owner", id, { email: "ada@x.io", role: "viewer" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+		expect(await projectRole("user", "ada", id)).toBe("editor");
+		expect(await listMembers(id)).toHaveLength(2);
 	});
 
-	it("lets only the Owner change membership; a non-Collaborator sees nothing", async () => {
+	it("lists both kinds of Member with their roles, Sponsor and display fields, never credentials", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper", "does helpful things");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+		await addAgentMember("owner", id, { agentId: "helper", role: "viewer" });
+
+		const members = await listMembers(id);
+		expect(members).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					actorKind: "user",
+					actorId: "owner",
+					role: "owner",
+					sponsorUserId: null,
+					name: "owner",
+					email: "owner@x.io",
+					description: null,
+					createdAt: expect.any(Date),
+				}),
+				expect.objectContaining({
+					actorKind: "user",
+					actorId: "ada",
+					role: "editor",
+					name: "ada",
+					email: "ada@x.io",
+				}),
+				expect.objectContaining({
+					actorKind: "agent",
+					actorId: "helper",
+					role: "viewer",
+					sponsorUserId: "owner",
+					name: "Helper",
+					description: "does helpful things",
+					email: null,
+				}),
+			]),
+		);
+		expect(Object.keys(members[0]).sort()).toEqual([
+			"actorId",
+			"actorKind",
+			"createdAt",
+			"description",
+			"email",
+			"name",
+			"role",
+			"sponsorUserId",
+		]);
+	});
+
+	it("lets only the Owner change membership; a non-Member sees nothing", async () => {
 		await addUser("ada", "ada@x.io");
 		await addUser("eve", "eve@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ada@x.io", "editor");
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
 		for (const attempt of [
-			() => addCollaborator("ada", id, "eve@x.io", "viewer"),
-			() => updateCollaboratorRole("ada", id, "ada", "viewer"),
-			() => removeCollaborator("ada", id, "owner"),
+			() => addUserMember("ada", id, { email: "eve@x.io", role: "viewer" }),
+			() =>
+				updateMemberRole("ada", id, {
+					actorKind: "user",
+					actorId: "ada",
+					role: "viewer",
+				}),
+			() => removeMember("ada", id, { actorKind: "user", actorId: "owner" }),
 			() => transferOwner("ada", id, "ada"),
 		])
 			await expect(attempt()).rejects.toMatchObject({ code: "forbidden" });
 		await expect(
-			addCollaborator("eve", id, "ada@x.io", "viewer"),
+			addUserMember("eve", id, { email: "ada@x.io", role: "viewer" }),
 		).rejects.toMatchObject({ code: "not_found" });
 	});
 
@@ -143,63 +223,246 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await addUser("owner", "owner@x.io");
 		const id = await createProject("owner", { name: "Paper" });
 		await expect(
-			addCollaborator("owner", id, "owner@x.io", "editor"),
+			addUserMember("owner", id, { email: "owner@x.io", role: "editor" }),
 		).rejects.toMatchObject({ code: "forbidden" });
 		await expect(
-			updateCollaboratorRole("owner", id, "owner", "viewer"),
+			updateMemberRole("owner", id, {
+				actorKind: "user",
+				actorId: "owner",
+				role: "viewer",
+			}),
 		).rejects.toMatchObject({ code: "forbidden" });
 		await expect(
-			removeCollaborator("owner", id, "owner"),
+			removeMember("owner", id, { actorKind: "user", actorId: "owner" }),
 		).rejects.toMatchObject({ code: "forbidden" });
 	});
 
-	it("refuses a new Collaborator past maxCollaboratorsPerProject, counting the Owner", async () => {
+	it("refuses a new Member past maxCollaboratorsPerProject, counting Users and Agents", async () => {
 		await limitTo(20, 2);
 		await addUser("ada", "ada@x.io");
 		await addUser("eve", "eve@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		// the Project's Owner fills one of the two places
-		await addCollaborator("owner", id, "ada@x.io", "viewer");
-		// an existing Collaborator may still change role at the limit
-		await addCollaborator("owner", id, "ada@x.io", "editor");
+		// the Project's Owner fills one of the two places, the Agent the other
+		await addAgentMember("owner", id, { agentId: "helper", role: "viewer" });
+		// an existing Member may still change role at the limit
+		await addAgentMember("owner", id, { agentId: "helper", role: "editor" });
 		await expect(
-			addCollaborator("owner", id, "eve@x.io", "viewer"),
-		).rejects.toMatchObject({ code: "limit" });
-		expect(await projectRole("eve", id)).toBeUndefined();
+			addUserMember("owner", id, { email: "ada@x.io", role: "viewer" }),
+		).rejects.toMatchObject({ field: "email", code: "limit" });
+		// the Limit's field is named for Members, not Collaborators
+		await expect(
+			addAgentMember("owner", id, { agentId: "other", role: "viewer" }),
+		).rejects.toMatchObject({ field: "agentId", code: "limit" });
+		try {
+			await addUserMember("owner", id, { email: "eve@x.io", role: "viewer" });
+		} catch (error) {
+			expect((error as Error).message).toContain("Member");
+		}
+		expect(await projectRole("user", "eve", id)).toBeUndefined();
+	});
+
+	it("adds an Agent Member sponsored by the Owner by default, and by an Owner or Editor when asked", async () => {
+		await addUser("ada", "ada@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+
+		await addAgentMember("owner", id, { agentId: "helper", role: "viewer" });
+		expect(
+			(await listMembers(id)).find((m) => m.actorId === "helper"),
+		).toMatchObject({
+			actorKind: "agent",
+			role: "viewer",
+			sponsorUserId: "owner",
+		});
+
+		// an Editor may sponsor, and re-adding updates both role and Sponsor
+		await addAgentMember("owner", id, {
+			agentId: "helper",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		expect(
+			(await listMembers(id)).find((m) => m.actorId === "helper"),
+		).toMatchObject({ role: "editor", sponsorUserId: "ada" });
+		expect(await projectRole("agent", "helper", id)).toBe("editor");
+	});
+
+	it("refuses an Agent Sponsor who is not an Owner or Editor Member", async () => {
+		await addUser("ada", "ada@x.io");
+		await addUser("eve", "eve@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "viewer" });
+		for (const sponsorUserId of ["eve", "ada"])
+			await expect(
+				addAgentMember("owner", id, {
+					agentId: "helper",
+					role: "viewer",
+					sponsorUserId,
+				}),
+			).rejects.toMatchObject({
+				field: "sponsorUserId",
+				code: "sponsor_invalid",
+			});
+		expect(await projectRole("agent", "helper", id)).toBeUndefined();
+	});
+
+	it("updates a Member's role, and never lets an Agent become the Owner", async () => {
+		await addUser("ada", "ada@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "viewer" });
+		await addAgentMember("owner", id, { agentId: "helper", role: "viewer" });
+
+		await updateMemberRole("owner", id, {
+			actorKind: "user",
+			actorId: "ada",
+			role: "editor",
+		});
+		await updateMemberRole("owner", id, {
+			actorKind: "agent",
+			actorId: "helper",
+			role: "editor",
+		});
+		expect(await projectRole("user", "ada", id)).toBe("editor");
+		expect(await projectRole("agent", "helper", id)).toBe("editor");
+		await expect(
+			updateMemberRole("owner", id, {
+				actorKind: "user",
+				actorId: "nobody",
+				role: "viewer",
+			}),
+		).rejects.toMatchObject({ code: "not_found" });
+
+		// a role update can never make another Owner
+		await expect(
+			updateMemberRole("owner", id, {
+				actorKind: "agent",
+				actorId: "helper",
+				role: "owner" as never,
+			}),
+		).rejects.toMatchObject({ field: "role", code: "forbidden" });
+		// an Agent id can never receive ownership
+		await expect(transferOwner("owner", id, "helper")).rejects.toMatchObject({
+			field: "userId",
+			code: "owner_must_be_user",
+		});
+	});
+
+	it("refuses removing a Sponsor who still sponsors Agents, then removes them", async () => {
+		await addUser("ada", "ada@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+		await addAgentMember("owner", id, {
+			agentId: "helper",
+			role: "viewer",
+			sponsorUserId: "ada",
+		});
+
+		await expect(
+			removeMember("owner", id, { actorKind: "user", actorId: "ada" }),
+		).rejects.toMatchObject({ field: "actorId", code: "sponsor_has_agents" });
+		expect(await projectRole("user", "ada", id)).toBe("editor");
+
+		await removeMember("owner", id, { actorKind: "agent", actorId: "helper" });
+		expect(await projectRole("agent", "helper", id)).toBeUndefined();
+		await removeMember("owner", id, { actorKind: "user", actorId: "ada" });
+		expect(await projectRole("user", "ada", id)).toBeUndefined();
+		await expect(
+			removeMember("owner", id, { actorKind: "user", actorId: "ada" }),
+		).rejects.toMatchObject({ code: "not_found" });
 	});
 
 	it("transfers ownership in one step, leaving one Owner and an Editor behind", async () => {
 		await addUser("ada", "ada@x.io");
 		await addUser("eve", "eve@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ada@x.io", "viewer");
+		await addUserMember("owner", id, { email: "ada@x.io", role: "viewer" });
 		await expect(transferOwner("owner", id, "eve")).rejects.toMatchObject({
 			code: "not_found",
 		});
 		await transferOwner("owner", id, "ada");
-		expect(await projectRole("owner", id)).toBe("editor");
-		expect(await projectRole("ada", id)).toBe("owner");
+		expect(await projectRole("user", "owner", id)).toBe("editor");
+		expect(await projectRole("user", "ada", id)).toBe("owner");
 		expect(
-			(await listCollaborators(id)).filter((c) => c.role === "owner"),
+			(await listMembers(id)).filter((m) => m.role === "owner"),
 		).toHaveLength(1);
+		// both changes are in the Activity log
+		const { events } = await listActivity("user", "ada", id, {
+			subjectKind: "member",
+		});
+		expect(
+			events.filter((event) => event.kind === "member_role_changed"),
+		).toHaveLength(2);
 	});
 
-	it("removes a Collaborator's access immediately", async () => {
+	it("removes a Member's access immediately", async () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ada@x.io", "editor");
-		await removeCollaborator("owner", id, "ada");
-		expect(await projectRole("ada", id)).toBeUndefined();
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+		await removeMember("owner", id, { actorKind: "user", actorId: "ada" });
+		expect(await projectRole("user", "ada", id)).toBeUndefined();
 		expect(await listProjects("ada")).toEqual([]);
-		expect(await listCollaborators(id)).toEqual([
-			expect.objectContaining({ userId: "owner", role: "owner" }),
+		expect(await listMembers(id)).toEqual([
+			expect.objectContaining({ actorId: "owner", role: "owner" }),
 		]);
+	});
+
+	it("applies read and write predicates the same way to User and Agent Members", async () => {
+		await addUser("ada", "ada@x.io");
+		await addUser("eve", "eve@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "viewer" });
+		await addAgentMember("owner", id, { agentId: "helper", role: "editor" });
+		const access = async (actorKind: "user" | "agent", actorId: string) => {
+			const [row] = await db
+				.select({
+					readable: readableProject(actorKind, actorId, schema.project.id),
+					writable: writableProject(actorKind, actorId, schema.project.id),
+				})
+				.from(schema.project)
+				.where(eq(schema.project.id, id));
+			return row;
+		};
+
+		expect(await access("user", "owner")).toEqual({
+			readable: true,
+			writable: true,
+		});
+		expect(await access("user", "ada")).toEqual({
+			readable: true,
+			writable: false,
+		});
+		expect(await access("agent", "helper")).toEqual({
+			readable: true,
+			writable: true,
+		});
+		expect(await access("user", "eve")).toEqual({
+			readable: false,
+			writable: false,
+		});
+		expect(await access("agent", "eve")).toEqual({
+			readable: false,
+			writable: false,
+		});
+
+		await archiveProject("owner", id);
+		expect(await access("user", "owner")).toEqual({
+			readable: true,
+			writable: false,
+		});
+
+		await unarchiveProject("owner", id);
+		await archiveProject("owner", id);
+		await markDeleting("owner", id);
+		expect(await access("user", "owner")).toEqual({
+			readable: false,
+			writable: false,
+		});
 	});
 
 	it("lets an Editor replace the Brief whole, last write winning", async () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ada@x.io", "editor");
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
 
 		expect(
 			await updateProject("ada", id, { brief: "Goal: reproduce." }),
@@ -210,11 +473,11 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		expect((await getProject("ada", id))?.brief).toBe("Now: write it up.");
 	});
 
-	it("refuses a Viewer's write and reads a non-Collaborator's as missing", async () => {
+	it("refuses a Viewer's write and reads a non-Member's as missing", async () => {
 		await addUser("ada", "ada@x.io");
 		await addUser("eve", "eve@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ada@x.io", "viewer");
+		await addUserMember("owner", id, { email: "ada@x.io", role: "viewer" });
 
 		await expect(
 			updateProject("ada", id, { brief: "Mine now." }),
@@ -293,7 +556,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 	it("archives a Project for its Owner, and unarchives it back to active", async () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ada@x.io", "editor");
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
 
 		await archiveProject("owner", id);
 		expect(await getProject("owner", id)).toEqual(
@@ -320,7 +583,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 	it("marks an archived Project deleting, hides it from the list, and refuses an active one", async () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
-		await addCollaborator("owner", id, "ada@x.io", "editor");
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
 
 		// only an archived Project may be deleted
 		await expect(markDeleting("owner", id)).rejects.toMatchObject({
@@ -351,7 +614,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 	it("finds the Projects a crash left deleting and purges their rows idempotently", async () => {
 		await addUser("ada", "ada@x.io");
 		const gone = await createProject("owner", { name: "Gone" });
-		await addCollaborator("owner", gone, "ada@x.io", "editor");
+		await addUserMember("owner", gone, { email: "ada@x.io", role: "editor" });
 		const kept = await createProject("owner", { name: "Kept" });
 		await archiveProject("owner", gone);
 		await markDeleting("owner", gone);
@@ -361,7 +624,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 
 		await finishPurge(gone);
 		expect(await getProject("owner", gone)).toBeUndefined();
-		expect(await listCollaborators(gone)).toEqual([]);
+		expect(await listMembers(gone)).toEqual([]);
 		expect(await deletingProjects()).toEqual([]);
 		expect(await listProjects("owner")).toEqual([
 			expect.objectContaining({ id: kept, state: "active" }),
@@ -371,7 +634,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await finishPurge(gone);
 	});
 
-	it("lists every Project's metadata to an Admin, with its Owner and Collaborator count, and no content", async () => {
+	it("lists every Project's metadata to an Admin, with its Owner and Member count, and no content", async () => {
 		await addUser("ada", "ada@x.io");
 		await addUser("bob", "bob@x.io");
 		const id = await createProject("ada", { name: "Paper" });
@@ -379,7 +642,8 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 			description: "a private description",
 			brief: "a private Brief",
 		});
-		await addCollaborator("ada", id, "bob@x.io", "viewer");
+		await addUserMember("ada", id, { email: "bob@x.io", role: "viewer" });
+		await addAgentMember("ada", id, { agentId: "helper", role: "viewer" });
 		const other = await createProject("cara", { name: "Other" });
 
 		const rows = await listProjectsForAdmin();
@@ -388,7 +652,8 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 			id,
 			name: "Paper",
 			owner: { id: "ada", name: "ada", email: "ada@x.io" },
-			collaborators: 2,
+			// Users and Agents alike count towards the Members limit
+			collaborators: 3,
 			state: "active",
 			createdAt: expect.any(Date),
 			updatedAt: expect.any(Date),
@@ -431,21 +696,21 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await addUser("cara", "cara@x.io");
 		const id = await createProject("ada", { name: "Paper" });
 
-		// the recovery path: the target need not be a Collaborator yet
+		// the recovery path: the target need not be a Member yet
 		await transferOwnerAsAdmin(id, "bob");
-		expect(await projectRole("ada", id)).toBe("editor");
-		expect(await projectRole("bob", id)).toBe("owner");
-		expect(
-			(await listCollaborators(id)).filter((c) => c.role === "owner"),
-		).toEqual([expect.objectContaining({ userId: "bob" })]);
+		expect(await projectRole("user", "ada", id)).toBe("editor");
+		expect(await projectRole("user", "bob", id)).toBe("owner");
+		expect((await listMembers(id)).filter((m) => m.role === "owner")).toEqual([
+			expect.objectContaining({ actorId: "bob" }),
+		]);
 
-		// an existing Collaborator receives it too, still leaving exactly one Owner
-		await addCollaborator("bob", id, "cara@x.io", "viewer");
+		// an existing Member receives it too, still leaving exactly one Owner
+		await addUserMember("bob", id, { email: "cara@x.io", role: "viewer" });
 		await transferOwnerAsAdmin(id, "cara");
-		expect(await projectRole("bob", id)).toBe("editor");
-		expect(await projectRole("cara", id)).toBe("owner");
+		expect(await projectRole("user", "bob", id)).toBe("editor");
+		expect(await projectRole("user", "cara", id)).toBe("owner");
 		expect(
-			(await listCollaborators(id)).filter((c) => c.role === "owner"),
+			(await listMembers(id)).filter((m) => m.role === "owner"),
 		).toHaveLength(1);
 
 		// an unknown Project or User is missing, not a changed role
@@ -455,6 +720,13 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await expect(transferOwnerAsAdmin(id, "nobody")).rejects.toMatchObject({
 			field: "userId",
 			code: "not_found",
+		});
+
+		// an Agent id is refused too, as for the Owner's transfer
+		await addAgentMember("cara", id, { agentId: "helper", role: "viewer" });
+		await expect(transferOwnerAsAdmin(id, "helper")).rejects.toMatchObject({
+			field: "userId",
+			code: "owner_must_be_user",
 		});
 	});
 
@@ -477,5 +749,179 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await expect(
 			archiveProjectAsAdmin("00000000-0000-0000-0000-000000000000"),
 		).rejects.toMatchObject({ field: "project", code: "not_found" });
+	});
+});
+
+describe.skipIf(!url)("Project Events (Postgres)", () => {
+	beforeEach(async () => {
+		await db.execute(sql`truncate project, limits, agent, "user" cascade`);
+	});
+
+	it("appends one immutable Event and returns it", async () => {
+		const id = await createProject("owner", { name: "Paper" });
+		const event = await recordEvent(id, {
+			actorKind: "user",
+			actorId: "owner",
+			kind: "issue_created",
+			subjectKind: "issue",
+			subjectId: crypto.randomUUID(),
+			payload: { title: "Ship it" },
+		});
+		expect(event).toEqual(
+			expect.objectContaining({
+				id: expect.any(String),
+				projectId: id,
+				actorKind: "user",
+				actorId: "owner",
+				kind: "issue_created",
+				subjectKind: "issue",
+				payload: { title: "Ship it" },
+				createdAt: expect.any(Date),
+			}),
+		);
+		// the payload defaults to an empty object
+		const bare = await recordEvent(id, {
+			actorKind: "system",
+			actorId: "system",
+			kind: "run_started",
+			subjectKind: "thread",
+			subjectId: crypto.randomUUID(),
+		});
+		expect(bare.payload).toEqual({});
+	});
+
+	it("refuses a kind or subject kind outside the design lists", async () => {
+		const id = await createProject("owner", { name: "Paper" });
+		await expect(
+			recordEvent(id, {
+				actorKind: "user",
+				actorId: "owner",
+				kind: "made_up" as never,
+				subjectKind: "thread",
+				subjectId: crypto.randomUUID(),
+			}),
+		).rejects.toMatchObject({ field: "kind", code: "invalid" });
+		await expect(
+			recordEvent(id, {
+				actorKind: "user",
+				actorId: "owner",
+				kind: "thread_created",
+				subjectKind: "made_up" as never,
+				subjectId: crypto.randomUUID(),
+			}),
+		).rejects.toMatchObject({ field: "subjectKind", code: "invalid" });
+	});
+
+	it("lists Activity newest first, filtering by subject, for Members only", async () => {
+		await addUser("ada", "ada@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+		const threadId = crypto.randomUUID();
+		const issueId = crypto.randomUUID();
+		await recordEvent(id, {
+			actorKind: "user",
+			actorId: "owner",
+			kind: "thread_created",
+			subjectKind: "thread",
+			subjectId: threadId,
+		});
+		await recordEvent(id, {
+			actorKind: "agent",
+			actorId: "helper",
+			kind: "issue_created",
+			subjectKind: "issue",
+			subjectId: issueId,
+		});
+		await recordEvent(id, {
+			actorKind: "user",
+			actorId: "owner",
+			kind: "status_changed",
+			subjectKind: "issue",
+			subjectId: issueId,
+		});
+
+		const all = await listActivity("user", "ada", id);
+		expect(all.events.map((event) => event.kind)).toEqual([
+			"status_changed",
+			"issue_created",
+			"thread_created",
+			"member_added",
+		]);
+		const issues = await listActivity("user", "ada", id, {
+			subjectKind: "issue",
+			subjectId: issueId,
+		});
+		expect(issues.events.map((event) => event.kind)).toEqual([
+			"status_changed",
+			"issue_created",
+		]);
+
+		// pages are stable and never repeat an Event
+		const first = await listActivity("user", "ada", id, { limit: 2 });
+		expect(first.events).toHaveLength(2);
+		expect(first.next).toBeDefined();
+		const second = await listActivity("user", "ada", id, {
+			limit: 2,
+			cursor: first.next,
+		});
+		expect(second.events.map((event) => event.kind)).toEqual([
+			"thread_created",
+			"member_added",
+		]);
+		expect(second.next).toBeUndefined();
+
+		await expect(listActivity("user", "eve", id)).rejects.toMatchObject({
+			field: "project",
+			code: "not_found",
+		});
+	});
+
+	it("hides a private Thread's Events from Members who are not its Participants", async () => {
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		await addAgent("helper", "Helper", "does helpful things");
+		const id = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+		await addUserMember("owner", id, { email: "bob@x.io", role: "editor" });
+		const [thread] = await db
+			.insert(schema.conversation)
+			.values({ userId: "owner", projectId: id, visibility: "private" })
+			.returning({ id: schema.conversation.id });
+		await db.insert(schema.threadParticipant).values({
+			conversationId: thread.id,
+			actorKind: "user",
+			actorId: "ada",
+			addedByKind: "user",
+			addedById: "owner",
+		});
+		await recordEvent(id, {
+			actorKind: "user",
+			actorId: "ada",
+			kind: "thread_created",
+			subjectKind: "thread",
+			subjectId: thread.id,
+		});
+		await recordEvent(id, {
+			actorKind: "user",
+			actorId: "owner",
+			kind: "member_added",
+			subjectKind: "member",
+			subjectId: "bob",
+		});
+
+		const participant = await listActivity("user", "ada", id, {
+			subjectKind: "thread",
+		});
+		expect(participant.events.map((event) => event.subjectId)).toEqual([
+			thread.id,
+		]);
+		const lurker = await listActivity("user", "bob", id, {
+			subjectKind: "thread",
+		});
+		expect(lurker.events).toEqual([]);
+		// the Member events are visible to every Member
+		expect(
+			(await listActivity("user", "bob", id, { subjectKind: "member" })).events,
+		).toHaveLength(3);
 	});
 });

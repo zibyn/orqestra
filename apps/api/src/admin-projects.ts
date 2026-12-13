@@ -30,7 +30,7 @@ export const adminProjectRoutes = (
 			return status(422, { errors });
 		})
 		.get("/", () => listProjectsForAdmin())
-		/** Hands the Project to an existing User; the target need not be a Collaborator yet. */
+		/** Hands the Project to an existing User; the target need not be a Member yet. */
 		.post(
 			"/:id/owner",
 			async ({ params, body }) => {
@@ -41,7 +41,7 @@ export const adminProjectRoutes = (
 				body: z.object({ userId: z.string().min(1) }),
 			},
 		)
-		/** Freezes the Project for every Collaborator, then stops its Runs, exactly as the Owner's archive does. */
+		/** Freezes the Project for every Member, then stops its Runs, exactly as the Owner's archive does. */
 		.post(
 			"/:id/archive",
 			async ({ params }) => {

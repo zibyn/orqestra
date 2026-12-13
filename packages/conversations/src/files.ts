@@ -103,7 +103,7 @@ export async function listFiles(
 		const [readable] = await db
 			.select({ id: project.id })
 			.from(project)
-			.where(readableProject(userId, project.id));
+			.where(readableProject("user", userId, project.id));
 		if (!readable) return undefined;
 	}
 	const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_LIMIT);
@@ -189,7 +189,7 @@ export async function openLibraryFile(
 			// a personal File belongs to its User; a Project File to any of its Collaborators
 			or(
 				and(eq(libraryFile.userId, userId), isNull(libraryFile.projectId)),
-				readableProject(userId, libraryFile.projectId),
+				readableProject("user", userId, libraryFile.projectId),
 			),
 		),
 	});
@@ -229,7 +229,10 @@ export async function deleteLibraryFile(
 			.select({ id: project.id })
 			.from(project)
 			.where(
-				and(eq(project.id, row.projectId), writableProject(userId, project.id)),
+				and(
+					eq(project.id, row.projectId),
+					writableProject("user", userId, project.id),
+				),
 			);
 		if (!writable) {
 			// then the Project itself only says whether it is a Viewer's (403) or archived (409)

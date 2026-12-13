@@ -155,7 +155,8 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 			description: "a private description",
 			brief: "a private Brief",
 		});
-		await call("POST", `/api/projects/${id}/collaborators`, {
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
 			email: "bob@x.io",
 			role: "viewer",
 		});
@@ -217,11 +218,10 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 				userId: "bob",
 			}),
 		).toMatchObject({ status: 200 });
-		const collaborators = (
-			await app(ada)("GET", `/api/projects/${id}/collaborators`)
-		).body as { userId: string; role: string }[];
+		const collaborators = (await app(ada)("GET", `/api/projects/${id}/members`))
+			.body as { actorId: string; role: string }[];
 		expect(
-			Object.fromEntries(collaborators.map((c) => [c.userId, c.role])),
+			Object.fromEntries(collaborators.map((c) => [c.actorId, c.role])),
 		).toEqual({ ada: "editor", bob: "owner" });
 		expect(
 			(await app(root)("GET", "/api/admin/projects")).body.find(

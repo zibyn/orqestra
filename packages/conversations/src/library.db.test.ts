@@ -20,7 +20,7 @@ const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
-const { addCollaborator, createProject } = await import("@orqestra/projects");
+const { addUserMember, createProject } = await import("@orqestra/projects");
 const { storeAttachment } = await import("./uploads.ts");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -312,7 +312,10 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 	it("lists a Project's Library to its Collaborators, apart from personal and other Projects", async () => {
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject(userId, { name: "Paper" });
-		await addCollaborator(userId, projectId, "viewer@x.io", "viewer");
+		await addUserMember(userId, projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const otherProject = await createProject(userId, { name: "Other" });
 		await makeFile("mine.txt");
 		await makeFile("theirs.txt", { user: "u2" });
@@ -341,7 +344,10 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 	it("opens a Project File for every Collaborator and for no one else", async () => {
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject(userId, { name: "Paper" });
-		await addCollaborator(userId, projectId, "viewer@x.io", "viewer");
+		await addUserMember(userId, projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const shared = await makeFile("shared.txt", {
 			projectId,
 			body: "shared bytes",
@@ -366,8 +372,14 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		await addUser("editor", "editor@x.io");
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject(userId, { name: "Paper" });
-		await addCollaborator(userId, projectId, "editor@x.io", "editor");
-		await addCollaborator(userId, projectId, "viewer@x.io", "viewer");
+		await addUserMember(userId, projectId, {
+			email: "editor@x.io",
+			role: "editor",
+		});
+		await addUserMember(userId, projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
 		const file = await makeFile("shared.txt", { projectId, body: "shared" });
 		const conversation = await conversations.start(userId, "plain", {
 			projectId,
