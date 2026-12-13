@@ -334,7 +334,7 @@ export async function failUnqueued(
  * A Run it started that cannot be queued fails, as one whose job failed does, unless a job opened it meanwhile (see `failUnqueued`):
  * a Subagent's Notification tells the parent; a top-level one is failed by `failRun`, and the error thrown.
  */
-export async function ensureRun(conversationId: string) {
+export async function ensureRun(conversationId: string, hasInput = false) {
 	let fired: Awaited<ReturnType<typeof endIdleFiring>>;
 	const started = await db.transaction(async (tx) => {
 		await lockRoot(tx, conversationId);
@@ -342,18 +342,22 @@ export async function ensureRun(conversationId: string) {
 			where: eq(conversation.id, conversationId),
 		});
 		if (!conv || conv.status === "running") return undefined;
-		const [wake] = await tx
-			.select({ id: inbox.id })
-			.from(inbox)
-			.where(
-				and(
-					eq(inbox.conversationId, conversationId),
-					eq(inbox.wake, true),
-					// a Question waits for the User: Notifications go with the reply
-					conv.awaitingReply ? notNotification : undefined,
-				),
-			)
-			.limit(1);
+		// a Thread send writes a User message straight to `message`, with its author, and starts the Run from it;
+		// a personal send and a mid-Run input wait in the inbox instead
+		const [wake] = hasInput
+			? [true]
+			: await tx
+					.select({ id: inbox.id })
+					.from(inbox)
+					.where(
+						and(
+							eq(inbox.conversationId, conversationId),
+							eq(inbox.wake, true),
+							// a Question waits for the User: Notifications go with the reply
+							conv.awaitingReply ? notNotification : undefined,
+						),
+					)
+					.limit(1);
 		if (!wake) {
 			// what its Firing waited on may have ended with no Run to follow: a stopped Subagent, a cancelled call, a Question
 			if (!conv.parentId) fired = await endIdleFiring(tx, conv);

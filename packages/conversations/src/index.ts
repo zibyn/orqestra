@@ -16,10 +16,18 @@ import {
 	type IntegrationKind,
 	inbox,
 	integrationSession,
+	issue,
+	issueStatus,
 	libraryFile,
+	link,
 	message,
+	messageMention,
 	project,
+	projectEvent,
+	projectMember,
 	subagent,
+	threadParticipant,
+	threadRead,
 	timer,
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
@@ -43,11 +51,20 @@ import {
 	type ThinkingLevel,
 } from "@orqestra/models";
 import {
+	addParticipantIn,
+	createIssueIn,
 	finishPurge,
 	getProject,
+	ProjectError,
+	type ProjectMemberKind,
 	projectAccessChannel,
 	projectRole,
 	readableProject,
+	recordMentionAttention,
+	recordReplyAttention,
+	recordThreadInviteAttention,
+	requireMember,
+	requireWriter,
 	writableProject,
 } from "@orqestra/projects";
 import { skillInstructions } from "@orqestra/skills";
@@ -62,9 +79,11 @@ import {
 	asc,
 	desc,
 	eq,
+	ilike,
 	inArray,
 	isNotNull,
 	isNull,
+	ne,
 	or,
 	sql,
 } from "drizzle-orm";
@@ -183,13 +202,22 @@ export { listUsers, rememberUser, setSpendingLimit } from "./users.ts";
 // The only module that reads and writes Conversations, their Inbox, messages, Subagents and compactions.
 // The User's side takes the signed-in user's id everywhere: nobody else, Admins included, can see a Conversation.
 
-/** Read access to a Conversation: its own User's, or a Collaborator's of the Project it belongs to. */
+/** Read access to a Conversation: its own User's, or a Project Thread's the User may read. */
 const readable = (userId: string) =>
 	or(
 		and(isNull(conversation.projectId), eq(conversation.userId, userId)),
 		and(
 			isNotNull(conversation.projectId),
 			readableProject("user", userId, conversation.projectId),
+			// a private Thread reads only to its participants; a non-participant sees no Thread at all
+			or(
+				ne(conversation.visibility, "private"),
+				sql`exists (
+					select 1 from thread_participant tp
+					where tp.conversation_id = ${conversation.id}
+						and tp.actor_kind = 'user' and tp.actor_id = ${userId}
+				)`,
+			),
 		),
 	) ?? sql`false`;
 
@@ -610,6 +638,1471 @@ export function createConversations({
 		await finishPurge(projectId);
 	}
 
+	/** A Project Thread's row, or undefined when it is not this Project's. */
+	const threadRow = (projectId: string, threadId: string) =>
+		db.query.conversation.findFirst({
+			where: and(
+				eq(conversation.id, threadId),
+				eq(conversation.projectId, projectId),
+				isNull(conversation.parentId),
+			),
+		});
+
+	/** Whether the Actor is on a private Thread's access list. */
+	const threadParticipantOf = async (
+		threadId: string,
+		actorKind: ProjectMemberKind,
+		actorId: string,
+	) =>
+		(
+			await db
+				.select({ actorId: threadParticipant.actorId })
+				.from(threadParticipant)
+				.where(
+					and(
+						eq(threadParticipant.conversationId, threadId),
+						eq(threadParticipant.actorKind, actorKind),
+						eq(threadParticipant.actorId, actorId),
+					),
+				)
+		).length > 0;
+
+	/**
+	 * The Thread when this Actor may read it: a Member of the Project and, for a private Thread, on its access
+	 * list. A non-Member or a non-participant reads as a missing Thread.
+	 */
+	async function readableThread(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+	) {
+		await requireMember(actorKind, actorId, projectId);
+		const thread = await threadRow(projectId, threadId);
+		if (!thread)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		if (
+			thread.visibility === "private" &&
+			!(await threadParticipantOf(threadId, actorKind, actorId))
+		)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		return thread;
+	}
+
+	/** Refuses a private Thread's management to a non-participant as a missing Thread. */
+	async function requirePrivateParticipation(
+		thread: { id: string; visibility: string },
+		actorKind: ProjectMemberKind,
+		actorId: string,
+	) {
+		if (
+			thread.visibility === "private" &&
+			!(await threadParticipantOf(thread.id, actorKind, actorId))
+		)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+	}
+
+	/** A Member of an active Project: a non-Member reads as missing, an archived Project as read-only. */
+	async function requireActiveMember(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+	) {
+		await requireMember(actorKind, actorId, projectId);
+		const [row] = await db
+			.select({ state: project.state })
+			.from(project)
+			.where(eq(project.id, projectId));
+		if (row?.state !== "active")
+			throw new ProjectError(
+				"This Project is archived and read-only",
+				"project",
+				"archived",
+			);
+	}
+
+	/** One Thread Event: every `subjectKind: "thread"` payload carries the Thread's visibility, and no content. */
+	const recordThreadEvent = (
+		tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+		projectId: string,
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		kind:
+			| "thread_created"
+			| "thread_updated"
+			| "thread_linked"
+			| "thread_unlinked"
+			| "thread_deleted"
+			| "thread_participant_added"
+			| "thread_participant_removed",
+		threadId: string,
+		visibility: "project" | "private",
+		payload: Record<string, unknown> = {},
+	) =>
+		tx.insert(projectEvent).values({
+			projectId,
+			actorKind,
+			actorId,
+			kind,
+			subjectKind: "thread",
+			subjectId: threadId,
+			payload: { ...payload, visibility },
+			createdAt: sql`clock_timestamp()`,
+		});
+
+	/** The Agent Member's Sponsor: the User a Project Run acts and pays for. */
+	async function agentSponsor(projectId: string, agentId: string) {
+		const [member] = await db
+			.select({ sponsorUserId: projectMember.sponsorUserId })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "agent"),
+					eq(projectMember.actorId, agentId),
+				),
+			);
+		return member?.sponsorUserId ?? undefined;
+	}
+
+	/** An Issue as a Thread's list row and detail show the one it links. */
+	async function issueSummary(projectId: string, issueId: string) {
+		const [row] = await db
+			.select({
+				id: issue.id,
+				title: issue.title,
+				status: {
+					id: issueStatus.id,
+					name: issueStatus.name,
+					type: issueStatus.type,
+				},
+			})
+			.from(issue)
+			.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+			.where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)));
+		return row;
+	}
+
+	/** A Thread as `getThread` shows it: its participants, Issue and messages with authors, and the Actor's read state. */
+	async function readThread(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+	) {
+		const thread = await readableThread(
+			actorKind,
+			actorId,
+			projectId,
+			threadId,
+		);
+		const cfg = await config();
+		const [participants, issueView, messages, read] = await Promise.all([
+			thread.visibility === "private"
+				? db
+						.select()
+						.from(threadParticipant)
+						.where(eq(threadParticipant.conversationId, threadId))
+						.orderBy(
+							asc(threadParticipant.createdAt),
+							asc(threadParticipant.actorKind),
+							asc(threadParticipant.actorId),
+						)
+				: [],
+			thread.issueId
+				? issueSummary(projectId, thread.issueId)
+				: Promise.resolve(undefined),
+			db
+				.select({
+					id: message.id,
+					message: message.message,
+					authorKind: message.authorKind,
+					authorId: message.authorId,
+					createdAt: message.createdAt,
+				})
+				.from(message)
+				.where(eq(message.conversationId, threadId))
+				.orderBy(asc(message.id)),
+			actorKind === "user"
+				? db.query.threadRead.findFirst({
+						where: and(
+							eq(threadRead.conversationId, threadId),
+							eq(threadRead.userId, actorId),
+						),
+					})
+				: Promise.resolve(undefined),
+		]);
+		const lastReadMessageId = read?.lastReadMessageId ?? 0;
+		const [{ unread }] = await db
+			.select({ unread: sql<number>`count(*)::int` })
+			.from(message)
+			.where(
+				and(
+					eq(message.conversationId, threadId),
+					sql`${message.id} > ${lastReadMessageId}`,
+				),
+			);
+		const mentions = messages.length
+			? await db
+					.select()
+					.from(messageMention)
+					.where(
+						inArray(
+							messageMention.messageId,
+							messages.map((m) => m.id),
+						),
+					)
+			: [];
+		const mentionsOf = new Map<
+			number,
+			{ actorKind: ProjectMemberKind; actorId: string }[]
+		>();
+		for (const mention of mentions) {
+			const list = mentionsOf.get(mention.messageId) ?? [];
+			list.push({ actorKind: mention.actorKind, actorId: mention.actorId });
+			mentionsOf.set(mention.messageId, list);
+		}
+		const agent = thread.agentId
+			? {
+					id: thread.agentId,
+					name:
+						cfg.agents.find((a) => a.id === thread.agentId)?.name ??
+						thread.agentId,
+				}
+			: null;
+		return {
+			id: thread.id,
+			projectId: thread.projectId as string,
+			title: thread.title,
+			visibility: thread.visibility,
+			agentId: thread.agentId,
+			agent,
+			issueId: thread.issueId,
+			issue: issueView ?? null,
+			participants,
+			messages: messages.map((m) => ({
+				...m,
+				message: m.message as Message,
+				mentions: mentionsOf.get(m.id) ?? [],
+			})),
+			read: read ? { lastReadMessageId } : null,
+			unreadCount: actorKind === "user" ? unread : 0,
+			createdAt: thread.createdAt,
+			updatedAt: thread.updatedAt,
+		};
+	}
+
+	/** Creates a Project Thread, its private access list and its `thread_created` Event in one transaction. */
+	async function createThread(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		input: {
+			title?: string;
+			visibility: "project" | "private";
+			agentId?: string;
+			participantIds?: string[];
+			issueId?: string;
+		},
+	) {
+		await requireWriter(actorKind, actorId, projectId);
+		const visibility = input.visibility;
+		if (visibility !== "project" && visibility !== "private")
+			throw new ProjectError(
+				"The visibility must be project or private",
+				"visibility",
+				"invalid",
+			);
+		if (visibility === "project" && input.participantIds?.length)
+			throw new ProjectError(
+				"A project Thread has no participant list",
+				"participantIds",
+				"thread_not_private",
+			);
+		if (input.agentId) {
+			const [member] = await db
+				.select({ role: projectMember.role })
+				.from(projectMember)
+				.where(
+					and(
+						eq(projectMember.projectId, projectId),
+						eq(projectMember.actorKind, "agent"),
+						eq(projectMember.actorId, input.agentId),
+					),
+				);
+			if (!member)
+				throw new ProjectError(
+					"This Agent is not a Member of the Project",
+					"agentId",
+					"agent_not_pickable",
+				);
+		}
+		if (input.issueId) {
+			const [found] = await db
+				.select({ id: issue.id })
+				.from(issue)
+				.where(
+					and(eq(issue.id, input.issueId), eq(issue.projectId, projectId)),
+				);
+			if (!found)
+				throw new ProjectError("Issue not found", "issueId", "not_found");
+		}
+		const participants: { actorKind: ProjectMemberKind; actorId: string }[] =
+			[];
+		if (visibility === "private") {
+			participants.push({ actorKind, actorId });
+			if (
+				input.agentId &&
+				!(actorKind === "agent" && actorId === input.agentId)
+			)
+				participants.push({ actorKind: "agent", actorId: input.agentId });
+			for (const userId of input.participantIds ?? []) {
+				const [member] = await db
+					.select({ actorId: projectMember.actorId })
+					.from(projectMember)
+					.where(
+						and(
+							eq(projectMember.projectId, projectId),
+							eq(projectMember.actorKind, "user"),
+							eq(projectMember.actorId, userId),
+						),
+					);
+				if (!member)
+					throw new ProjectError(
+						"This User is not a Member of the Project",
+						"participantIds",
+						"participant_invalid",
+					);
+				participants.push({ actorKind: "user", actorId: userId });
+			}
+		}
+		const userId = input.agentId
+			? ((await agentSponsor(projectId, input.agentId)) ??
+				(actorKind === "user"
+					? actorId
+					: ((await agentSponsor(projectId, actorId)) ?? actorId)))
+			: actorKind === "user"
+				? actorId
+				: ((await agentSponsor(projectId, actorId)) ?? actorId);
+		const id = await db.transaction(async (tx) => {
+			const [{ id }] = await tx
+				.insert(conversation)
+				.values({
+					userId,
+					actorId: actorKind === "user" ? actorId : null,
+					projectId,
+					visibility,
+					agentId: input.agentId ?? null,
+					issueId: input.issueId ?? null,
+					title: input.title ?? null,
+				})
+				.returning({ id: conversation.id });
+			const seen = new Set<string>();
+			for (const participant of participants) {
+				const key = `${participant.actorKind}:${participant.actorId}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				await tx
+					.insert(threadParticipant)
+					.values({
+						conversationId: id,
+						actorKind: participant.actorKind,
+						actorId: participant.actorId,
+						addedByKind: actorKind,
+						addedById: actorId,
+					})
+					.onConflictDoNothing();
+			}
+			await recordThreadEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"thread_created",
+				id,
+				visibility,
+				{
+					...(input.agentId ? { agentId: input.agentId } : {}),
+					...(input.issueId ? { issueId: input.issueId } : {}),
+				},
+			);
+			return id;
+		});
+		return readThread(actorKind, actorId, projectId, id);
+	}
+
+	/**
+	 * Changes a Thread's title or visibility. Turning a project Thread private seeds its access list in the same
+	 * transaction with every message author, mentioned Project Member, its creator and its Agent; turning it back
+	 * deletes the list.
+	 */
+	async function updateThread(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+		input: { title?: string; visibility?: "project" | "private" },
+	) {
+		await requireMember(actorKind, actorId, projectId);
+		const thread = await threadRow(projectId, threadId);
+		if (!thread)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		await requirePrivateParticipation(thread, actorKind, actorId);
+		await requireWriter(actorKind, actorId, projectId);
+		const visibility = input.visibility ?? thread.visibility;
+		if (visibility !== "project" && visibility !== "private")
+			throw new ProjectError(
+				"The visibility must be project or private",
+				"visibility",
+				"invalid",
+			);
+		const changed: string[] = [];
+		if (input.title !== undefined && input.title !== thread.title)
+			changed.push("title");
+		if (
+			input.visibility !== undefined &&
+			input.visibility !== thread.visibility
+		)
+			changed.push("visibility");
+		await db.transaction(async (tx) => {
+			await tx
+				.update(conversation)
+				.set({
+					...(input.title !== undefined
+						? { title: input.title, titleEdited: true }
+						: {}),
+					...(input.visibility !== undefined
+						? { visibility: input.visibility }
+						: {}),
+				})
+				.where(eq(conversation.id, threadId));
+			if (visibility === "private" && thread.visibility !== "private") {
+				const seeds: { actorKind: ProjectMemberKind; actorId: string }[] = [
+					{ actorKind: "user", actorId: thread.userId },
+				];
+				if (thread.agentId)
+					seeds.push({ actorKind: "agent", actorId: thread.agentId });
+				const authors = await tx
+					.selectDistinct({
+						actorKind: message.authorKind,
+						actorId: message.authorId,
+					})
+					.from(message)
+					.where(
+						and(
+							eq(message.conversationId, threadId),
+							isNotNull(message.authorKind),
+							isNotNull(message.authorId),
+						),
+					);
+				const mentions = await tx
+					.selectDistinct({
+						actorKind: messageMention.actorKind,
+						actorId: messageMention.actorId,
+					})
+					.from(messageMention)
+					.innerJoin(message, eq(message.id, messageMention.messageId))
+					.innerJoin(
+						projectMember,
+						and(
+							eq(projectMember.projectId, projectId),
+							eq(projectMember.actorKind, messageMention.actorKind),
+							eq(projectMember.actorId, messageMention.actorId),
+						),
+					)
+					.where(eq(message.conversationId, threadId));
+				for (const author of authors)
+					if (author.actorKind && author.actorId)
+						seeds.push({
+							actorKind: author.actorKind,
+							actorId: author.actorId,
+						});
+				seeds.push(...mentions);
+				const seen = new Set<string>();
+				for (const seed of seeds) {
+					const key = `${seed.actorKind}:${seed.actorId}`;
+					if (seen.has(key)) continue;
+					seen.add(key);
+					await tx
+						.insert(threadParticipant)
+						.values({
+							conversationId: threadId,
+							actorKind: seed.actorKind,
+							actorId: seed.actorId,
+							addedByKind: actorKind,
+							addedById: actorId,
+						})
+						.onConflictDoNothing();
+				}
+			}
+			if (visibility === "project" && thread.visibility === "private")
+				await tx
+					.delete(threadParticipant)
+					.where(eq(threadParticipant.conversationId, threadId));
+			await recordThreadEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"thread_updated",
+				threadId,
+				visibility,
+				{ changed },
+			);
+		});
+		return readThread(actorKind, actorId, projectId, threadId);
+	}
+
+	/**
+	 * Adds a Member to a private Thread's access list, idempotently: an Owner or Editor, or a participant inviting
+	 * another Member. A User added for the first time gets a `thread_invite` Attention.
+	 */
+	async function addThreadParticipant(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+		participant: { actorKind: ProjectMemberKind; actorId: string },
+	) {
+		await requireActiveMember(actorKind, actorId, projectId);
+		const thread = await threadRow(projectId, threadId);
+		if (!thread)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		if (thread.visibility !== "private")
+			throw new ProjectError(
+				"A project Thread has no participant list",
+				"threadId",
+				"thread_not_private",
+			);
+		const role = await projectRole(actorKind, actorId, projectId);
+		if (
+			role !== "owner" &&
+			role !== "editor" &&
+			!(await threadParticipantOf(threadId, actorKind, actorId))
+		)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		const [member] = await db
+			.select({ actorId: projectMember.actorId })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, participant.actorKind),
+					eq(projectMember.actorId, participant.actorId),
+				),
+			);
+		if (!member)
+			throw new ProjectError(
+				"This Actor is not a Member of the Project",
+				"actorId",
+				"participant_invalid",
+			);
+		const created = await db.transaction(async (tx) => {
+			const [existing] = await tx
+				.select()
+				.from(threadParticipant)
+				.where(
+					and(
+						eq(threadParticipant.conversationId, threadId),
+						eq(threadParticipant.actorKind, participant.actorKind),
+						eq(threadParticipant.actorId, participant.actorId),
+					),
+				);
+			if (existing) return { participant: existing, added: false };
+			const [row] = await tx
+				.insert(threadParticipant)
+				.values({
+					conversationId: threadId,
+					actorKind: participant.actorKind,
+					actorId: participant.actorId,
+					addedByKind: actorKind,
+					addedById: actorId,
+				})
+				.returning();
+			await recordThreadEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"thread_participant_added",
+				threadId,
+				thread.visibility as "project" | "private",
+				participant,
+			);
+			return { participant: row, added: true };
+		});
+		if (created.added && participant.actorKind === "user")
+			await recordThreadInviteAttention(
+				participant.actorId,
+				{ projectId, conversationId: threadId },
+				{ actorKind, actorId },
+			);
+		return created.participant;
+	}
+
+	/** Removes a Member from a private Thread's access list: an Owner or Editor, or the participant leaving. */
+	async function removeThreadParticipant(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+		participant: { actorKind: ProjectMemberKind; actorId: string },
+	) {
+		await requireActiveMember(actorKind, actorId, projectId);
+		const thread = await threadRow(projectId, threadId);
+		if (!thread)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		if (thread.visibility !== "private")
+			throw new ProjectError(
+				"A project Thread has no participant list",
+				"threadId",
+				"thread_not_private",
+			);
+		const role = await projectRole(actorKind, actorId, projectId);
+		const leaving =
+			actorKind === participant.actorKind && actorId === participant.actorId;
+		if (role !== "owner" && role !== "editor" && !leaving)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		return db.transaction(async (tx) => {
+			const removed = await tx
+				.delete(threadParticipant)
+				.where(
+					and(
+						eq(threadParticipant.conversationId, threadId),
+						eq(threadParticipant.actorKind, participant.actorKind),
+						eq(threadParticipant.actorId, participant.actorId),
+					),
+				)
+				.returning({ actorId: threadParticipant.actorId });
+			if (removed.length)
+				await recordThreadEvent(
+					tx,
+					projectId,
+					actorKind,
+					actorId,
+					"thread_participant_removed",
+					threadId,
+					thread.visibility as "project" | "private",
+					participant,
+				);
+			return removed.length > 0;
+		});
+	}
+
+	/** Marks how far a User has read a Thread, never moving backwards; a non-participant reads as missing. */
+	async function markThreadRead(
+		userId: string,
+		threadId: string,
+		lastReadMessageId: number,
+	) {
+		const [thread] = await db
+			.select({
+				projectId: conversation.projectId,
+				visibility: conversation.visibility,
+			})
+			.from(conversation)
+			.where(and(eq(conversation.id, threadId), isNull(conversation.parentId)));
+		if (!thread?.projectId)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		await requireMember("user", userId, thread.projectId);
+		if (
+			thread.visibility === "private" &&
+			!(await threadParticipantOf(threadId, "user", userId))
+		)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		const [row] = await db
+			.insert(threadRead)
+			.values({ conversationId: threadId, userId, lastReadMessageId })
+			.onConflictDoUpdate({
+				target: [threadRead.conversationId, threadRead.userId],
+				set: {
+					lastReadMessageId: sql`greatest(thread_read.last_read_message_id, excluded.last_read_message_id)`,
+					updatedAt: sql`now()`,
+				},
+			})
+			.returning();
+		return row;
+	}
+
+	/** Links one Issue to a Thread: Owner or Editor, same Project, at most one Issue. */
+	async function linkThread(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+		input: { issueId?: string },
+	) {
+		await requireMember(actorKind, actorId, projectId);
+		const thread = await threadRow(projectId, threadId);
+		if (!thread)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		await requirePrivateParticipation(thread, actorKind, actorId);
+		await requireWriter(actorKind, actorId, projectId);
+		const issueId = input.issueId;
+		if (!issueId)
+			throw new ProjectError("An Issue is required", "issueId", "invalid");
+		if (thread.issueId === issueId)
+			return readThread(actorKind, actorId, projectId, threadId);
+		if (thread.issueId)
+			throw new ProjectError(
+				"This Thread is already linked to an Issue",
+				"threadId",
+				"thread_in_use",
+			);
+		const [found] = await db
+			.select({ id: issue.id })
+			.from(issue)
+			.where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)));
+		if (!found)
+			throw new ProjectError("Issue not found", "issueId", "not_found");
+		await db.transaction(async (tx) => {
+			await tx
+				.update(conversation)
+				.set({ issueId })
+				.where(eq(conversation.id, threadId));
+			await recordThreadEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"thread_linked",
+				threadId,
+				thread.visibility as "project" | "private",
+				{ issueId },
+			);
+		});
+		return readThread(actorKind, actorId, projectId, threadId);
+	}
+
+	/** Unlinks the Thread's Issue, if any; true when one was linked. */
+	async function unlinkThread(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+	) {
+		await requireMember(actorKind, actorId, projectId);
+		const thread = await threadRow(projectId, threadId);
+		if (!thread)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		await requirePrivateParticipation(thread, actorKind, actorId);
+		await requireWriter(actorKind, actorId, projectId);
+		if (!thread.issueId) return false;
+		const issueId = thread.issueId;
+		await db.transaction(async (tx) => {
+			await tx
+				.update(conversation)
+				.set({ issueId: null })
+				.where(eq(conversation.id, threadId));
+			await recordThreadEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"thread_unlinked",
+				threadId,
+				thread.visibility as "project" | "private",
+				{ issueId },
+			);
+		});
+		return true;
+	}
+
+	/** Creates an Issue from a Thread in one transaction, linking it, so nothing persists on failure. */
+	async function createIssueFromThread(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+		input: Parameters<typeof createIssueIn>[4],
+	) {
+		await requireMember(actorKind, actorId, projectId);
+		const thread = await threadRow(projectId, threadId);
+		if (!thread)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		await requirePrivateParticipation(thread, actorKind, actorId);
+		await requireWriter(actorKind, actorId, projectId);
+		return db.transaction((tx) =>
+			createIssueIn(tx, actorKind, actorId, projectId, {
+				...input,
+				threadId,
+			}),
+		);
+	}
+
+	/**
+	 * Deletes a Thread as its creator or the Project's Owner: stops its Runs and Subagents, deletes its messages,
+	 * Attachments, pending and conversation Files and its Links, writes `thread_deleted`, and leaves the Issue.
+	 */
+	async function deleteThread(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		threadId: string,
+	) {
+		await requireActiveMember(actorKind, actorId, projectId);
+		const thread = await threadRow(projectId, threadId);
+		if (!thread)
+			throw new ProjectError("Thread not found", "threadId", "not_found");
+		const role = await projectRole(actorKind, actorId, projectId);
+		const creator = actorKind === "user" && thread.userId === actorId;
+		if (role !== "owner" && !creator) {
+			// a private Thread hides from everyone but its participants
+			if (
+				thread.visibility === "private" &&
+				!(await threadParticipantOf(threadId, actorKind, actorId))
+			)
+				throw new ProjectError("Thread not found", "threadId", "not_found");
+			throw new ProjectError(
+				"Only the Creator or the Owner may delete this Thread",
+				"threadId",
+				"forbidden",
+			);
+		}
+		await deleteConversation(threadId);
+		await db.transaction(async (tx) => {
+			await tx
+				.delete(link)
+				.where(
+					and(eq(link.subjectKind, "thread"), eq(link.subjectId, threadId)),
+				);
+			await recordThreadEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"thread_deleted",
+				threadId,
+				thread.visibility as "project" | "private",
+			);
+		});
+		return true;
+	}
+
+	/**
+	 * Assigns an Issue to an Agent: adds it as an Issue Participant, ensures that Agent's Thread on the Issue,
+	 * and with `wake` posts the Issue title as the assigning Actor and starts a Run after the transaction commits.
+	 */
+	async function assignAgent(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		issueId: string,
+		input: { agentId: string; wake?: boolean },
+	) {
+		await requireWriter(actorKind, actorId, projectId);
+		const [found] = await db
+			.select({ id: issue.id, title: issue.title, statusId: issue.statusId })
+			.from(issue)
+			.where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)));
+		if (!found)
+			throw new ProjectError("Issue not found", "issueId", "not_found");
+		const [member] = await db
+			.select({ sponsorUserId: projectMember.sponsorUserId })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "agent"),
+					eq(projectMember.actorId, input.agentId),
+				),
+			);
+		if (!member)
+			throw new ProjectError(
+				"This Agent is not a Member of the Project",
+				"agentId",
+				"agent_not_pickable",
+			);
+		const wake = input.wake ?? false;
+		const cfg = await config();
+		const turn = resolveTurn(cfg, input.agentId);
+		if (!turn)
+			throw new ConversationError(
+				"This Agent is offline",
+				"agentId",
+				"agent_offline",
+			);
+		const result = await db.transaction(async (tx) => {
+			const participant = await addParticipantIn(
+				tx,
+				actorKind,
+				actorId,
+				projectId,
+				issueId,
+				{ actorKind: "agent", actorId: input.agentId },
+			);
+			const [existing] = await tx
+				.select({
+					id: conversation.id,
+					status: conversation.status,
+				})
+				.from(conversation)
+				.where(
+					and(
+						eq(conversation.projectId, projectId),
+						eq(conversation.issueId, issueId),
+						eq(conversation.agentId, input.agentId),
+						isNull(conversation.parentId),
+					),
+				)
+				.limit(1);
+			let threadId = existing?.id;
+			if (!threadId) {
+				[{ id: threadId }] = await tx
+					.insert(conversation)
+					.values({
+						userId: member.sponsorUserId as string,
+						actorId: actorKind === "user" ? actorId : null,
+						projectId,
+						issueId,
+						agentId: input.agentId,
+						visibility: "project",
+					})
+					.returning({ id: conversation.id });
+				await recordThreadEvent(
+					tx,
+					projectId,
+					actorKind,
+					actorId,
+					"thread_created",
+					threadId,
+					"project",
+					{ agentId: input.agentId, issueId },
+				);
+			}
+			let messageId: number | undefined;
+			if (wake) {
+				await tx
+					.update(conversation)
+					.set({
+						actorId:
+							actorKind === "user" ? actorId : (member.sponsorUserId as string),
+					})
+					.where(eq(conversation.id, threadId));
+				const messageValue = {
+					role: "user" as const,
+					content: found.title,
+					timestamp: Date.now(),
+				};
+				if (existing?.status === "running") {
+					await tx.insert(inbox).values({
+						conversationId: threadId,
+						message: messageValue,
+						model: modelRef(turn.model),
+						thinkingLevel: turn.thinking,
+						wake: true,
+					});
+				} else {
+					const [row] = await tx
+						.insert(message)
+						.values({
+							conversationId: threadId,
+							authorKind: actorKind,
+							authorId: actorId,
+							message: messageValue,
+							model: modelRef(turn.model),
+							thinkingLevel: turn.thinking,
+						})
+						.returning({ id: message.id });
+					messageId = row.id;
+				}
+			}
+			return { participant, threadId, messageId };
+		});
+		let runId: string | undefined;
+		if (wake) {
+			await ensureRun(result.threadId, !!result.messageId);
+			const [row] = await db
+				.select({ jobId: conversation.jobId })
+				.from(conversation)
+				.where(eq(conversation.id, result.threadId));
+			runId = row?.jobId ?? undefined;
+		}
+		return {
+			threadId: result.threadId,
+			participant: result.participant,
+			runId,
+		};
+	}
+
+	/**
+	 * Detaches an Agent Member from every Thread it was the Agent of: stops their Runs and Subagents, sets their
+	 * `agent_id` null and deletes its private participant rows; the Threads and messages stay.
+	 */
+	async function detachAgent(projectId: string, agentId: string) {
+		const threads = await db
+			.select({
+				id: conversation.id,
+				status: conversation.status,
+				jobId: conversation.jobId,
+			})
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.projectId, projectId),
+					eq(conversation.agentId, agentId),
+					isNull(conversation.parentId),
+				),
+			);
+		for (const thread of threads) await stopConversation(thread);
+		if (!threads.length) return 0;
+		await db.transaction(async (tx) => {
+			const ids = threads.map((t) => t.id);
+			await tx
+				.update(conversation)
+				.set({ agentId: null })
+				.where(inArray(conversation.id, ids));
+			await tx
+				.delete(threadParticipant)
+				.where(
+					and(
+						inArray(threadParticipant.conversationId, ids),
+						eq(threadParticipant.actorKind, "agent"),
+						eq(threadParticipant.actorId, agentId),
+					),
+				);
+		});
+		return threads.length;
+	}
+
+	const listLimit = (limit: number | undefined) =>
+		Math.min(Math.max(limit ?? 50, 1), 100);
+
+	const encodeListCursor = (at: string, id: string) =>
+		Buffer.from(JSON.stringify({ at, id })).toString("base64url");
+
+	const decodeListCursor = (cursor: string | undefined) => {
+		if (!cursor) return undefined;
+		try {
+			const parsed = JSON.parse(
+				Buffer.from(cursor, "base64url").toString(),
+			) as { at?: unknown; id?: unknown };
+			return typeof parsed.at === "string" && typeof parsed.id === "string"
+				? { at: parsed.at, id: parsed.id }
+				: undefined;
+		} catch {
+			return undefined;
+		}
+	};
+
+	/**
+	 * The Project Threads this Actor may read, newest first: a `project` Thread, or a `private` one the Actor is on;
+	 * optionally filtered by visibility, Agent, Issue, private participant, unread and title, page by page.
+	 */
+	async function listThreads(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		query: {
+			visibility?: "project" | "private";
+			agentId?: string;
+			issueId?: string;
+			participantKind?: ProjectMemberKind;
+			participantId?: string;
+			unread?: boolean;
+			q?: string;
+			cursor?: string;
+			limit?: number;
+		} = {},
+	) {
+		await requireMember(actorKind, actorId, projectId);
+		const limit = listLimit(query.limit);
+		const cursor = decodeListCursor(query.cursor);
+		const visible = or(
+			ne(conversation.visibility, "private"),
+			sql`exists (
+				select 1 from thread_participant tp
+				where tp.conversation_id = ${conversation.id}
+					and tp.actor_kind = ${actorKind} and tp.actor_id = ${actorId}
+			)`,
+		);
+		const unreadAfter = sql`coalesce((
+			select tr.last_read_message_id from thread_read tr
+			where tr.conversation_id = "conversation"."id" and tr.user_id = ${actorId}
+		), 0)`;
+		const unreadCount = sql<number>`(
+			select count(*)::int from message m
+			where m.conversation_id = "conversation"."id" and m.id > ${unreadAfter}
+		)`;
+		const filters = [
+			eq(conversation.projectId, projectId),
+			isNull(conversation.parentId),
+			isNull(conversation.scheduledTaskId),
+			visible,
+			query.visibility
+				? eq(conversation.visibility, query.visibility)
+				: undefined,
+			query.agentId ? eq(conversation.agentId, query.agentId) : undefined,
+			query.issueId ? eq(conversation.issueId, query.issueId) : undefined,
+			query.participantKind && query.participantId
+				? sql`exists (
+						select 1 from thread_participant tp
+						where tp.conversation_id = ${conversation.id}
+							and tp.actor_kind = ${query.participantKind}
+							and tp.actor_id = ${query.participantId}
+					)`
+				: undefined,
+			query.unread === true
+				? sql`${unreadCount} > 0`
+				: query.unread === false
+					? sql`${unreadCount} = 0`
+					: undefined,
+			query.q ? ilike(conversation.title, `%${query.q}%`) : undefined,
+			cursor
+				? sql`(${conversation.updatedAt}, ${conversation.id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`
+				: undefined,
+		];
+		const rows = await db
+			.select({
+				id: conversation.id,
+				title: conversation.title,
+				visibility: conversation.visibility,
+				agentId: conversation.agentId,
+				issueId: conversation.issueId,
+				createdAt: conversation.createdAt,
+				updatedAt: conversation.updatedAt,
+				cursorAt: sql<string>`to_char(${conversation.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
+				lastMessageAt: sql<Date | null>`(
+					select max(m.created_at) from message m where m.conversation_id = "conversation"."id"
+				)`,
+				unreadCount: actorKind === "user" ? unreadCount : sql<number>`0`,
+			})
+			.from(conversation)
+			.where(and(...filters))
+			.orderBy(desc(conversation.updatedAt), desc(conversation.id))
+			.limit(limit + 1);
+		const page = rows.slice(0, limit);
+		const cfg = await config();
+		const privateIds = page
+			.filter((r) => r.visibility === "private")
+			.map((r) => r.id);
+		const participants = privateIds.length
+			? await db
+					.select()
+					.from(threadParticipant)
+					.where(inArray(threadParticipant.conversationId, privateIds))
+					.orderBy(asc(threadParticipant.createdAt))
+			: [];
+		const issueIds = page.flatMap((r) => (r.issueId ? [r.issueId] : []));
+		const issues = issueIds.length
+			? await db
+					.select({
+						id: issue.id,
+						title: issue.title,
+						status: {
+							id: issueStatus.id,
+							name: issueStatus.name,
+							type: issueStatus.type,
+						},
+					})
+					.from(issue)
+					.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+					.where(inArray(issue.id, issueIds))
+			: [];
+		const issueById = new Map(issues.map((i) => [i.id, i]));
+		const byThread = new Map<string, typeof participants>();
+		for (const p of participants) {
+			const list = byThread.get(p.conversationId) ?? [];
+			list.push(p);
+			byThread.set(p.conversationId, list);
+		}
+		const items = page.map(({ cursorAt: _cursorAt, ...row }) => ({
+			...row,
+			agent: row.agentId
+				? {
+						id: row.agentId,
+						name:
+							cfg.agents.find((a) => a.id === row.agentId)?.name ?? row.agentId,
+					}
+				: null,
+			participants: byThread.get(row.id) ?? [],
+			issue: row.issueId ? (issueById.get(row.issueId) ?? null) : null,
+		}));
+		const last = page.at(-1);
+		return {
+			items,
+			next:
+				rows.length > limit && last
+					? encodeListCursor(last.cursorAt, last.id)
+					: undefined,
+		};
+	}
+
+	/** What a User sends into a Conversation or a Thread. */
+	type SendInput = {
+		conversationId?: string;
+		/** The Thread, as the newer name for `conversationId`. */
+		threadId?: string;
+		agentId?: string;
+		text: string;
+		model?: string;
+		thinking?: ThinkingLevel;
+		/** Names `upload` returned; with a Sandbox Provider they are copied into the Sandbox before the Agent sees the message. */
+		attachments?: string[];
+		/** Who the message names; the sender resolves the names. */
+		mentions?: { actorKind: ProjectMemberKind; actorId: string }[];
+		/** Ask an Agent in the Thread to reply; false (the default) is a comment that does not wake one. */
+		wakeAgent?: boolean;
+		/** Starts an Incognito Conversation; an existing one keeps what it started as. */
+		incognito?: boolean;
+		/** Starts a Project Thread; only while starting one. */
+		projectId?: string;
+		/** Sent on the User's behalf from elsewhere: its Runs are Unattended Runs until the User's next message here. */
+		origin?: InputOrigin;
+		/**
+		 * The Integration Session the Conversation it starts is for; refused with `session_open`, starting nothing,
+		 * when that session already has one.
+		 */
+		session?: { kind: IntegrationKind; id: string };
+	};
+
+	/**
+	 * Sends one User message into a Project Thread. A comment is written with its author and starts no Run; a comment
+	 * that arrives while a Run goes waits in the inbox for its next step. Asking an Agent writes the message and starts
+	 * the Run from it, so its author reaches `message`. Mentions are recorded, and in a private Thread invite the User.
+	 */
+	async function sendThread(
+		userId: string,
+		input: SendInput,
+		existing: typeof conversation.$inferSelect | undefined,
+		cfg: Snapshots,
+	) {
+		if (!existing && input.projectId) {
+			if (input.incognito)
+				throw new ConversationError(
+					"A Project Conversation cannot be Incognito",
+					"incognito",
+					"incognito_project",
+				);
+			await writableProjectOrThrow(userId, input.projectId);
+		}
+		const projectId = (existing?.projectId ?? input.projectId) as string;
+
+		const mentions = input.mentions ?? [];
+		for (const mention of mentions) {
+			const [member] = await db
+				.select({ actorId: projectMember.actorId })
+				.from(projectMember)
+				.where(
+					and(
+						eq(projectMember.projectId, projectId),
+						eq(projectMember.actorKind, mention.actorKind),
+						eq(projectMember.actorId, mention.actorId),
+					),
+				);
+			if (!member)
+				throw new ConversationError(
+					"This Actor is not a Member of the Project",
+					"mentions",
+					"participant_invalid",
+				);
+		}
+		const mentionedAgents = mentions
+			.filter((m) => m.actorKind === "agent")
+			.map((m) => m.actorId);
+		const wake = input.wakeAgent ?? false;
+		// the Thread decides its Agent; asking one cannot contradict it
+		let agentId = existing?.agentId ?? input.agentId ?? undefined;
+		let wakingAgent: string | undefined;
+		if (wake) {
+			if (agentId) {
+				if (mentionedAgents.some((id) => id !== agentId))
+					throw new ConversationError(
+						"This Thread has another Agent",
+						"threadId",
+						"thread_has_agent",
+					);
+				wakingAgent = agentId;
+			} else {
+				const candidate = mentionedAgents[0];
+				if (!candidate)
+					throw new ConversationError(
+						"This Thread has no Agent",
+						"threadId",
+						"thread_no_agent",
+					);
+				agentId = candidate;
+				wakingAgent = candidate;
+			}
+		}
+		// an Agent Thread's user_id is its Agent Member's Sponsor; Spending follows that Sponsor
+		const sponsorId =
+			existing?.userId ??
+			(agentId ? ((await agentSponsor(projectId, agentId)) ?? userId) : userId);
+		if ((await spendingLimitStatus(sponsorId))?.reached)
+			throw new ConversationError(
+				SPENDING_LIMIT_USED_UP,
+				"text",
+				"spending_limit_reached",
+			);
+		const turn = resolveTurn(
+			cfg,
+			wakingAgent ?? agentId ?? cfg.defaultAgent?.id,
+			input,
+		);
+		if (!turn)
+			throw new ConversationError(
+				"This Agent is offline",
+				"agentId",
+				"agent_offline",
+			);
+		if (!existing && !turn.agent.pickable)
+			throw new ConversationError(
+				"This Agent cannot be picked",
+				"agentId",
+				"agent_not_pickable",
+			);
+		const content = await expandSkill(cfg, turn.agent, input.text);
+		const attached = await sendAttachments(
+			{ store, orrery },
+			existing?.id,
+			input.attachments ?? [],
+			{
+				sandboxProvider: cfg.sandboxProvider,
+				parse: turn.agent.tools.includes("parse") && !!cfg.tools.parse,
+			},
+		);
+		const messageValue = attached
+			? {
+					role: "user" as const,
+					content: [
+						{ type: "text" as const, text: content },
+						{ type: "text" as const, text: attached.text },
+					],
+					// the User sees their names in place of the second text
+					attachments: attached.attachments,
+					timestamp: Date.now(),
+				}
+			: { role: "user" as const, content, timestamp: Date.now() };
+		const running = existing?.status === "running";
+		const addedAgent =
+			wake && agentId && existing?.agentId !== agentId ? agentId : undefined;
+		const result = await db.transaction(async (tx) => {
+			let id = existing?.id;
+			if (id) {
+				await lockRoot(tx, id);
+				await tx
+					.update(conversation)
+					.set({
+						actorId: userId,
+						subagentsSinceUser: 0,
+						timerRingsSinceUser: 0,
+						awaitingReply: false,
+						unattended: !!input.origin,
+						...(addedAgent ? { agentId: addedAgent } : {}),
+					})
+					.where(eq(conversation.id, id));
+			} else {
+				[{ id }] = await tx
+					.insert(conversation)
+					.values({
+						userId: sponsorId,
+						actorId: userId,
+						agentId: agentId ?? null,
+						projectId,
+						visibility: "project",
+						unattended: !!input.origin,
+					})
+					.returning({ id: conversation.id });
+				await recordThreadEvent(
+					tx,
+					projectId,
+					"user",
+					userId,
+					"thread_created",
+					id,
+					"project",
+					agentId ? { agentId } : {},
+				);
+			}
+			// a private Thread's access list grows with its Agent and with a User it names
+			if (existing?.visibility === "private") {
+				if (addedAgent)
+					await tx
+						.insert(threadParticipant)
+						.values({
+							conversationId: id,
+							actorKind: "agent",
+							actorId: addedAgent,
+							addedByKind: "user",
+							addedById: userId,
+						})
+						.onConflictDoNothing();
+				for (const mention of mentions)
+					if (mention.actorKind === "user")
+						await tx
+							.insert(threadParticipant)
+							.values({
+								conversationId: id,
+								actorKind: "user",
+								actorId: mention.actorId,
+								addedByKind: "user",
+								addedById: userId,
+							})
+							.onConflictDoNothing();
+			}
+			if (running) {
+				// a running Run reads this at its next step; the inbox carries no author
+				await tx.insert(inbox).values({
+					conversationId: id,
+					message: messageValue,
+					model: modelRef(turn.model),
+					thinkingLevel: turn.thinking,
+					origin: input.origin,
+					wake,
+				});
+				return { id, messageId: undefined as number | undefined };
+			}
+			const [row] = await tx
+				.insert(message)
+				.values({
+					conversationId: id,
+					authorKind: "user",
+					authorId: userId,
+					message: messageValue,
+					model: modelRef(turn.model),
+					thinkingLevel: turn.thinking,
+					origin: input.origin,
+				})
+				.returning({ id: message.id });
+			if (mentions.length)
+				await tx
+					.insert(messageMention)
+					.values(
+						mentions.map((mention) => ({
+							messageId: row.id,
+							actorKind: mention.actorKind,
+							actorId: mention.actorId,
+						})),
+					)
+					.onConflictDoNothing();
+			return { id, messageId: row.id as number | undefined };
+		});
+		if (wake) await ensureRun(result.id, !!result.messageId);
+		if (result.messageId) {
+			for (const mention of mentions)
+				if (mention.actorKind === "user")
+					await recordMentionAttention(
+						mention.actorId,
+						{
+							projectId,
+							conversationId: result.id,
+							messageId: result.messageId,
+						},
+						{ actorKind: "user", actorId: userId },
+					);
+			await recordReplyAttention(
+				{
+					projectId,
+					conversationId: result.id,
+					messageId: result.messageId,
+				},
+				{ actorKind: "user", actorId: userId },
+			);
+		}
+		return result.id;
+	}
+
 	return {
 		/** Works on queued Runs in this process, each by `handler`, until the returned function is called. */
 		serveRuns: (handler: RunHandler, options?: ServeOptions) =>
@@ -694,34 +2187,51 @@ export function createConversations({
 				.select(listed)
 				.from(conversation)
 				.leftJoin(project, eq(project.id, conversation.projectId))
-				// a Subagent's Conversation shows only within its parent, a Firing's under its Scheduled Task;
-				// an archived Project's Conversations show only on its own page
+				// personal Conversations only: Project Threads come from `listThreads` / `listProject`.
+				// A Subagent's Conversation shows only within its parent, a Firing's under its Scheduled Task.
 				.where(
 					and(
-						readable(userId),
+						isNull(conversation.projectId),
+						eq(conversation.userId, userId),
 						isNull(conversation.parentId),
 						isNull(conversation.scheduledTaskId),
-						or(isNull(conversation.projectId), eq(project.state, "active")),
 					),
 				)
 				.orderBy(desc(conversation.updatedAt)),
 
-		/** A Project's top-level Conversations, archived included, for one of its Collaborators; undefined when they are not one. */
-		async listProject(userId: string, projectId: string) {
-			if (!(await getProject(userId, projectId))) return undefined;
-			return db
-				.select(listed)
-				.from(conversation)
-				.leftJoin(project, eq(project.id, conversation.projectId))
-				.where(
-					and(
-						eq(conversation.projectId, projectId),
-						isNull(conversation.parentId),
-						isNull(conversation.scheduledTaskId),
-					),
-				)
-				.orderBy(desc(conversation.updatedAt));
+		/**
+		 * A Project's visible Threads, archived included, for one of its Actors; undefined when they are not one.
+		 * The two-argument form is the User actor, kept for callers that have only a User id.
+		 */
+		async listProject(
+			actorKindOrUserId: string,
+			actorIdOrProjectId: string,
+			maybeProjectId?: string,
+		) {
+			const actorKind = (
+				maybeProjectId ? actorKindOrUserId : "user"
+			) as ProjectMemberKind;
+			const actorId = maybeProjectId ? actorIdOrProjectId : actorKindOrUserId;
+			const projectId = maybeProjectId ?? actorIdOrProjectId;
+			if (!(await projectRole(actorKind, actorId, projectId))) return undefined;
+			return (await listThreads(actorKind, actorId, projectId, { limit: 100 }))
+				.items;
 		},
+
+		/** A Project's Threads: `createThread`, `listThreads`, `getThread` and their management. */
+		createThread,
+		listThreads,
+		getThread: readThread,
+		updateThread,
+		addThreadParticipant,
+		removeThreadParticipant,
+		markThreadRead,
+		linkThread,
+		unlinkThread,
+		createIssueFromThread,
+		deleteThread,
+		assignAgent,
+		detachAgent,
 
 		async get(userId: string, id: string) {
 			// one statement, so one snapshot: a write across tables shows whole or not at all, such as a Background Call's end and its Notification
@@ -816,8 +2326,63 @@ export function createConversations({
 			{
 				incognito = false,
 				projectId,
-			}: { incognito?: boolean; projectId?: string } = {},
+				threadId,
+			}: { incognito?: boolean; projectId?: string; threadId?: string } = {},
 		) {
+			if (threadId) {
+				const [thread] = await db
+					.select({
+						id: conversation.id,
+						projectId: conversation.projectId,
+						visibility: conversation.visibility,
+						agentId: conversation.agentId,
+					})
+					.from(conversation)
+					.where(
+						and(eq(conversation.id, threadId), isNull(conversation.parentId)),
+					);
+				if (!thread?.projectId)
+					throw new ConversationError(
+						"Thread not found",
+						"threadId",
+						"not_found",
+					);
+				// a private Thread reads as missing to a non-participant, before the role is judged
+				if (
+					thread.visibility === "private" &&
+					!(
+						await db
+							.select({ actorId: threadParticipant.actorId })
+							.from(threadParticipant)
+							.where(
+								and(
+									eq(threadParticipant.conversationId, threadId),
+									eq(threadParticipant.actorKind, "user"),
+									eq(threadParticipant.actorId, userId),
+								),
+							)
+					).length
+				)
+					throw new ConversationError(
+						"Thread not found",
+						"threadId",
+						"not_found",
+					);
+				await writableProjectOrThrow(userId, thread.projectId);
+				if (!thread.agentId)
+					throw new ConversationError(
+						"This Thread has no Agent",
+						"threadId",
+						"thread_no_agent",
+					);
+				if (thread.agentId !== agentId)
+					throw new ConversationError(
+						"This Thread has another Agent",
+						"threadId",
+						"thread_has_agent",
+					);
+				return thread.id;
+			}
 			if (projectId && incognito)
 				throw new ConversationError(
 					"A Project Conversation cannot be Incognito",
@@ -839,9 +2404,19 @@ export function createConversations({
 					"agentId",
 					"agent_not_pickable",
 				);
+			// a Project Thread's user_id is its Agent Member's Sponsor; a personal Conversation's is its own User
+			const sponsor = projectId
+				? await agentSponsor(projectId, agentId)
+				: undefined;
 			const [{ id }] = await db
 				.insert(conversation)
-				.values({ userId, actorId: userId, agentId, incognito, projectId })
+				.values({
+					userId: sponsor ?? userId,
+					actorId: userId,
+					agentId,
+					incognito,
+					projectId,
+				})
 				.returning({ id: conversation.id });
 			return id;
 		},
@@ -879,50 +2454,31 @@ export function createConversations({
 		 * Puts a user message in the inbox (starting a Conversation when there is no id) and has the Agent reply.
 		 * Refused once the User's Spending Limit is used up.
 		 */
-		async send(
-			userId: string,
-			input: {
-				conversationId?: string;
-				agentId?: string;
-				text: string;
-				model?: string;
-				thinking?: ThinkingLevel;
-				/** Names `upload` returned; with a Sandbox Provider they are copied into the Sandbox before the Agent sees the message. */
-				attachments?: string[];
-				/** Starts an Incognito Conversation; an existing one keeps what it started as. */
-				incognito?: boolean;
-				/** Starts a Project Conversation; only while starting one. */
-				projectId?: string;
-				/** Sent on the User's behalf from elsewhere: its Runs are Unattended Runs until the User's next message here. */
-				origin?: InputOrigin;
-				/**
-				 * The Integration Session the Conversation it starts is for; refused with `session_open`, starting nothing,
-				 * when that session already has one.
-				 */
-				session?: { kind: IntegrationKind; id: string };
-			},
-		) {
-			if (!input.conversationId && input.projectId) {
-				if (input.incognito)
-					throw new ConversationError(
-						"A Project Conversation cannot be Incognito",
-						"incognito",
-						"incognito_project",
-					);
-				await writableProjectOrThrow(userId, input.projectId);
-			}
+		async send(userId: string, input: SendInput) {
+			if (
+				input.threadId &&
+				input.conversationId &&
+				input.threadId !== input.conversationId
+			)
+				throw new ConversationError(
+					"threadId and conversationId must be the same id",
+					"threadId",
+					"invalid",
+				);
+			const idInput = input.threadId ?? input.conversationId;
 			const cfg = await config();
-			const existing = input.conversationId
-				? await owned(userId, input.conversationId)
-				: undefined;
+			const existing = idInput ? await owned(userId, idInput) : undefined;
 			// the User cannot write to a Subagent: only the Agent that started it can
-			if (input.conversationId && (!existing || existing.parentId))
+			if (idInput && (!existing || existing.parentId))
 				throw new ConversationError(
 					"Conversation not found",
 					"conversationId",
 					"not_found",
 				);
 			if (existing) await writableConversationOrThrow(userId, existing);
+			// a Project Thread has its own send rules: comments, mentions and waking its Agent
+			if (existing?.projectId || (!existing && input.projectId))
+				return sendThread(userId, input, existing, cfg);
 			if ((await spendingLimitStatus(userId))?.reached)
 				throw new ConversationError(
 					SPENDING_LIMIT_USED_UP,

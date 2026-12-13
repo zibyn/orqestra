@@ -8,7 +8,9 @@ import {
 	firing,
 	inbox,
 	message,
+	projectMember,
 	subagent,
+	threadParticipant,
 	type UsagePurpose,
 	usage,
 } from "@orqestra/db/schema";
@@ -27,7 +29,9 @@ import {
 } from "@orqestra/models";
 import {
 	deletingProjects,
+	getIssue,
 	getProject,
+	type ProjectRole,
 	updateProject,
 } from "@orqestra/projects";
 import type { SkillFile } from "@orqestra/skills/shared";
@@ -153,6 +157,29 @@ export type RunHandle = {
 	rootConversationId: string;
 	/** The Project the root Conversation belongs to; none for a personal Conversation. */
 	project?: RunProject;
+	/** The Project Thread this Run works in: its audience, Agent and private participants; none for a personal Conversation. */
+	thread?: {
+		id: string;
+		visibility: "project" | "private";
+		agentId: string | null;
+		participants: (typeof threadParticipant.$inferSelect)[];
+	};
+	/** The Thread's Agent as a Project Member, whose role the Run acts with; none for a Thread without one. */
+	agentMember?: {
+		id: string;
+		name: string;
+		role: ProjectRole;
+		sponsorUserId: string;
+	};
+	/** The Issue the Thread is linked to, when it has one. */
+	issue?: {
+		id: string;
+		title: string;
+		status: Awaited<ReturnType<typeof getIssue>>["status"];
+		participants: Awaited<ReturnType<typeof getIssue>>["participants"];
+		links: Awaited<ReturnType<typeof getIssue>>["links"];
+		activity: Awaited<ReturnType<typeof getIssue>>["activity"];
+	};
 	/** The Scheduled Task whose Firing started the top-level Conversation, and that Firing; none otherwise. */
 	scheduledTaskId?: string;
 	firingId?: number;
@@ -324,6 +351,13 @@ export type RunDeps = {
 	memoryService?: MemoryService;
 	/** Deletes a Project already marked `deleting`: its Conversations, Files, objects, Sandbox and rows, keeping Usage. */
 	purgeProject: (projectId: string) => Promise<void>;
+};
+
+/** A Project Thread's Run recalls no personal Conversation: Project knowledge stays in its Brief, Threads and Issues. */
+const noRecall: Recall = {
+	search: async () => [],
+	list: async () => [],
+	open: async () => undefined,
 };
 
 /** Runs in this process, by Conversation id, so a stop request can abort them from the start (compaction included). */
@@ -568,6 +602,54 @@ async function open(
 	});
 	const saved = () => emit({ type: "saved" });
 	const { incognito, unattended, projectId } = root;
+	const isThread = !!projectId;
+	// the Project Run acts for the Thread's Sponsor (its `user_id`), while `actor_id` is the User whose message started it
+	const rootThread =
+		isThread && sub
+			? await db.query.conversation.findFirst({
+					where: eq(conversation.id, conv.rootId),
+				})
+			: conv;
+	const sponsorId = isThread ? (rootThread?.userId ?? conv.userId) : actorId;
+	const threadParticipants =
+		rootThread?.visibility === "private"
+			? await db
+					.select()
+					.from(threadParticipant)
+					.where(eq(threadParticipant.conversationId, rootThread.id))
+					.orderBy(
+						asc(threadParticipant.createdAt),
+						asc(threadParticipant.actorKind),
+						asc(threadParticipant.actorId),
+					)
+			: [];
+	const agentMemberRow =
+		isThread && rootThread?.agentId
+			? (
+					await db
+						.select({
+							role: projectMember.role,
+							sponsorUserId: projectMember.sponsorUserId,
+						})
+						.from(projectMember)
+						.where(
+							and(
+								eq(projectMember.projectId, projectId as string),
+								eq(projectMember.actorKind, "agent"),
+								eq(projectMember.actorId, rootThread.agentId),
+							),
+						)
+				)[0]
+			: undefined;
+	const issueView =
+		isThread && rootThread?.issueId
+			? await getIssue(
+					"user",
+					sponsorId,
+					projectId as string,
+					rootThread.issueId,
+				)
+			: undefined;
 	// the Run keeps the Brief it started with; its Project handle reads and writes through @orqestra/projects
 	const viewed = projectId ? await getProject(actorId, projectId) : undefined;
 	let runProject: RunProject | undefined;
@@ -587,9 +669,39 @@ async function open(
 	return {
 		conversationId,
 		jobId: jobId ?? "",
-		userId: actorId,
+		userId: isThread ? sponsorId : actorId,
 		rootConversationId: conv.rootId,
 		project: runProject,
+		thread:
+			isThread && rootThread
+				? {
+						id: rootThread.id,
+						visibility: rootThread.visibility,
+						agentId: rootThread.agentId,
+						participants: threadParticipants,
+					}
+				: undefined,
+		agentMember:
+			agentMemberRow && rootThread?.agentId
+				? {
+						id: rootThread.agentId,
+						name:
+							cfg.agents.find((a) => a.id === rootThread.agentId)?.name ??
+							rootThread.agentId,
+						role: agentMemberRow.role,
+						sponsorUserId: agentMemberRow.sponsorUserId as string,
+					}
+				: undefined,
+		issue: issueView
+			? {
+					id: issueView.issue.id,
+					title: issueView.issue.title,
+					status: issueView.status,
+					participants: issueView.participants,
+					links: issueView.links,
+					activity: issueView.activity,
+				}
+			: undefined,
 		scheduledTaskId: root.scheduledTaskId ?? undefined,
 		firingId: root.firingId,
 		previousReport:
@@ -628,6 +740,10 @@ async function open(
 				.insert(message)
 				.values({
 					conversationId,
+					// a Run's reply is the Agent's; a Tool result has no author
+					...(m.role === "assistant" && conv.agentId
+						? { authorKind: "agent" as const, authorId: conv.agentId }
+						: {}),
 					message: m,
 					model: modelRef(turn.model),
 					thinkingLevel: turn.thinking,
@@ -702,16 +818,17 @@ async function open(
 			return next;
 		},
 		streamSimple: metered(limit(cfg.streamSimple), {
-			reached: async () => !!(await spendingLimitStatus(actorId))?.reached,
+			reached: async () => !!(await spendingLimitStatus(sponsorId))?.reached,
 			record: (counted) =>
 				db.insert(usage).values({
-					userId: actorId,
+					userId: sponsorId,
 					// the general worker is no Agent Definition
 					agentId: conv.agentId,
 					agentName: conv.agentId === null ? null : turn.agent.name,
 					conversationId: conv.rootId,
 					// the Project the Run worked in; null for a personal Run
 					projectId,
+					issueId: rootThread?.issueId ?? null,
 					scheduledTaskId: root.scheduledTaskId,
 					...counted,
 				}),
@@ -759,15 +876,16 @@ async function open(
 		// an Incognito Conversation's Runs, its Subagents' too, have no memory; nor a Project's, whose other
 		// Collaborators would otherwise read one User's private Memory through the Agent
 		memory:
-			memoryService && !incognito && !projectId && (await memoryOn(actorId))
+			memoryService && !incognito && !projectId && (await memoryOn(sponsorId))
 				? memoryService.forRun({
-						userId: actorId,
+						userId: sponsorId,
 						conversationId,
 						readOnly: !!sub,
 					})
 				: undefined,
-		// a Subagent works within its parent's Conversation, so that is not a past one either
-		recall: recallOf(actorId, conv.rootId),
+		// a Subagent works within its parent's Conversation, so that is not a past one either; a Project Thread
+		// recalls nothing personal
+		recall: isThread ? noRecall : recallOf(sponsorId, conv.rootId),
 		timer: sub
 			? undefined
 			: {

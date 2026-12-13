@@ -124,13 +124,13 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		);
 		expect(await conversations.get("other", id)).toBeUndefined();
 		expect(await conversations.list("other")).toEqual([]);
-		expect(await conversations.list("owner")).toEqual([
-			expect.objectContaining({
-				id,
-				projectId,
-				projectName: "Paper",
-			}),
-		]);
+		// personal listings stay personal; the Project's Threads list on its own page
+		expect(await conversations.list("owner")).toEqual([]);
+		expect(
+			(await conversations.listProject("user", "owner", projectId))?.map(
+				(c) => c.id,
+			),
+		).toEqual([id]);
 	});
 
 	it("refuses Incognito in a Project, and starts one from its first message", async () => {
@@ -444,6 +444,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			text: "hi",
 			projectId,
+			wakeAgent: true,
 		});
 		await waitFor(() => purging.get("owner", id), idle(2));
 		// an unsent upload on another Project Conversation goes with the Conversation
@@ -529,11 +530,13 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			text: "a",
 			projectId,
+			wakeAgent: true,
 		});
 		const second = await conversations.send("owner", {
 			agentId: "plain",
 			text: "b",
 			projectId,
+			wakeAgent: true,
 		});
 		const personal = await conversations.send("owner", {
 			agentId: "plain",
@@ -580,6 +583,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			text: "hi",
 			projectId,
+			wakeAgent: true,
 		});
 		const personal = await conversations.send("owner", {
 			agentId: "plain",
@@ -613,6 +617,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			text: "hi",
 			projectId,
+			wakeAgent: true,
 		});
 		await waitFor(() => conversations.get("owner", id), idle(2));
 
@@ -645,6 +650,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			text: "hi",
 			projectId,
+			wakeAgent: true,
 		});
 		const view = await waitFor(
 			() => conversations.get("owner", id),
@@ -666,12 +672,17 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		await expect(
 			conversations.stopSubagent("viewer", subagentId),
 		).rejects.toMatchObject({ code: "forbidden" });
-		// through the parent only: the list and another User leave it out
+		// through the parent only: the personal list and another User leave it out
 		expect(await conversations.get("other", subagentId)).toBeUndefined();
-		expect((await conversations.list("owner")).map((c) => c.id)).toEqual([id]);
+		expect(await conversations.list("owner")).toEqual([]);
+		expect(
+			(await conversations.listProject("user", "owner", projectId))?.map(
+				(t) => t.id,
+			),
+		).toEqual([id]);
 	});
 
-	it("runs a Project Conversation as the User whose message started the Run", async () => {
+	it("runs a Project Conversation as the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
 		await addUserMember("owner", projectId, {
@@ -685,12 +696,16 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.finish();
 		});
 		const id = await conversations.start("owner", "plain", { projectId });
-		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await conversations.send("ada", {
+			conversationId: id,
+			text: "hi",
+			wakeAgent: true,
+		});
 		await waitFor(() => conversations.get("owner", id), idle(2));
-		expect(seen.find((s) => s.conversationId === id)?.userId).toBe("ada");
+		expect(seen.find((s) => s.conversationId === id)?.userId).toBe("owner");
 	});
 
-	it("records a Project Run's Usage for the User whose message started it", async () => {
+	it("records a Project Run's Usage for the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
 		await addUserMember("owner", projectId, {
@@ -710,7 +725,11 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			{ concurrency: 1 },
 		);
 		const id = await conversations.start("owner", "plain", { projectId });
-		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await conversations.send("ada", {
+			conversationId: id,
+			text: "hi",
+			wakeAgent: true,
+		});
 		await waitFor(() => conversations.get("owner", id), idle(2));
 		const rows = await summarizeUsage({
 			from: new Date(Date.now() - 60_000),
@@ -718,10 +737,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			group: "user",
 			project: projectId,
 		});
-		expect(rows.map((r) => r.key)).toEqual(["ada"]);
+		expect(rows.map((r) => r.key)).toEqual(["owner"]);
 	});
 
-	it("attributes the Run a Retry starts to the Retrier", async () => {
+	it("attributes a Project Run a Retry starts to the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
 		await addUserMember("owner", projectId, {
@@ -736,17 +755,21 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.finish();
 		});
 		const id = await conversations.start("owner", "plain", { projectId });
-		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await conversations.send("ada", {
+			conversationId: id,
+			text: "hi",
+			wakeAgent: true,
+		});
 		await waitFor(
 			() => conversations.get("owner", id),
 			(v) => v?.status === "failed",
 		);
 		expect(await conversations.retry("owner", id)).toBe(true);
 		await waitFor(() => conversations.get("owner", id), idle(2));
-		expect(seen).toEqual(["ada", "owner"]);
+		expect(seen).toEqual(["owner", "owner"]);
 	});
 
-	it("runs a Project Conversation's Subagent as the User whose message started the parent Run", async () => {
+	it("runs a Project Conversation's Subagent as the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
 		await addUserMember("owner", projectId, {
@@ -765,14 +788,18 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.finish(run.isSubagent ? { outcome: "completed" } : undefined);
 		});
 		const id = await conversations.start("owner", "plain", { projectId });
-		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await conversations.send("ada", {
+			conversationId: id,
+			text: "hi",
+			wakeAgent: true,
+		});
 		const view = await waitFor(
 			() => conversations.get("owner", id),
 			(v) => !!v?.subagents.length,
 		);
 		const subagentId = view?.subagents[0].id as string;
 		await waitFor(() => conversations.get("owner", subagentId), idle(2));
-		expect(seen.find((s) => s.id === subagentId)?.userId).toBe("ada");
+		expect(seen.find((s) => s.id === subagentId)?.userId).toBe("owner");
 	});
 
 	it("records a Project Run's Usage with the Project id, a personal Run's with null", async () => {
@@ -793,6 +820,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			text: "hi",
 			projectId,
+			wakeAgent: true,
 		});
 		await waitFor(() => conversations.get("owner", project), idle(2));
 		const personal = await conversations.send("owner", {
