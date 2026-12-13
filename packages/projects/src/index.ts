@@ -26,6 +26,28 @@ import {
 } from "drizzle-orm";
 
 export {
+	type AgentAttentionInput,
+	type Attention,
+	type AttentionActor,
+	type AttentionPage,
+	type AttentionReason,
+	type AttentionSubjectKind,
+	type IssueAttentionContext,
+	type ListAttentionQuery,
+	listAttention,
+	type MessageAttentionContext,
+	markAllAttentionRead,
+	markAttentionRead,
+	type RecordAttentionInput,
+	recordAgentAttention,
+	recordAssignedAttention,
+	recordAttention,
+	recordMentionAttention,
+	recordReplyAttention,
+	recordThreadInviteAttention,
+	type ThreadAttentionContext,
+} from "./attention.ts";
+export {
 	type ActivityPage,
 	type ListActivityQuery,
 	listActivity,
