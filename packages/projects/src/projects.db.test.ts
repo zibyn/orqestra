@@ -74,7 +74,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await createProject("u2", { name: "Theirs" });
 		await expect(createProject("u1", { name: "Two" })).rejects.toMatchObject({
 			name: "ProjectError",
-			code: "max_projects_reached",
+			code: "limit",
 		});
 		expect(await listProjects("u1")).toHaveLength(1);
 		expect(await listProjects("u2")).toHaveLength(1);
@@ -346,7 +346,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 	});
 
 	it("exposes ProjectError with the field and code the api answers", () => {
-		const error = new ProjectError("Too many", "name", "max_projects_reached");
-		expect([error.field, error.code]).toEqual(["name", "max_projects_reached"]);
+		const error = new ProjectError("Too many", "name", "limit");
+		expect([error.field, error.code]).toEqual(["name", "limit"]);
 	});
 });

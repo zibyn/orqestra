@@ -15,6 +15,7 @@ import {
 } from "@orqestra/conversations";
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
+import { usage } from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
 import { sql } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
@@ -60,12 +61,44 @@ const cara: User = {
 	email: "cara@x.io",
 	admin: false,
 };
+const root: User = {
+	id: "root",
+	name: "Root",
+	email: "root@x.io",
+	admin: true,
+};
 
 /** A User who has signed in at least once, as the email lookup reads them. */
 const addUser = (user: User) =>
 	db.execute(sql`insert into "user" (id, name, email, last_active_at)
 		values (${user.id}, ${user.name}, ${user.email ?? null}, now())
 		on conflict (id) do update set email = excluded.email`);
+
+/** A Usage row: one request, ten input and twenty output tokens, at a cost. */
+const used = (
+	userId: string,
+	projectId: string | null,
+	cost: number,
+	at = "2026-01-05T00:00:00Z",
+) =>
+	db.insert(usage).values({
+		userId,
+		projectId,
+		agentId: null,
+		agentName: null,
+		provider: "faux",
+		modelId: "faux-1",
+		conversationId: crypto.randomUUID(),
+		purpose: "step",
+		inputTokens: 10,
+		outputTokens: 20,
+		cacheReadTokens: 1,
+		cacheWriteTokens: 2,
+		cost,
+		createdAt: new Date(at),
+	});
+
+const january = "from=2026-01-01T00%3A00%3A00Z&to=2026-02-01T00%3A00%3A00Z";
 
 /** The app, every request signed in as user. */
 function app(user: User | null) {
@@ -495,6 +528,127 @@ describe.skipIf(!url)("Projects through the api", () => {
 		).toEqual({
 			status: 409,
 			body: { errors: { project: { code: "archived" } } },
+		});
+	});
+
+	it("shows a Project's Usage to its Collaborators, by User or Model, with totals", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		const id = (await app(ada)("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await app(ada)("POST", `/api/projects/${id}/collaborators`, {
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		const other = (await app(bob)("POST", "/api/projects", { name: "Other" }))
+			.body.id as string;
+		await used("ada", id, 2);
+		await used("bob", id, 4);
+		// neither a personal row nor another Project's reaches this Project
+		await used("ada", null, 1);
+		await used("bob", other, 8);
+		// outside the range
+		await used("ada", id, 99, "2026-02-01T00:00:00Z");
+
+		// a Viewer reads it, grouped by the User who ran each request
+		const { status, body } = await app(bob)(
+			"GET",
+			`/api/projects/${id}/usage?${january}`,
+		);
+		expect(status).toBe(200);
+		expect(body.rows).toEqual([
+			{
+				key: "bob",
+				name: "Bob",
+				requests: 1,
+				inputTokens: 10,
+				outputTokens: 20,
+				cacheReadTokens: 1,
+				cacheWriteTokens: 2,
+				cost: 4,
+			},
+			{
+				key: "ada",
+				name: "Ada",
+				requests: 1,
+				inputTokens: 10,
+				outputTokens: 20,
+				cacheReadTokens: 1,
+				cacheWriteTokens: 2,
+				cost: 2,
+			},
+		]);
+		expect(body.totals).toEqual({
+			requests: 2,
+			inputTokens: 20,
+			outputTokens: 40,
+			cacheReadTokens: 2,
+			cacheWriteTokens: 4,
+			cost: 6,
+		});
+		// a Model drill-down is allowed
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/projects/${id}/usage?${january}&group=model`,
+				)
+			).body.rows,
+		).toMatchObject([{ key: "faux/faux-1", requests: 2, cost: 6 }]);
+		// a non-member reads as a missing Project; an unknown group is refused
+		expect(
+			await app(cara)("GET", `/api/projects/${id}/usage?${january}`),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/projects/${id}/usage?${january}&group=agent`,
+				)
+			).status,
+		).toBe(422);
+	});
+
+	it("loads and saves the two Project Limits, which the api then enforces", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		const admin = app(root);
+		const saved = (await admin("GET", "/api/limits")).body.limits;
+		expect(saved).toMatchObject({
+			maxProjectsPerUser: 20,
+			maxCollaboratorsPerProject: 20,
+		});
+		expect(
+			await admin("PUT", "/api/limits", {
+				...saved,
+				maxProjectsPerUser: 1,
+				maxCollaboratorsPerProject: 1,
+			}),
+		).toEqual({ status: 200, body: { errors: {} } });
+		expect((await admin("GET", "/api/limits")).body.limits).toMatchObject({
+			maxProjectsPerUser: 1,
+			maxCollaboratorsPerProject: 1,
+		});
+
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "One" })).body
+			.id as string;
+		expect(await call("POST", "/api/projects", { name: "Two" })).toEqual({
+			status: 422,
+			body: { errors: { name: { code: "limit" } } },
+		});
+		// the Owner fills the only Collaborator place
+		expect(
+			await call("POST", `/api/projects/${id}/collaborators`, {
+				email: "bob@x.io",
+				role: "viewer",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { email: { code: "limit" } } },
 		});
 	});
 });

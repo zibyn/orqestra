@@ -6,7 +6,7 @@ import {
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Composer } from "#/components/Composer";
 import { LibraryFiles } from "#/components/LibraryFiles";
 import { Badge } from "#/components/ui/badge";
@@ -21,10 +21,23 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import {
+	Table,
+	TableBody,
+	TableCell,
+	TableFooter,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from "#/components/ui/table";
 import { Textarea } from "#/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
+import { errorText } from "#/lib/save-errors";
 import { uploadFiles } from "#/lib/uploads";
+import { type UsagePreset, usageRange } from "#/lib/usage";
 import { m } from "#/paraglide/messages";
+import { getLocale } from "#/paraglide/runtime";
 
 export const Route = createFileRoute("/_app/projects_/$projectId")({
 	loader: async ({ params }) => {
@@ -339,6 +352,7 @@ function ProjectView() {
 				)}
 				{error && <p className="pt-2 text-sm text-destructive">{error}</p>}
 			</section>
+			<ProjectUsage projectId={project.id} />
 			{!!conversations.length && (
 				<div className="pb-6">
 					<h2 className="pb-2 text-sm font-medium text-muted-foreground">
@@ -466,5 +480,188 @@ function ProjectView() {
 				<p className="text-sm text-muted-foreground">{m.agent_offline()}</p>
 			)}
 		</div>
+	);
+}
+
+const usagePresets: Record<UsagePreset | "custom", () => string> = {
+	today: m.usage_today,
+	"7d": m.usage_7d,
+	"30d": m.usage_30d,
+	month: m.usage_month,
+	custom: m.usage_custom,
+};
+
+const fetchProjectUsage = (id: string, range: { from: string; to: string }) =>
+	ok(
+		api()
+			.api.projects({ id })
+			.usage.get({ query: { ...range, group: "user" } }),
+	);
+type ProjectUsageData = Awaited<ReturnType<typeof fetchProjectUsage>>;
+
+/** The Project's Usage over a range, by the Collaborator who ran each request, read-only. */
+function ProjectUsage({ projectId }: { projectId: string }) {
+	const [preset, setPreset] = useState<UsagePreset | "custom">("month");
+	const [custom, setCustom] = useState({ from: "", to: "" });
+	const [data, setData] = useState<ProjectUsageData>();
+	const [error, setError] = useState("");
+
+	// fetched in the browser, whose time zone draws the days
+	useEffect(() => {
+		if (preset === "custom" && !(custom.from && custom.to)) return;
+		let current = true;
+		fetchProjectUsage(
+			projectId,
+			usageRange(preset === "custom" ? custom : preset),
+		).then(
+			(r) => {
+				if (!current) return;
+				setData(r);
+				setError("");
+			},
+			(e) => current && setError(errorText(e)),
+		);
+		return () => {
+			current = false;
+		};
+	}, [projectId, preset, custom]);
+
+	const locale = getLocale();
+	const number = (n: number) => n.toLocaleString(locale);
+	const usd = (n: number) =>
+		n.toLocaleString(locale, {
+			style: "currency",
+			currency: "USD",
+			maximumFractionDigits: 4,
+		});
+
+	return (
+		<section className="flex flex-col gap-3 pb-6">
+			<div>
+				<h2 className="text-sm font-medium text-muted-foreground">
+					{m.project_usage()}
+				</h2>
+				<p className="text-sm text-muted-foreground">
+					{m.project_usage_hint()}
+				</p>
+			</div>
+			<div className="flex flex-wrap items-center gap-3">
+				<ToggleGroup
+					variant="outline"
+					spacing={0}
+					value={[preset]}
+					onValueChange={([p]) => p && setPreset(p as typeof preset)}
+				>
+					{(Object.keys(usagePresets) as (keyof typeof usagePresets)[]).map(
+						(p) => (
+							<ToggleGroupItem key={p} value={p}>
+								{usagePresets[p]()}
+							</ToggleGroupItem>
+						),
+					)}
+				</ToggleGroup>
+				{preset === "custom" && (
+					<div className="flex items-center gap-2">
+						<Input
+							type="date"
+							aria-label={m.usage_from()}
+							value={custom.from}
+							onChange={(e) =>
+								setCustom({ ...custom, from: e.currentTarget.value })
+							}
+						/>
+						<span>–</span>
+						<Input
+							type="date"
+							aria-label={m.usage_to()}
+							value={custom.to}
+							onChange={(e) =>
+								setCustom({ ...custom, to: e.currentTarget.value })
+							}
+						/>
+					</div>
+				)}
+			</div>
+			{error && <p className="text-sm text-destructive">{error}</p>}
+			<div className="overflow-x-auto rounded-xl border">
+				<Table>
+					<TableHeader>
+						<TableRow>
+							<TableHead>{m.usage_user()}</TableHead>
+							<TableHead className="text-right">{m.usage_requests()}</TableHead>
+							<TableHead className="text-right">{m.usage_input()}</TableHead>
+							<TableHead className="text-right">{m.usage_output()}</TableHead>
+							<TableHead className="text-right">
+								{m.usage_cache_read()}
+							</TableHead>
+							<TableHead className="text-right">
+								{m.usage_cache_write()}
+							</TableHead>
+							<TableHead className="text-right">{m.usage_cost()}</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{data?.rows.length === 0 && (
+							<TableRow>
+								<TableCell
+									colSpan={7}
+									className="text-center text-muted-foreground"
+								>
+									{m.usage_none()}
+								</TableCell>
+							</TableRow>
+						)}
+						{data?.rows.map((r) => (
+							<TableRow key={r.key ?? ""}>
+								<TableCell className="font-medium">{r.name}</TableCell>
+								<TableCell className="text-right">
+									{number(r.requests)}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(r.inputTokens)}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(r.outputTokens)}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(r.cacheReadTokens)}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(r.cacheWriteTokens)}
+								</TableCell>
+								<TableCell className="text-right">{usd(r.cost)}</TableCell>
+							</TableRow>
+						))}
+					</TableBody>
+					{data && data.rows.length > 0 && (
+						<TableFooter>
+							<TableRow>
+								<TableCell className="font-medium">
+									{m.project_usage_total()}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(data.totals.requests)}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(data.totals.inputTokens)}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(data.totals.outputTokens)}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(data.totals.cacheReadTokens)}
+								</TableCell>
+								<TableCell className="text-right">
+									{number(data.totals.cacheWriteTokens)}
+								</TableCell>
+								<TableCell className="text-right">
+									{usd(data.totals.cost)}
+								</TableCell>
+							</TableRow>
+						</TableFooter>
+					)}
+				</Table>
+			</div>
+		</section>
 	);
 }

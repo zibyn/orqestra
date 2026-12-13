@@ -56,6 +56,14 @@ const fields: {
 	},
 	{ key: "maxSubagentDepth", label: m.limit_max_subagent_depth, max: 3 },
 	{
+		key: "maxProjectsPerUser",
+		label: m.limit_max_projects_per_user,
+	},
+	{
+		key: "maxCollaboratorsPerProject",
+		label: m.limit_max_collaborators_per_project,
+	},
+	{
 		key: "backgroundCallMaxDuration",
 		label: m.limit_background_call_max_duration,
 		minutes: true,

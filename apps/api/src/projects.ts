@@ -1,6 +1,7 @@
 import {
 	type Conversations,
 	enqueueProjectPurge,
+	summarizeUsage,
 } from "@orqestra/conversations";
 import {
 	addCollaborator,
@@ -21,10 +22,18 @@ import { Elysia } from "elysia";
 import { z } from "zod";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
+import { instant } from "./usage.ts";
 
 const idParams = z.object({ id: z.uuid() });
 const collaboratorParams = idParams.extend({ userId: z.string().min(1) });
 const role = z.enum(["editor", "viewer"]);
+
+/** A Project's Usage over a range: by the Collaborator who ran each request, or by Model. */
+const projectUsageQuery = z.object({
+	from: instant,
+	to: instant,
+	group: z.enum(["user", "model"]).default("user"),
+});
 
 /** What a User does with their Projects; one they do not take part in reads as not found. */
 export const projectRoutes = (
@@ -183,4 +192,31 @@ export const projectRoutes = (
 				return project;
 			},
 			{ params: idParams },
+		)
+		/** Every Collaborator, a Viewer too, reads the Project's Usage over a range. */
+		.get(
+			"/projects/:id/usage",
+			async ({ user, params, query }) => {
+				if (!(await getProject(user.id, params.id)))
+					throw new ProjectError("Project not found", "project", "not_found");
+				const rows = await summarizeUsage({ ...query, project: params.id });
+				const totals = {
+					requests: 0,
+					inputTokens: 0,
+					outputTokens: 0,
+					cacheReadTokens: 0,
+					cacheWriteTokens: 0,
+					cost: 0,
+				};
+				for (const row of rows) {
+					totals.requests += row.requests;
+					totals.inputTokens += row.inputTokens;
+					totals.outputTokens += row.outputTokens;
+					totals.cacheReadTokens += row.cacheReadTokens;
+					totals.cacheWriteTokens += row.cacheWriteTokens;
+					totals.cost += row.cost;
+				}
+				return { rows, totals };
+			},
+			{ params: idParams, query: projectUsageQuery },
 		);

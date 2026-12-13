@@ -89,6 +89,8 @@ const endpoints: [string, string, unknown?][] = [
 			unattendedMaxSteps: 50,
 			unattendedMaxDuration: 1800,
 			maxSubagentDepth: 2,
+			maxProjectsPerUser: 20,
+			maxCollaboratorsPerProject: 20,
 		},
 	],
 	["GET", "/api/agents"],

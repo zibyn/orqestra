@@ -94,7 +94,7 @@ export async function createProject(
 			throw new ProjectError(
 				"You have reached the limit of Projects",
 				"name",
-				"max_projects_reached",
+				"limit",
 			);
 		const [{ id }] = await tx
 			.insert(project)

@@ -208,6 +208,8 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			unattendedMaxSteps: 50,
 			unattendedMaxDuration: 1800,
 			maxSubagentDepth: 2,
+			maxProjectsPerUser: 20,
+			maxCollaboratorsPerProject: 20,
 			spendingLimit: { mode: "unlimited" as const },
 			resetTimeZone: "UTC",
 			backgroundCallMaxDuration: 86400,
@@ -237,6 +239,13 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			expect(
 				limitsInput.safeParse({ ...defaults, unattendedMaxSteps: 0 }).success,
 			).toBe(false);
+			for (const [field, value] of [
+				["maxProjectsPerUser", 0],
+				["maxCollaboratorsPerProject", -1],
+			] as const)
+				expect(
+					limitsInput.safeParse({ ...defaults, [field]: value }).success,
+				).toBe(false);
 			// a Background Call is tracked from a minute to 30 days
 			for (const backgroundCallMaxDuration of [59, 30 * 86400 + 1, 90.5])
 				expect(
