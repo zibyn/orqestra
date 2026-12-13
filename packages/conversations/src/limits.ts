@@ -27,6 +27,8 @@ export interface Limits {
 	maxProjectsPerUser: number;
 	/** Collaborators a Project may have, including its Owner. */
 	maxCollaboratorsPerProject: number;
+	/** Issues a Project may hold, done and canceled included. */
+	maxIssuesPerProject: number;
 	/** The default Spending Limit, every User's unless they have their own. */
 	spendingLimit: SpendingLimit;
 	/** The IANA time zone whose calendar months Spending Limits cover. */
@@ -49,6 +51,7 @@ export const DEFAULT_LIMITS: Limits = {
 	maxSubagentDepth: 2,
 	maxProjectsPerUser: DEFAULT_MAX_PROJECTS_PER_USER,
 	maxCollaboratorsPerProject: DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
+	maxIssuesPerProject: 500,
 	spendingLimit: { mode: "unlimited" },
 	resetTimeZone: "UTC",
 	backgroundCallMaxDuration: 24 * 60 * 60,
@@ -69,6 +72,8 @@ export const limitsInput = z.object({
 	maxSubagentDepth: z.number().int().min(1).max(3),
 	maxProjectsPerUser: count,
 	maxCollaboratorsPerProject: count,
+	/** Issues a Project may hold, done and canceled included; 1 to 100,000. */
+	maxIssuesPerProject: z.number().int().min(1).max(100_000),
 	/** Every User's, unless the User has their own. */
 	spendingLimit,
 	/** Where a calendar month of Spending Limits begins and ends. */

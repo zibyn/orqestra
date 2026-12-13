@@ -145,7 +145,7 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 	});
 	afterAll(() => stopWorker?.());
 
-	it("lists every Project's metadata to an Admin, and no Brief, Conversation or File content", async () => {
+	it("lists every Project's metadata and counts to an Admin, and no Brief, Conversation, Issue or File content", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		const call = app(ada);
@@ -160,6 +160,29 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 			email: "bob@x.io",
 			role: "viewer",
 		});
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		await call("POST", `/api/projects/${id}/threads`, {
+			visibility: "project",
+			title: "Plan",
+		});
+		await call("POST", `/api/projects/${id}/issues`, { title: "Open one" });
+		const done = await call("POST", `/api/projects/${id}/issues`, {
+			title: "Done one",
+		});
+		const statuses = (await call("GET", `/api/projects/${id}/statuses`))
+			.body as {
+			id: string;
+			type: string;
+		}[];
+		await call(
+			"PATCH",
+			`/api/projects/${id}/issues/${done.body.issue.id as string}`,
+			{ statusId: statuses.find((status) => status.type === "done")?.id },
+		);
 
 		const listed = await app(root)("GET", "/api/admin/projects");
 		expect(listed.status).toBe(200);
@@ -168,21 +191,39 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 				id,
 				name: "Paper",
 				owner: { id: "ada", name: "Ada", email: "ada@x.io" },
-				collaborators: 2,
+				memberCount: 3,
+				agentCount: 1,
+				threadCount: 1,
+				issueCount: 2,
+				openIssueCount: 1,
 				state: "active",
 				createdAt: expect.any(String),
 				updatedAt: expect.any(String),
 			},
 		]);
 		expect(Object.keys(listed.body[0]).sort()).toEqual([
-			"collaborators",
+			"agentCount",
 			"createdAt",
 			"id",
+			"issueCount",
+			"memberCount",
 			"name",
+			"openIssueCount",
 			"owner",
 			"state",
+			"threadCount",
 			"updatedAt",
 		]);
+		// metadata only: no Brief, description, Thread title or Issue title travels to the console
+		const serialized = JSON.stringify(listed.body);
+		for (const content of [
+			"a private Brief",
+			"a private description",
+			"Plan",
+			"Open one",
+			"Done one",
+		])
+			expect(serialized).not.toContain(content);
 	});
 
 	it("refuses every Admin Project route to a signed-out request and to a Member", async () => {
@@ -246,6 +287,26 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 		).toEqual({
 			status: 404,
 			body: { errors: { project: { code: "not_found" } } },
+		});
+	});
+
+	it("refuses an Agent as the Owner with owner_must_be_user", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		expect(
+			await app(root)("POST", `/api/admin/projects/${id}/owner`, {
+				userId: "faux",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { userId: { code: "owner_must_be_user" } } },
 		});
 	});
 

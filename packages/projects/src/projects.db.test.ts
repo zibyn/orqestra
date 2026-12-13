@@ -634,7 +634,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await finishPurge(gone);
 	});
 
-	it("lists every Project's metadata to an Admin, with its Owner and Member count, and no content", async () => {
+	it("lists every Project's metadata and counts to an Admin, with its Owner, and no content", async () => {
 		await addUser("ada", "ada@x.io");
 		await addUser("bob", "bob@x.io");
 		const id = await createProject("ada", { name: "Paper" });
@@ -644,6 +644,38 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		});
 		await addUserMember("ada", id, { email: "bob@x.io", role: "viewer" });
 		await addAgentMember("ada", id, { agentId: "helper", role: "viewer" });
+		await db
+			.insert(schema.conversation)
+			.values({ userId: "ada", projectId: id, visibility: "project" });
+		const [type] = await db
+			.select({ id: schema.issueType.id })
+			.from(schema.issueType)
+			.where(eq(schema.issueType.projectId, id))
+			.limit(1);
+		const statuses = await db
+			.select({ id: schema.issueStatus.id, type: schema.issueStatus.type })
+			.from(schema.issueStatus)
+			.where(eq(schema.issueStatus.projectId, id));
+		const statusId = (type: string) =>
+			statuses.find((status) => status.type === type)?.id as string;
+		await db.insert(schema.issue).values([
+			{
+				projectId: id,
+				typeId: type.id,
+				title: "Open one",
+				statusId: statusId("todo"),
+				createdByKind: "user",
+				createdById: "ada",
+			},
+			{
+				projectId: id,
+				typeId: type.id,
+				title: "Done one",
+				statusId: statusId("done"),
+				createdByKind: "user",
+				createdById: "ada",
+			},
+		]);
 		const other = await createProject("cara", { name: "Other" });
 
 		const rows = await listProjectsForAdmin();
@@ -652,20 +684,28 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 			id,
 			name: "Paper",
 			owner: { id: "ada", name: "ada", email: "ada@x.io" },
-			// Users and Agents alike count towards the Members limit
-			collaborators: 3,
+			// Users and Agents alike count as Members
+			memberCount: 3,
+			agentCount: 1,
+			threadCount: 1,
+			issueCount: 2,
+			openIssueCount: 1,
 			state: "active",
 			createdAt: expect.any(Date),
 			updatedAt: expect.any(Date),
 		});
-		// metadata only: no Brief, description or other content columns
+		// metadata and counts only: no Brief, description or other content columns
 		expect(Object.keys(paper ?? {}).sort()).toEqual([
-			"collaborators",
+			"agentCount",
 			"createdAt",
 			"id",
+			"issueCount",
+			"memberCount",
 			"name",
+			"openIssueCount",
 			"owner",
 			"state",
+			"threadCount",
 			"updatedAt",
 		]);
 		// every Project, not only one the Admin takes part in

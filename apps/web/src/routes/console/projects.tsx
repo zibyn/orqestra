@@ -106,7 +106,19 @@ function AdminProjectsPage() {
 							<TableHead>{m.project_name()}</TableHead>
 							<TableHead>{m.admin_projects_owner()}</TableHead>
 							<TableHead className="text-right">
-								{m.admin_projects_collaborators()}
+								{m.admin_projects_members()}
+							</TableHead>
+							<TableHead className="text-right">
+								{m.admin_projects_agents()}
+							</TableHead>
+							<TableHead className="text-right">
+								{m.admin_projects_threads()}
+							</TableHead>
+							<TableHead className="text-right">
+								{m.admin_projects_issues()}
+							</TableHead>
+							<TableHead className="text-right">
+								{m.admin_projects_open_issues()}
 							</TableHead>
 							<TableHead>{m.admin_projects_state()}</TableHead>
 							<TableHead>{m.admin_projects_created()}</TableHead>
@@ -119,7 +131,7 @@ function AdminProjectsPage() {
 						{projects.length === 0 && (
 							<TableRow>
 								<TableCell
-									colSpan={6}
+									colSpan={10}
 									className="text-center text-muted-foreground"
 								>
 									{m.project_empty()}
@@ -144,7 +156,19 @@ function AdminProjectsPage() {
 									)}
 								</TableCell>
 								<TableCell className="text-right">
-									{project.collaborators.toLocaleString(locale)}
+									{project.memberCount.toLocaleString(locale)}
+								</TableCell>
+								<TableCell className="text-right">
+									{project.agentCount.toLocaleString(locale)}
+								</TableCell>
+								<TableCell className="text-right">
+									{project.threadCount.toLocaleString(locale)}
+								</TableCell>
+								<TableCell className="text-right">
+									{project.issueCount.toLocaleString(locale)}
+								</TableCell>
+								<TableCell className="text-right">
+									{project.openIssueCount.toLocaleString(locale)}
 								</TableCell>
 								<TableCell>{stateLabels[project.state]()}</TableCell>
 								<TableCell>

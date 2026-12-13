@@ -64,6 +64,11 @@ const fields: {
 		label: m.limit_max_collaborators_per_project,
 	},
 	{
+		key: "maxIssuesPerProject",
+		label: m.limit_max_issues_per_project,
+		max: 100_000,
+	},
+	{
 		key: "backgroundCallMaxDuration",
 		label: m.limit_background_call_max_duration,
 		minutes: true,

@@ -305,20 +305,28 @@ export async function listProjects(userId: string) {
 	);
 }
 
-/** A Project as an Admin sees it: its metadata and Owner, never its Brief, Conversations, Files or usage. */
+/** A Project as an Admin sees it: its metadata, Owner and counts, never its Brief, Conversations, Files or usage. */
 export type AdminProject = {
 	id: string;
 	name: string;
 	owner: { id: string; name: string; email: string | null } | null;
-	collaborators: number;
+	/** User and Agent Members alike. */
+	memberCount: number;
+	agentCount: number;
+	/** Project Threads: Conversations with a Project and no Subagent parent. */
+	threadCount: number;
+	/** Every Issue, done and canceled included. */
+	issueCount: number;
+	/** Issues whose Status type is todo or active. */
+	openIssueCount: number;
 	state: (typeof project.$inferSelect)["state"];
 	createdAt: Date;
 	updatedAt: Date;
 };
 
 /**
- * Every Project on the instance, for the Admin console, most recently updated first: metadata only, read without
- * touching the content columns. A Project whose purge has begun stays visible, marked `deleting`, until it is gone.
+ * Every Project on the instance, for the Admin console, most recently updated first: metadata and counts only, read
+ * without touching the content columns. A Project whose purge has begun stays visible, marked `deleting`, until it is gone.
  */
 export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 	const rows = await db
@@ -331,8 +339,24 @@ export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 			ownerId: user.id,
 			ownerName: user.name,
 			ownerEmail: user.email,
-			collaborators: sql<number>`(
+			memberCount: sql<number>`(
 				select count(*) from project_member pm where pm.project_id = ${project.id}
+			)::int`,
+			agentCount: sql<number>`(
+				select count(*) from project_member pm
+				where pm.project_id = ${project.id} and pm.actor_kind = 'agent'
+			)::int`,
+			threadCount: sql<number>`(
+				select count(*) from conversation c
+				where c.project_id = ${project.id} and c.parent_id is null
+			)::int`,
+			issueCount: sql<number>`(
+				select count(*) from issue i where i.project_id = ${project.id}
+			)::int`,
+			openIssueCount: sql<number>`(
+				select count(*) from issue i
+				join issue_status s on s.id = i.status_id
+				where i.project_id = ${project.id} and s.type in ('todo', 'active')
 			)::int`,
 		})
 		.from(project)
@@ -352,7 +376,11 @@ export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 		owner: row.ownerId
 			? { id: row.ownerId, name: row.ownerName ?? "", email: row.ownerEmail }
 			: null,
-		collaborators: row.collaborators,
+		memberCount: row.memberCount,
+		agentCount: row.agentCount,
+		threadCount: row.threadCount,
+		issueCount: row.issueCount,
+		openIssueCount: row.openIssueCount,
 		state: row.state,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
