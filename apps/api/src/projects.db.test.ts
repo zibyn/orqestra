@@ -384,4 +384,68 @@ describe.skipIf(!url)("Projects through the api", () => {
 			errors: { incognito: { code: "incognito_project" } },
 		});
 	});
+
+	it("updates the Brief through PATCH for an Owner or Editor, and refuses a Viewer, non-member or archived Project", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const id = (await app(ada)("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await app(ada)("POST", `/api/projects/${id}/collaborators`, {
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await app(ada)("POST", `/api/projects/${id}/collaborators`, {
+			email: "cara@x.io",
+			role: "viewer",
+		});
+
+		expect(
+			await app(bob)("PATCH", `/api/projects/${id}`, {
+				brief: "Goal: reproduce.",
+			}),
+		).toEqual({
+			status: 200,
+			body: expect.objectContaining({ id, brief: "Goal: reproduce." }),
+		});
+		expect((await app(ada)("GET", `/api/projects/${id}`)).body.brief).toBe(
+			"Goal: reproduce.",
+		);
+
+		expect(
+			await app(cara)("PATCH", `/api/projects/${id}`, { brief: "Mine." }),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await app({
+				id: "eve",
+				name: "Eve",
+				email: "eve@x.io",
+				admin: false,
+			})("PATCH", `/api/projects/${id}`, { brief: "Mine." }),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect(
+			await app(ada)("PATCH", `/api/projects/${id}`, {
+				brief: "x".repeat(20_001),
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { brief: { code: "too_long" } } },
+		});
+
+		await db.execute(
+			sql`update project set state = 'archived' where id = ${id}`,
+		);
+		expect(
+			await app(ada)("PATCH", `/api/projects/${id}`, { brief: "Too late." }),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+	});
 });

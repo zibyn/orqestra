@@ -9,6 +9,7 @@ import {
 	removeCollaborator,
 	transferOwner,
 	updateCollaboratorRole,
+	updateProject,
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
@@ -60,6 +61,19 @@ export const projectRoutes = (
 				return project;
 			},
 			{ params: idParams },
+		)
+		/** Changes the name, description or Brief; the Brief replaces the stored one whole. */
+		.patch(
+			"/projects/:id",
+			async ({ user, params, body }) => updateProject(user.id, params.id, body),
+			{
+				params: idParams,
+				body: z.object({
+					name: z.string().optional(),
+					description: z.string().optional(),
+					brief: z.string().optional(),
+				}),
+			},
 		)
 		/** Every Collaborator may see who else is in the Project, and with what role. */
 		.get(

@@ -17,6 +17,7 @@ const {
 	removeCollaborator,
 	transferOwner,
 	updateCollaboratorRole,
+	updateProject,
 } = await import("./index.ts");
 
 /** A User who has signed in at least once, as the email lookup reads them. */
@@ -177,6 +178,87 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		expect(await listCollaborators(id)).toEqual([
 			expect.objectContaining({ userId: "owner", role: "owner" }),
 		]);
+	});
+
+	it("lets an Editor replace the Brief whole, last write winning", async () => {
+		await addUser("ada", "ada@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", id, "ada@x.io", "editor");
+
+		expect(
+			await updateProject("ada", id, { brief: "Goal: reproduce." }),
+		).toEqual(expect.objectContaining({ id, brief: "Goal: reproduce." }));
+		expect((await getProject("ada", id))?.brief).toBe("Goal: reproduce.");
+
+		await updateProject("ada", id, { brief: "Now: write it up." });
+		expect((await getProject("ada", id))?.brief).toBe("Now: write it up.");
+	});
+
+	it("refuses a Viewer's write and reads a non-Collaborator's as missing", async () => {
+		await addUser("ada", "ada@x.io");
+		await addUser("eve", "eve@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", id, "ada@x.io", "viewer");
+
+		await expect(
+			updateProject("ada", id, { brief: "Mine now." }),
+		).rejects.toMatchObject({ field: "project", code: "forbidden" });
+		await expect(
+			updateProject("eve", id, { brief: "Mine now." }),
+		).rejects.toMatchObject({ field: "project", code: "not_found" });
+		expect((await getProject("owner", id))?.brief).toBe("");
+	});
+
+	it("refuses a write to an archived Project", async () => {
+		const id = await createProject("owner", { name: "Paper" });
+		await db
+			.update(schema.project)
+			.set({ state: "archived" })
+			.where(sql`${schema.project.id} = ${id}`);
+
+		await expect(
+			updateProject("owner", id, { brief: "Too late." }),
+		).rejects.toMatchObject({ field: "project", code: "archived" });
+		expect((await getProject("owner", id))?.brief).toBe("");
+	});
+
+	it("validates the Brief, name and description, leaving absent fields alone", async () => {
+		const id = await createProject("owner", { name: "Paper" });
+		await updateProject("owner", id, { brief: "Started." });
+
+		await expect(
+			updateProject("owner", id, { brief: "x".repeat(20_001) }),
+		).rejects.toMatchObject({ field: "brief", code: "too_long" });
+		await expect(
+			updateProject("owner", id, { name: "  " }),
+		).rejects.toMatchObject({ field: "name", code: "required" });
+		await expect(
+			updateProject("owner", id, { name: "x".repeat(101) }),
+		).rejects.toMatchObject({ field: "name", code: "too_long" });
+		await expect(
+			updateProject("owner", id, { description: "x".repeat(501) }),
+		).rejects.toMatchObject({ field: "description", code: "too_long" });
+
+		const saved = await updateProject("owner", id, {
+			brief: "x".repeat(20_000),
+			name: "  Renamed  ",
+			description: "x".repeat(500),
+		});
+		expect(saved).toEqual(
+			expect.objectContaining({
+				name: "Renamed",
+				description: "x".repeat(500),
+				brief: "x".repeat(20_000),
+			}),
+		);
+
+		await updateProject("owner", id, { name: "Renamed again" });
+		expect(await getProject("owner", id)).toEqual(
+			expect.objectContaining({
+				name: "Renamed again",
+				brief: "x".repeat(20_000),
+			}),
+		);
 	});
 
 	it("exposes ProjectError with the field and code the api answers", () => {

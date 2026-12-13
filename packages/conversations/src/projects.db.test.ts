@@ -17,9 +17,8 @@ const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { testMemoryService } = await import("@orqestra/memory/testing");
-const { addCollaborator, createProject, removeCollaborator } = await import(
-	"@orqestra/projects"
-);
+const { addCollaborator, createProject, removeCollaborator, updateProject } =
+	await import("@orqestra/projects");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const agent = (id: string): AgentDefinition => ({
@@ -294,6 +293,39 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		const byId = Object.fromEntries(seen.map((s) => [s.id, s.memory]));
 		expect(byId[personal]).toBe(true);
 		expect(byId[project]).toBe(false);
+	});
+
+	it("gives each Run the Brief as it started, and a fresh read the stored one", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		await updateProject("owner", projectId, { brief: "First." });
+		let seen: unknown;
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			const atStart = {
+				name: run.project?.name,
+				brief: run.project?.brief,
+				canWrite: run.project?.canWrite,
+				memory: run.memory,
+			};
+			// an edit while the Run goes applies from the next Run
+			await updateProject("owner", projectId, { brief: "Second." });
+			seen = { ...atStart, readNow: await run.project?.readBrief() };
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const id = await conversations.send("owner", {
+			agentId: "plain",
+			text: "hi",
+			projectId,
+		});
+		await waitFor(() => conversations.get("owner", id), idle(2));
+
+		expect(seen).toEqual({
+			name: "Paper",
+			brief: "First.",
+			canWrite: true,
+			memory: undefined,
+			readNow: "Second.",
+		});
 	});
 
 	it("carries the Project into its Subagent, visible only through the parent", async () => {

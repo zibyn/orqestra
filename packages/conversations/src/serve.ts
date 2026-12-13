@@ -25,6 +25,7 @@ import {
 	type StreamSimple,
 	type ThinkingLevel,
 } from "@orqestra/models";
+import { getProject, updateProject } from "@orqestra/projects";
 import type { SkillFile } from "@orqestra/skills/shared";
 import type { SandboxProvider } from "@orqestra/tools";
 import { createPostgresBackend, Worker } from "bullmq";
@@ -91,6 +92,20 @@ export class RunTimedOut extends Error {
 	}
 }
 
+/** A Project Run's Project: its Brief as the Run started, and the top-level Agent's way to read or replace it. */
+export type RunProject = {
+	id: string;
+	name: string;
+	/** The Brief as it stood when the Run started; a later edit applies from the next Run. */
+	brief: string;
+	/** The Run's User may write the Project: an Owner or Editor of an active Project. */
+	canWrite: boolean;
+	/** The Brief stored now, rather than the Run-start snapshot. */
+	readBrief(): Promise<string>;
+	/** Replaces the Brief whole and returns the new value. */
+	updateBrief(text: string): Promise<string>;
+};
+
 export type Turn = NonNullable<ReturnType<typeof resolveTurn>>;
 /**
  * What a Run's Agent was shown of its User's Memory, kept in the Conversation for the next Runs to start from: a `snapshot` (the Memory
@@ -130,6 +145,8 @@ export type RunHandle = {
 	userId: string;
 	/** The top-level Conversation: the Run's own for a top-level Run. */
 	rootConversationId: string;
+	/** The Project the root Conversation belongs to; none for a personal Conversation. */
+	project?: RunProject;
 	/** The Scheduled Task whose Firing started the top-level Conversation, and that Firing; none otherwise. */
 	scheduledTaskId?: string;
 	firingId?: number;
@@ -541,12 +558,30 @@ async function open(
 	});
 	const saved = () => emit({ type: "saved" });
 	const { incognito, unattended, projectId } = root;
+	// the Run keeps the Brief it started with; its Project handle reads and writes through @orqestra/projects
+	const viewed = projectId
+		? await getProject(conv.userId, projectId)
+		: undefined;
+	let runProject: RunProject | undefined;
+	if (projectId && viewed) {
+		const id = projectId;
+		runProject = {
+			id,
+			name: viewed.name,
+			brief: viewed.brief,
+			canWrite: viewed.state === "active" && viewed.role !== "viewer",
+			readBrief: async () => (await getProject(conv.userId, id))?.brief ?? "",
+			updateBrief: async (text) =>
+				(await updateProject(conv.userId, id, { brief: text })).brief,
+		};
+	}
 
 	return {
 		conversationId,
 		jobId: jobId ?? "",
 		userId: conv.userId,
 		rootConversationId: conv.rootId,
+		project: runProject,
 		scheduledTaskId: root.scheduledTaskId ?? undefined,
 		firingId: root.firingId,
 		previousReport:

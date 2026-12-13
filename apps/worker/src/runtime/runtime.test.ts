@@ -20,7 +20,12 @@ import {
 	TracerProvider,
 } from "@opentelemetry/sdk-trace";
 import { type AgentDefinition, resolveTurn } from "@orqestra/agents";
-import type { MemoryMessage, Transcript, Turn } from "@orqestra/conversations";
+import type {
+	MemoryMessage,
+	RunHandle,
+	Transcript,
+	Turn,
+} from "@orqestra/conversations";
 import { DEFAULT_LIMITS } from "@orqestra/conversations";
 import { messageText } from "@orqestra/conversations/shared";
 import { memoryRun as memoryRunOf } from "@orqestra/conversations/testing";
@@ -2234,5 +2239,187 @@ describe("runAgent traces", () => {
 				end === "stop" ? "stopped" : "partial",
 			);
 		}
+	});
+});
+
+describe("runAgent in a Project", () => {
+	const projectOf = (brief = "", canWrite = true) => {
+		let stored = brief;
+		return {
+			handle: {
+				id: "p1",
+				name: "Paper",
+				brief,
+				canWrite,
+				readBrief: async () => stored,
+				updateBrief: async (text) => (stored = text),
+			} satisfies NonNullable<RunHandle["project"]>,
+			stored: () => stored,
+		};
+	};
+
+	it("puts the Project's name and Brief in the prompt of a top-level and a Subagent Run", async () => {
+		const top = projectOf("Goal: reproduce the result.");
+		let topPrompt = "";
+		script([
+			(c) => {
+				topPrompt = JSON.stringify(c.messages[0]);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const topRun = memoryRun({
+			transcript: transcript(user("hi")),
+			turn: turn(),
+			project: top.handle,
+		});
+		await runAgent(topRun.run, deps());
+		expect(topPrompt).toContain("Paper");
+		expect(topPrompt).toContain("Goal: reproduce the result.");
+
+		const sub = projectOf("Goal: reproduce the result.");
+		let subPrompt = "";
+		script([
+			(c) => {
+				subPrompt = JSON.stringify(c.messages[0]);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const subRun = memoryRun({
+			transcript: transcript(user("dig")),
+			turn: turn(),
+			isSubagent: true,
+			project: sub.handle,
+		});
+		await runAgent(subRun.run, deps());
+		expect(subPrompt).toContain("Paper");
+		expect(subPrompt).toContain("Goal: reproduce the result.");
+	});
+
+	it("offers a top-level writer the project_brief Tool, which reads and replaces the Brief whole", async () => {
+		const project = projectOf("Old brief.");
+		const contexts: Context[] = [];
+		script([
+			fauxAssistantMessage(fauxToolCall("project_brief", {})),
+			fauxAssistantMessage(
+				fauxToolCall("project_brief", { brief: "New brief." }),
+			),
+			(c) => {
+				contexts.push(c);
+				return fauxAssistantMessage("done");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("update the brief")),
+			turn: turn(),
+			project: project.handle,
+		});
+		await runAgent(m.run, deps());
+
+		const offered = (
+			contexts[0]?.messages[0] as
+				| { toolsAdded?: { name: string }[] }
+				| undefined
+		)?.toolsAdded?.map((t) => t.name);
+		expect(offered).toContain("project_brief");
+		const results = m.saved.filter(
+			(s): s is ToolResultMessage => s.role === "toolResult",
+		);
+		const resultText = (r: ToolResultMessage) =>
+			r.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+		expect(resultText(results[0] as ToolResultMessage)).toContain("Old brief.");
+		expect(resultText(results[1] as ToolResultMessage)).toContain("New brief.");
+		expect(project.stored()).toBe("New brief.");
+	});
+
+	it("never offers project_brief to a Subagent or to a Viewer's Run", async () => {
+		for (const options of [
+			{ isSubagent: true, canWrite: true },
+			{ isSubagent: false, canWrite: false },
+		]) {
+			const project = projectOf("Goal.", options.canWrite);
+			let context: Context | undefined;
+			script([
+				(c) => {
+					context = c;
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			const m = memoryRun({
+				transcript: transcript(user("hi")),
+				turn: turn(),
+				project: project.handle,
+				...options,
+			});
+			await runAgent(m.run, deps());
+
+			const offered = (
+				context?.messages[0] as { toolsAdded?: { name: string }[] } | undefined
+			)?.toolsAdded?.map((t) => t.name);
+			expect(offered).not.toContain("project_brief");
+			// both still get the Project block
+			expect(JSON.stringify(context?.messages[0])).toContain("Paper");
+		}
+	});
+
+	it("gives a Project Run no Memory or Recall Tools, while a personal Run still gets them", async () => {
+		const memories = await testMemoryService();
+		try {
+			const captured = (): { context: Context | undefined } => {
+				const kept: { context: Context | undefined } = { context: undefined };
+				script([
+					(c) => {
+						kept.context = c;
+						return fauxAssistantMessage("ok");
+					},
+				]);
+				return kept;
+			};
+			const names = (c?: Context) =>
+				JSON.stringify(
+					(c?.messages[0] as { toolsAdded?: unknown } | undefined)?.toolsAdded,
+				);
+			const prompt = (c?: Context) =>
+				String(
+					(c?.messages[0] as { content?: unknown } | undefined)?.content ?? "",
+				);
+
+			const project = projectOf("Goal.");
+			const inProject = captured();
+			const m = memoryRun({
+				transcript: transcript(user("hi")),
+				turn: turn(),
+				project: project.handle,
+				memoryService: memories.service,
+			});
+			await runAgent(m.run, deps());
+			expect(names(inProject.context)).not.toContain("memory_");
+			expect(names(inProject.context)).not.toContain("recall");
+			expect(prompt(inProject.context)).not.toContain("memory_instructions");
+
+			const personal = captured();
+			const personalRun = memoryRun({
+				transcript: transcript(user("hi")),
+				turn: turn(),
+				memoryService: memories.service,
+			});
+			await runAgent(personalRun.run, deps());
+			expect(names(personal.context)).toContain("memory_read");
+			expect(names(personal.context)).toContain("recall");
+		} finally {
+			await memories.cleanup();
+		}
+	});
+
+	it("gives a personal Run no Project block", async () => {
+		let prompt = "";
+		script([
+			(c) => {
+				prompt = JSON.stringify(c.messages[0]);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const m = memoryRun({ transcript: transcript(user("hi")), turn: turn() });
+		await runAgent(m.run, deps());
+		expect(prompt).not.toContain("<project");
 	});
 });

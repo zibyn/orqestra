@@ -30,6 +30,7 @@ import {
 	memoryMessage,
 	recallTool,
 } from "./memory.ts";
+import { projectBriefTool, projectPrompt } from "./project.ts";
 import { sandboxTools, skillsPrompt } from "./sandbox.ts";
 import { generateTitle } from "./title.ts";
 import type { openToolbox } from "./toolbox.ts";
@@ -338,6 +339,8 @@ async function reply(
 		: [];
 	// a Subagent only reads; none when the User turned memory off
 	const memory = run.memory;
+	// only the top-level Agent may change the Brief, and only while its User may write the Project
+	const project = run.project;
 	try {
 		const { messages, compaction } = await prepareContext(
 			run.transcript,
@@ -408,7 +411,10 @@ async function reply(
 					turn.agent.instructions +
 					skillsPrompt(skills) +
 					(memoryTools ? memoryInstructions(sub) : "") +
-					previousReportPrompt(run.previousReport),
+					previousReportPrompt(run.previousReport) +
+					(run.project
+						? projectPrompt(run.project.name, run.project.brief)
+						: ""),
 				model: turn.model,
 				thinkingLevel: turn.thinking,
 				// every Tool call is a child of the Run's span
@@ -416,6 +422,7 @@ async function reply(
 					...toolbox.tools,
 					...sandbox,
 					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
+					...(project?.canWrite && !sub ? [projectBriefTool(project)] : []),
 					...(run.subagents
 						? subagentTools(config, run.subagents, (id) => carriers.get(id))
 						: []),

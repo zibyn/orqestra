@@ -41,6 +41,7 @@ const noModels: StreamSimple = () => {
 export function memoryRun({
 	transcript,
 	turn,
+	project,
 	scheduledTaskId,
 	firingId,
 	trace = { links: [] },
@@ -71,6 +72,8 @@ export function memoryRun({
 }: {
 	transcript: Transcript;
 	turn: Turn;
+	/** The Project a Project Run belongs to; none for a personal Run, which then gets the User's Memory. */
+	project?: RunHandle["project"];
 	/** A Firing of this Scheduled Task started the Conversation. */
 	scheduledTaskId?: string;
 	firingId?: number;
@@ -131,6 +134,7 @@ export function memoryRun({
 		jobId: "memory",
 		userId: "memory-user",
 		rootConversationId: isSubagent ? "memory-root" : "memory",
+		project,
 		scheduledTaskId,
 		firingId,
 		trace,
@@ -188,8 +192,9 @@ export function memoryRun({
 		connections,
 		attachment: async (name) =>
 			Object.hasOwn(attachments, name) ? { key: attachments[name] } : undefined,
+		// a Project's Runs have no Memory, nor a Recall Tool: the other Collaborators would read one User's Memory
 		memory:
-			memoryService && !memoryOff && !incognito
+			memoryService && !memoryOff && !incognito && !project
 				? memoryService.forRun({
 						userId: "memory-user",
 						conversationId: "memory",

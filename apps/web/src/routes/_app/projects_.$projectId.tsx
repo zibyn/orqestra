@@ -21,6 +21,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { Textarea } from "#/components/ui/textarea";
 import { api, ok } from "#/lib/api";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
@@ -75,6 +76,26 @@ function ProjectView() {
 	const [role, setRole] = useState<MemberRole>("viewer");
 	const [adding, setAdding] = useState(false);
 	const [error, setError] = useState<string>();
+	const canEditBrief = project.state === "active" && project.role !== "viewer";
+	const [brief, setBrief] = useState(project.brief);
+	const [savingBrief, setSavingBrief] = useState(false);
+	const [briefStatus, setBriefStatus] = useState<"saved" | "failed">();
+
+	async function saveBrief(event: React.FormEvent) {
+		event.preventDefault();
+		if (savingBrief) return;
+		setSavingBrief(true);
+		setBriefStatus(undefined);
+		try {
+			const { error } = await api()
+				.api.projects({ id: project.id })
+				.patch({ brief });
+			setBriefStatus(error ? "failed" : "saved");
+			if (!error) await router.invalidate();
+		} finally {
+			setSavingBrief(false);
+		}
+	}
 
 	async function add(event: React.FormEvent) {
 		event.preventDefault();
@@ -142,6 +163,55 @@ function ProjectView() {
 					{project.description}
 				</p>
 			)}
+			<section className="pb-6">
+				<h2 className="pb-2 text-sm font-medium text-muted-foreground">
+					{m.project_overview()}
+				</h2>
+				<div className="rounded-lg border p-4">
+					<h3 className="pb-2 text-sm font-medium">{m.project_brief()}</h3>
+					{canEditBrief ? (
+						<form onSubmit={saveBrief} className="flex flex-col gap-3">
+							<Textarea
+								id="project-brief"
+								aria-label={m.project_brief()}
+								value={brief}
+								maxLength={20_000}
+								rows={10}
+								placeholder={m.project_brief_placeholder()}
+								onChange={(e) => {
+									setBrief(e.currentTarget.value);
+									setBriefStatus(undefined);
+								}}
+							/>
+							<div className="flex items-center gap-3">
+								<Button
+									type="submit"
+									disabled={savingBrief || brief === project.brief}
+								>
+									{m.project_brief_save()}
+								</Button>
+								{briefStatus === "saved" && (
+									<p className="text-sm text-muted-foreground">
+										{m.project_brief_saved()}
+									</p>
+								)}
+								{briefStatus === "failed" && (
+									<p className="text-sm text-destructive">
+										{m.project_brief_failed()}
+									</p>
+								)}
+							</div>
+						</form>
+					) : (
+						<p className="whitespace-pre-wrap text-sm">
+							{project.brief || m.project_brief_empty()}
+						</p>
+					)}
+					<p className="pt-2 text-xs text-muted-foreground">
+						{m.project_brief_hint()}
+					</p>
+				</div>
+			</section>
 			<section className="pb-6">
 				<h2 className="pb-2 text-sm font-medium text-muted-foreground">
 					{m.project_collaborators()}

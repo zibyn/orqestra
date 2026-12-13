@@ -52,6 +52,13 @@ export type ProjectInput = {
 	description?: string;
 };
 
+/** What an Owner or Editor may change; absent fields stay as they are, the Brief replaced whole. */
+export type ProjectUpdate = {
+	name?: string;
+	description?: string;
+	brief?: string;
+};
+
 /**
  * Creates a Project and the Owner's Collaborator row in one transaction, refusing one past the Limits'
  * maxProjectsPerUser, counted over the Projects the User owns.
@@ -140,6 +147,75 @@ export async function getProject(userId: string, id: string) {
 		)
 		.where(eq(project.id, id));
 	return row;
+}
+
+/** Changes the name, description or Brief; the latter two as a whole, last writer winning. */
+export async function updateProject(
+	userId: string,
+	id: string,
+	input: ProjectUpdate,
+) {
+	const [member] = await db
+		.select({ role: projectCollaborator.role, state: project.state })
+		.from(projectCollaborator)
+		.innerJoin(project, eq(project.id, projectCollaborator.projectId))
+		.where(
+			and(
+				eq(projectCollaborator.projectId, id),
+				eq(projectCollaborator.userId, userId),
+			),
+		);
+	if (!member)
+		throw new ProjectError("Project not found", "project", "not_found");
+	if (member.role === "viewer")
+		throw new ProjectError(
+			"Only the Owner or an Editor may change the Project",
+			"project",
+			"forbidden",
+		);
+	if (member.state !== "active")
+		throw new ProjectError(
+			"This Project is archived and read-only",
+			"project",
+			"archived",
+		);
+	const changes: Partial<typeof project.$inferInsert> = {};
+	if (input.name !== undefined) {
+		const name = input.name.trim();
+		if (!name)
+			throw new ProjectError("The name is required", "name", "required");
+		if (name.length > 100)
+			throw new ProjectError(
+				"The name is at most 100 characters",
+				"name",
+				"too_long",
+			);
+		changes.name = name;
+	}
+	if (input.description !== undefined) {
+		if (input.description.length > 500)
+			throw new ProjectError(
+				"The description is at most 500 characters",
+				"description",
+				"too_long",
+			);
+		changes.description = input.description;
+	}
+	if (input.brief !== undefined) {
+		if (input.brief.length > 20_000)
+			throw new ProjectError(
+				"The Brief is at most 20,000 characters",
+				"brief",
+				"too_long",
+			);
+		changes.brief = input.brief;
+	}
+	const [saved] = await db
+		.update(project)
+		.set(changes)
+		.where(eq(project.id, id))
+		.returning();
+	return saved;
 }
 
 /**

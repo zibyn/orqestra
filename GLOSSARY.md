@@ -22,6 +22,10 @@ _Avoid_: Normal user, regular user
 A durable shared scope that owns Conversations and Files, a Brief, and its Collaborators. Every Collaborator may read its top-level Conversations; an Owner or Editor may write in it, and a Viewer may not. A Project Conversation's Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
 _Avoid_: Workspace, Space, Folder, Team, Organization
 
+**Project Brief**:
+A Project's Markdown description of what it is: goals, scope, conventions, and where it stands. An Owner or Editor edits it, and a top-level Project Agent may read or replace it whole with the `project_brief` tool; last writer wins. Every Run of a Project Conversation starts with the Brief as it stood then, in its system prompt; an edit applies from the next Run. It differs from an Agent Definition's `instructions`, which say how to work rather than what the Project is.
+_Avoid_: Project memory, system prompt, description (the Project's short `description` is separate)
+
 **Collaborator**:
 A User in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, enforced by the database. The Owner adds and removes Collaborators, changes their roles and transfers ownership; an Editor writes and may delete, rename, stop or retry only the Conversations they started; a Viewer reads without writing. Admins have no content access to a Project unless they are Collaborators.
 _Avoid_: Member (an Orqestra Member is a User who is not an Admin), participant
