@@ -444,7 +444,7 @@ CREATE TABLE project_event (
     'decision_proposed','decision_accepted','decision_superseded','decision_deleted',
     'review_requested','approved','changes_requested',
     'run_started','run_ended',
-    'member_added','member_removed',
+    'member_added','member_removed','member_role_changed',
     'pinned','unpinned'
   )),
   CHECK (object_kind IN ('thread','work_item','decision','artifact','member','pin'))
@@ -537,6 +537,26 @@ EXISTS (
 
 - 事务：insert `project`；insert Owner 的 `project_member(actor_kind='user', role='owner')`；插入 3 个默认 Status。
 - `requires_review` 默认 false。
+
+### 6.1.1 Members
+
+**加 User Member**：Owner 输入本实例邮箱；服务端在 `user` 表找；角色 Editor / Viewer；写 `project_member(actor_kind='user')`。已存在的 User Member 的添加会更新角色（Owner 只能通过转让变更）。
+
+**加 Agent Member**：Owner 从可 pick 的 Agent Definition 里选；角色 Editor / Viewer；Sponsor 默认当前 User，必须是同 Project 的 Owner / Editor；写 `project_member(actor_kind='agent', actor_id=agentId, sponsor_user_id=sponsorId)`。
+- Agent 的 Run 以 Sponsor 的 Spending Limit 和 Connection 运行；`usage.user_id=sponsor`、`usage.agent_id=agent`；消息/Activity 的 actor 是 Agent。
+- Agent 不使用 Sponsor 的个人 Memory（Project 规则）。
+
+**改角色**：Owner 可以改任意 Member 的角色（Owner 除外）；Editor / Viewer 可以是 User 或 Agent。
+
+**移除 Member**：
+- 如果被移除的 User 是某个 Agent 的 Sponsor：先改派 Sponsor 或移除该 Agent，否则 409 `sponsor_has_agents`。
+- 如果被移除的是 Agent：停止它的 Thread 的 Run；Thread 保留，Participant 关系保留，UI 显示“已移除的 Agent”。
+- 写 `member_removed`，并在提交后发 Project access NOTIFY。
+
+**转 Owner**：只能转给一个 User Member；旧 Owner 变为 Editor；Agent 不能当 Owner（422 `owner_must_be_user`）。Admin 转 Owner 只改元数据，目标必须是 User。
+
+- 写 `member_added` / `member_removed` / `member_role_changed` Activity。
+- `maxCollaboratorsPerProject` 计 User + Agent 成员。
 
 ### 6.2 Thread
 
@@ -736,7 +756,23 @@ GET /api/projects/:id/activity?objectKind=&objectId=&cursor=
 
 ## 9. API
 
-### 9.1 Threads
+### 9.1 Members / Statuses
+
+| 方法 | 路径 | 谁 | 作用 |
+| --- | --- | --- | --- |
+| GET | `/projects/:id/members` | Member | User 和 Agent 成员，含角色、Sponsor |
+| POST | `/projects/:id/members` | Owner | `{kind:"user", email, role}` 或 `{kind:"agent", agentId, role, sponsorUserId?}` |
+| PATCH | `/projects/:id/members/:kind/:actorId` | Owner | 改角色（不能写成 owner） |
+| DELETE | `/projects/:id/members/:kind/:actorId` | Owner | 移除；Sponsor 约束见 §6.1.1 |
+| POST | `/projects/:id/owner` | Owner | `{userId}` 转 Owner（必须 User） |
+| GET | `/projects/:id/statuses` | Member | 按 position 列出 |
+| POST | `/projects/:id/statuses` | Owner / Editor | `{name, type, position?}` |
+| PATCH | `/projects/:id/statuses/:statusId` | Owner / Editor | 改名 / 改类型 / 排序 |
+| DELETE | `/projects/:id/statuses/:statusId` | Owner / Editor | 使用中返回 409 `status_in_use` |
+| PATCH | `/projects/:id` | Owner / Editor | `{requiresReview}` 开关 Review Policy |
+| GET | `/projects/:id` | Member | 含 `myRole`、成员数、`requiresReview` |
+
+### 9.2 Threads
 
 | 方法 | 路径 | 谁 | 作用 |
 | --- | --- | --- | --- |
@@ -751,7 +787,7 @@ GET /api/projects/:id/activity?objectKind=&objectId=&cursor=
 | GET | `/projects/:id/activity` | Member | Project Activity |
 | GET/POST/DELETE | `/projects/:id/pins` | Member / Owner·Editor | 置顶 |
 
-### 9.2 Work Items / Decisions / Inbox
+### 9.3 Work Items / Decisions / Inbox
 
 | 方法 | 路径 | 谁 | 作用 |
 | --- | --- | --- | --- |
@@ -768,14 +804,14 @@ GET /api/projects/:id/activity?objectKind=&objectId=&cursor=
 | POST | `/inbox/:id/read`、`/inbox/read-all` | 登录 User | 标记已读 |
 | GET | `/my-work` | 登录 User | 聚合视图 |
 
-### 9.3 扩展现有接口
+### 9.4 扩展现有接口
 
 - `POST /api/messages`：新增 `threadId?`、`mentions?`、`wakeAgent?`；`threadId` 与 `conversationId` 同义。
 - `POST /api/conversations`：新增 `threadId?`、`workItemId?`、`decisionId?`、`visibility?`、`participantIds?`；`incognito + project/thread` 422。
 - `GET /api/conversations` / `:id`：新增 `threadKind`（个人/项目 Thread）、`visibility`、`participants`、`workItemId/title`、`decisionId/title`、`unreadCount`。
 - `GET /api/files?projectId=` 继续列 Project 文件；Artifact 单独返回。
 
-### 9.4 错误码
+### 9.5 错误码
 
 沿用 `ConversationError` / `ProjectError` 形状，新增：
 
@@ -796,7 +832,7 @@ GET /api/projects/:id/activity?objectKind=&objectId=&cursor=
 
 统一 404 `not_found`，不泄露对象存在。
 
-### 9.5 Agent 工具
+### 9.6 Agent 工具
 
 只在**有 Agent 的 Thread** 的顶层 Agent 上提供；以 Agent Member 自己的角色鉴权，资源（Spending/Connection）用 Sponsor。
 
@@ -881,6 +917,7 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 | `packages/db/drizzle/0052_collaboration.sql` | 上述建表/加列/索引/约束；`project_collaborator` 泛化；默认 Status；回填 Thread 参与者 |
 | `packages/projects` | Member（User/Agent/Sponsor）、Status、Work Item、Decision、Artifact、Pin、Project Event、Attention 的函数；Project 角色谓词 |
 | `packages/conversations` | Thread 创建/列表/详情/参与者/可见性/未读；`start`/`send` 的 thread/mention/wake；`RunHandle.thread/agentMember/workItem/decision`；Project Thread 过滤 |
+| `apps/api/src/projects.ts` | Members / Statuses / Review policy / `GET /projects/:id`；Admin 转让 Owner |
 | `apps/api/src/threads.ts` | Thread / participant / read / link / activity / pins 路由；`app.ts` 注册 |
 | `apps/api/src/work-items.ts` | Work Item / Status / Participant / Review / Artifact 路由 |
 | `apps/api/src/decisions.ts` | Decision 路由 |

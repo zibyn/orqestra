@@ -71,7 +71,7 @@ A Project Member explicitly attached to a Thread, either a User or an Agent. In 
 _Avoid_: Work Item Participant (that is the Work Item's), member
 
 **Activity**:
-An immutable Project event: a Thread created, updated or linked, a Work Item created or its Status changed, a Participant added or removed, an Artifact added or removed, a Decision proposed/accepted/superseded, a Review requested/approved/changes requested, a Run started or ended, a Member added or removed, or a Pin added or removed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Project event: a Thread created, updated or linked, a Work Item created or its Status changed, a Participant added or removed, an Artifact added or removed, a Decision proposed/accepted/superseded, a Review requested/approved/changes requested, a Run started or ended, a Member added, removed or their role changed, or a Pin added or removed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Work Item Activity
 
 **Artifact**:
