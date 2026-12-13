@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MessageResponse } from "#/components/ai-elements/message";
+import { IssueForm } from "#/components/IssueForm";
 import {
 	Attachment,
 	AttachmentContent,
@@ -48,6 +49,7 @@ import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
 import { fileSize } from "#/lib/format";
+import type { IssueType, ProjectStatus, TypeFields } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import {
 	type IssueSummary,
@@ -507,6 +509,9 @@ export function ThreadView({
 	thread,
 	members,
 	issues,
+	statuses,
+	types,
+	typeFields,
 	conversation,
 	currentUserId,
 }: {
@@ -514,6 +519,9 @@ export function ThreadView({
 	thread: ThreadDetail;
 	members: ProjectMember[];
 	issues: IssueSummary[];
+	statuses: ProjectStatus[];
+	types: IssueType[];
+	typeFields: TypeFields;
 	conversation: ConversationState;
 	currentUserId: string;
 }) {
@@ -523,6 +531,7 @@ export function ThreadView({
 	const [busy, setBusy] = useState(false);
 	const [linkIssueId, setLinkIssueId] = useState("");
 	const [participant, setParticipant] = useState("");
+	const [creatingIssue, setCreatingIssue] = useState(false);
 	const canWrite = project.state === "active" && project.myRole !== "viewer";
 	const canDelete =
 		canWrite &&
@@ -825,6 +834,17 @@ export function ThreadView({
 							{m.thread_issue_none()}
 						</span>
 					)}
+					{canWrite && !thread.issue && (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onClick={() => setCreatingIssue(true)}
+						>
+							<PlusIcon data-icon="inline-start" />
+							{m.issue_thread_create()}
+						</Button>
+					)}
 					{canWrite && issues.length > 0 && (
 						<div className="ml-auto flex items-center gap-2">
 							<Select
@@ -871,6 +891,29 @@ export function ThreadView({
 				</div>
 				{error && <p className="text-sm text-destructive">{error}</p>}
 			</div>
+
+			{canWrite && creatingIssue && (
+				<div className="py-4">
+					<IssueForm
+						projectId={project.id}
+						threadId={thread.id}
+						initialTitle={thread.title ?? ""}
+						types={types}
+						statuses={statuses}
+						typeFields={typeFields}
+						members={members}
+						currentUserId={currentUserId}
+						onCreated={(issueId) => {
+							setCreatingIssue(false);
+							void navigate({
+								to: "/projects/$projectId/issues/$issueId",
+								params: { projectId: project.id, issueId },
+							});
+						}}
+						onCancel={() => setCreatingIssue(false)}
+					/>
+				</div>
+			)}
 
 			<div className="flex-1 py-6">
 				<MessageList thread={thread} members={members} />

@@ -5,8 +5,12 @@ import {
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
-import { BotIcon, ClipboardListIcon, PlusIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { BotIcon, ClipboardListIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { IssueBoard } from "#/components/IssueBoard";
+import { IssueForm } from "#/components/IssueForm";
+import { IssueList } from "#/components/IssueList";
+import { IssueTypeFieldsSettings } from "#/components/IssueTypeFieldsSettings";
 import { LibraryFiles } from "#/components/LibraryFiles";
 import { ProjectActivity } from "#/components/ProjectActivity";
 import { ThreadsList } from "#/components/ThreadsList";
@@ -14,6 +18,14 @@ import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { Field, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import {
+	Select,
+	SelectContent,
+	SelectGroup,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "#/components/ui/select";
 import {
 	Table,
 	TableBody,
@@ -26,6 +38,7 @@ import {
 import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
+import type { TypeFields } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import type { ProjectMember } from "#/lib/threads";
 import { type UsagePreset, usageRange } from "#/lib/usage";
@@ -46,25 +59,58 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 				.api.projects({ id: params.projectId })
 				.threads.get({ query: { limit: 100 } }),
 		);
-		const [members, issues, activity] = await Promise.all([
-			ok(api().api.projects({ id: params.projectId }).members.get()),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.issues.get({ query: { limit: 100 } }),
+		const [members, issuePage, activity, statuses, types, fields] =
+			await Promise.all([
+				ok(api().api.projects({ id: params.projectId }).members.get()),
+				ok(
+					api()
+						.api.projects({ id: params.projectId })
+						.issues.get({ query: { limit: 100 } }),
+				),
+				ok(
+					api()
+						.api.projects({ id: params.projectId })
+						.activity.get({ query: { limit: 100 } }),
+				),
+				ok(api().api.projects({ id: params.projectId }).statuses.get()),
+				ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
+				ok(api().api.projects({ id: params.projectId }).fields.get()),
+			]);
+		// the cards need Participants, Links and linked Threads, which the detail carries
+		const issueViews = await Promise.all(
+			issuePage.issues.map((issue) =>
+				ok(
+					api()
+						.api.projects({ id: params.projectId })
+						.issues({ issueId: issue.id })
+						.get(),
+				),
 			),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.activity.get({ query: { limit: 100 } }),
+		);
+		const typeFieldLists = await Promise.all(
+			types.map((type) =>
+				ok(
+					api()
+						.api.projects({ id: params.projectId })
+						["issue-types"]({ typeId: type.id })
+						.fields.get(),
+				),
 			),
-		]);
+		);
+		const typeFields: TypeFields = Object.fromEntries(
+			types.map((type, index) => [type.id, typeFieldLists[index]]),
+		);
 		return {
 			project: project.data,
 			threads: threads.items,
 			members,
-			issues: issues.issues,
+			issues: issuePage.issues,
+			issueViews,
 			activity: activity.events,
+			statuses,
+			types,
+			fields,
+			typeFields,
 		};
 	},
 	component: ProjectView,
@@ -90,12 +136,30 @@ const roleLabels = {
 };
 
 function ProjectView() {
-	const { project, threads, members, issues, activity } = Route.useLoaderData();
+	const {
+		project,
+		threads,
+		members,
+		issues,
+		issueViews,
+		activity,
+		statuses,
+		types,
+		fields,
+		typeFields,
+	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
 	const navigate = useNavigate();
 	const router = useRouter();
 	const [tab, setTab] = useState<Tab>("threads");
 	const [newThread, setNewThread] = useState(false);
+	const [newIssue, setNewIssue] = useState(false);
+	const [issueView, setIssueView] = useState<"board" | "list">("board");
+	const [issueFilter, setIssueFilter] = useState<"all" | "mine" | "agents">(
+		"all",
+	);
+	const [issueType, setIssueType] = useState("all");
+	const [issueSearch, setIssueSearch] = useState("");
 	const [brief, setBrief] = useState(project.brief);
 	const [savingBrief, setSavingBrief] = useState(false);
 	const [briefStatus, setBriefStatus] = useState<"saved" | "failed">();
@@ -117,6 +181,33 @@ function ProjectView() {
 				event.actorId === user.id,
 		)
 		.map((event) => event.subjectId);
+
+	const visibleIssues = useMemo(() => {
+		const q = issueSearch.trim().toLowerCase();
+		return issueViews.filter((view) => {
+			if (issueType !== "all" && view.type.id !== issueType) return false;
+			if (
+				q &&
+				!(
+					view.issue.title.toLowerCase().includes(q) ||
+					view.issue.body.toLowerCase().includes(q)
+				)
+			)
+				return false;
+			if (issueFilter === "mine")
+				return view.participants.some(
+					(participant) =>
+						participant.actorKind === "user" && participant.actorId === user.id,
+				);
+			if (issueFilter === "agents")
+				return view.participants.some(
+					(participant) =>
+						participant.actorKind === "agent" &&
+						myAgentIds.includes(participant.actorId),
+				);
+			return true;
+		});
+	}, [issueViews, issueType, issueSearch, issueFilter, user.id, myAgentIds]);
 
 	async function saveBrief(event: React.FormEvent) {
 		event.preventDefault();
@@ -174,7 +265,13 @@ function ProjectView() {
 						</Button>
 					)}
 					{canWrite && (
-						<Button variant="outline" onClick={() => setTab("issues")}>
+						<Button
+							variant="outline"
+							onClick={() => {
+								setTab("issues");
+								setNewIssue(true);
+							}}
+						>
 							<ClipboardListIcon data-icon="inline-start" />
 							{m.issue_new()}
 						</Button>
@@ -217,12 +314,132 @@ function ProjectView() {
 			)}
 
 			{tab === "issues" && (
-				<section className="rounded-xl border border-dashed px-6 py-12 text-center">
-					<ClipboardListIcon className="mx-auto mb-3 size-8 text-muted-foreground" />
-					<h2 className="font-medium">{m.project_tab_issues()}</h2>
-					<p className="mx-auto max-w-md text-sm text-muted-foreground">
-						{m.project_tab_issues_placeholder()}
-					</p>
+				<section className="flex flex-col gap-4">
+					{canWrite && newIssue && (
+						<IssueForm
+							projectId={project.id}
+							types={types}
+							statuses={statuses}
+							typeFields={typeFields}
+							members={members}
+							currentUserId={user.id}
+							onCreated={(issueId) => {
+								setNewIssue(false);
+								void navigate({
+									to: "/projects/$projectId/issues/$issueId",
+									params: { projectId: project.id, issueId },
+								});
+							}}
+							onCancel={() => setNewIssue(false)}
+						/>
+					)}
+					<div className="flex flex-wrap items-center gap-2">
+						<ToggleGroup
+							variant="outline"
+							size="sm"
+							spacing={0}
+							value={[issueFilter]}
+							onValueChange={([value]) =>
+								value && setIssueFilter(value as typeof issueFilter)
+							}
+						>
+							<ToggleGroupItem value="all">
+								{m.issue_filter_all()}
+							</ToggleGroupItem>
+							<ToggleGroupItem value="mine">
+								{m.issue_filter_mine()}
+							</ToggleGroupItem>
+							<ToggleGroupItem value="agents">
+								{m.issue_filter_my_agents()}
+							</ToggleGroupItem>
+						</ToggleGroup>
+						<Select
+							items={[
+								{ value: "all", label: m.issue_filter_all_types() },
+								...types.map((type) => ({
+									value: type.id,
+									label: type.name,
+								})),
+							]}
+							value={issueType}
+							onValueChange={(value) => value && setIssueType(value)}
+						>
+							<SelectTrigger
+								className="w-44"
+								aria-label={m.issue_filter_type()}
+							>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectGroup>
+									<SelectItem value="all">
+										{m.issue_filter_all_types()}
+									</SelectItem>
+									{types.map((type) => (
+										<SelectItem key={type.id} value={type.id}>
+											{type.name}
+										</SelectItem>
+									))}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+						<div className="flex min-w-48 items-center gap-2 rounded-md border px-2">
+							<SearchIcon className="size-4 text-muted-foreground" />
+							<Input
+								type="search"
+								className="border-0 px-0 shadow-none focus-visible:ring-0"
+								aria-label={m.issue_search()}
+								placeholder={m.issue_search()}
+								value={issueSearch}
+								onChange={(event) => setIssueSearch(event.currentTarget.value)}
+							/>
+						</div>
+						<ToggleGroup
+							variant="outline"
+							size="sm"
+							spacing={0}
+							value={[issueView]}
+							onValueChange={([value]) =>
+								value && setIssueView(value as typeof issueView)
+							}
+						>
+							<ToggleGroupItem value="board">{m.board_board()}</ToggleGroupItem>
+							<ToggleGroupItem value="list">{m.board_list()}</ToggleGroupItem>
+						</ToggleGroup>
+						{canWrite && !newIssue && (
+							<Button
+								size="sm"
+								className="ml-auto"
+								onClick={() => setNewIssue(true)}
+							>
+								<PlusIcon data-icon="inline-start" />
+								{m.issue_new()}
+							</Button>
+						)}
+					</div>
+					{issueViews.length === 0 ? (
+						<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+							{m.issue_none()}
+						</p>
+					) : visibleIssues.length === 0 ? (
+						<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+							{m.issue_no_match()}
+						</p>
+					) : issueView === "board" ? (
+						<IssueBoard
+							projectId={project.id}
+							statuses={statuses}
+							issues={visibleIssues}
+							members={members}
+							canWrite={canWrite}
+						/>
+					) : (
+						<IssueList
+							projectId={project.id}
+							issues={visibleIssues}
+							members={members}
+						/>
+					)}
 				</section>
 			)}
 
@@ -297,6 +514,14 @@ function ProjectView() {
 							{m.project_brief_hint()}
 						</p>
 					</div>
+
+					<IssueTypeFieldsSettings
+						projectId={project.id}
+						types={types}
+						fields={fields}
+						typeFields={typeFields}
+						canWrite={canWrite}
+					/>
 
 					<ProjectUsage projectId={project.id} />
 

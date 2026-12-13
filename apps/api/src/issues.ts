@@ -18,6 +18,7 @@ import {
 	listIssueTypes,
 	listLinks,
 	listStatuses,
+	listTypeFields,
 	ProjectError,
 	recordAssignedAttention,
 	removeLink,
@@ -202,6 +203,12 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			"/projects/:id/issue-types/:typeId",
 			({ user, params }) =>
 				deleteIssueType("user", user.id, params.id, params.typeId),
+			{ params: typeParams },
+		)
+		.get(
+			"/projects/:id/issue-types/:typeId/fields",
+			({ user, params }) =>
+				listTypeFields("user", user.id, params.id, params.typeId),
 			{ params: typeParams },
 		)
 		.post(
