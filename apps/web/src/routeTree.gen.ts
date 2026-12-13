@@ -25,6 +25,7 @@ import { Route as ConsoleLimitsRouteImport } from './routes/console/limits'
 import { Route as ConsoleLinearRouteImport } from './routes/console/linear'
 import { Route as ConsoleMcpRouteImport } from './routes/console/mcp'
 import { Route as ConsoleParseRouteImport } from './routes/console/parse'
+import { Route as ConsoleProjectsRouteImport } from './routes/console/projects'
 import { Route as ConsoleProvidersRouteImport } from './routes/console/providers'
 import { Route as ConsoleSandboxRouteImport } from './routes/console/sandbox'
 import { Route as ConsoleSearchRouteImport } from './routes/console/search'
@@ -113,6 +114,11 @@ const ConsoleParseRoute = ConsoleParseRouteImport.update({
   path: '/parse',
   getParentRoute: () => ConsoleRoute,
 } as any)
+const ConsoleProjectsRoute = ConsoleProjectsRouteImport.update({
+  id: '/projects',
+  path: '/projects',
+  getParentRoute: () => ConsoleRoute,
+} as any)
 const ConsoleProvidersRoute = ConsoleProvidersRouteImport.update({
   id: '/providers',
   path: '/providers',
@@ -169,6 +175,7 @@ export interface FileRoutesByFullPath {
   '/console/linear': typeof ConsoleLinearRoute
   '/console/mcp': typeof ConsoleMcpRoute
   '/console/parse': typeof ConsoleParseRoute
+  '/console/projects': typeof ConsoleProjectsRoute
   '/console/providers': typeof ConsoleProvidersRoute
   '/console/sandbox': typeof ConsoleSandboxRoute
   '/console/search': typeof ConsoleSearchRoute
@@ -192,6 +199,7 @@ export interface FileRoutesByTo {
   '/console/linear': typeof ConsoleLinearRoute
   '/console/mcp': typeof ConsoleMcpRoute
   '/console/parse': typeof ConsoleParseRoute
+  '/console/projects': typeof ConsoleProjectsRoute
   '/console/providers': typeof ConsoleProvidersRoute
   '/console/sandbox': typeof ConsoleSandboxRoute
   '/console/search': typeof ConsoleSearchRoute
@@ -219,6 +227,7 @@ export interface FileRoutesById {
   '/console/linear': typeof ConsoleLinearRoute
   '/console/mcp': typeof ConsoleMcpRoute
   '/console/parse': typeof ConsoleParseRoute
+  '/console/projects': typeof ConsoleProjectsRoute
   '/console/providers': typeof ConsoleProvidersRoute
   '/console/sandbox': typeof ConsoleSandboxRoute
   '/console/search': typeof ConsoleSearchRoute
@@ -247,6 +256,7 @@ export interface FileRouteTypes {
     | '/console/linear'
     | '/console/mcp'
     | '/console/parse'
+    | '/console/projects'
     | '/console/providers'
     | '/console/sandbox'
     | '/console/search'
@@ -270,6 +280,7 @@ export interface FileRouteTypes {
     | '/console/linear'
     | '/console/mcp'
     | '/console/parse'
+    | '/console/projects'
     | '/console/providers'
     | '/console/sandbox'
     | '/console/search'
@@ -296,6 +307,7 @@ export interface FileRouteTypes {
     | '/console/linear'
     | '/console/mcp'
     | '/console/parse'
+    | '/console/projects'
     | '/console/providers'
     | '/console/sandbox'
     | '/console/search'
@@ -427,6 +439,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleParseRouteImport
       parentRoute: typeof ConsoleRoute
     }
+    '/console/projects': {
+      id: '/console/projects'
+      path: '/projects'
+      fullPath: '/console/projects'
+      preLoaderRoute: typeof ConsoleProjectsRouteImport
+      parentRoute: typeof ConsoleRoute
+    }
     '/console/providers': {
       id: '/console/providers'
       path: '/providers'
@@ -519,6 +538,7 @@ interface ConsoleRouteChildren {
   ConsoleLinearRoute: typeof ConsoleLinearRoute
   ConsoleMcpRoute: typeof ConsoleMcpRoute
   ConsoleParseRoute: typeof ConsoleParseRoute
+  ConsoleProjectsRoute: typeof ConsoleProjectsRoute
   ConsoleProvidersRoute: typeof ConsoleProvidersRoute
   ConsoleSandboxRoute: typeof ConsoleSandboxRoute
   ConsoleSearchRoute: typeof ConsoleSearchRoute
@@ -535,6 +555,7 @@ const ConsoleRouteChildren: ConsoleRouteChildren = {
   ConsoleLinearRoute: ConsoleLinearRoute,
   ConsoleMcpRoute: ConsoleMcpRoute,
   ConsoleParseRoute: ConsoleParseRoute,
+  ConsoleProjectsRoute: ConsoleProjectsRoute,
   ConsoleProvidersRoute: ConsoleProvidersRoute,
   ConsoleSandboxRoute: ConsoleSandboxRoute,
   ConsoleSearchRoute: ConsoleSearchRoute,

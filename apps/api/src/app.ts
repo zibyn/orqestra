@@ -5,6 +5,7 @@ import type { MemoryService } from "@orqestra/memory";
 import { Elysia } from "elysia";
 import { z } from "zod";
 import { signedInOnly } from "./admin.ts";
+import { adminProjectRoutes } from "./admin-projects.ts";
 import { agents } from "./agents.ts";
 import type { Capabilities } from "./capabilities.ts";
 import { connectionRoutes } from "./connections.ts";
@@ -104,6 +105,7 @@ export function createApp({
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
 				.use(projectRoutes(user, conversations))
+				.use(adminProjectRoutes(user, conversations))
 				.use(scheduledTaskRoutes(user, conversations))
 				.use(pushRoutes(user, conversations))
 				.use(providers(user, config.models))

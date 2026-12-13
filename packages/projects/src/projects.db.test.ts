@@ -9,17 +9,20 @@ const { sql } = await import("drizzle-orm");
 const {
 	addCollaborator,
 	archiveProject,
+	archiveProjectAsAdmin,
 	createProject,
 	deletingProjects,
 	finishPurge,
 	getProject,
 	listCollaborators,
 	listProjects,
+	listProjectsForAdmin,
 	markDeleting,
 	projectRole,
 	ProjectError,
 	removeCollaborator,
 	transferOwner,
+	transferOwnerAsAdmin,
 	unarchiveProject,
 	updateCollaboratorRole,
 	updateProject,
@@ -343,6 +346,114 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 
 		// a retry that finds the Project gone is not an error
 		await finishPurge(gone);
+	});
+
+	it("lists every Project's metadata to an Admin, with its Owner and Collaborator count, and no content", async () => {
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		const id = await createProject("ada", { name: "Paper" });
+		await updateProject("ada", id, {
+			description: "a private description",
+			brief: "a private Brief",
+		});
+		await addCollaborator("ada", id, "bob@x.io", "viewer");
+		const other = await createProject("cara", { name: "Other" });
+
+		const rows = await listProjectsForAdmin();
+		const paper = rows.find((row) => row.id === id);
+		expect(paper).toEqual({
+			id,
+			name: "Paper",
+			owner: { id: "ada", name: "ada", email: "ada@x.io" },
+			collaborators: 2,
+			state: "active",
+			createdAt: expect.any(Date),
+			updatedAt: expect.any(Date),
+		});
+		// metadata only: no Brief, description or other content columns
+		expect(Object.keys(paper ?? {}).sort()).toEqual([
+			"collaborators",
+			"createdAt",
+			"id",
+			"name",
+			"owner",
+			"state",
+			"updatedAt",
+		]);
+		// every Project, not only one the Admin takes part in
+		expect(rows.map((row) => row.id)).toEqual(
+			expect.arrayContaining([id, other]),
+		);
+	});
+
+	it("shows archived and deleting Projects to an Admin, so their state can be seen", async () => {
+		const archived = await createProject("ada", { name: "Archived" });
+		await archiveProject("ada", archived);
+		const deleting = await createProject("ada", { name: "Deleting" });
+		await archiveProject("ada", deleting);
+		await markDeleting("ada", deleting);
+
+		const states = Object.fromEntries(
+			(await listProjectsForAdmin()).map((row) => [row.id, row.state]),
+		);
+		expect(states).toMatchObject({
+			[archived]: "archived",
+			[deleting]: "deleting",
+		});
+	});
+
+	it("lets an Admin transfer ownership to any existing User, adding them when absent, with one Owner left", async () => {
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		await addUser("cara", "cara@x.io");
+		const id = await createProject("ada", { name: "Paper" });
+
+		// the recovery path: the target need not be a Collaborator yet
+		await transferOwnerAsAdmin(id, "bob");
+		expect(await projectRole("ada", id)).toBe("editor");
+		expect(await projectRole("bob", id)).toBe("owner");
+		expect(
+			(await listCollaborators(id)).filter((c) => c.role === "owner"),
+		).toEqual([expect.objectContaining({ userId: "bob" })]);
+
+		// an existing Collaborator receives it too, still leaving exactly one Owner
+		await addCollaborator("bob", id, "cara@x.io", "viewer");
+		await transferOwnerAsAdmin(id, "cara");
+		expect(await projectRole("bob", id)).toBe("editor");
+		expect(await projectRole("cara", id)).toBe("owner");
+		expect(
+			(await listCollaborators(id)).filter((c) => c.role === "owner"),
+		).toHaveLength(1);
+
+		// an unknown Project or User is missing, not a changed role
+		await expect(
+			transferOwnerAsAdmin("00000000-0000-0000-0000-000000000000", "bob"),
+		).rejects.toMatchObject({ field: "project", code: "not_found" });
+		await expect(transferOwnerAsAdmin(id, "nobody")).rejects.toMatchObject({
+			field: "userId",
+			code: "not_found",
+		});
+	});
+
+	it("lets an Admin archive any Project, refusing one whose purge has begun", async () => {
+		const id = await createProject("ada", { name: "Paper" });
+		await archiveProjectAsAdmin(id);
+		expect(
+			(await listProjectsForAdmin()).find((row) => row.id === id)?.state,
+		).toBe("archived");
+		// archiving an archived Project changes nothing
+		await archiveProjectAsAdmin(id);
+
+		const gone = await createProject("ada", { name: "Gone" });
+		await archiveProject("ada", gone);
+		await markDeleting("ada", gone);
+		await expect(archiveProjectAsAdmin(gone)).rejects.toMatchObject({
+			field: "project",
+			code: "deleting",
+		});
+		await expect(
+			archiveProjectAsAdmin("00000000-0000-0000-0000-000000000000"),
+		).rejects.toMatchObject({ field: "project", code: "not_found" });
 	});
 
 	it("exposes ProjectError with the field and code the api answers", () => {

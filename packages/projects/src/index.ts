@@ -137,6 +137,59 @@ export async function listProjects(userId: string) {
 	);
 }
 
+/** A Project as an Admin sees it: its metadata and Owner, never its Brief, Conversations, Files or usage. */
+export type AdminProject = {
+	id: string;
+	name: string;
+	owner: { id: string; name: string; email: string | null } | null;
+	collaborators: number;
+	state: (typeof project.$inferSelect)["state"];
+	createdAt: Date;
+	updatedAt: Date;
+};
+
+/**
+ * Every Project on the instance, for the Admin console, most recently updated first: metadata only, read without
+ * touching the content columns. A Project whose purge has begun stays visible, marked `deleting`, until it is gone.
+ */
+export async function listProjectsForAdmin(): Promise<AdminProject[]> {
+	const rows = await db
+		.select({
+			id: project.id,
+			name: project.name,
+			state: project.state,
+			createdAt: project.createdAt,
+			updatedAt: project.updatedAt,
+			ownerId: user.id,
+			ownerName: user.name,
+			ownerEmail: user.email,
+			collaborators: sql<number>`(
+				select count(*) from project_collaborator pc where pc.project_id = ${project.id}
+			)::int`,
+		})
+		.from(project)
+		.leftJoin(
+			projectCollaborator,
+			and(
+				eq(projectCollaborator.projectId, project.id),
+				eq(projectCollaborator.role, "owner"),
+			),
+		)
+		.leftJoin(user, eq(user.id, projectCollaborator.userId))
+		.orderBy(desc(project.updatedAt));
+	return rows.map((row) => ({
+		id: row.id,
+		name: row.name,
+		owner: row.ownerId
+			? { id: row.ownerId, name: row.ownerName ?? "", email: row.ownerEmail }
+			: null,
+		collaborators: row.collaborators,
+		state: row.state,
+		createdAt: row.createdAt,
+		updatedAt: row.updatedAt,
+	}));
+}
+
 /** A Project the User takes part in, with their role; undefined when they do not, so a route answers 404. */
 export async function getProject(userId: string, id: string) {
 	const [row] = await db
@@ -423,8 +476,72 @@ export async function transferOwner(
 	});
 }
 
-/** Refuses an archive or unarchive of a Project whose purge is under way: it must not come back. */
-async function requireNotDeleting(tx: Tx, projectId: string) {
+/**
+ * The Admin's recovery path: hands the Project to any existing User, whether or not they are a Collaborator yet, in
+ * one transaction. The old Owner becomes an Editor first, so the one-owner index never sees two.
+ */
+export async function transferOwnerAsAdmin(
+	projectId: string,
+	userId: string,
+): Promise<void> {
+	await db.transaction(async (tx) => {
+		const [target] = await tx
+			.select({ id: user.id })
+			.from(user)
+			.where(eq(user.id, userId));
+		if (!target)
+			throw new ProjectError("User not found", "userId", "not_found");
+		const [current] = await tx
+			.select({ userId: projectCollaborator.userId })
+			.from(projectCollaborator)
+			.where(
+				and(
+					eq(projectCollaborator.projectId, projectId),
+					eq(projectCollaborator.role, "owner"),
+				),
+			);
+		if (!current)
+			throw new ProjectError("Project not found", "project", "not_found");
+		if (current.userId === userId) return;
+		await tx
+			.update(projectCollaborator)
+			.set({ role: "editor" })
+			.where(
+				and(
+					eq(projectCollaborator.projectId, projectId),
+					eq(projectCollaborator.userId, current.userId),
+				),
+			);
+		const [existing] = await tx
+			.select({ userId: projectCollaborator.userId })
+			.from(projectCollaborator)
+			.where(
+				and(
+					eq(projectCollaborator.projectId, projectId),
+					eq(projectCollaborator.userId, userId),
+				),
+			);
+		if (existing)
+			await tx
+				.update(projectCollaborator)
+				.set({ role: "owner" })
+				.where(
+					and(
+						eq(projectCollaborator.projectId, projectId),
+						eq(projectCollaborator.userId, userId),
+					),
+				);
+		else
+			await tx
+				.insert(projectCollaborator)
+				.values({ projectId, userId, role: "owner" });
+	});
+}
+
+/** Refuses an archive or unarchive of a Project whose purge is under way: it must not come back. */ async function requireNotDeleting(
+	tx: Tx,
+	projectId: string,
+) {
 	const [row] = await tx
 		.select({ state: project.state })
 		.from(project)
@@ -445,6 +562,31 @@ export async function archiveProject(
 	await db.transaction(async (tx) => {
 		await requireOwner(tx, ownerId, id);
 		await requireNotDeleting(tx, id);
+		await tx
+			.update(project)
+			.set({ state: "archived" })
+			.where(eq(project.id, id));
+	});
+}
+
+/**
+ * The Admin's archive, the same state change as the Owner's without the Owner check: a Project being purged is
+ * refused, and one already archived stays so.
+ */
+export async function archiveProjectAsAdmin(id: string): Promise<void> {
+	await db.transaction(async (tx) => {
+		const [row] = await tx
+			.select({ state: project.state })
+			.from(project)
+			.where(eq(project.id, id));
+		if (!row)
+			throw new ProjectError("Project not found", "project", "not_found");
+		if (row.state === "deleting")
+			throw new ProjectError(
+				"This Project is being deleted",
+				"project",
+				"deleting",
+			);
 		await tx
 			.update(project)
 			.set({ state: "archived" })
