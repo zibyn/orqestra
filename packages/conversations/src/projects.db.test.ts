@@ -13,7 +13,9 @@ if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { eq, sql } = await import("drizzle-orm");
-const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
+const { createConversations, DEFAULT_LIMITS, summarizeUsage } = await import(
+	"./index.ts"
+);
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
@@ -264,6 +266,114 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		).toEqual([id]);
 	});
 
+	it("makes a Project's content unreadable the moment its deletion is asked for", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const id = await conversations.start("owner", "plain", { projectId });
+		await db.insert(schema.libraryFile).values({
+			userId: "owner",
+			projectId,
+			name: "a.txt",
+			size: 1,
+			key: "files/a",
+			origin: "upload",
+			scope: "library",
+		});
+		expect(await conversations.get("owner", id)).toBeTruthy();
+		expect(
+			(await conversations.listFiles("owner", { projectId }))?.files,
+		).toHaveLength(1);
+
+		await archiveProject("owner", projectId);
+		// archived stays readable, on its own page
+		expect(await conversations.get("owner", id)).toBeTruthy();
+		expect(
+			(await conversations.listProject("owner", projectId))?.map((c) => c.id),
+		).toEqual([id]);
+
+		await markDeleting("owner", projectId);
+		expect(await conversations.get("owner", id)).toBeUndefined();
+		expect(await conversations.listProject("owner", projectId)).toBeUndefined();
+		expect(
+			await conversations.listFiles("owner", { projectId }),
+		).toBeUndefined();
+		expect(await conversations.list("owner")).toEqual([]);
+	});
+
+	it("lists an archived Project's Conversations only on its own page", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const id = await conversations.start("owner", "plain", { projectId });
+		const personal = await conversations.start("owner", "plain");
+		await archiveProject("owner", projectId);
+
+		expect((await conversations.list("owner")).map((c) => c.id)).toEqual([
+			personal,
+		]);
+		expect(await conversations.get("owner", id)).toBeTruthy();
+		expect(
+			(await conversations.listProject("owner", projectId))?.map((c) => c.id),
+		).toEqual([id]);
+	});
+
+	it("returns no stream to a non-member and closes a removed Collaborator's", async () => {
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		const id = await conversations.start("owner", "plain", { projectId });
+		const aborted = new AbortController();
+		expect(
+			await conversations.subscribe("other", id, aborted.signal),
+		).toBeUndefined();
+
+		const stream = await conversations.subscribe("ada", id, aborted.signal);
+		expect(stream).toBeDefined();
+		const reader = stream?.getReader();
+		await removeCollaborator("owner", projectId, "ada");
+		const done = await Promise.race([
+			reader?.read().then((r) => r.done),
+			new Promise<"timeout">((resolve) =>
+				setTimeout(() => resolve("timeout"), 5000),
+			),
+		]);
+		expect(done).toBe(true);
+		aborted.abort();
+	});
+
+	it("rejects a purge whose storage delete fails, keeping the File row for the retry", async () => {
+		const base = memoryStore();
+		const purging = createConversations({
+			capabilities: {
+				...noMcpServerDeletes,
+				current: async () => config,
+				skillFiles: async () => [],
+			},
+			store: {
+				...base.store,
+				delete: async () => {
+					throw new Error("storage down");
+				},
+			},
+		});
+		const projectId = await createProject("owner", { name: "Paper" });
+		await db.insert(schema.libraryFile).values({
+			userId: "owner",
+			projectId,
+			name: "a.txt",
+			size: 1,
+			key: "files/a",
+			origin: "upload",
+			scope: "library",
+		});
+
+		await expect(purging.purgeProject(projectId)).rejects.toThrow(
+			"storage down",
+		);
+		const rows = await db
+			.select({ id: schema.libraryFile.id })
+			.from(schema.libraryFile)
+			.where(eq(schema.libraryFile.projectId, projectId));
+		expect(rows).toHaveLength(1);
+	});
+
 	it("lists a Project's top-level Conversations for a Collaborator only", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		const included = await conversations.start("owner", "plain", { projectId });
@@ -279,7 +389,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	let stopWorker: (() => Promise<void>) | undefined;
 	beforeEach(async () => {
 		await db.execute(
-			sql`truncate project, conversation, usage, limits cascade`,
+			sql`truncate project, conversation, usage, limits, "user" cascade`,
 		);
 	});
 	// a worker of the test before must not take this one's Runs
@@ -532,6 +642,98 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		// through the parent only: the list and another User leave it out
 		expect(await conversations.get("other", subagentId)).toBeUndefined();
 		expect((await conversations.list("owner")).map((c) => c.id)).toEqual([id]);
+	});
+
+	it("runs a Project Conversation as the User whose message started the Run", async () => {
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		const seen: { conversationId: string; userId: string }[] = [];
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			seen.push({ conversationId: run.conversationId, userId: run.userId });
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const id = await conversations.start("owner", "plain", { projectId });
+		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await waitFor(() => conversations.get("owner", id), idle(2));
+		expect(seen.find((s) => s.conversationId === id)?.userId).toBe("ada");
+	});
+
+	it("records a Project Run's Usage for the User whose message started it", async () => {
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		stopWorker = await conversations.serveRuns(
+			async (run: RunHandle) => {
+				faux.setResponses([fauxAssistantMessage("counted")]);
+				const stream = await run.streamSimple("step")(faux.getModel(), {
+					messages: [{ role: "user", content: "hi", timestamp: 0 }],
+				});
+				await stream.result();
+				await run.save(fauxAssistantMessage("ok"));
+				await run.finish();
+			},
+			{ concurrency: 1 },
+		);
+		const id = await conversations.start("owner", "plain", { projectId });
+		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await waitFor(() => conversations.get("owner", id), idle(2));
+		const rows = await summarizeUsage({
+			from: new Date(Date.now() - 60_000),
+			to: new Date(Date.now() + 60_000),
+			group: "user",
+			project: projectId,
+		});
+		expect(rows.map((r) => r.key)).toEqual(["ada"]);
+	});
+
+	it("attributes the Run a Retry starts to the Retrier", async () => {
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		const seen: string[] = [];
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			seen.push(run.userId);
+			if (seen.length === 1) throw new Error("boom");
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const id = await conversations.start("owner", "plain", { projectId });
+		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await waitFor(
+			() => conversations.get("owner", id),
+			(v) => v?.status === "failed",
+		);
+		expect(await conversations.retry("owner", id)).toBe(true);
+		await waitFor(() => conversations.get("owner", id), idle(2));
+		expect(seen).toEqual(["ada", "owner"]);
+	});
+
+	it("runs a Project Conversation's Subagent as the User whose message started the parent Run", async () => {
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", projectId, "ada@x.io", "editor");
+		const seen: { id: string; userId: string }[] = [];
+		let started = false;
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			seen.push({ id: run.conversationId, userId: run.userId });
+			if (!run.isSubagent && run.subagents && !started) {
+				started = true;
+				await run.subagents.start("call-1", [{ brief: "look", title: "look" }]);
+			}
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish(run.isSubagent ? { outcome: "completed" } : undefined);
+		});
+		const id = await conversations.start("owner", "plain", { projectId });
+		await conversations.send("ada", { conversationId: id, text: "hi" });
+		const view = await waitFor(
+			() => conversations.get("owner", id),
+			(v) => !!v?.subagents.length,
+		);
+		const subagentId = view?.subagents[0].id as string;
+		await waitFor(() => conversations.get("owner", subagentId), idle(2));
+		expect(seen.find((s) => s.id === subagentId)?.userId).toBe("ada");
 	});
 
 	it("records a Project Run's Usage with the Project id, a personal Run's with null", async () => {

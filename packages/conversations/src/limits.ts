@@ -1,6 +1,10 @@
 import type { Db } from "@orqestra/db";
 import { live } from "@orqestra/db/live";
-import { limits } from "@orqestra/db/schema";
+import {
+	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
+	DEFAULT_MAX_PROJECTS_PER_USER,
+	limits,
+} from "@orqestra/db/schema";
 import { z } from "zod";
 import { type SpendingLimit, spendingLimit, timeZone } from "./shared.ts";
 
@@ -43,8 +47,8 @@ export const DEFAULT_LIMITS: Limits = {
 	unattendedMaxSteps: 50,
 	unattendedMaxDuration: 30 * 60,
 	maxSubagentDepth: 2,
-	maxProjectsPerUser: 20,
-	maxCollaboratorsPerProject: 20,
+	maxProjectsPerUser: DEFAULT_MAX_PROJECTS_PER_USER,
+	maxCollaboratorsPerProject: DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	spendingLimit: { mode: "unlimited" },
 	resetTimeZone: "UTC",
 	backgroundCallMaxDuration: 24 * 60 * 60,

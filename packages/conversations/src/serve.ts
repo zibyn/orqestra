@@ -522,6 +522,8 @@ async function open(
 ): Promise<RunHandle | undefined> {
 	const conversationId = conv.id;
 	const sub = conv.parentId ? conversationId : undefined;
+	// a shared Project Conversation acts as the User whose latest message started the Run; a personal one as its owner
+	const actorId = conv.actorId ?? conv.userId;
 	// the trace context of the inputs about to wake it; one arriving in between just goes unlinked
 	const traces = (
 		await db
@@ -567,9 +569,7 @@ async function open(
 	const saved = () => emit({ type: "saved" });
 	const { incognito, unattended, projectId } = root;
 	// the Run keeps the Brief it started with; its Project handle reads and writes through @orqestra/projects
-	const viewed = projectId
-		? await getProject(conv.userId, projectId)
-		: undefined;
+	const viewed = projectId ? await getProject(actorId, projectId) : undefined;
 	let runProject: RunProject | undefined;
 	if (projectId && viewed) {
 		const id = projectId;
@@ -578,16 +578,16 @@ async function open(
 			name: viewed.name,
 			brief: viewed.brief,
 			canWrite: viewed.state === "active" && viewed.role !== "viewer",
-			readBrief: async () => (await getProject(conv.userId, id))?.brief ?? "",
+			readBrief: async () => (await getProject(actorId, id))?.brief ?? "",
 			updateBrief: async (text) =>
-				(await updateProject(conv.userId, id, { brief: text })).brief,
+				(await updateProject(actorId, id, { brief: text })).brief,
 		};
 	}
 
 	return {
 		conversationId,
 		jobId: jobId ?? "",
-		userId: conv.userId,
+		userId: actorId,
 		rootConversationId: conv.rootId,
 		project: runProject,
 		scheduledTaskId: root.scheduledTaskId ?? undefined,
@@ -702,10 +702,10 @@ async function open(
 			return next;
 		},
 		streamSimple: metered(limit(cfg.streamSimple), {
-			reached: async () => !!(await spendingLimitStatus(conv.userId))?.reached,
+			reached: async () => !!(await spendingLimitStatus(actorId))?.reached,
 			record: (counted) =>
 				db.insert(usage).values({
-					userId: conv.userId,
+					userId: actorId,
 					// the general worker is no Agent Definition
 					agentId: conv.agentId,
 					agentName: conv.agentId === null ? null : turn.agent.name,
@@ -759,15 +759,15 @@ async function open(
 		// an Incognito Conversation's Runs, its Subagents' too, have no memory; nor a Project's, whose other
 		// Collaborators would otherwise read one User's private Memory through the Agent
 		memory:
-			memoryService && !incognito && !projectId && (await memoryOn(conv.userId))
+			memoryService && !incognito && !projectId && (await memoryOn(actorId))
 				? memoryService.forRun({
-						userId: conv.userId,
+						userId: actorId,
 						conversationId,
 						readOnly: !!sub,
 					})
 				: undefined,
 		// a Subagent works within its parent's Conversation, so that is not a past one either
-		recall: recallOf(conv.userId, conv.rootId),
+		recall: recallOf(actorId, conv.rootId),
 		timer: sub
 			? undefined
 			: {
@@ -842,7 +842,8 @@ function subagentsOf(
 					.values(
 						picked.map((t) => ({
 							userId: conv.userId,
-							// a Subagent copies its parent's Project, as its User
+							// a Subagent copies its parent's actor and Project, as its User
+							actorId: conv.actorId,
 							projectId: conv.projectId,
 							parentId,
 							agentId: t.template?.id ?? null,

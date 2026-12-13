@@ -1,5 +1,7 @@
 import { db } from "@orqestra/db";
 import {
+	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
+	DEFAULT_MAX_PROJECTS_PER_USER,
 	limits,
 	type ProjectRole,
 	project,
@@ -29,12 +31,19 @@ export class ProjectError extends Error {
 	}
 }
 
-/** The Limits' value until an Admin saves one. */
-const DEFAULT_MAX_PROJECTS_PER_USER = 20;
-const DEFAULT_MAX_COLLABORATORS_PER_PROJECT = 20;
-
 /** A transaction, or the database itself, for the membership changes that must read and write together. */
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * NOTIFY channel telling the open streams of a Project's Conversations to re-check their reader's access;
+ * a Collaborator's removal and the start of a purge both send on it.
+ */
+export const projectAccessChannel = (projectId: string) =>
+	`project_access_${projectId}`;
+
+/** Tells the Project's open streams that access may have changed. Sent after the change commits. */
+const notifyProjectAccess = (projectId: string) =>
+	db.execute(sql`select pg_notify(${projectAccessChannel(projectId)}, ${""})`);
 
 /** Refuses unless the User is the Project's Owner; a non-Collaborator reads as a missing Project. */
 async function requireOwner(tx: Tx, userId: string, projectId: string) {
@@ -211,7 +220,8 @@ export async function getProject(userId: string, id: string) {
 				eq(projectCollaborator.userId, userId),
 			),
 		)
-		.where(eq(project.id, id));
+		// a Project being purged is gone for its Collaborators as soon as deletion is asked for; archived stays readable
+		.where(and(eq(project.id, id), ne(project.state, "deleting")));
 	return row;
 }
 
@@ -275,6 +285,11 @@ export async function updateProject(
 				"too_long",
 			);
 		changes.brief = input.brief;
+	}
+	// nothing to change: the current Project, rather than an update with an empty SET
+	if (!Object.keys(changes).length) {
+		const [current] = await db.select().from(project).where(eq(project.id, id));
+		return current;
 	}
 	const [saved] = await db
 		.update(project)
@@ -426,6 +441,8 @@ export async function removeCollaborator(
 				"not_found",
 			);
 	});
+	// after the commit, so a stream that re-checks sees them gone
+	await notifyProjectAccess(projectId);
 }
 
 /**
@@ -608,7 +625,8 @@ export async function unarchiveProject(
 
 /**
  * Starts a permanent deletion: only the Owner of an archived Project may, and the Project leaves every list at once.
- * The purge itself is the caller's, once this has committed.
+ * Asking again for one already `deleting` is not an error, so a DELETE may re-enqueue its purge. The purge itself is the
+ * caller's, once this has committed.
  */
 export async function markDeleting(ownerId: string, id: string): Promise<void> {
 	await db.transaction(async (tx) => {
@@ -619,6 +637,8 @@ export async function markDeleting(ownerId: string, id: string): Promise<void> {
 			.where(eq(project.id, id));
 		if (!row)
 			throw new ProjectError("Project not found", "project", "not_found");
+		// already going: the purge has been asked for and may be retried
+		if (row.state === "deleting") return;
 		if (row.state !== "archived")
 			throw new ProjectError(
 				"Only an archived Project can be deleted",
@@ -630,6 +650,8 @@ export async function markDeleting(ownerId: string, id: string): Promise<void> {
 			.set({ state: "deleting" })
 			.where(eq(project.id, id));
 	});
+	// it is unreadable from the commit on: close the streams of its Conversations
+	await notifyProjectAccess(id);
 }
 
 /** The Projects whose purge has begun, for the worker to take up again after a crash. */
@@ -670,7 +692,7 @@ export async function listCollaborators(projectId: string) {
 	);
 }
 
-/** The User's role in the Project, or undefined when they are not a Collaborator. */
+/** The User's role in the Project, or undefined when they are not a Collaborator or its purge has begun. */
 export async function projectRole(
 	userId: string,
 	projectId: string,
@@ -678,25 +700,30 @@ export async function projectRole(
 	const [row] = await db
 		.select({ role: projectCollaborator.role })
 		.from(projectCollaborator)
+		.innerJoin(project, eq(project.id, projectCollaborator.projectId))
 		.where(
 			and(
 				eq(projectCollaborator.projectId, projectId),
 				eq(projectCollaborator.userId, userId),
+				// a Project being purged is unreadable at once, Files included
+				ne(project.state, "deleting"),
 			),
 		);
 	return row?.role;
 }
 
 /**
- * The one SQL predicate for read access to a Project: any Collaborator may read it. Takes the column holding the
- * Project id, so a Conversation's, a File's or the Projects table's all use the same check.
+ * The one SQL predicate for read access to a Project: any Collaborator may read it, until its purge begins.
+ * Takes the column holding the Project id, so a Conversation's, a File's or the Projects table's all use the same check.
  */
 export const readableProject = (
 	userId: string,
 	projectId: AnyColumn | SQL,
 ): SQL => sql`exists (
 	select 1 from project_collaborator pc
+	join project p on p.id = pc.project_id
 	where pc.project_id = ${projectId} and pc.user_id = ${userId}
+		and p.state <> 'deleting'
 )`;
 
 /** The one SQL predicate for write access to a Project: an Owner or Editor of an active one. */

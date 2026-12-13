@@ -31,6 +31,12 @@ export type RunFailure = "spending_limit" | "error";
 /** A Collaborator's role in a Project. */
 export type ProjectRole = "owner" | "editor" | "viewer";
 
+/** Projects a User may own until an Admin saves another value. */
+export const DEFAULT_MAX_PROJECTS_PER_USER = 20;
+
+/** Collaborators a Project may have, including its Owner, until an Admin saves another value. */
+export const DEFAULT_MAX_COLLABORATORS_PER_PROJECT = 20;
+
 // A durable shared scope: its Conversations and Files, a Brief, and its Collaborators; Admins do not read its content
 export const project = pgTable(
 	"project",
@@ -104,6 +110,8 @@ export const conversation = pgTable(
 		id: uuid("id").primaryKey().defaultRandom(),
 		// the owner's Polaris `sub`; Polaris owns the User pool, so there is no local user table
 		userId: text("user_id").notNull(),
+		// the User whose latest message started the Run, in a shared Project Conversation; null for a personal one. No foreign key
+		actorId: text("actor_id"),
 		// the Project it belongs to, fixed when it starts; null for a personal Conversation. A Subagent copies its parent's
 		projectId: uuid("project_id").references(() => project.id, {
 			onDelete: "cascade",
@@ -668,9 +676,11 @@ export const limits = pgTable(
 			.default(20000)
 			.notNull(),
 		// Projects a User may own; Collaborators may be this many, including the Owner
-		maxProjectsPerUser: integer("max_projects_per_user").default(20).notNull(),
+		maxProjectsPerUser: integer("max_projects_per_user")
+			.default(DEFAULT_MAX_PROJECTS_PER_USER)
+			.notNull(),
 		maxCollaboratorsPerProject: integer("max_collaborators_per_project")
-			.default(20)
+			.default(DEFAULT_MAX_COLLABORATORS_PER_PROJECT)
 			.notNull(),
 	},
 	(table) => [

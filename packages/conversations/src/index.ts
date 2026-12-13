@@ -45,6 +45,7 @@ import {
 import {
 	finishPurge,
 	getProject,
+	projectAccessChannel,
 	projectRole,
 	readableProject,
 	writableProject,
@@ -556,28 +557,43 @@ export function createConversations({
 	 * Usage has no foreign key and is kept. A missing Conversation, File or object on a retry is not an error.
 	 */
 	async function purgeProject(projectId: string) {
-		await stopProject(projectId);
-		const tops = await db
-			.select({ id: conversation.id })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.projectId, projectId),
-					isNull(conversation.parentId),
-				),
+		// a Conversation or File that lands while a pass runs would be removed by the Project row's cascade with its Sandbox
+		// or objects uncollected, so passes repeat until one finds none; the bounded loop fails the job, which retries
+		let pass = 0;
+		for (; pass < 5; pass++) {
+			await stopProject(projectId);
+			const tops = await db
+				.select({ id: conversation.id })
+				.from(conversation)
+				.where(
+					and(
+						eq(conversation.projectId, projectId),
+						isNull(conversation.parentId),
+					),
+				);
+			// what the Conversations' deletion left: the Project's Library Files, and any that landed meanwhile
+			const files = await db
+				.select({ id: libraryFile.id, key: libraryFile.key })
+				.from(libraryFile)
+				.where(eq(libraryFile.projectId, projectId));
+			if (!tops.length && !files.length) break;
+			for (const conv of tops) await deleteConversation(conv.id);
+			if (files.length) {
+				// objects first, throwing: a storage failure keeps the rows, and the retried purge deletes both
+				await Promise.all(files.map((f) => store.delete(f.key)));
+				// only the rows whose objects were collected; one landing meanwhile waits for the next pass
+				await db.delete(libraryFile).where(
+					inArray(
+						libraryFile.id,
+						files.map((f) => f.id),
+					),
+				);
+			}
+		}
+		if (pass === 5)
+			throw new Error(
+				`Project ${projectId} still has Conversations or Files after 5 purge passes`,
 			);
-		for (const conv of tops) await deleteConversation(conv.id);
-		// what the Conversations' deletion left: the Project's Library Files
-		const files = await db
-			.select({ key: libraryFile.key })
-			.from(libraryFile)
-			.where(eq(libraryFile.projectId, projectId));
-		await deleteKeys(
-			store,
-			files.map((f) => f.key),
-		);
-		if (files.length)
-			await db.delete(libraryFile).where(eq(libraryFile.projectId, projectId));
 		// Phase A creates no Project Sandbox, but one set is deleted with the Project
 		const [row] = await db
 			.select({ sandboxId: project.sandboxId })
@@ -816,7 +832,7 @@ export function createConversations({
 				);
 			const [{ id }] = await db
 				.insert(conversation)
-				.values({ userId, agentId, incognito, projectId })
+				.values({ userId, actorId: userId, agentId, incognito, projectId })
 				.returning({ id: conversation.id });
 			return id;
 		},
@@ -941,6 +957,7 @@ export function createConversations({
 					await tx
 						.update(conversation)
 						.set({
+							actorId: userId,
 							subagentsSinceUser: 0,
 							timerRingsSinceUser: 0,
 							awaitingReply: false,
@@ -952,6 +969,7 @@ export function createConversations({
 						.insert(conversation)
 						.values({
 							userId,
+							actorId: userId,
 							agentId,
 							incognito: input.incognito,
 							projectId: input.projectId,
@@ -1019,7 +1037,13 @@ export function createConversations({
 			const dropped = await db.transaction(async (tx) => {
 				const claimed = await tx
 					.update(conversation)
-					.set({ status: "running", jobId, awaitingReply: false })
+					.set({
+						status: "running",
+						jobId,
+						awaitingReply: false,
+						// the Retrier's Run acts as them
+						actorId: userId,
+					})
 					.where(
 						and(
 							eq(conversation.id, id),
@@ -1302,7 +1326,10 @@ export function createConversations({
 		 * Undefined when the Conversation is not the user's.
 		 */
 		async subscribe(userId: string, id: string, signal: AbortSignal) {
-			if (!(await owned(userId, id))) return undefined;
+			const conv = await owned(userId, id);
+			if (!conv) return undefined;
+			// a removed Collaborator learns of it on the Project's access channel, not on every delta
+			const projectId = conv.projectId;
 			// shortcut: one Postgres connection per open stream; move to a shared LISTEN connection if streams pile up
 			const client = new pg.Client({
 				connectionString: process.env.DATABASE_URL,
@@ -1310,6 +1337,8 @@ export function createConversations({
 			await client.connect();
 			// the id is a uuid read back from the database, safe to quote as an identifier
 			await client.query(`LISTEN "${conversationChannel(id)}"`);
+			if (projectId)
+				await client.query(`LISTEN "${projectAccessChannel(projectId)}"`);
 			const encoder = new TextEncoder();
 			let ping: ReturnType<typeof setInterval>;
 			return new ReadableStream<Uint8Array>({
@@ -1323,9 +1352,19 @@ export function createConversations({
 							controller.close();
 						} catch {} // already closed
 					};
-					client.on("notification", (n) =>
-						controller.enqueue(encoder.encode(`data: ${n.payload}\n\n`)),
-					);
+					client.on("notification", (n) => {
+						// the Project may have removed this reader, or begun its purge: re-check before sending more
+						if (projectId && n.channel === projectAccessChannel(projectId)) {
+							void getProject(userId, projectId).then(
+								(project) => {
+									if (!project) close();
+								},
+								() => close(),
+							);
+							return;
+						}
+						controller.enqueue(encoder.encode(`data: ${n.payload}\n\n`));
+					});
 					client.on("error", close);
 					signal.addEventListener("abort", close);
 					// the client may have gone while the connection was opening

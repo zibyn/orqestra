@@ -269,6 +269,19 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		);
 	});
 
+	it("returns the current Project when the update changes nothing", async () => {
+		const id = await createProject("owner", { name: "Paper" });
+		await updateProject("owner", id, { brief: "Kept." });
+		expect(await updateProject("owner", id, {})).toEqual(
+			expect.objectContaining({
+				id,
+				name: "Paper",
+				brief: "Kept.",
+				state: "active",
+			}),
+		);
+	});
+
 	it("archives a Project for its Owner, and unarchives it back to active", async () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
@@ -315,10 +328,12 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 
 		await archiveProject("owner", id);
 		await markDeleting("owner", id);
-		expect(await getProject("owner", id)).toEqual(
-			expect.objectContaining({ state: "deleting" }),
-		);
+		// asking again is not an error, so a DELETE may re-enqueue a purge that failed
+		await markDeleting("owner", id);
+		// unreadable the moment deletion is asked for
+		expect(await getProject("owner", id)).toBeUndefined();
 		expect(await listProjects("owner")).toEqual([]);
+		expect(await deletingProjects()).toEqual([id]);
 		// a Project being deleted does not come back
 		await expect(unarchiveProject("owner", id)).rejects.toMatchObject({
 			code: "deleting",

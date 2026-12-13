@@ -209,15 +209,21 @@ export async function enqueue(conversationId: string) {
 /**
  * Queues the purge of a Project whose row is already `deleting`. The job's id is the Project id, so asking again while it
  * waits, runs or retries adds no second job; retries with backoff, the purge itself being idempotent.
+ * A job that gave up is removed first, so the startup requeue or a second DELETE can add it again.
  */
 export async function enqueueProjectPurge(projectId: string) {
-	await runQueue(PROJECT_PURGES_QUEUE).add(
+	const queue = runQueue(PROJECT_PURGES_QUEUE);
+	const existing = await queue.getJob(projectId);
+	if (existing && (await existing.getState()) === "failed")
+		await existing.remove();
+	await queue.add(
 		"purge",
 		{ projectId },
 		{
 			jobId: projectId,
 			removeOnComplete: true,
-			removeOnFail: 1000,
+			// a failed purge is retried by the next requeue or DELETE, not left to collide with it
+			removeOnFail: true,
 			attempts: 5,
 			backoff: { type: "exponential", delay: 5_000 },
 		},
