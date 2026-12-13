@@ -91,7 +91,7 @@ A titled URL, pull request or document attached to exactly one Issue or Thread. 
 _Avoid_: Artifact, evidence store, versioned link
 
 **Attention**:
-A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a private Thread they are on, being added to an Issue, an Agent Question or a failed Run, or being invited to a private Thread. It records the Project, a reason and a subject (Thread/Issue/message), and the actor; `conversationId`/`messageId` are navigation context. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a private Thread they are on, being added to an Issue, a Question or a failed Run, or being invited to a private Thread. It records the Project, a reason and a subject (Thread/Issue/message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Thread Comment**:

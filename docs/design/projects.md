@@ -45,7 +45,7 @@ Space（Project）：成员/角色、共享上下文、文件、活动、注意�
 - **Issue 有类型和字段**：每个 Project 有默认 Issue Type（Task / Bug / Feature）和自定义 Type；Type 决定表单显示哪些字段；内置字段 + Project 级自定义字段（受控类型），不是一张固定卡片。
 - **决策落在 Issue/Thread 中**：不新增 Decision 对象；需要正式记录时，Project 建一个 `Decision` Issue Type（字段：选项、结论、决定者），或在 Thread 里留下结论消息。
 - **共享上下文**：Brief、Files、Issue/Thread 内容并列；Issue 正文只是其中一种上下文。
-- **Attention / Inbox**：@mention、回复、被加入、Agent Question/Failure 汇入每个 User 的 Inbox；Thread 有 per-user 未读。
+- **Attention / Inbox**：@mention、回复、被加入、Question/Failure 汇入每个 User 的 Inbox；Thread 有 per-user 未读。
 - Status 是 Issue 的数据：默认 Todo / Doing / Done，可自定义；**没有固定流转矩阵**。
 - **Review 不是策略/对象**：Project 可以定义一个 `Review` Status（例如 active 类型），人工用 Status + 评论表达 sign-off；平台不拦截 Agent 的 Status 变更。
 - 复用现有 Conversation / Run / Inbox / Question / Notification / Subagent / Sandbox；个人 Conversation、个人 Library、个人 Memory 不变。
@@ -104,7 +104,7 @@ _Avoid_：把决策做成第二种 Issue/工作流。
 **Link**：一条有标题的 URL / PR / 文档，只属于一个 Issue 或 Thread；文件不在这里，文件是消息的 **Attachment**。不持有版本、谱系或元数据，这些留在源系统（Git/CI/release/MLflow/DVC/DOI）。同一 URL 要用在多个对象上，就贴多次。
 _Avoid_：把 Link 当证据仓库或版本对象（Attachment 是消息里的文件）。
 
-**Attention**：某个 User 的注意力条目：mention、reply、assigned、agent_question、run_failed、thread_invite。UI 里叫 Inbox。
+**Attention**：某个 User 的注意力条目：mention、reply、assigned、question、run_failed、thread_invite。UI 里叫 Inbox。
 _Avoid_：Alert（Alert 是个人 Conversation 的未读/完成提醒；Attention 是 Project 协作的注意力）。
 
 **Activity**：Project 的不可变事件日志（`project_event`）：Thread、Issue、Link、Member、Run 的变更。消息本身是 Thread 的 transcript，不是 Activity。
@@ -415,7 +415,7 @@ CREATE TABLE attention (
   read_at         timestamptz,
   created_at      timestamptz NOT NULL DEFAULT now(),
   CHECK (reason IN ('mention','reply','assigned',
-                    'agent_question','run_failed','thread_invite')),
+                    'question','run_failed','thread_invite')),
   CHECK (subject_kind IN ('thread','issue','message')),
   CHECK (actor_kind IN ('user','agent','system'))
 );
@@ -438,7 +438,7 @@ CREATE TABLE thread_read (
 ```
 
 - Attention 是 per-User；Agent 没有 Inbox，@Agent 走 Thread/Run。
-- 产生时机：User 被 @、回复了用户参与的 Thread、被加为 Issue Participant、Agent Question/失败、被拉进 private Thread。
+- 产生时机：User 被 @、回复了用户参与的 Thread、被加为 Issue Participant、Question/失败、被拉进 private Thread。`actor_kind` 说明是谁发起的，`reason` 不重复编码 Actor 类型。
 - 去重键：`(user_id, reason, subject_kind, subject_id)` 在未读期间只保留一条；已读后同一对象再有新动静可再插入。
 - Thread 未读数 = `last_read_message_id` 之后的消息数；个人 Conversation 继续用现有 `unread`/Alert。
 
@@ -644,7 +644,7 @@ POST /api/messages
   - Thread 已有另一个 Agent：422 `thread_has_agent`（A2.1 再放开多 Agent）。
 - **@User**：收件人收 `mention` Attention；private Thread 里若还不是 participant，加入 participant（邀请）；project Thread 只 mention。
 - Agent 回复写在自己的 Thread；`author_kind='agent'`, `author_id=agentId`；多个 Agent 各自 Thread。
-- Agent Question：Sponsor + Thread 参与者收 `agent_question` Attention。
+- Question：Sponsor + Thread 参与者收 `question` Attention。
 - Run 失败：Sponsor + Thread 参与者收 `run_failed` Attention；不自动改 Status。
 
 ### 6.4 Issue
@@ -929,7 +929,7 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 
 ### 10.5 Inbox / My Work
 
-- Inbox：mention/reply/assigned/agent_question/run_failed/thread_invite；按 Project/reason/unread 过滤；已读。
+- Inbox：mention/reply/assigned/question/run_failed/thread_invite；按 Project/reason/unread 过滤；已读。
 - My Work：我参与的 Issue、我参与的 Thread、我 Sponsor 的 Agent 的 Thread。
 - 个人 Conversation 的未读/Alert 仍在会话列表。
 
