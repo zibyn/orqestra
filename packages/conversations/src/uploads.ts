@@ -78,7 +78,13 @@ async function topLevelIncognito(database: Database, rootId: string) {
  */
 export async function storeAttachment(
 	store: ObjectStore,
-	conv: { id: string; rootId: string; userId: string },
+	conv: {
+		id: string;
+		rootId: string;
+		userId: string;
+		/** The Project it belongs to, which the File inherits; null personally. */
+		projectId: string | null;
+	},
 	name: string,
 	body: ReadableStream<Uint8Array>,
 	{
@@ -136,6 +142,7 @@ export async function storeAttachment(
 				await tx.insert(libraryFile).values({
 					id,
 					userId: conv.userId,
+					projectId: conv.projectId,
 					name: wanted,
 					size,
 					key,
@@ -256,6 +263,7 @@ export async function sendAttachments(
 				fileId: libraryFile.id,
 				key: libraryFile.key,
 				scope: libraryFile.scope,
+				projectId: libraryFile.projectId,
 			})
 			.from(attachment)
 			.innerJoin(libraryFile, eq(libraryFile.id, attachment.fileId))
@@ -270,10 +278,17 @@ export async function sendAttachments(
 		if (found.length !== names.length) throw notAttachment;
 		const conv = await tx.query.conversation.findFirst({
 			where: eq(conversation.id, conversationId),
-			columns: { rootId: true, incognito: true },
+			columns: { rootId: true, incognito: true, projectId: true },
 		});
 		// an Attachment always has its Conversation; a Subagent goes by its root's
 		if (!conv) throw notAttachment;
+		// a Project File never crosses into a personal Conversation or another Project, and the reverse
+		if (found.some((r) => r.projectId !== conv.projectId))
+			throw new ConversationError(
+				"An attachment belongs to another Library",
+				"attachments",
+				"project_mismatch",
+			);
 		const incognito =
 			conv.rootId === conversationId
 				? conv.incognito

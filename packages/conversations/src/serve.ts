@@ -8,7 +8,9 @@ import {
 	firing,
 	inbox,
 	message,
+	projectMember,
 	subagent,
+	threadParticipant,
 	type UsagePurpose,
 	usage,
 } from "@orqestra/db/schema";
@@ -25,6 +27,13 @@ import {
 	type StreamSimple,
 	type ThinkingLevel,
 } from "@orqestra/models";
+import {
+	deletingProjects,
+	getIssue,
+	getProject,
+	type ProjectRole,
+	updateProject,
+} from "@orqestra/projects";
 import type { SkillFile } from "@orqestra/skills/shared";
 import type { SandboxProvider } from "@orqestra/tools";
 import { createPostgresBackend, Worker } from "bullmq";
@@ -49,12 +58,14 @@ import {
 	endRun,
 	endSubagent,
 	enqueue,
+	enqueueProjectPurge,
 	ensureRun,
 	FIRINGS_QUEUE,
 	failRun,
 	lastModel,
 	lockRoot,
 	notify,
+	PROJECT_PURGES_QUEUE,
 	previousReport,
 	STOP_CHANNEL,
 	SUBAGENT_RUNS_QUEUE,
@@ -90,6 +101,20 @@ export class RunTimedOut extends Error {
 		super(`The unattended Run ran past its ${seconds}-second limit`);
 	}
 }
+
+/** A Project Run's Project: its Brief as the Run started, and the top-level Agent's way to read or replace it. */
+export type RunProject = {
+	id: string;
+	name: string;
+	/** The Brief as it stood when the Run started; a later edit applies from the next Run. */
+	brief: string;
+	/** The Run's User may write the Project: an Owner or Editor of an active Project. */
+	canWrite: boolean;
+	/** The Brief stored now, rather than the Run-start snapshot. */
+	readBrief(): Promise<string>;
+	/** Replaces the Brief whole and returns the new value. */
+	updateBrief(text: string): Promise<string>;
+};
 
 export type Turn = NonNullable<ReturnType<typeof resolveTurn>>;
 /**
@@ -130,6 +155,32 @@ export type RunHandle = {
 	userId: string;
 	/** The top-level Conversation: the Run's own for a top-level Run. */
 	rootConversationId: string;
+	/** The Project the root Conversation belongs to; none for a personal Conversation. */
+	project?: RunProject;
+	/** The Project Thread this Run works in: its audience, Agent and private participants; none for a personal Conversation. */
+	thread?: {
+		id: string;
+		title: string | null;
+		visibility: "project" | "private";
+		agentId: string | null;
+		participants: (typeof threadParticipant.$inferSelect)[];
+	};
+	/** The Thread's Agent as a Project Member, whose role the Run acts with; none for a Thread without one. */
+	agentMember?: {
+		id: string;
+		name: string;
+		role: ProjectRole;
+		sponsorUserId: string;
+	};
+	/** The Issue the Thread is linked to, when it has one. */
+	issue?: {
+		id: string;
+		title: string;
+		status: Awaited<ReturnType<typeof getIssue>>["status"];
+		participants: Awaited<ReturnType<typeof getIssue>>["participants"];
+		links: Awaited<ReturnType<typeof getIssue>>["links"];
+		activity: Awaited<ReturnType<typeof getIssue>>["activity"];
+	};
 	/** The Scheduled Task whose Firing started the top-level Conversation, and that Firing; none otherwise. */
 	scheduledTaskId?: string;
 	firingId?: number;
@@ -299,6 +350,15 @@ export type RunDeps = {
 	mcp: McpAccess;
 	/** Where the Users' Memories are kept; without it, Runs have no memory. */
 	memoryService?: MemoryService;
+	/** Deletes a Project already marked `deleting`: its Conversations, Files, objects, Sandbox and rows, keeping Usage. */
+	purgeProject: (projectId: string) => Promise<void>;
+};
+
+/** A Project Thread's Run recalls no personal Conversation: Project knowledge stays in its Brief, Threads and Issues. */
+const noRecall: Recall = {
+	search: async () => [],
+	list: async () => [],
+	open: async () => undefined,
 };
 
 /** Runs in this process, by Conversation id, so a stop request can abort them from the start (compaction included). */
@@ -439,6 +499,7 @@ async function execute(
 			{
 				incognito: !!root?.incognito,
 				unattended,
+				projectId: root?.projectId ?? null,
 				scheduledTaskId: root?.scheduledTaskId ?? null,
 				firingId: rootFiring ? rootFiring.id : undefined,
 			},
@@ -486,6 +547,7 @@ async function open(
 	root: {
 		incognito: boolean;
 		unattended: boolean;
+		projectId: string | null;
 		scheduledTaskId: string | null;
 		firingId?: number;
 	},
@@ -495,6 +557,8 @@ async function open(
 ): Promise<RunHandle | undefined> {
 	const conversationId = conv.id;
 	const sub = conv.parentId ? conversationId : undefined;
+	// a shared Project Conversation acts as the User whose latest message started the Run; a personal one as its owner
+	const actorId = conv.actorId ?? conv.userId;
 	// the trace context of the inputs about to wake it; one arriving in between just goes unlinked
 	const traces = (
 		await db
@@ -538,13 +602,112 @@ async function open(
 		orderBy: desc(compaction.id),
 	});
 	const saved = () => emit({ type: "saved" });
-	const { incognito, unattended } = root;
+	const { incognito, unattended, projectId } = root;
+	const isThread = !!projectId;
+	// the Project Run acts for the Thread's Sponsor (its `user_id`), while `actor_id` is the User whose message started it
+	const rootThread =
+		isThread && sub
+			? await db.query.conversation.findFirst({
+					where: eq(conversation.id, conv.rootId),
+				})
+			: conv;
+	// the Agent Member's Sponsor as it stands now: re-sponsoring changes billing and Connections, and removing an old
+	// Sponsor leaves the Thread runnable
+	const agentMemberRow =
+		isThread && rootThread?.agentId
+			? (
+					await db
+						.select({
+							role: projectMember.role,
+							sponsorUserId: projectMember.sponsorUserId,
+						})
+						.from(projectMember)
+						.where(
+							and(
+								eq(projectMember.projectId, projectId as string),
+								eq(projectMember.actorKind, "agent"),
+								eq(projectMember.actorId, rootThread.agentId),
+							),
+						)
+				)[0]
+			: undefined;
+	const sponsorId = isThread
+		? (agentMemberRow?.sponsorUserId ?? rootThread?.userId ?? conv.userId)
+		: actorId;
+	const threadParticipants =
+		rootThread?.visibility === "private"
+			? await db
+					.select()
+					.from(threadParticipant)
+					.where(eq(threadParticipant.conversationId, rootThread.id))
+					.orderBy(
+						asc(threadParticipant.createdAt),
+						asc(threadParticipant.actorKind),
+						asc(threadParticipant.actorId),
+					)
+			: [];
+	const issueView =
+		isThread && rootThread?.issueId
+			? await getIssue(
+					"user",
+					sponsorId,
+					projectId as string,
+					rootThread.issueId,
+				)
+			: undefined;
+	// the Run keeps the Brief it started with; its Project handle reads and writes through @orqestra/projects
+	const viewed = projectId ? await getProject(actorId, projectId) : undefined;
+	let runProject: RunProject | undefined;
+	if (projectId && viewed) {
+		const id = projectId;
+		runProject = {
+			id,
+			name: viewed.name,
+			brief: viewed.brief,
+			canWrite: viewed.state === "active" && viewed.role !== "viewer",
+			readBrief: async () => (await getProject(actorId, id))?.brief ?? "",
+			updateBrief: async (text) =>
+				(await updateProject(actorId, id, { brief: text })).brief,
+		};
+	}
 
 	return {
 		conversationId,
 		jobId: jobId ?? "",
-		userId: conv.userId,
+		userId: isThread ? sponsorId : actorId,
 		rootConversationId: conv.rootId,
+		project: runProject,
+		thread:
+			isThread && rootThread
+				? {
+						id: rootThread.id,
+						title: rootThread.title,
+						visibility: rootThread.visibility,
+						agentId: rootThread.agentId,
+						participants: threadParticipants,
+					}
+				: undefined,
+		agentMember:
+			agentMemberRow && rootThread?.agentId
+				? {
+						id: rootThread.agentId,
+						name:
+							cfg.agents.find((a) => a.id === rootThread.agentId)?.name ??
+							rootThread.agentId,
+						role: agentMemberRow.role,
+						sponsorUserId: agentMemberRow.sponsorUserId as string,
+					}
+				: undefined,
+		issue: issueView
+			? {
+					id: issueView.issue.id,
+					title: issueView.issue.title,
+					status: issueView.status,
+					participants: issueView.participants,
+					links: issueView.links,
+					activity: issueView.activity,
+				}
+			: undefined,
 		scheduledTaskId: root.scheduledTaskId ?? undefined,
 		firingId: root.firingId,
 		previousReport:
@@ -583,6 +746,10 @@ async function open(
 				.insert(message)
 				.values({
 					conversationId,
+					// a Run's reply is the Agent's; a Tool result has no author
+					...(m.role === "assistant" && conv.agentId
+						? { authorKind: "agent" as const, authorId: conv.agentId }
+						: {}),
 					message: m,
 					model: modelRef(turn.model),
 					thinkingLevel: turn.thinking,
@@ -657,14 +824,17 @@ async function open(
 			return next;
 		},
 		streamSimple: metered(limit(cfg.streamSimple), {
-			reached: async () => !!(await spendingLimitStatus(conv.userId))?.reached,
+			reached: async () => !!(await spendingLimitStatus(sponsorId))?.reached,
 			record: (counted) =>
 				db.insert(usage).values({
-					userId: conv.userId,
+					userId: sponsorId,
 					// the general worker is no Agent Definition
 					agentId: conv.agentId,
 					agentName: conv.agentId === null ? null : turn.agent.name,
 					conversationId: conv.rootId,
+					// the Project the Run worked in; null for a personal Run
+					projectId,
+					issueId: rootThread?.issueId ?? null,
 					scheduledTaskId: root.scheduledTaskId,
 					...counted,
 				}),
@@ -709,17 +879,19 @@ async function open(
 			);
 			return rows[0] && { key: rows[0].key };
 		},
-		// an Incognito Conversation's Runs, its Subagents' too, have no memory
+		// an Incognito Conversation's Runs, its Subagents' too, have no memory; nor a Project's, whose other
+		// Collaborators would otherwise read one User's private Memory through the Agent
 		memory:
-			memoryService && !incognito && (await memoryOn(conv.userId))
+			memoryService && !incognito && !projectId && (await memoryOn(sponsorId))
 				? memoryService.forRun({
-						userId: conv.userId,
+						userId: sponsorId,
 						conversationId,
 						readOnly: !!sub,
 					})
 				: undefined,
-		// a Subagent works within its parent's Conversation, so that is not a past one either
-		recall: recallOf(conv.userId, conv.rootId),
+		// a Subagent works within its parent's Conversation, so that is not a past one either; a Project Thread
+		// recalls nothing personal
+		recall: isThread ? noRecall : recallOf(sponsorId, conv.rootId),
 		timer: sub
 			? undefined
 			: {
@@ -794,6 +966,9 @@ function subagentsOf(
 					.values(
 						picked.map((t) => ({
 							userId: conv.userId,
+							// a Subagent copies its parent's actor and Project, as its User
+							actorId: conv.actorId,
+							projectId: conv.projectId,
 							parentId,
 							agentId: t.template?.id ?? null,
 							// the parent's title, so the Subagent is not titled by a Model request
@@ -970,11 +1145,27 @@ export async function serveRuns(
 		console.error(`Background Call job ${job?.id} failed`, err),
 	);
 	polls.on("error", (err) => console.error("worker error", err));
-	workers.push(timers, firings, polls);
+	// one Project purge at a time; its job id makes a retry or a startup requeue add no second job
+	const purges = new Worker(
+		PROJECT_PURGES_QUEUE,
+		(job) => deps.purgeProject(job.data.projectId),
+		{
+			connection: { connectionString: databaseUrl, migrate: true },
+			concurrency: 1,
+		},
+		createPostgresBackend,
+	);
+	purges.on("failed", (job, err) =>
+		console.error(`Project purge job ${job?.id} failed`, err),
+	);
+	purges.on("error", (err) => console.error("worker error", err));
+	workers.push(timers, firings, polls, purges);
 	// the pg backend doesn't emit 'error' on connect failure, so fail fast instead of idling silently
 	await Promise.all(workers.map((w) => w.waitUntilReady()));
 	await requeue();
 	await requeueBackgroundCalls();
+	// a purge interrupted by a crash is taken up again, its job id keeping the requeue from adding a second
+	for (const id of await deletingProjects()) await enqueueProjectPurge(id);
 	// every worker sweeps; a row is deleted, with its object, by whichever gets it first
 	const sweep = setInterval(
 		() =>

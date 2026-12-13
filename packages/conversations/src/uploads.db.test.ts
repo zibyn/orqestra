@@ -71,6 +71,16 @@ const conversations = createConversations({
 });
 const userId = "u1";
 
+/** A Library listing that must exist; undefined is a non-Collaborator's, which the API answers 404. */
+const library = async (
+	user: string,
+	query?: Parameters<typeof conversations.listFiles>[1],
+) => {
+	const page = await conversations.listFiles(user, query);
+	if (!page) throw new Error(`${user} has no Library`);
+	return page;
+};
+
 const stream = (...chunks: (string | Uint8Array)[]) =>
 	new ReadableStream<Uint8Array>({
 		start(c) {
@@ -362,7 +372,7 @@ describe.skipIf(!url)(
 			expect(await conversations.retry(userId, id)).toBe(true);
 			// the Library File stays, bytes included; the Attachment of the withdrawn reply does not
 			expect(stored()).toEqual(["mine", "out"]);
-			const listed = await conversations.listFiles(userId);
+			const listed = await library(userId);
 			expect(listed.files.map((f) => f.name).sort()).toEqual([
 				"mine.txt",
 				"out.txt",

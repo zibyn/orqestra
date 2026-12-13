@@ -20,6 +20,7 @@ import {
 	fauxThinking,
 	fauxToolCall,
 	type Model,
+	type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
 import type { ConversationEvent } from "@orqestra/conversations";
@@ -71,16 +72,18 @@ mock.module(
 // (lifecycle scenarios are tested there, runtime ones in src/runtime): needs TEST_DATABASE_URL, which src/test-env.ts sets up
 const url = process.env.TEST_DATABASE_URL;
 const { db } = await import("@orqestra/db");
-const { asc, eq, sql } = await import("drizzle-orm");
+const { and, asc, eq, sql } = await import("drizzle-orm");
 const {
 	limits,
 	integrationAccount,
 	integrationInstallation,
 	integrationSession,
+	projectEvent,
 	pushSubscription,
 	usage,
 	user,
 } = await import("@orqestra/db/schema");
+const projects = await import("@orqestra/projects");
 const { encryptSecret } = await import("@orqestra/db/secret");
 const {
 	createConversations,
@@ -446,10 +449,630 @@ describe.skipIf(!url)(
 			// a Run the last test left winding down would deadlock with the truncate: stopping the worker waits for it
 			await stopWorker?.();
 			await db.execute(
-				sql`truncate conversation, scheduled_task, usage, limits, push_subscription, "user", integration_installation cascade`,
+				sql`truncate project, conversation, scheduled_task, usage, limits, push_subscription, "user", integration_installation cascade`,
 			);
 			spans.reset();
 			await start();
+		});
+
+		describe("a Project Thread's Agent", () => {
+			/** The Sponsor, with the name the prompt and the Members list show. */
+			const sponsor = () =>
+				db
+					.insert(user)
+					.values({ id: userId, name: "Ada", lastActiveAt: new Date() })
+					.onConflictDoNothing();
+
+			/** A Project whose Editor Agent runs a Thread, titled `title`. */
+			const fixture = async ({
+				role = "editor" as "editor" | "viewer",
+				visibility = "project" as "project" | "private",
+				title = "Plan the paper",
+			} = {}) => {
+				await sponsor();
+				const projectId = await projects.createProject(userId, {
+					name: "Paper",
+				});
+				await projects.updateProject(userId, projectId, {
+					brief: "Goal: reproduce the result.",
+				});
+				await projects.addAgentMember(userId, projectId, {
+					agentId: "faux",
+					role,
+				});
+				const thread = await conversations.createThread(
+					"user",
+					userId,
+					projectId,
+					{ title, visibility, agentId: "faux" },
+				);
+				return { projectId, threadId: thread.id };
+			};
+
+			/** Asks the Thread's Agent, and waits for its Run to end. */
+			const ask = async (threadId: string) => {
+				await conversations.send(userId, {
+					threadId,
+					text: "hi",
+					wakeAgent: true,
+				});
+				await waitFor(
+					() => conversations.get(userId, threadId),
+					(view) => !!view && view.status !== "running",
+				);
+			};
+
+			/** What the Run's first request carried, as its system prompt. */
+			const promptOf = (context: Context) =>
+				String((context.messages[0] as { content?: unknown }).content ?? "");
+
+			it("is told the Brief, the Thread, its linked Issue and its own place among the Members", async () => {
+				const { projectId, threadId } = await fixture();
+				const type = await projects.createIssueType("user", userId, projectId, {
+					name: "Research",
+				});
+				const field = await projects.createField("user", userId, projectId, {
+					key: "source",
+					name: "Source",
+					type: "text",
+				});
+				await projects.attachField(
+					"user",
+					userId,
+					projectId,
+					type.id,
+					field.id,
+					{ required: true },
+				);
+				const review = await projects.createStatus("user", userId, projectId, {
+					name: "Review",
+					type: "active",
+				});
+				const issue = await projects.createIssue("user", userId, projectId, {
+					typeId: type.id,
+					title: "Write the intro",
+					body: "Cover the background.",
+					statusId: review.id,
+					priority: "high",
+					dueAt: new Date("2026-02-01T00:00:00Z"),
+					fields: { source: "arXiv" },
+				});
+				await conversations.linkThread("user", userId, projectId, threadId, {
+					issueId: issue.id,
+				});
+				let prompt = "";
+				script({
+					parent: [
+						(context) => {
+							prompt = promptOf(context);
+							return fauxAssistantMessage("ok");
+						},
+					],
+				});
+
+				await ask(threadId);
+
+				expect(prompt).toContain("Goal: reproduce the result.");
+				expect(prompt).toContain("Plan the paper");
+				expect(prompt).toContain("Write the intro");
+				expect(prompt).toContain("Cover the background.");
+				expect(prompt).toContain("Research");
+				expect(prompt).toContain("Review");
+				expect(prompt).toContain("high");
+				expect(prompt).toContain("2026-02-01");
+				expect(prompt).toContain("Source");
+				expect(prompt).toContain("arXiv");
+				expect(prompt).toContain("Faux");
+				expect(prompt).toContain("editor");
+				expect(prompt).toContain("Ada");
+				expect(prompt).toContain("Recent messages");
+				expect(prompt).toContain("hi");
+				expect(prompt).toContain("Recent activity");
+				expect(prompt).toContain("thread_created");
+				expect(prompt).toContain("issue_created");
+				expect(prompt).not.toContain("memory_instructions");
+			});
+
+			it("does not invent an Issue for a Thread that has none", async () => {
+				const { threadId } = await fixture({ title: "Just talking" });
+				let prompt = "";
+				script({
+					parent: [
+						(context) => {
+							prompt = promptOf(context);
+							return fauxAssistantMessage("ok");
+						},
+					],
+				});
+
+				await ask(threadId);
+
+				expect(prompt).toContain("Just talking");
+				expect(prompt).toContain("not linked to an Issue");
+				expect(prompt).not.toContain("<issue");
+			});
+
+			const offeredTo = async (role: "editor" | "viewer") => {
+				const { threadId } = await fixture({ role });
+				let offered: string[] = [];
+				script({
+					parent: [
+						(context) => {
+							const first = context.messages[0] as
+								| { toolsAdded?: { name: string }[] }
+								| undefined;
+							offered = (first?.toolsAdded ?? []).map((t) => t.name);
+							return fauxAssistantMessage("ok");
+						},
+					],
+				});
+				await ask(threadId);
+				return offered;
+			};
+
+			it("offers its Thread Tools only to the Thread's Agent, and reads only to a Viewer", async () => {
+				const editor = await offeredTo("editor");
+				expect(editor).toEqual(
+					expect.arrayContaining([
+						"thread_read",
+						"thread_list",
+						"thread_create",
+						"issue_schema",
+						"issue_read",
+						"issue_create",
+						"issue_update",
+						"issue_participant_add",
+						"issue_participant_remove",
+						"issue_assign_agent",
+						"issue_delete",
+						"link_add",
+						"link_remove",
+						"project_brief",
+					]),
+				);
+
+				const viewer = await offeredTo("viewer");
+				expect(viewer).toEqual(
+					expect.arrayContaining([
+						"thread_read",
+						"thread_list",
+						"issue_schema",
+						"issue_read",
+					]),
+				);
+				for (const write of [
+					"thread_create",
+					"issue_create",
+					"issue_update",
+					"issue_participant_add",
+					"issue_participant_remove",
+					"issue_assign_agent",
+					"issue_delete",
+					"link_add",
+					"link_remove",
+					"project_brief",
+				])
+					expect(viewer).not.toContain(write);
+			});
+
+			/** Runs `calls` as the Agent's Tool calls, then a final reply; returns their results. */
+			const useTools = async (
+				projectId: string,
+				threadId: string,
+				calls: [name: string, args: Record<string, unknown>][],
+			) => {
+				const before = (
+					await conversations.getThread("user", userId, projectId, threadId)
+				).messages.filter((m) => m.message.role === "toolResult").length;
+				script({
+					parent: [
+						...calls.map(([name, args]) =>
+							fauxAssistantMessage(fauxToolCall(name, args as never)),
+						),
+						fauxAssistantMessage("done"),
+					],
+				});
+				await ask(threadId);
+				const view = await conversations.getThread(
+					"user",
+					userId,
+					projectId,
+					threadId,
+				);
+				return view.messages
+					.filter((m) => m.message.role === "toolResult")
+					.slice(before)
+					.map((m) => m.message as ToolResultMessage);
+			};
+
+			const toolText = (result: ToolResultMessage) =>
+				result.content
+					.map((content) => (content.type === "text" ? content.text : ""))
+					.join("");
+
+			it("creates and updates an Issue through a custom Type, its Fields and a Review Status, which a User may also move directly", async () => {
+				const { projectId, threadId } = await fixture();
+				const type = await projects.createIssueType("user", userId, projectId, {
+					name: "Research",
+				});
+				const field = await projects.createField("user", userId, projectId, {
+					key: "source",
+					name: "Source",
+					type: "text",
+				});
+				await projects.attachField(
+					"user",
+					userId,
+					projectId,
+					type.id,
+					field.id,
+					{ required: true },
+				);
+				const review = await projects.createStatus("user", userId, projectId, {
+					name: "Review",
+					type: "active",
+				});
+				const done = (
+					await projects.listStatuses("user", userId, projectId)
+				).find((status) => status.name === "Done");
+				if (!done) throw new Error("no Done Status");
+
+				const created = await useTools(projectId, threadId, [
+					[
+						"issue_create",
+						{
+							typeId: type.id,
+							title: "Summarize the paper",
+							body: "One page.",
+							fields: { source: "arXiv" },
+						},
+					],
+				]);
+				expect(toolText(created[0] as ToolResultMessage)).toContain(
+					"Created the Issue",
+				);
+
+				const page = await projects.listIssues("user", userId, projectId);
+				expect(page.issues).toHaveLength(1);
+				const issueId = page.issues[0].id;
+				await useTools(projectId, threadId, [
+					[
+						"issue_update",
+						{
+							issueId,
+							fields: { source: "bioRxiv" },
+							statusId: review.id,
+						},
+					],
+				]);
+
+				const view = await projects.getIssue(
+					"user",
+					userId,
+					projectId,
+					issueId,
+				);
+				expect(view.type.id).toBe(type.id);
+				expect(view.issue.title).toBe("Summarize the paper");
+				expect(view.status.name).toBe("Review");
+				expect(view.fields.find((f) => f.key === "source")?.value).toBe(
+					"bioRxiv",
+				);
+
+				// Review is a normal Status: a User moves straight to Done, with no sign-off gate
+				await projects.changeStatus(
+					"user",
+					userId,
+					projectId,
+					issueId,
+					done.id,
+				);
+				expect(
+					(await projects.getIssue("user", userId, projectId, issueId)).status
+						.name,
+				).toBe("Done");
+			});
+
+			it("shows the Types, Fields, required flags, options and Statuses the form accepts", async () => {
+				const { projectId, threadId } = await fixture();
+				const type = await projects.createIssueType("user", userId, projectId, {
+					name: "Decision",
+				});
+				const field = await projects.createField("user", userId, projectId, {
+					key: "outcome",
+					name: "Outcome",
+					type: "select",
+					options: [{ id: "accepted", label: "Accepted" }],
+				});
+				await projects.attachField(
+					"user",
+					userId,
+					projectId,
+					type.id,
+					field.id,
+					{ required: true },
+				);
+
+				const results = await useTools(projectId, threadId, [
+					["issue_schema", {}],
+				]);
+				const schema = toolText(results[0] as ToolResultMessage);
+				expect(schema).toContain('"Decision"');
+				expect(schema).toContain('"outcome"');
+				expect(schema).toContain('"required": true');
+				expect(schema).toContain('"accepted"');
+				expect(schema).toContain('"Todo"');
+			});
+
+			it("reads, lists and creates Threads in its Project", async () => {
+				const { projectId, threadId } = await fixture();
+				const results = await useTools(projectId, threadId, [
+					["thread_read", {}],
+					["thread_create", { title: "Follow-up", visibility: "project" }],
+					["thread_list", {}],
+				]);
+
+				expect(toolText(results[0] as ToolResultMessage)).toContain(
+					"Plan the paper",
+				);
+				expect(toolText(results[1] as ToolResultMessage)).toContain(
+					'Created the Thread "Follow-up"',
+				);
+				const listed = toolText(results[2] as ToolResultMessage);
+				expect(listed).toContain("Plan the paper");
+				expect(listed).toContain("Follow-up");
+				expect(
+					(
+						await conversations.listThreads("user", userId, projectId)
+					).items.map((item) => item.title),
+				).toEqual(expect.arrayContaining(["Plan the paper", "Follow-up"]));
+			});
+
+			it("adds and removes Issue Participants, and assigns the Issue to an Agent", async () => {
+				const { projectId, threadId } = await fixture();
+				await db.insert(user).values({
+					id: "u2",
+					name: "Grace",
+					email: "grace@example.com",
+					lastActiveAt: new Date(),
+				});
+				await projects.addUserMember(userId, projectId, {
+					email: "grace@example.com",
+					role: "editor",
+				});
+				const issue = await projects.createIssue("user", userId, projectId, {
+					title: "Assign me",
+				});
+				await conversations.linkThread("user", userId, projectId, threadId, {
+					issueId: issue.id,
+				});
+
+				await useTools(projectId, threadId, [
+					["issue_participant_add", { actorKind: "user", actorId: "u2" }],
+					["issue_participant_remove", { actorKind: "user", actorId: "u2" }],
+					["issue_assign_agent", { agentId: "faux" }],
+				]);
+
+				const view = await projects.getIssue(
+					"user",
+					userId,
+					projectId,
+					issue.id,
+				);
+				expect(view.participants).toContainEqual(
+					expect.objectContaining({ actorKind: "agent", actorId: "faux" }),
+				);
+				expect(view.participants).not.toContainEqual(
+					expect.objectContaining({ actorKind: "user", actorId: "u2" }),
+				);
+				expect(view.threads.map((thread) => thread.id)).toContain(threadId);
+			});
+
+			it("adds and removes Links", async () => {
+				const { projectId, threadId } = await fixture();
+				const old = await projects.addLink("user", userId, projectId, {
+					subjectKind: "thread",
+					subjectId: threadId,
+					url: "https://old.example/paper",
+				});
+				await useTools(projectId, threadId, [
+					[
+						"link_add",
+						{
+							subjectKind: "thread",
+							subjectId: threadId,
+							url: "https://new.example/paper",
+						},
+					],
+					["link_remove", { linkId: old.id }],
+				]);
+
+				const links = await projects.listLinks("user", userId, projectId, {
+					subjectKind: "thread",
+					subjectId: threadId,
+				});
+				expect(links.map((link) => link.url)).toEqual([
+					"https://new.example/paper",
+				]);
+			});
+
+			it("deletes an Issue only after an explicit confirmation argument", async () => {
+				const { projectId, threadId } = await fixture();
+				// the Agent creates it, so the Issue is its own to delete, as a User's would be
+				await useTools(projectId, threadId, [
+					["issue_create", { title: "Delete me" }],
+				]);
+				const issue = (await projects.listIssues("user", userId, projectId))
+					.issues[0];
+
+				const refused = await useTools(projectId, threadId, [
+					["issue_delete", { issueId: issue.id }],
+					["issue_delete", { issueId: issue.id, confirm: false }],
+				]);
+				expect(refused[0]?.isError).toBe(true);
+				expect(refused[1]?.isError).toBe(true);
+				expect(
+					(await projects.listIssues("user", userId, projectId)).issues,
+				).toHaveLength(1);
+
+				await useTools(projectId, threadId, [
+					["issue_delete", { issueId: issue.id, confirm: true }],
+				]);
+				expect(
+					(await projects.listIssues("user", userId, projectId)).issues,
+				).toHaveLength(0);
+			});
+
+			/** The Project Activity of one subject, oldest first. */
+			const eventsOf = (
+				projectId: string,
+				subjectKind: string,
+				subjectId: string,
+			) =>
+				db
+					.select()
+					.from(projectEvent)
+					.where(
+						and(
+							eq(projectEvent.projectId, projectId),
+							eq(projectEvent.subjectKind, subjectKind as "thread"),
+							eq(projectEvent.subjectId, subjectId),
+						),
+					)
+					.orderBy(asc(projectEvent.id));
+
+			/** The subject's Activity once its Run has written `run_ended`. */
+			const runEnded = (
+				projectId: string,
+				subjectKind: string,
+				subjectId: string,
+			) =>
+				waitFor(
+					() => eventsOf(projectId, subjectKind, subjectId),
+					(events) => events.some((event) => event.kind === "run_ended"),
+				);
+
+			it("writes run_started and run_ended Activity without moving the Issue's Status", async () => {
+				const { projectId, threadId } = await fixture({ title: "Secret plan" });
+				const issue = await projects.createIssue("user", userId, projectId, {
+					title: "Private issue title",
+				});
+				await conversations.linkThread("user", userId, projectId, threadId, {
+					issueId: issue.id,
+				});
+				script({
+					parent: [fauxAssistantMessage("a private reply")],
+				});
+
+				await ask(threadId);
+
+				const issueEvents = await runEnded(projectId, "issue", issue.id);
+				expect(issueEvents.map((event) => event.kind)).toEqual(
+					expect.arrayContaining(["run_started", "run_ended"]),
+				);
+				const ended = issueEvents.find((event) => event.kind === "run_ended");
+				expect(ended?.payload).toMatchObject({ outcome: "completed" });
+
+				const threadEvents = await runEnded(projectId, "thread", threadId);
+				expect(threadEvents.map((event) => event.kind)).toEqual(
+					expect.arrayContaining(["run_started", "run_ended"]),
+				);
+				for (const event of threadEvents)
+					expect(event.payload).toMatchObject({ visibility: "project" });
+				for (const event of [...issueEvents, ...threadEvents].filter((event) =>
+					event.kind.startsWith("run_"),
+				)) {
+					expect(JSON.stringify(event.payload)).not.toContain("Secret plan");
+					expect(JSON.stringify(event.payload)).not.toContain(
+						"Private issue title",
+					);
+					expect(JSON.stringify(event.payload)).not.toContain(
+						"a private reply",
+					);
+				}
+
+				const view = await projects.getIssue(
+					"user",
+					userId,
+					projectId,
+					issue.id,
+				);
+				expect(view.status.name).toBe("Todo");
+			});
+
+			it("writes run_ended failed for a failed Run, and moves no Status", async () => {
+				const { projectId, threadId } = await fixture();
+				const issue = await projects.createIssue("user", userId, projectId, {
+					title: "Stays Todo",
+				});
+				await conversations.linkThread("user", userId, projectId, threadId, {
+					issueId: issue.id,
+				});
+				script({
+					parent: [
+						fauxAssistantMessage("", {
+							stopReason: "error",
+							errorMessage: "429 rate limit",
+						}),
+					],
+				});
+
+				await ask(threadId);
+
+				const ended = (await runEnded(projectId, "thread", threadId)).find(
+					(event) => event.kind === "run_ended",
+				);
+				expect(ended?.payload).toMatchObject({
+					outcome: "failed",
+					visibility: "project",
+				});
+				const view = await projects.getIssue(
+					"user",
+					userId,
+					projectId,
+					issue.id,
+				);
+				expect(view.status.name).toBe("Todo");
+				expect(
+					view.activity.some((event) => event.kind === "status_changed"),
+				).toBe(false);
+			});
+
+			it("ends a Run that asked a Question without changing the Status", async () => {
+				const { projectId, threadId } = await fixture();
+				const issue = await projects.createIssue("user", userId, projectId, {
+					title: "Question stays Todo",
+				});
+				await conversations.linkThread("user", userId, projectId, threadId, {
+					issueId: issue.id,
+				});
+				script({
+					parent: [
+						fauxAssistantMessage(
+							fauxToolCall("ask_user", {
+								question: "Which paper?",
+							}),
+						),
+					],
+				});
+
+				await ask(threadId);
+
+				const ended = (await runEnded(projectId, "issue", issue.id)).find(
+					(event) => event.kind === "run_ended",
+				);
+				expect(ended?.payload).toMatchObject({ outcome: "completed" });
+				const view = await projects.getIssue(
+					"user",
+					userId,
+					projectId,
+					issue.id,
+				);
+				expect(view.status.name).toBe("Todo");
+				expect(
+					view.activity.some((event) => event.kind === "status_changed"),
+				).toBe(false);
+			});
 		});
 
 		it("streams a reply over SSE, then saves it and a title", async () => {

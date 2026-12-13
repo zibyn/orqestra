@@ -23,6 +23,7 @@ import type { ToolGovernor } from "@orqestra/integrations/governor";
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
+import { issueTools } from "./issue.ts";
 import {
 	convertToLlm,
 	lastMemory,
@@ -30,7 +31,19 @@ import {
 	memoryMessage,
 	recallTool,
 } from "./memory.ts";
+import {
+	projectBriefTool,
+	projectPrompt,
+	recordRunEnded,
+	recordRunStarted,
+} from "./project.ts";
 import { sandboxTools, skillsPrompt } from "./sandbox.ts";
+import {
+	agentContext,
+	projectThreadPrompt,
+	type ThreadsAccess,
+	threadTools,
+} from "./thread.ts";
 import { generateTitle } from "./title.ts";
 import type { openToolbox } from "./toolbox.ts";
 import {
@@ -60,6 +73,8 @@ export type RuntimeDeps = {
 		| "limits"
 	>;
 	openToolbox: typeof openToolbox;
+	/** The Project Thread operations a Thread Agent's Tools reach; none disables the Thread Tools. */
+	threads?: ThreadsAccess;
 	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
 	governor?: ToolGovernor;
 	/** Where the Run's spans go; nowhere by default. */
@@ -275,6 +290,7 @@ async function reply(
 		config,
 		streamSimple,
 		openToolbox,
+		threads,
 		governor,
 		replied,
 		span,
@@ -338,7 +354,13 @@ async function reply(
 		: [];
 	// a Subagent only reads; none when the User turned memory off
 	const memory = run.memory;
+	// only the top-level Agent may change the Brief, and only while its User may write the Project
+	const project = run.project;
 	try {
+		// the Run's start and end belong to the Thread's Activity; a failure to write it does not fail the reply
+		await recordRunStarted(run).catch((error) =>
+			console.error("could not record the Run's start", error),
+		);
 		const { messages, compaction } = await prepareContext(
 			run.transcript,
 			turn.model,
@@ -402,13 +424,41 @@ async function reply(
 		const question = questionTool();
 		// only an Unattended top-level Run may end without a report: nobody asked it anything
 		const quiet = run.unattended && !sub ? quietTool() : undefined;
+		// a Project Thread's own Agent is told the Thread and, when linked, its Issue
+		const threadBlock = await projectThreadPrompt(run);
+		// its Thread Tools go only to that top-level Agent, and only as far as its Member role allows
+		const context = agentContext(run, threads);
+		const agentTools = context
+			? [
+					...threadTools(context, threads as ThreadsAccess),
+					...issueTools(
+						{
+							projectId: context.projectId,
+							threadId: context.threadId,
+							agentId: context.agentId,
+							role: context.role,
+						},
+						threads as ThreadsAccess,
+						run.issue?.id,
+					),
+				]
+			: [];
+		// the Brief is the Agent's to change only as far as its own role allows; a Viewer gets no Brief Tool
+		const brief =
+			project &&
+			!sub &&
+			(run.agentMember ? run.agentMember.role !== "viewer" : project.canWrite);
 		const agent = new Agent({
 			initialState: {
 				systemPrompt:
 					turn.agent.instructions +
 					skillsPrompt(skills) +
 					(memoryTools ? memoryInstructions(sub) : "") +
-					previousReportPrompt(run.previousReport),
+					previousReportPrompt(run.previousReport) +
+					(run.project
+						? projectPrompt(run.project.name, run.project.brief)
+						: "") +
+					threadBlock,
 				model: turn.model,
 				thinkingLevel: turn.thinking,
 				// every Tool call is a child of the Run's span
@@ -416,6 +466,8 @@ async function reply(
 					...toolbox.tools,
 					...sandbox,
 					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
+					...(brief ? [projectBriefTool(project)] : []),
+					...agentTools,
 					...(run.subagents
 						? subagentTools(config, run.subagents, (id) => carriers.get(id))
 						: []),
@@ -509,6 +561,9 @@ async function reply(
 			quiet?.reset();
 		}
 		span.setAttributes({ "orqestra.run.outcome": ended().outcome });
+		await recordRunEnded(run, ended().outcome, {
+			question: question.asked,
+		}).catch((error) => console.error("could not record the Run's end", error));
 		if (sub) return;
 		// a Question leaves its Tool result last
 		const answer = (agent.state.messages as Message[])
@@ -535,7 +590,15 @@ async function reply(
 				});
 		}
 	} catch (error) {
-		// a stopped or timed-out Run is no error, though it throws
+		// a stopped or timed-out Run is no error, though it throws; neither changes a Status
+		const outcome = signal.aborted
+			? signal.reason instanceof RunTimedOut
+				? "partial"
+				: "stopped"
+			: "failed";
+		await recordRunEnded(run, outcome).catch((writeError) =>
+			console.error("could not record the Run's end", writeError),
+		);
 		if (signal.aborted) {
 			span.setAttributes({
 				"orqestra.run.outcome":

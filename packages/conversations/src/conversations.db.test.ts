@@ -326,8 +326,13 @@ function gate() {
 	return { gate, release };
 }
 
-async function waitFor<T>(read: () => Promise<T>, ok: (v: T) => boolean) {
-	for (let i = 0; i < 100; i++) {
+async function waitFor<T>(
+	read: () => Promise<T>,
+	ok: (v: T) => boolean,
+	// a slower test, such as one stopping two hanging Subagents, may need longer than 5s
+	tries = 100,
+) {
+	for (let i = 0; i < tries; i++) {
 		const v = await read();
 		if (ok(v)) return v;
 		await new Promise((r) => setTimeout(r, 50));
@@ -830,6 +835,7 @@ describe.skipIf(!url)(
 					v?.status === "idle" &&
 					v.messages.at(-1)?.message.role === "assistant" &&
 					v.subagents[0]?.outcome === "stopped",
+				200,
 			);
 			expect(replied?.subagents[1].outcome).toBe("running");
 
@@ -837,6 +843,7 @@ describe.skipIf(!url)(
 			const view = await waitFor(
 				() => get(id),
 				(v) => v?.subagents[1]?.outcome === "stopped",
+				200,
 			);
 			// a stopped Subagent's Notification waits for the User's next message instead of waking the parent
 			await new Promise((r) => setTimeout(r, 300));
@@ -853,7 +860,7 @@ describe.skipIf(!url)(
 					JSON.stringify(m.message.content).includes('status=\\"stopped\\"'),
 				),
 			).toHaveLength(2);
-		});
+		}, 20_000);
 
 		it("stops one Subagent from its panel, leaving the others and the parent as they are", async () => {
 			script({

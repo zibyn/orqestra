@@ -8,6 +8,11 @@ import * as schema from "@orqestra/db/schema";
 import { IMAGE_EXTENSIONS } from "@orqestra/db/schema";
 import { memoryStore, type ObjectStore } from "@orqestra/db/store";
 import { memoryOrrery } from "@orqestra/integrations/testing";
+import {
+	addAgentMember,
+	addUserMember,
+	createProject,
+} from "@orqestra/projects";
 import { eq, sql } from "drizzle-orm";
 import { createApp } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
@@ -80,6 +85,22 @@ const remove = (path: string, user: string | null = "u1") =>
 
 const encoder = new TextEncoder();
 
+/** A User who has signed in at least once, as the email lookup reads them. */
+const addUser = (id: string, email: string) =>
+	db
+		.insert(schema.user)
+		.values({ id, name: id, email, lastActiveAt: new Date() })
+		.onConflictDoNothing();
+
+const post = (path: string, body: unknown, user: string | null = "u1") =>
+	app(user)(
+		new Request(`http://localhost${path}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		}),
+	);
+
 /** A Library File of `user` whose bytes are in the store, as 01 leaves them. */
 async function makeFile(
 	{
@@ -88,12 +109,14 @@ async function makeFile(
 		origin = "upload",
 		scope = "library",
 		user = "u1",
+		projectId = null,
 	}: {
 		name: string;
 		body?: string;
 		origin?: "upload" | "agent";
 		scope?: "pending" | "library" | "conversation";
 		user?: string;
+		projectId?: string | null;
 	} = { name: "a.txt" },
 ) {
 	const key = `files/${crypto.randomUUID()}`;
@@ -103,6 +126,7 @@ async function makeFile(
 		.insert(schema.libraryFile)
 		.values({
 			userId: user,
+			projectId,
 			name,
 			size: bytes.length,
 			key,
@@ -113,17 +137,21 @@ async function makeFile(
 	return { ...file, key };
 }
 
-const names = async (path: string) =>
-	((await (await get(path)).json()) as { files: { name: string }[] }).files.map(
-		(file) => file.name,
-	);
+const names = async (path: string, user: string | null = "u1") =>
+	(
+		(await (await get(path, user)).json()) as {
+			files: { name: string }[];
+		}
+	).files.map((file) => file.name);
 
 describe.skipIf(skip)("the Library's api", () => {
 	beforeEach(async () => {
 		o = memoryOrrery();
 		failDelete = undefined;
 		memory.objects.clear();
-		await db.execute(sql`truncate conversation, library_file cascade`);
+		await db.execute(
+			sql`truncate project, conversation, library_file, "user" cascade`,
+		);
 	});
 
 	it("lists only the signed-in User's library Files", async () => {
@@ -306,6 +334,117 @@ describe.skipIf(skip)("the Library's api", () => {
 			}),
 		).toBeUndefined();
 		expect((await get(`/api/files/${file.id}`)).status).toBe(404);
+	});
+
+	it("lists a Project's Library to its Collaborators only, apart from the personal one", async () => {
+		await addUser("viewer", "viewer@x.io");
+		const projectId = await createProject("u1", { name: "Paper" });
+		await addUserMember("u1", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		const otherProject = await createProject("u1", { name: "Other" });
+		await makeFile({ name: "mine.txt" });
+		await makeFile({ name: "shared.txt", projectId });
+		await makeFile({ name: "other.txt", projectId: otherProject });
+
+		expect(await names(`/api/files?projectId=${projectId}`, "viewer")).toEqual([
+			"shared.txt",
+		]);
+		expect(await names(`/api/files?projectId=${projectId}`)).toEqual([
+			"shared.txt",
+		]);
+		expect(
+			(await get(`/api/files?projectId=${projectId}`, "other")).status,
+		).toBe(404);
+		// the personal Library still holds only the User's own Files
+		expect(await names("/api/files")).toEqual(["mine.txt"]);
+	});
+
+	it("serves a Project File to a Collaborator and 404s a non-member", async () => {
+		await addUser("viewer", "viewer@x.io");
+		const projectId = await createProject("u1", { name: "Paper" });
+		await addUserMember("u1", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		const file = await makeFile({
+			name: "shared.txt",
+			body: "shared",
+			projectId,
+		});
+
+		const download = await get(`/api/files/${file.id}`, "viewer");
+		expect(download.status).toBe(200);
+		expect(await download.text()).toBe("shared");
+		expect((await get(`/api/files/${file.id}/preview`, "viewer")).status).toBe(
+			200,
+		);
+		expect((await get(`/api/files/${file.id}`, "other")).status).toBe(404);
+		expect((await get(`/api/files/${file.id}/preview`, "other")).status).toBe(
+			404,
+		);
+		expect((await get(`/api/files/${file.id}`, null)).status).toBe(401);
+	});
+
+	it("lets an Editor delete a Project File, while a Viewer gets 403, a non-member 404 and an archived Project 409", async () => {
+		await addUser("editor", "editor@x.io");
+		await addUser("viewer", "viewer@x.io");
+		const projectId = await createProject("u1", { name: "Paper" });
+		await addUserMember("u1", projectId, {
+			email: "editor@x.io",
+			role: "editor",
+		});
+		await addUserMember("u1", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		const file = await makeFile({ name: "shared.txt", projectId });
+
+		const refused = await remove(`/api/files/${file.id}`, "viewer");
+		expect(refused.status).toBe(403);
+		expect(await refused.json()).toEqual({
+			errors: { file: { code: "forbidden" } },
+		});
+		expect((await remove(`/api/files/${file.id}`, "other")).status).toBe(404);
+		expect((await get(`/api/files/${file.id}`, "u1")).status).toBe(200);
+
+		expect((await remove(`/api/files/${file.id}`, "editor")).status).toBe(200);
+		expect(memory.objects.has(file.key)).toBe(false);
+		expect((await get(`/api/files/${file.id}`, "u1")).status).toBe(404);
+
+		const archived = await makeFile({ name: "archived.txt", projectId });
+		await db
+			.update(schema.project)
+			.set({ state: "archived" })
+			.where(eq(schema.project.id, projectId));
+		const blocked = await remove(`/api/files/${archived.id}`);
+		expect(blocked.status).toBe(409);
+		expect(await blocked.json()).toEqual({
+			errors: { file: { code: "archived" } },
+		});
+	});
+
+	it("refuses a message whose Attachment crosses the Project boundary with 422", async () => {
+		const projectId = await createProject("u1", { name: "Paper" });
+		await addAgentMember("u1", projectId, { agentId: "a", role: "editor" });
+		const conversationId = await conversations.start("u1", "a", { projectId });
+		const personal = await makeFile({ name: "personal.txt" });
+		await db.insert(schema.attachment).values({
+			conversationId,
+			fileId: personal.id,
+			name: "personal.txt",
+		});
+
+		const response = await post("/api/messages", {
+			conversationId,
+			text: "hi",
+			attachments: ["personal.txt"],
+		});
+		expect(response.status).toBe(422);
+		expect(await response.json()).toEqual({
+			errors: { attachments: { code: "project_mismatch" } },
+		});
 	});
 
 	it("keeps the File and answers 502 when storage fails to delete the object", async () => {

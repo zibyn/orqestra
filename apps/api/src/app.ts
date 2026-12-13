@@ -5,6 +5,7 @@ import type { MemoryService } from "@orqestra/memory";
 import { Elysia } from "elysia";
 import { z } from "zod";
 import { signedInOnly } from "./admin.ts";
+import { adminProjectRoutes } from "./admin-projects.ts";
 import { agents } from "./agents.ts";
 import type { Capabilities } from "./capabilities.ts";
 import { connectionRoutes } from "./connections.ts";
@@ -12,17 +13,21 @@ import { conversationRoutes, notFound } from "./conversations.ts";
 import { documentParser } from "./document-parser.ts";
 import { download, upload } from "./files.ts";
 import type { User } from "./identity.ts";
+import { inboxRoutes } from "./inbox.ts";
 import { integrationRoutes, integrationWebhooks } from "./integrations.ts";
+import { issueRoutes } from "./issues.ts";
 import { libraryRoutes } from "./library.ts";
 import { limits } from "./limits.ts";
 import { mcpServers } from "./mcp-servers.ts";
 import { memoryRoutes } from "./memories.ts";
+import { projectRoutes } from "./projects.ts";
 import { providers } from "./providers.ts";
 import { pushRoutes } from "./push.ts";
 import { sandboxProvider } from "./sandbox-provider.ts";
 import { scheduledTaskRoutes } from "./scheduled-tasks.ts";
 import { searchProviders } from "./search-providers.ts";
 import { skills } from "./skills.ts";
+import { threadRoutes } from "./threads.ts";
 import { usageRoutes } from "./usage.ts";
 import { users } from "./users.ts";
 
@@ -102,6 +107,11 @@ export function createApp({
 				.use(user)
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
+				.use(projectRoutes(user, conversations))
+				.use(threadRoutes(user, conversations))
+				.use(issueRoutes(user, conversations))
+				.use(inboxRoutes(user, conversations))
+				.use(adminProjectRoutes(user, conversations))
 				.use(scheduledTaskRoutes(user, conversations))
 				.use(pushRoutes(user, conversations))
 				.use(providers(user, config.models))

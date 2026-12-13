@@ -4,9 +4,15 @@ import {
 	type FileKind,
 	type FileOrigin,
 	libraryFile,
+	project,
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
-import { and, desc, eq, sql } from "drizzle-orm";
+import {
+	getProject,
+	readableProject,
+	writableProject,
+} from "@orqestra/projects";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 /** A File as the Library lists it. */
@@ -28,6 +34,8 @@ export type ListFilesQuery = {
 	kind?: FileKind;
 	cursor?: string;
 	limit?: number;
+	/** The Project whose Library to list; without it, the User's own personal Files. */
+	projectId?: string;
 };
 
 const MAX_LIMIT = 100;
@@ -81,13 +89,23 @@ function decodeCursor(cursor: string | undefined) {
 }
 
 /**
- * The User's Library, newest first, optionally searched by name and filtered by origin and kind.
+ * A Library, newest first, optionally searched by name and filtered by origin and kind: a Project's, which every
+ * Collaborator may read, or else the User's personal one. Undefined when the User is not a Collaborator of the Project.
  * An opaque `next` cursor lists the page after `limit` (50 by default, 100 at most).
  */
 export async function listFiles(
 	userId: string,
 	query: ListFilesQuery = {},
-): Promise<{ files: ListedFile[]; next?: string }> {
+): Promise<{ files: ListedFile[]; next?: string } | undefined> {
+	const { projectId } = query;
+	// the Project must be one the User may read; the same predicate decides it as lists its Conversations
+	if (projectId) {
+		const [readable] = await db
+			.select({ id: project.id })
+			.from(project)
+			.where(readableProject("user", userId, project.id));
+		if (!readable) return undefined;
+	}
 	const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_LIMIT);
 	const cursor = decodeCursor(query.cursor);
 	// the top-level Conversation the File came from, a Subagent's root
@@ -95,7 +113,10 @@ export async function listFiles(
 	const root = alias(conversation, "root");
 	const where = and(
 		eq(libraryFile.scope, "library"),
-		eq(libraryFile.userId, userId),
+		// a Project's Library is its own; a personal one is the User's Files with no Project
+		projectId
+			? eq(libraryFile.projectId, projectId)
+			: and(eq(libraryFile.userId, userId), isNull(libraryFile.projectId)),
 		query.q
 			? sql`${libraryFile.name} ilike ${`%${escapeLike(query.q.slice(0, 100))}%`}`
 			: undefined,
@@ -164,11 +185,16 @@ export async function openLibraryFile(
 	const row = await db.query.libraryFile.findFirst({
 		where: and(
 			eq(libraryFile.id, id),
-			eq(libraryFile.userId, userId),
 			eq(libraryFile.scope, "library"),
+			// a personal File belongs to its User; a Project File to any of its Collaborators
+			or(
+				and(eq(libraryFile.userId, userId), isNull(libraryFile.projectId)),
+				readableProject("user", userId, libraryFile.projectId),
+			),
 		),
 	});
-	const object = row && (await store.get(row.key));
+	if (!row) return undefined;
+	const object = await store.get(row.key);
 	return object
 		? {
 				name: row.name,
@@ -181,23 +207,41 @@ export async function openLibraryFile(
 }
 
 /**
- * Deletes a Library File of the User: its object first, so a failed storage delete keeps the row; then the row, which
- * takes every Attachment showing it. `not_found` for another User's or a non-library File.
+ * Deletes a Library File: its object first, so a failed storage delete keeps the row; then the row, which takes every
+ * Attachment showing it. A personal File is the User's alone; a Project File needs an Owner or Editor of an active
+ * Project, a Viewer getting `forbidden` and an archived Project `archived`. `not_found` for a non-member or a non-library File.
  */
 export async function deleteLibraryFile(
 	store: ObjectStore,
 	userId: string,
 	id: string,
-): Promise<"deleted" | "not_found" | "storage_failed"> {
+): Promise<
+	"deleted" | "not_found" | "storage_failed" | "forbidden" | "archived"
+> {
 	const row = await db.query.libraryFile.findFirst({
-		where: and(
-			eq(libraryFile.id, id),
-			eq(libraryFile.userId, userId),
-			eq(libraryFile.scope, "library"),
-		),
-		columns: { key: true },
+		where: and(eq(libraryFile.id, id), eq(libraryFile.scope, "library")),
+		columns: { key: true, userId: true, projectId: true },
 	});
 	if (!row) return "not_found";
+	if (row.projectId) {
+		// an Owner or Editor of an active Project may delete; the one predicate decides it
+		const [writable] = await db
+			.select({ id: project.id })
+			.from(project)
+			.where(
+				and(
+					eq(project.id, row.projectId),
+					writableProject("user", userId, project.id),
+				),
+			);
+		if (!writable) {
+			// then the Project itself only says whether it is a Viewer's (403) or archived (409)
+			const viewed = await getProject(userId, row.projectId);
+			if (!viewed) return "not_found";
+			if (viewed.state !== "active") return "archived";
+			return "forbidden";
+		}
+	} else if (row.userId !== userId) return "not_found";
 	try {
 		await store.delete(row.key);
 	} catch (error) {

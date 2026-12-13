@@ -38,6 +38,9 @@ importers:
       '@orqestra/models':
         specifier: workspace:*
         version: link:../../packages/models
+      '@orqestra/projects':
+        specifier: workspace:*
+        version: link:../../packages/projects
       '@orqestra/skills':
         specifier: workspace:*
         version: link:../../packages/skills
@@ -301,6 +304,9 @@ importers:
       '@orqestra/models':
         specifier: workspace:*
         version: link:../../packages/models
+      '@orqestra/projects':
+        specifier: workspace:*
+        version: link:../../packages/projects
       '@orqestra/skills':
         specifier: workspace:*
         version: link:../../packages/skills
@@ -381,6 +387,9 @@ importers:
       '@orqestra/models':
         specifier: workspace:*
         version: link:../models
+      '@orqestra/projects':
+        specifier: workspace:*
+        version: link:../projects
       '@orqestra/skills':
         specifier: workspace:*
         version: link:../skills
@@ -596,6 +605,25 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/projects:
+    dependencies:
+      '@orqestra/db':
+        specifier: workspace:*
+        version: link:../db
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(bun-types@1.4.5)(kysely@0.29.7)(pg@8.23.1)
     devDependencies:
       '@types/node':
         specifier: ^26.6.12

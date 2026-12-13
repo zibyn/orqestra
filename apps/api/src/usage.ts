@@ -4,7 +4,10 @@ import { z } from "zod";
 import { adminOnly, signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 
-const instant = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
+/** An ISO instant, as the browser sends the ends of a Usage range. */
+export const instant = z.iso
+	.datetime({ offset: true })
+	.transform((s) => new Date(s));
 
 /**
  * A Usage summary's query: the range [from, to), its ends worked out by the browser in its own time zone;

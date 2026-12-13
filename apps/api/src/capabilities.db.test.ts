@@ -208,6 +208,9 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			unattendedMaxSteps: 50,
 			unattendedMaxDuration: 1800,
 			maxSubagentDepth: 2,
+			maxProjectsPerUser: 20,
+			maxCollaboratorsPerProject: 20,
+			maxIssuesPerProject: 500,
 			spendingLimit: { mode: "unlimited" as const },
 			resetTimeZone: "UTC",
 			backgroundCallMaxDuration: 86400,
@@ -229,6 +232,25 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			expect((await config.current()).limits).toEqual(changed);
 		});
 
+		it("defaults maxIssuesPerProject to 500 and reads a saved one back", async () => {
+			expect((await config.limits.get()).maxIssuesPerProject).toBe(500);
+			const changed = { ...defaults, maxIssuesPerProject: 750 };
+			expect(await config.limits.save(changed)).toEqual({ errors: {} });
+			expect((await config.limits.get()).maxIssuesPerProject).toBe(750);
+			expect((await config.current()).limits.maxIssuesPerProject).toBe(750);
+		});
+
+		it("refuses maxIssuesPerProject below 1 or above 100,000", () => {
+			for (const maxIssuesPerProject of [0, -1, 100_001])
+				expect(
+					limitsInput.safeParse({ ...defaults, maxIssuesPerProject }).success,
+				).toBe(false);
+			for (const maxIssuesPerProject of [1, 500, 100_000])
+				expect(
+					limitsInput.safeParse({ ...defaults, maxIssuesPerProject }).success,
+				).toBe(true);
+		});
+
 		it("refuse a maximum Subagent depth outside 1 to 3, counts below 1, and a Background Call tracked under a minute or over 30 days", () => {
 			for (const maxSubagentDepth of [0, 4])
 				expect(
@@ -237,6 +259,13 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			expect(
 				limitsInput.safeParse({ ...defaults, unattendedMaxSteps: 0 }).success,
 			).toBe(false);
+			for (const [field, value] of [
+				["maxProjectsPerUser", 0],
+				["maxCollaboratorsPerProject", -1],
+			] as const)
+				expect(
+					limitsInput.safeParse({ ...defaults, [field]: value }).success,
+				).toBe(false);
 			// a Background Call is tracked from a minute to 30 days
 			for (const backgroundCallMaxDuration of [59, 30 * 86400 + 1, 90.5])
 				expect(

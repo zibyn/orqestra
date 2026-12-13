@@ -9,11 +9,17 @@ import {
 	type InputOrigin,
 	inbox,
 	message,
+	messageMention,
+	type ProjectMemberKind,
 	type RunFailure,
 	scheduledTask,
 	subagent,
 	timer,
 } from "@orqestra/db/schema";
+import {
+	recordMentionAttention,
+	recordReplyAttention,
+} from "@orqestra/projects";
 import { createPostgresBackend, Queue } from "bullmq";
 import {
 	and,
@@ -111,6 +117,8 @@ export const AGENT_RUNS_QUEUE = "agent-runs";
 export const SUBAGENT_RUNS_QUEUE = "subagent-runs";
 /** BullMQ queue with one job `{ taskId }` per Firing: a Job Scheduler per recurring Scheduled Task, a delayed job per one-time one. */
 export const FIRINGS_QUEUE = "firings";
+/** BullMQ queue with one idempotent job `{ projectId }` per Project being purged. */
+export const PROJECT_PURGES_QUEUE = "project-purges";
 
 /** NOTIFY channel carrying a Conversation's ConversationEvents (worker -> web SSE). */
 export const conversationChannel = (conversationId: string) =>
@@ -172,7 +180,8 @@ export function runQueue(
 		| typeof SUBAGENT_RUNS_QUEUE
 		| "timers"
 		| "background-calls"
-		| typeof FIRINGS_QUEUE,
+		| typeof FIRINGS_QUEUE
+		| typeof PROJECT_PURGES_QUEUE,
 ) {
 	const queue = queues.get(name) ?? newQueue(name);
 	queues.set(name, queue);
@@ -199,6 +208,30 @@ export async function enqueue(conversationId: string) {
 			jobId: conv.jobId ?? undefined,
 			removeOnComplete: true,
 			removeOnFail: 1000,
+		},
+	);
+}
+
+/**
+ * Queues the purge of a Project whose row is already `deleting`. The job's id is the Project id, so asking again while it
+ * waits, runs or retries adds no second job; retries with backoff, the purge itself being idempotent.
+ * A job that gave up is removed first, so the startup requeue or a second DELETE can add it again.
+ */
+export async function enqueueProjectPurge(projectId: string) {
+	const queue = runQueue(PROJECT_PURGES_QUEUE);
+	const existing = await queue.getJob(projectId);
+	if (existing && (await existing.getState()) === "failed")
+		await existing.remove();
+	await queue.add(
+		"purge",
+		{ projectId },
+		{
+			jobId: projectId,
+			removeOnComplete: true,
+			// a failed purge is retried by the next requeue or DELETE, not left to collide with it
+			removeOnFail: true,
+			attempts: 5,
+			backoff: { type: "exponential", delay: 5_000 },
 		},
 	);
 }
@@ -307,7 +340,7 @@ export async function failUnqueued(
  * A Run it started that cannot be queued fails, as one whose job failed does, unless a job opened it meanwhile (see `failUnqueued`):
  * a Subagent's Notification tells the parent; a top-level one is failed by `failRun`, and the error thrown.
  */
-export async function ensureRun(conversationId: string) {
+export async function ensureRun(conversationId: string, hasInput = false) {
 	let fired: Awaited<ReturnType<typeof endIdleFiring>>;
 	const started = await db.transaction(async (tx) => {
 		await lockRoot(tx, conversationId);
@@ -315,18 +348,22 @@ export async function ensureRun(conversationId: string) {
 			where: eq(conversation.id, conversationId),
 		});
 		if (!conv || conv.status === "running") return undefined;
-		const [wake] = await tx
-			.select({ id: inbox.id })
-			.from(inbox)
-			.where(
-				and(
-					eq(inbox.conversationId, conversationId),
-					eq(inbox.wake, true),
-					// a Question waits for the User: Notifications go with the reply
-					conv.awaitingReply ? notNotification : undefined,
-				),
-			)
-			.limit(1);
+		// a Thread send writes a User message straight to `message`, with its author, and starts the Run from it;
+		// a personal send and a mid-Run input wait in the inbox instead
+		const [wake] = hasInput
+			? [true]
+			: await tx
+					.select({ id: inbox.id })
+					.from(inbox)
+					.where(
+						and(
+							eq(inbox.conversationId, conversationId),
+							eq(inbox.wake, true),
+							// a Question waits for the User: Notifications go with the reply
+							conv.awaitingReply ? notNotification : undefined,
+						),
+					)
+					.limit(1);
 		if (!wake) {
 			// what its Firing waited on may have ended with no Run to follow: a stopped Subagent, a cancelled call, a Question
 			if (!conv.parentId) fired = await endIdleFiring(tx, conv);
@@ -926,12 +963,36 @@ export async function endSubagent(
  * That is checked under the same lock a sender starts a Run under, so no input is left behind.
  * `job`, the job whose Run it is, delivers or ends only while that is still the Run going (see `claim`); undefined when it is not.
  */
+/** What a Thread send stages on its inbox row: the author and mentions to write onto the message it becomes. */
+type StagedAuthor = {
+	actorKind: ProjectMemberKind;
+	actorId: string;
+	mentions: { actorKind: ProjectMemberKind; actorId: string }[];
+};
+
+/** A staged inbox message's body without the transport metadata, and that metadata when it carries it. */
+function staged(value: unknown): { body: unknown; author?: StagedAuthor } {
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		return { body: value };
+	const { _threadAuthor, ...body } = value as Record<string, unknown> & {
+		_threadAuthor?: StagedAuthor;
+	};
+	return { body, author: _threadAuthor };
+}
+
 export async function drain(
 	conversationId: string,
 	finish: boolean | "question" | "partial" | "quiet" | (() => Ended) = false,
 	job?: string,
 ) {
 	let parentId: string | undefined;
+	/** User messages drained for a Project Thread, whose mention and reply Attention is written once they commit. */
+	const attention: {
+		projectId: string;
+		conversationId: string;
+		messageId: number;
+		author: StagedAuthor;
+	}[] = [];
 	const delivered = await db.transaction(async (tx) => {
 		await lockRoot(tx, conversationId);
 		// a start that could not queue it may have failed it since execute's check, and a stalled worker's job failed it since;
@@ -960,19 +1021,53 @@ export async function drain(
 						.returning()
 				).sort((a, b) => a.id - b.id)
 			: [];
-		if (inputs.length)
-			await tx.insert(message).values(
-				inputs.map((i) => ({
-					conversationId,
-					message: i.message,
-					model: i.model,
-					thinkingLevel: i.thinkingLevel,
-					subagentId: i.subagentId,
-					backgroundCallId: i.backgroundCallId,
-					origin: i.origin,
-				})),
-			);
-		else if (typeof finish === "function") {
+		const sent: Message[] = [];
+		if (inputs.length) {
+			// only a Thread send stages an author; the conversation's Project then scopes its Attention
+			const authored = inputs.some((i) => staged(i.message).author);
+			const [thread] = authored
+				? await tx
+						.select({ projectId: conversation.projectId })
+						.from(conversation)
+						.where(eq(conversation.id, conversationId))
+				: [];
+			for (const input of inputs) {
+				const { body, author } = staged(input.message);
+				const [row] = await tx
+					.insert(message)
+					.values({
+						conversationId,
+						message: body,
+						model: input.model,
+						thinkingLevel: input.thinkingLevel,
+						subagentId: input.subagentId,
+						backgroundCallId: input.backgroundCallId,
+						origin: input.origin,
+						authorKind: author?.actorKind ?? null,
+						authorId: author?.actorId ?? null,
+					})
+					.returning({ id: message.id });
+				if (author?.mentions.length)
+					await tx
+						.insert(messageMention)
+						.values(
+							author.mentions.map((mention) => ({
+								messageId: row.id,
+								actorKind: mention.actorKind,
+								actorId: mention.actorId,
+							})),
+						)
+						.onConflictDoNothing();
+				sent.push(body as Message);
+				if (author && thread?.projectId && author.actorKind === "user")
+					attention.push({
+						projectId: thread.projectId,
+						conversationId,
+						messageId: row.id,
+						author,
+					});
+			}
+		} else if (typeof finish === "function") {
 			// its own Subagents or Background Calls still work: it waits for them idle, freeing its slot, and ends with a summary Run once they are done;
 			// a stopped one has nothing to sum up for
 			const own = await tx.query.subagent.findFirst({
@@ -1012,8 +1107,33 @@ export async function drain(
 			);
 		}
 		// pi UserMessages
-		return inputs.map((i) => i.message);
+		return sent;
 	});
+	for (const item of attention) {
+		try {
+			for (const mention of item.author.mentions)
+				if (mention.actorKind === "user")
+					await recordMentionAttention(
+						mention.actorId,
+						{
+							projectId: item.projectId,
+							conversationId: item.conversationId,
+							messageId: item.messageId,
+						},
+						{ actorKind: "user", actorId: item.author.actorId },
+					);
+			await recordReplyAttention(
+				{
+					projectId: item.projectId,
+					conversationId: item.conversationId,
+					messageId: item.messageId,
+				},
+				{ actorKind: "user", actorId: item.author.actorId },
+			);
+		} catch {
+			// Attention is a projection: a Thread that vanished meanwhile must not fail the Run
+		}
+	}
 	if (parentId) await wakeAfter(parentId);
 	return delivered;
 }

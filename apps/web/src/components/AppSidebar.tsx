@@ -10,16 +10,20 @@ import {
 	BrainIcon,
 	CalendarClockIcon,
 	EyeOffIcon,
+	FolderKanbanIcon,
+	InboxIcon,
 	LibraryIcon,
+	ListTodoIcon,
 	Loader2Icon,
 	MoreHorizontalIcon,
 	PencilIcon,
 	PlugIcon,
+	PlusIcon,
 	SquarePenIcon,
 	Trash2Icon,
 	XCircleIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavUser } from "#/components/NavUser";
 import { UnreadMark } from "#/components/UnreadMark";
 import { Button } from "#/components/ui/button";
@@ -44,6 +48,7 @@ import {
 	SidebarInput,
 	SidebarMenu,
 	SidebarMenuAction,
+	SidebarMenuBadge,
 	SidebarMenuButton,
 	SidebarMenuItem,
 	SidebarMenuSub,
@@ -62,22 +67,78 @@ type Listed = NonNullable<
 	>["data"]
 >[number];
 
+type Project = NonNullable<
+	Awaited<ReturnType<ReturnType<typeof api>["api"]["projects"]["get"]>>["data"]
+>[number];
+
+type NavItem = {
+	to:
+		| "/inbox"
+		| "/my-work"
+		| "/library"
+		| "/tasks"
+		| "/memory"
+		| "/connections";
+	label: string;
+	icon: typeof InboxIcon;
+	badge?: number;
+};
+
+/** A Conversation-list row as the sidebar reads it: a personal Conversation, or a Project Thread. */
+type SidebarConversation = {
+	id: string;
+	title: string | null;
+	incognito: boolean;
+	unread: boolean;
+	awaitingReply: boolean;
+	background: boolean;
+	projectId: string | null;
+	unreadCount: number;
+};
+
+/**
+ * The row the api returns, narrowed for the sidebar: Project Threads come back as loose records, personal
+ * Conversations with `unread` and `awaitingReply`.
+ */
+function sidebarConversation(value: Listed): SidebarConversation {
+	const row = value as Partial<SidebarConversation>;
+	return {
+		id: typeof row.id === "string" ? row.id : "",
+		title: typeof row.title === "string" ? row.title : null,
+		incognito: row.incognito === true,
+		unread: row.unread === true,
+		awaitingReply: row.awaitingReply === true,
+		background: row.background === true,
+		projectId: typeof row.projectId === "string" ? row.projectId : null,
+		unreadCount: typeof row.unreadCount === "number" ? row.unreadCount : 0,
+	};
+}
+
 export function AppSidebar({
 	user,
 	conversations,
+	projects,
 	tasks,
+	attention,
 }: {
 	user: User;
 	conversations: Listed[];
+	projects: Project[];
 	tasks: Task[];
+	attention: number;
 }) {
 	const { pathname } = useLocation();
-	const nav = [
+	const rows = conversations.map(sidebarConversation);
+	const activeProjects = projects.filter((p) => p.state !== "archived");
+	const archivedProjects = projects.filter((p) => p.state === "archived");
+	const nav: NavItem[] = [
+		{ to: "/inbox", label: m.inbox_page(), icon: InboxIcon, badge: attention },
+		{ to: "/my-work", label: m.my_work_page(), icon: ListTodoIcon },
 		{ to: "/library", label: m.library_page(), icon: LibraryIcon },
 		{ to: "/tasks", label: m.tasks_page(), icon: CalendarClockIcon },
 		{ to: "/memory", label: m.memory_page(), icon: BrainIcon },
 		{ to: "/connections", label: m.connections_page(), icon: PlugIcon },
-	] as const;
+	];
 	return (
 		<Sidebar variant="inset">
 			<SidebarHeader>
@@ -100,6 +161,11 @@ export function AppSidebar({
 								<item.icon />
 								{item.label}
 							</SidebarMenuButton>
+							{!!item.badge && (
+								<SidebarMenuBadge>
+									{item.badge > 99 ? "99+" : item.badge}
+								</SidebarMenuBadge>
+							)}
 						</SidebarMenuItem>
 					))}
 				</SidebarMenu>
@@ -115,11 +181,48 @@ export function AppSidebar({
 					</SidebarGroup>
 				)}
 				<SidebarGroup>
+					<SidebarGroupLabel>{m.projects()}</SidebarGroupLabel>
+					<SidebarMenu>
+						<SidebarMenuItem>
+							<SidebarMenuButton
+								isActive={pathname === "/projects"}
+								render={<Link to="/projects" />}
+							>
+								<PlusIcon />
+								{m.project_new()}
+							</SidebarMenuButton>
+						</SidebarMenuItem>
+						{activeProjects.map((project) => (
+							<ProjectItem
+								key={project.id}
+								project={project}
+								threads={rows.filter((row) => row.projectId === project.id)}
+							/>
+						))}
+					</SidebarMenu>
+				</SidebarGroup>
+				{!!archivedProjects.length && (
+					<SidebarGroup>
+						<SidebarGroupLabel>{m.project_archived()}</SidebarGroupLabel>
+						<SidebarMenu>
+							{archivedProjects.map((project) => (
+								<ProjectItem
+									key={project.id}
+									project={project}
+									threads={rows.filter((row) => row.projectId === project.id)}
+								/>
+							))}
+						</SidebarMenu>
+					</SidebarGroup>
+				)}
+				<SidebarGroup>
 					<SidebarGroupLabel>{m.conversations()}</SidebarGroupLabel>
 					<SidebarMenu>
-						{conversations.map((c) => (
-							<ConversationItem key={c.id} conversation={c} />
-						))}
+						{rows
+							.filter((row) => row.projectId === null)
+							.map((row) => (
+								<ConversationItem key={row.id} conversation={row} />
+							))}
 					</SidebarMenu>
 				</SidebarGroup>
 			</SidebarContent>
@@ -127,6 +230,88 @@ export function AppSidebar({
 				<NavUser user={user} />
 			</SidebarFooter>
 		</Sidebar>
+	);
+}
+
+/** A Project in the sidebar: its Threads, Issues and Activity, rather than every Conversation it holds. */
+function ProjectItem({
+	project,
+	threads,
+}: {
+	project: Project;
+	threads: SidebarConversation[];
+}) {
+	const params = useParams({ strict: false });
+	const { searchStr } = useLocation();
+	const active = params.projectId === project.id;
+	const tab = active ? new URLSearchParams(searchStr).get("tab") : null;
+	const unread = threads.reduce((sum, thread) => sum + thread.unreadCount, 0);
+	// controlled: opening the Project's page expands it without changing an uncontrolled default
+	const [open, setOpen] = useState(active);
+	useEffect(() => {
+		if (active) setOpen(true);
+	}, [active]);
+	return (
+		<Collapsible
+			open={open}
+			onOpenChange={setOpen}
+			render={<SidebarMenuItem />}
+		>
+			<CollapsibleTrigger render={<SidebarMenuButton isActive={active} />}>
+				<FolderKanbanIcon className="text-muted-foreground" />
+				<span className="truncate">{project.name}</span>
+				<UnreadMark unread={unread > 0} awaitingReply={false} />
+			</CollapsibleTrigger>
+			<CollapsibleContent>
+				<SidebarMenuSub>
+					<SidebarMenuSubItem>
+						<SidebarMenuSubButton
+							isActive={active && (tab === null || tab === "threads")}
+							render={
+								<Link
+									to="/projects/$projectId"
+									params={{ projectId: project.id }}
+									search={{ tab: "threads" }}
+								/>
+							}
+						>
+							<span className="truncate">{m.project_tab_threads()}</span>
+							{unread > 0 && (
+								<span className="ml-auto size-2 shrink-0 rounded-full bg-foreground" />
+							)}
+						</SidebarMenuSubButton>
+					</SidebarMenuSubItem>
+					<SidebarMenuSubItem>
+						<SidebarMenuSubButton
+							isActive={active && tab === "issues"}
+							render={
+								<Link
+									to="/projects/$projectId"
+									params={{ projectId: project.id }}
+									search={{ tab: "issues" }}
+								/>
+							}
+						>
+							<span className="truncate">{m.project_tab_issues()}</span>
+						</SidebarMenuSubButton>
+					</SidebarMenuSubItem>
+					<SidebarMenuSubItem>
+						<SidebarMenuSubButton
+							isActive={active && tab === "activity"}
+							render={
+								<Link
+									to="/projects/$projectId"
+									params={{ projectId: project.id }}
+									search={{ tab: "activity" }}
+								/>
+							}
+						>
+							<span className="truncate">{m.project_tab_activity()}</span>
+						</SidebarMenuSubButton>
+					</SidebarMenuSubItem>
+				</SidebarMenuSub>
+			</CollapsibleContent>
+		</Collapsible>
 	);
 }
 
@@ -178,7 +363,12 @@ function TaskItem({ task }: { task: Task }) {
 	);
 }
 
-function ConversationItem({ conversation }: { conversation: Listed }) {
+/** A personal Conversation, with its rename and delete actions. */
+function ConversationItem({
+	conversation,
+}: {
+	conversation: SidebarConversation;
+}) {
 	const router = useRouter();
 	const navigate = useNavigate();
 	const params = useParams({ strict: false });

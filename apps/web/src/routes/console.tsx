@@ -13,6 +13,7 @@ import {
 	ChartColumnIcon,
 	ContainerIcon,
 	FileTextIcon,
+	FolderKanbanIcon,
 	GaugeIcon,
 	type LucideIcon,
 	MessagesSquareIcon,
@@ -74,6 +75,7 @@ type NavItem = {
 		| "/console/parse"
 		| "/console/linear"
 		| "/console/limits"
+		| "/console/projects"
 		| "/console/users"
 		| "/console/usage";
 	label: () => string;
@@ -116,6 +118,12 @@ const nav: { label: () => string; items: NavItem[] }[] = [
 	{
 		label: m.limits,
 		items: [{ to: "/console/limits", label: m.limits, icon: GaugeIcon }],
+	},
+	{
+		label: m.projects,
+		items: [
+			{ to: "/console/projects", label: m.projects, icon: FolderKanbanIcon },
+		],
 	},
 	{
 		label: m.users,
