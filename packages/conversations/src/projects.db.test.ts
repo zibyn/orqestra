@@ -16,9 +16,16 @@ const { eq, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
+const { memoryOrrery } = await import("@orqestra/integrations/testing");
 const { testMemoryService } = await import("@orqestra/memory/testing");
-const { addCollaborator, createProject, removeCollaborator, updateProject } =
-	await import("@orqestra/projects");
+const {
+	addCollaborator,
+	archiveProject,
+	createProject,
+	markDeleting,
+	removeCollaborator,
+	updateProject,
+} = await import("@orqestra/projects");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const agent = (id: string): AgentDefinition => ({
@@ -102,7 +109,12 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		const id = await conversations.start("owner", "plain", { projectId });
 		expect(await conversations.get("owner", id)).toEqual(
 			expect.objectContaining({
-				project: { id: projectId, name: "Paper", role: "owner" },
+				project: {
+					id: projectId,
+					name: "Paper",
+					role: "owner",
+					state: "active",
+				},
 			}),
 		);
 		expect(await conversations.get("other", id)).toBeUndefined();
@@ -128,7 +140,12 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		});
 		expect(await conversations.get("owner", id)).toEqual(
 			expect.objectContaining({
-				project: { id: projectId, name: "Paper", role: "owner" },
+				project: {
+					id: projectId,
+					name: "Paper",
+					role: "owner",
+					state: "active",
+				},
 			}),
 		);
 		// a non-Collaborator cannot start one either
@@ -271,6 +288,152 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		stopWorker = undefined;
 	});
 
+	it("purges a Project's Conversations, Files, objects, Sandbox and row, keeps Usage, and is safe to run twice", async () => {
+		const s = memoryStore();
+		const o = memoryOrrery();
+		const purging = createConversations({
+			capabilities: {
+				...noMcpServerDeletes,
+				current: async () => config,
+				skillFiles: async () => [],
+			},
+			store: s.store,
+			orrery: () => o.client,
+		});
+		stopWorker = await purging.serveRuns(async (run) => {
+			await run.attach("notes.txt", new Blob(["hello"]).stream());
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const projectId = await createProject("owner", { name: "Paper" });
+		const id = await purging.send("owner", {
+			agentId: "plain",
+			text: "hi",
+			projectId,
+		});
+		await waitFor(() => purging.get("owner", id), idle(2));
+		// an unsent upload on another Project Conversation goes with the Conversation
+		const other = await purging.start("owner", "plain", { projectId });
+		await purging.upload(
+			"owner",
+			other,
+			"draft.txt",
+			new Blob(["draft"]).stream(),
+		);
+		// the Project's own Sandbox, which Phase A normally leaves unset
+		const sandbox = await o.client.createSandbox({ cpu: 1, memory: 1 });
+		await db
+			.update(schema.project)
+			.set({ sandboxId: sandbox.id })
+			.where(eq(schema.project.id, projectId));
+		// Usage outlives its Project
+		await db.insert(schema.usage).values({
+			userId: "owner",
+			provider: "faux",
+			modelId: "faux-1",
+			conversationId: id,
+			projectId,
+			purpose: "step",
+			inputTokens: 1,
+			outputTokens: 1,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			cost: 0,
+		});
+		expect(s.objects.size).toBe(2);
+
+		await purging.purgeProject(projectId);
+
+		expect(await purging.get("owner", id)).toBeUndefined();
+		expect(await purging.get("owner", other)).toBeUndefined();
+		expect(
+			await db.select({ id: schema.conversation.id }).from(schema.conversation),
+		).toEqual([]);
+		expect(
+			await db.select({ id: schema.libraryFile.id }).from(schema.libraryFile),
+		).toEqual([]);
+		expect(s.objects.size).toBe(0);
+		expect(o.state(sandbox.id)).toBe("deleted");
+		expect(
+			await db.select({ id: schema.usage.id }).from(schema.usage),
+		).toHaveLength(1);
+		expect(
+			await db.select({ id: schema.project.id }).from(schema.project),
+		).toEqual([]);
+
+		// a retry after a crash mid-purge finds nothing to do
+		await purging.purgeProject(projectId);
+	});
+
+	it("takes up again a Project a crash left deleting when the worker starts", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		await archiveProject("owner", projectId);
+		await markDeleting("owner", projectId);
+		// the startup requeue finds it, and this process's purge worker removes it
+		stopWorker = await conversations.serveRuns(async () => {});
+		await waitFor(
+			() => db.select({ id: schema.project.id }).from(schema.project),
+			(rows) => rows.length === 0,
+		);
+	});
+
+	it("stops every Running Conversation of a Project, with no user check, and only them", async () => {
+		const seen: string[] = [];
+		stopWorker = await conversations.serveRuns(
+			async (run: RunHandle) => {
+				seen.push(run.conversationId);
+				await new Promise<void>((resolve) => {
+					if (run.signal.aborted) resolve();
+					else run.signal.addEventListener("abort", () => resolve());
+				});
+				await run.finish();
+			},
+			{ concurrency: 3 },
+		);
+		const projectId = await createProject("owner", { name: "Paper" });
+		const first = await conversations.send("owner", {
+			agentId: "plain",
+			text: "a",
+			projectId,
+		});
+		const second = await conversations.send("owner", {
+			agentId: "plain",
+			text: "b",
+			projectId,
+		});
+		const personal = await conversations.send("owner", {
+			agentId: "plain",
+			text: "c",
+		});
+		await waitFor(
+			async () => seen.length,
+			(n) => n === 3,
+		);
+
+		await conversations.stopProject(projectId);
+		await waitFor(
+			() => conversations.get("owner", first),
+			(v) => v?.status !== "running",
+		);
+		await waitFor(
+			() => conversations.get("owner", second),
+			(v) => v?.status !== "running",
+		);
+		expect((await conversations.get("owner", first))?.status).toBe("idle");
+		expect((await conversations.get("owner", second))?.status).toBe("idle");
+		// the personal Conversation is not the Project's
+		expect((await conversations.get("owner", personal))?.status).toBe(
+			"running",
+		);
+		await conversations.stop("owner", personal);
+		await waitFor(
+			() => conversations.get("owner", personal),
+			(v) => v?.status !== "running",
+		);
+		// safe when nothing runs
+		await conversations.stopProject(projectId);
+	});
+
 	it("gives a Project Conversation's Run no personal Memory, and a personal one its Memory", async () => {
 		const seen: { id: string; memory: boolean }[] = [];
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
@@ -353,7 +516,12 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		const subagentId = view?.subagents[0].id as string;
 		expect(await conversations.get("owner", subagentId)).toEqual(
 			expect.objectContaining({
-				project: { id: projectId, name: "Paper", role: "owner" },
+				project: {
+					id: projectId,
+					name: "Paper",
+					role: "owner",
+					state: "active",
+				},
 			}),
 		);
 		// a Viewer reads it but may not stop it

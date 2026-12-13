@@ -1,13 +1,19 @@
-import type { Conversations } from "@orqestra/conversations";
+import {
+	type Conversations,
+	enqueueProjectPurge,
+} from "@orqestra/conversations";
 import {
 	addCollaborator,
+	archiveProject,
 	createProject,
 	getProject,
 	listCollaborators,
 	listProjects,
+	markDeleting,
 	ProjectError,
 	removeCollaborator,
 	transferOwner,
+	unarchiveProject,
 	updateCollaboratorRole,
 	updateProject,
 } from "@orqestra/projects";
@@ -36,7 +42,13 @@ export const projectRoutes = (
 				return status(404, { errors });
 			// an Editor or Viewer changing membership
 			if (error.code === "forbidden") return status(403, { errors });
-			if (error.code === "archived") return status(409, { errors });
+			// archived, or only an archived Project may be deleted, or a purge is under way
+			if (
+				error.code === "archived" ||
+				error.code === "not_archived" ||
+				error.code === "deleting"
+			)
+				return status(409, { errors });
 			return status(422, { errors });
 		})
 		.get("/projects", ({ user }) => listProjects(user.id))
@@ -74,6 +86,41 @@ export const projectRoutes = (
 					brief: z.string().optional(),
 				}),
 			},
+		)
+		/**
+		 * Freezes the Project for every Collaborator, then stops its Runs: the state first, so a write arriving while the
+		 * stops go out is already refused, and the Conversations stay readable.
+		 */
+		.post(
+			"/projects/:id/archive",
+			async ({ user, params }) => {
+				await archiveProject(user.id, params.id);
+				await conversations.stopProject(params.id);
+				return { id: params.id, state: "archived" };
+			},
+			{ params: idParams },
+		)
+		/** Returns an archived Project to active; it starts nothing by itself. */
+		.post(
+			"/projects/:id/unarchive",
+			async ({ user, params }) => {
+				await unarchiveProject(user.id, params.id);
+				return { id: params.id, state: "active" };
+			},
+			{ params: idParams },
+		)
+		/**
+		 * Permanently deletes only an archived Project: marks it deleting, so it leaves every list at once and refuses
+		 * all reads and writes, then queues the idempotent purge. Answers 202 while the purge runs in the background.
+		 */
+		.delete(
+			"/projects/:id",
+			async ({ user, params, status }) => {
+				await markDeleting(user.id, params.id);
+				await enqueueProjectPurge(params.id);
+				return status(202, { id: params.id, state: "deleting" });
+			},
+			{ params: idParams },
 		)
 		/** Every Collaborator may see who else is in the Project, and with what role. */
 		.get(

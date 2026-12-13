@@ -25,7 +25,11 @@ import {
 	type StreamSimple,
 	type ThinkingLevel,
 } from "@orqestra/models";
-import { getProject, updateProject } from "@orqestra/projects";
+import {
+	deletingProjects,
+	getProject,
+	updateProject,
+} from "@orqestra/projects";
 import type { SkillFile } from "@orqestra/skills/shared";
 import type { SandboxProvider } from "@orqestra/tools";
 import { createPostgresBackend, Worker } from "bullmq";
@@ -50,12 +54,14 @@ import {
 	endRun,
 	endSubagent,
 	enqueue,
+	enqueueProjectPurge,
 	ensureRun,
 	FIRINGS_QUEUE,
 	failRun,
 	lastModel,
 	lockRoot,
 	notify,
+	PROJECT_PURGES_QUEUE,
 	previousReport,
 	STOP_CHANNEL,
 	SUBAGENT_RUNS_QUEUE,
@@ -316,6 +322,8 @@ export type RunDeps = {
 	mcp: McpAccess;
 	/** Where the Users' Memories are kept; without it, Runs have no memory. */
 	memoryService?: MemoryService;
+	/** Deletes a Project already marked `deleting`: its Conversations, Files, objects, Sandbox and rows, keeping Usage. */
+	purgeProject: (projectId: string) => Promise<void>;
 };
 
 /** Runs in this process, by Conversation id, so a stop request can abort them from the start (compaction included). */
@@ -1012,11 +1020,27 @@ export async function serveRuns(
 		console.error(`Background Call job ${job?.id} failed`, err),
 	);
 	polls.on("error", (err) => console.error("worker error", err));
-	workers.push(timers, firings, polls);
+	// one Project purge at a time; its job id makes a retry or a startup requeue add no second job
+	const purges = new Worker(
+		PROJECT_PURGES_QUEUE,
+		(job) => deps.purgeProject(job.data.projectId),
+		{
+			connection: { connectionString: databaseUrl, migrate: true },
+			concurrency: 1,
+		},
+		createPostgresBackend,
+	);
+	purges.on("failed", (job, err) =>
+		console.error(`Project purge job ${job?.id} failed`, err),
+	);
+	purges.on("error", (err) => console.error("worker error", err));
+	workers.push(timers, firings, polls, purges);
 	// the pg backend doesn't emit 'error' on connect failure, so fail fast instead of idling silently
 	await Promise.all(workers.map((w) => w.waitUntilReady()));
 	await requeue();
 	await requeueBackgroundCalls();
+	// a purge interrupted by a crash is taken up again, its job id keeping the requeue from adding a second
+	for (const id of await deletingProjects()) await enqueueProjectPurge(id);
 	// every worker sweeps; a row is deleted, with its object, by whichever gets it first
 	const sweep = setInterval(
 		() =>

@@ -319,7 +319,12 @@ describe.skipIf(!url)("Projects through the api", () => {
 		});
 		expect((await app(ada)("GET", `/api/conversations/${id}`)).body).toEqual(
 			expect.objectContaining({
-				project: { id: projectId, name: "Paper", role: "owner" },
+				project: {
+					id: projectId,
+					name: "Paper",
+					role: "owner",
+					state: "active",
+				},
 			}),
 		);
 		// a first message can start one too
@@ -383,6 +388,50 @@ describe.skipIf(!url)("Projects through the api", () => {
 		expect(body).toEqual({
 			errors: { incognito: { code: "incognito_project" } },
 		});
+	});
+
+	it("archives, unarchives and deletes a Project for its Owner only, answering 202 and hiding it at once", async () => {
+		await addUser(bob);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/projects/${id}/collaborators`, {
+			email: "bob@x.io",
+			role: "editor",
+		});
+
+		expect((await app(bob)("POST", `/api/projects/${id}/archive`)).status).toBe(
+			403,
+		);
+		expect(
+			(await app(cara)("POST", `/api/projects/${id}/archive`)).status,
+		).toBe(404);
+		const archived = await call("POST", `/api/projects/${id}/archive`);
+		expect(archived).toMatchObject({ status: 200 });
+		expect((await call("GET", `/api/projects/${id}`)).body.state).toBe(
+			"archived",
+		);
+
+		expect(
+			(await app(bob)("POST", `/api/projects/${id}/unarchive`)).status,
+		).toBe(403);
+		expect((await call("POST", `/api/projects/${id}/unarchive`)).status).toBe(
+			200,
+		);
+		// deletion is only from an archived Project
+		expect((await call("DELETE", `/api/projects/${id}`)).status).toBe(409);
+		await call("POST", `/api/projects/${id}/archive`);
+		expect((await app(bob)("DELETE", `/api/projects/${id}`)).status).toBe(403);
+		expect((await app(cara)("DELETE", `/api/projects/${id}`)).status).toBe(404);
+
+		const deleted = await call("DELETE", `/api/projects/${id}`);
+		expect(deleted).toMatchObject({
+			status: 202,
+			body: { id, state: "deleting" },
+		});
+		// the background purge has not run in this test: the row is briefly there, but in no list
+		expect((await call("GET", "/api/projects")).body).toEqual([]);
+		expect((await app(bob)("GET", "/api/projects")).body).toEqual([]);
 	});
 
 	it("updates the Brief through PATCH for an Owner or Editor, and refuses a Viewer, non-member or archived Project", async () => {

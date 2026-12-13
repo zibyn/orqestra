@@ -111,6 +111,8 @@ export const AGENT_RUNS_QUEUE = "agent-runs";
 export const SUBAGENT_RUNS_QUEUE = "subagent-runs";
 /** BullMQ queue with one job `{ taskId }` per Firing: a Job Scheduler per recurring Scheduled Task, a delayed job per one-time one. */
 export const FIRINGS_QUEUE = "firings";
+/** BullMQ queue with one idempotent job `{ projectId }` per Project being purged. */
+export const PROJECT_PURGES_QUEUE = "project-purges";
 
 /** NOTIFY channel carrying a Conversation's ConversationEvents (worker -> web SSE). */
 export const conversationChannel = (conversationId: string) =>
@@ -172,7 +174,8 @@ export function runQueue(
 		| typeof SUBAGENT_RUNS_QUEUE
 		| "timers"
 		| "background-calls"
-		| typeof FIRINGS_QUEUE,
+		| typeof FIRINGS_QUEUE
+		| typeof PROJECT_PURGES_QUEUE,
 ) {
 	const queue = queues.get(name) ?? newQueue(name);
 	queues.set(name, queue);
@@ -199,6 +202,24 @@ export async function enqueue(conversationId: string) {
 			jobId: conv.jobId ?? undefined,
 			removeOnComplete: true,
 			removeOnFail: 1000,
+		},
+	);
+}
+
+/**
+ * Queues the purge of a Project whose row is already `deleting`. The job's id is the Project id, so asking again while it
+ * waits, runs or retries adds no second job; retries with backoff, the purge itself being idempotent.
+ */
+export async function enqueueProjectPurge(projectId: string) {
+	await runQueue(PROJECT_PURGES_QUEUE).add(
+		"purge",
+		{ projectId },
+		{
+			jobId: projectId,
+			removeOnComplete: true,
+			removeOnFail: 1000,
+			attempts: 5,
+			backoff: { type: "exponential", delay: 5_000 },
 		},
 	);
 }

@@ -43,6 +43,7 @@ import {
 	type ThinkingLevel,
 } from "@orqestra/models";
 import {
+	finishPurge,
 	getProject,
 	projectRole,
 	readableProject,
@@ -131,6 +132,7 @@ export {
 export type { ConversationEvent, Ended } from "./runs.ts";
 export {
 	BudgetExceeded,
+	enqueueProjectPurge,
 	MAX_SUBAGENTS,
 	MAX_SUBAGENTS_PER_USER_MESSAGE,
 	queueInput,
@@ -432,11 +434,172 @@ export function createConversations({
 		);
 	}
 
+	/**
+	 * Stops one top-level Conversation's work as a User's Stop would: its Run, or the one still queued as its job; its Timer,
+	 * Background Calls, Firing and Subagents. The caller has already checked that the User may.
+	 */
+	async function stopConversation(conv: {
+		id: string;
+		status: string;
+		jobId: string | null;
+	}) {
+		const { id } = conv;
+		await cancelTimer(id);
+		await cancelStoppedCalls(config, id, mcp);
+		const job =
+			conv.status === "running" && conv.jobId
+				? await runQueue(AGENT_RUNS_QUEUE).getJob(conv.jobId)
+				: undefined;
+		// removing fails when a worker took the job meanwhile; the stop request then reaches it
+		const removed =
+			!!job &&
+			(await job.isWaiting()) &&
+			(await job.remove().then(
+				() => true,
+				() => false,
+			));
+		if (removed) {
+			// the inputs stay in the Conversation, unanswered
+			await drain(id);
+			// stopped: a Firing's Run that never began ends partial
+			await drain(id, "partial");
+			await saved(id);
+		} else {
+			// a worker that took the job but is not yet listening finds the Stop on the row
+			if (conv.jobId)
+				await db
+					.update(conversation)
+					.set({ stoppedJobId: conv.jobId })
+					.where(eq(conversation.id, id));
+			await requestStop([id]);
+		}
+		// before its Subagents' ends, so none decides it as though the User had stopped only them
+		await stopFiring(id);
+		await stopSubagents(id, cancelStopped(config, mcp));
+		return { jobId: conv.jobId };
+	}
+
+	/** Stops every top-level Conversation of the Project, as a User's Stop would, with no user check. */
+	async function stopProject(projectId: string) {
+		const rows = await db
+			.select({
+				id: conversation.id,
+				status: conversation.status,
+				jobId: conversation.jobId,
+			})
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.projectId, projectId),
+					isNull(conversation.parentId),
+				),
+			);
+		for (const conv of rows) await stopConversation(conv);
+	}
+
+	/**
+	 * Deletes a top-level Conversation's whole tree, a Subagent's too, through the one path a User's deletion uses:
+	 * its Run and Subagents' stop first, then the pending and conversation Files with their objects, and the Sandboxes.
+	 * Running it again after the tree is gone does nothing.
+	 */
+	async function deleteConversation(id: string) {
+		const tree = await db
+			.select({ id: conversation.id })
+			.from(conversation)
+			.where(eq(conversation.rootId, id));
+		// its Run and its Subagents' stop first, then they go; a Run that outlives its Conversation saves nothing more
+		await requestStop(tree.map((c) => c.id));
+		// their Background Calls go with them, unannounced, and are cancelled once they are gone
+		const calls = await runningCalls(
+			db,
+			inArray(
+				backgroundCall.conversationId,
+				tree.map((c) => c.id),
+			),
+		);
+		// Files Incognito Conversations produced, and unsent ones, go with the tree before its deletion clears their source;
+		// the Library's Files stay, their source set null by the foreign key. One transaction, so a failed second
+		// delete leaves neither inconsistency nor their objects collected
+		const { files, deleted } = await db.transaction(async (tx) => {
+			const files = await tx
+				.delete(libraryFile)
+				.where(
+					and(
+						inArray(libraryFile.scope, ["pending", "conversation"]),
+						inArray(
+							libraryFile.sourceConversationId,
+							tree.map((c) => c.id),
+						),
+					),
+				)
+				.returning({ key: libraryFile.key });
+			// its Subagents' rows too, so the Sandbox ids are those last stored: a Run claims one under the row's lock
+			const deleted = await tx
+				.delete(conversation)
+				.where(eq(conversation.rootId, id))
+				.returning({ sandboxId: conversation.sandboxId });
+			return { files, deleted };
+		});
+		await askToCancel(config, calls, mcp);
+		await deleteSandboxes(deleted.map((d) => d.sandboxId));
+		await deleteKeys(
+			store,
+			files.map((f) => f.key),
+		);
+		return true;
+	}
+
+	/**
+	 * The worker's permanent purge of a deleted Project, idempotent so an interrupted run is taken up again:
+	 * stops what still runs, deletes each top-level Project Conversation through the Conversation deletion path, then
+	 * the Project's remaining Library objects and rows, its Sandbox and finally its Collaborator and Project rows.
+	 * Usage has no foreign key and is kept. A missing Conversation, File or object on a retry is not an error.
+	 */
+	async function purgeProject(projectId: string) {
+		await stopProject(projectId);
+		const tops = await db
+			.select({ id: conversation.id })
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.projectId, projectId),
+					isNull(conversation.parentId),
+				),
+			);
+		for (const conv of tops) await deleteConversation(conv.id);
+		// what the Conversations' deletion left: the Project's Library Files
+		const files = await db
+			.select({ key: libraryFile.key })
+			.from(libraryFile)
+			.where(eq(libraryFile.projectId, projectId));
+		await deleteKeys(
+			store,
+			files.map((f) => f.key),
+		);
+		if (files.length)
+			await db.delete(libraryFile).where(eq(libraryFile.projectId, projectId));
+		// Phase A creates no Project Sandbox, but one set is deleted with the Project
+		const [row] = await db
+			.select({ sandboxId: project.sandboxId })
+			.from(project)
+			.where(eq(project.id, projectId));
+		if (row?.sandboxId) await deleteSandboxes([row.sandboxId]);
+		await finishPurge(projectId);
+	}
+
 	return {
 		/** Works on queued Runs in this process, each by `handler`, until the returned function is called. */
 		serveRuns: (handler: RunHandler, options?: ServeOptions) =>
 			serveRuns(
-				{ config, store, orrery, skillFiles, mcp, memoryService },
+				{
+					config,
+					store,
+					orrery,
+					skillFiles,
+					mcp,
+					memoryService,
+					purgeProject,
+				},
 				handler,
 				options,
 			),
@@ -592,10 +755,15 @@ export function createConversations({
 				incognito: conv.incognito,
 				unread: conv.unread,
 				awaitingReply: conv.awaitingReply,
-				/** The Project and the User's role in it; null for a personal Conversation. */
+				/** The Project, the User's role and whether it is read-only; null for a personal Conversation. */
 				project:
 					owner && projectId
-						? { id: projectId, name: owner.name, role: owner.role }
+						? {
+								id: projectId,
+								name: owner.name,
+								role: owner.role,
+								state: owner.state,
+							}
 						: null,
 				// the Agent was removed from config or has no Model left
 				readOnly: !resolveTurn(cfg, conv.agentId),
@@ -951,40 +1119,14 @@ export function createConversations({
 			const conv = await writableConversation(userId, id);
 			if (!conv) return false;
 			await requireCreatorOrOwner(userId, conv);
-			await cancelTimer(id);
-			await cancelStoppedCalls(config, id, mcp);
-			const job =
-				conv.status === "running" && conv.jobId
-					? await runQueue(AGENT_RUNS_QUEUE).getJob(conv.jobId)
-					: undefined;
-			// removing fails when a worker took the job meanwhile; the stop request then reaches it
-			const removed =
-				!!job &&
-				(await job.isWaiting()) &&
-				(await job.remove().then(
-					() => true,
-					() => false,
-				));
-			if (removed) {
-				// the inputs stay in the Conversation, unanswered
-				await drain(id);
-				// stopped: a Firing's Run that never began ends partial
-				await drain(id, "partial");
-				await saved(id);
-			} else {
-				// a worker that took the job but is not yet listening finds the Stop on the row
-				if (conv.jobId)
-					await db
-						.update(conversation)
-						.set({ stoppedJobId: conv.jobId })
-						.where(eq(conversation.id, id));
-				await requestStop([id]);
-			}
-			// before its Subagents' ends, so none decides it as though the User had stopped only them
-			await stopFiring(id);
-			await stopSubagents(id, cancelStopped(config, mcp));
-			return { jobId: conv.jobId };
+			return stopConversation(conv);
 		},
+
+		/**
+		 * Stops every top-level Conversation of the Project as a User's Stop would, without the User checks an archive has
+		 * already made: their Runs, Subagents, Background Calls and Timers. Nothing to stop is not an error.
+		 */
+		stopProject,
 
 		/**
 		 * Deletes an MCP Server at an Admin's request: cancels its Background Calls while it can still be asked, ending them failed,
@@ -1044,51 +1186,10 @@ export function createConversations({
 			const conv = await writableConversation(userId, id);
 			if (!conv) return false;
 			await requireCreatorOrOwner(userId, conv);
-			const tree = await db
-				.select({ id: conversation.id })
-				.from(conversation)
-				.where(eq(conversation.rootId, id));
-			// its Run and its Subagents' stop first, then they go; a Run that outlives its Conversation saves nothing more
-			await requestStop(tree.map((c) => c.id));
-			// their Background Calls go with them, unannounced, and are cancelled once they are gone
-			const calls = await runningCalls(
-				db,
-				inArray(
-					backgroundCall.conversationId,
-					tree.map((c) => c.id),
-				),
-			);
-			// Files Incognito Conversations produced, and unsent ones, go with the tree before its deletion clears their source;
-			// the Library's Files stay, their source set null by the foreign key. One transaction, so a failed second
-			// delete leaves neither inconsistency nor their objects collected
-			const { files, deleted } = await db.transaction(async (tx) => {
-				const files = await tx
-					.delete(libraryFile)
-					.where(
-						and(
-							inArray(libraryFile.scope, ["pending", "conversation"]),
-							inArray(
-								libraryFile.sourceConversationId,
-								tree.map((c) => c.id),
-							),
-						),
-					)
-					.returning({ key: libraryFile.key });
-				// its Subagents' rows too, so the Sandbox ids are those last stored: a Run claims one under the row's lock
-				const deleted = await tx
-					.delete(conversation)
-					.where(eq(conversation.rootId, id))
-					.returning({ sandboxId: conversation.sandboxId });
-				return { files, deleted };
-			});
-			await askToCancel(config, calls, mcp);
-			await deleteSandboxes(deleted.map((d) => d.sandboxId));
-			await deleteKeys(
-				store,
-				files.map((f) => f.key),
-			);
-			return true;
+			return deleteConversation(id);
 		},
+
+		purgeProject,
 
 		/**
 		 * An Attachment of the user's Conversation, a Subagent's included, by name, streamed from object storage:

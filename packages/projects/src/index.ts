@@ -6,7 +6,16 @@ import {
 	projectCollaborator,
 	user,
 } from "@orqestra/db/schema";
-import { type AnyColumn, and, asc, desc, eq, type SQL, sql } from "drizzle-orm";
+import {
+	type AnyColumn,
+	and,
+	asc,
+	desc,
+	eq,
+	ne,
+	type SQL,
+	sql,
+} from "drizzle-orm";
 
 /** A request about a Project that may not be made as it stands; `field` and `code` say why, for the api's error body. */
 export class ProjectError extends Error {
@@ -103,25 +112,29 @@ export async function createProject(
 
 /** The Projects the User takes part in, with their role, most recently updated first. */
 export async function listProjects(userId: string) {
-	return db
-		.select({
-			id: project.id,
-			name: project.name,
-			description: project.description,
-			state: project.state,
-			role: projectCollaborator.role,
-			createdAt: project.createdAt,
-			updatedAt: project.updatedAt,
-		})
-		.from(project)
-		.innerJoin(
-			projectCollaborator,
-			and(
-				eq(projectCollaborator.projectId, project.id),
-				eq(projectCollaborator.userId, userId),
-			),
-		)
-		.orderBy(desc(project.updatedAt));
+	return (
+		db
+			.select({
+				id: project.id,
+				name: project.name,
+				description: project.description,
+				state: project.state,
+				role: projectCollaborator.role,
+				createdAt: project.createdAt,
+				updatedAt: project.updatedAt,
+			})
+			.from(project)
+			.innerJoin(
+				projectCollaborator,
+				and(
+					eq(projectCollaborator.projectId, project.id),
+					eq(projectCollaborator.userId, userId),
+				),
+			)
+			// a Project being purged is gone from every list as soon as deletion is asked for
+			.where(ne(project.state, "deleting"))
+			.orderBy(desc(project.updatedAt))
+	);
 }
 
 /** A Project the User takes part in, with their role; undefined when they do not, so a route answers 404. */
@@ -407,6 +420,92 @@ export async function transferOwner(
 					eq(projectCollaborator.userId, userId),
 				),
 			);
+	});
+}
+
+/** Refuses an archive or unarchive of a Project whose purge is under way: it must not come back. */
+async function requireNotDeleting(tx: Tx, projectId: string) {
+	const [row] = await tx
+		.select({ state: project.state })
+		.from(project)
+		.where(eq(project.id, projectId));
+	if (row?.state === "deleting")
+		throw new ProjectError(
+			"This Project is being deleted",
+			"project",
+			"deleting",
+		);
+}
+
+/** Freezes a Project for all its Collaborators; only the Owner may, and the Project stays readable. */
+export async function archiveProject(
+	ownerId: string,
+	id: string,
+): Promise<void> {
+	await db.transaction(async (tx) => {
+		await requireOwner(tx, ownerId, id);
+		await requireNotDeleting(tx, id);
+		await tx
+			.update(project)
+			.set({ state: "archived" })
+			.where(eq(project.id, id));
+	});
+}
+
+/** Returns an archived Project to active, so its Collaborators may write again; only the Owner may. */
+export async function unarchiveProject(
+	ownerId: string,
+	id: string,
+): Promise<void> {
+	await db.transaction(async (tx) => {
+		await requireOwner(tx, ownerId, id);
+		await requireNotDeleting(tx, id);
+		await tx.update(project).set({ state: "active" }).where(eq(project.id, id));
+	});
+}
+
+/**
+ * Starts a permanent deletion: only the Owner of an archived Project may, and the Project leaves every list at once.
+ * The purge itself is the caller's, once this has committed.
+ */
+export async function markDeleting(ownerId: string, id: string): Promise<void> {
+	await db.transaction(async (tx) => {
+		await requireOwner(tx, ownerId, id);
+		const [row] = await tx
+			.select({ state: project.state })
+			.from(project)
+			.where(eq(project.id, id));
+		if (!row)
+			throw new ProjectError("Project not found", "project", "not_found");
+		if (row.state !== "archived")
+			throw new ProjectError(
+				"Only an archived Project can be deleted",
+				"project",
+				"not_archived",
+			);
+		await tx
+			.update(project)
+			.set({ state: "deleting" })
+			.where(eq(project.id, id));
+	});
+}
+
+/** The Projects whose purge has begun, for the worker to take up again after a crash. */
+export async function deletingProjects(): Promise<string[]> {
+	const rows = await db
+		.select({ id: project.id })
+		.from(project)
+		.where(eq(project.state, "deleting"));
+	return rows.map((row) => row.id);
+}
+
+/** The purge's last step: the Collaborator rows and the Project row, in one transaction; running it again deletes nothing. */
+export async function finishPurge(id: string): Promise<void> {
+	await db.transaction(async (tx) => {
+		await tx
+			.delete(projectCollaborator)
+			.where(eq(projectCollaborator.projectId, id));
+		await tx.delete(project).where(eq(project.id, id));
 	});
 }
 

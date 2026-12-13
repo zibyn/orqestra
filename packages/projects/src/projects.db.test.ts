@@ -8,14 +8,19 @@ const schema = await import("@orqestra/db/schema");
 const { sql } = await import("drizzle-orm");
 const {
 	addCollaborator,
+	archiveProject,
 	createProject,
+	deletingProjects,
+	finishPurge,
 	getProject,
 	listCollaborators,
 	listProjects,
+	markDeleting,
 	projectRole,
 	ProjectError,
 	removeCollaborator,
 	transferOwner,
+	unarchiveProject,
 	updateCollaboratorRole,
 	updateProject,
 } = await import("./index.ts");
@@ -259,6 +264,85 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 				brief: "x".repeat(20_000),
 			}),
 		);
+	});
+
+	it("archives a Project for its Owner, and unarchives it back to active", async () => {
+		await addUser("ada", "ada@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", id, "ada@x.io", "editor");
+
+		await archiveProject("owner", id);
+		expect(await getProject("owner", id)).toEqual(
+			expect.objectContaining({ state: "archived" }),
+		);
+		// archived Projects stay in the list, for the sidebar's Archived section
+		expect(await listProjects("owner")).toEqual([
+			expect.objectContaining({ id, state: "archived" }),
+		]);
+
+		await expect(archiveProject("ada", id)).rejects.toMatchObject({
+			code: "forbidden",
+		});
+		await expect(archiveProject("eve", id)).rejects.toMatchObject({
+			code: "not_found",
+		});
+
+		await unarchiveProject("owner", id);
+		expect(await getProject("owner", id)).toEqual(
+			expect.objectContaining({ state: "active" }),
+		);
+	});
+
+	it("marks an archived Project deleting, hides it from the list, and refuses an active one", async () => {
+		await addUser("ada", "ada@x.io");
+		const id = await createProject("owner", { name: "Paper" });
+		await addCollaborator("owner", id, "ada@x.io", "editor");
+
+		// only an archived Project may be deleted
+		await expect(markDeleting("owner", id)).rejects.toMatchObject({
+			field: "project",
+			code: "not_archived",
+		});
+		await expect(markDeleting("ada", id)).rejects.toMatchObject({
+			code: "forbidden",
+		});
+		await expect(markDeleting("eve", id)).rejects.toMatchObject({
+			code: "not_found",
+		});
+
+		await archiveProject("owner", id);
+		await markDeleting("owner", id);
+		expect(await getProject("owner", id)).toEqual(
+			expect.objectContaining({ state: "deleting" }),
+		);
+		expect(await listProjects("owner")).toEqual([]);
+		// a Project being deleted does not come back
+		await expect(unarchiveProject("owner", id)).rejects.toMatchObject({
+			code: "deleting",
+		});
+	});
+
+	it("finds the Projects a crash left deleting and purges their rows idempotently", async () => {
+		await addUser("ada", "ada@x.io");
+		const gone = await createProject("owner", { name: "Gone" });
+		await addCollaborator("owner", gone, "ada@x.io", "editor");
+		const kept = await createProject("owner", { name: "Kept" });
+		await archiveProject("owner", gone);
+		await markDeleting("owner", gone);
+
+		// the worker's startup requeue reads this
+		expect(await deletingProjects()).toEqual([gone]);
+
+		await finishPurge(gone);
+		expect(await getProject("owner", gone)).toBeUndefined();
+		expect(await listCollaborators(gone)).toEqual([]);
+		expect(await deletingProjects()).toEqual([]);
+		expect(await listProjects("owner")).toEqual([
+			expect.objectContaining({ id: kept, state: "active" }),
+		]);
+
+		// a retry that finds the Project gone is not an error
+		await finishPurge(gone);
 	});
 
 	it("exposes ProjectError with the field and code the api answers", () => {

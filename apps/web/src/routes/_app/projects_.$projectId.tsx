@@ -80,6 +80,7 @@ function ProjectView() {
 	const [brief, setBrief] = useState(project.brief);
 	const [savingBrief, setSavingBrief] = useState(false);
 	const [briefStatus, setBriefStatus] = useState<"saved" | "failed">();
+	const [deleteName, setDeleteName] = useState("");
 
 	async function saveBrief(event: React.FormEvent) {
 		event.preventDefault();
@@ -95,6 +96,25 @@ function ProjectView() {
 		} finally {
 			setSavingBrief(false);
 		}
+	}
+
+	async function archive() {
+		if (!window.confirm(m.project_archive_confirm({ name: project.name })))
+			return;
+		await ok(api().api.projects({ id: project.id }).archive.post());
+		await router.invalidate();
+	}
+
+	async function unarchive() {
+		await ok(api().api.projects({ id: project.id }).unarchive.post());
+		await router.invalidate();
+	}
+
+	async function destroy() {
+		if (deleteName !== project.name) return;
+		await ok(api().api.projects({ id: project.id }).delete());
+		await router.invalidate();
+		await navigate({ to: "/projects" });
 	}
 
 	async function add(event: React.FormEvent) {
@@ -353,7 +373,51 @@ function ProjectView() {
 					canDelete={project.state === "active" && project.role !== "viewer"}
 				/>
 			</section>
-			{project.role === "viewer" ? (
+			{owner && project.state !== "deleting" && (
+				<section className="flex flex-col gap-3 pb-6">
+					<h2 className="text-sm font-medium text-muted-foreground">
+						{m.project_settings()}
+					</h2>
+					{project.state === "active" ? (
+						<Button variant="outline" onClick={archive}>
+							{m.project_archive()}
+						</Button>
+					) : (
+						<>
+							<Button variant="outline" onClick={unarchive}>
+								{m.project_unarchive()}
+							</Button>
+							<div className="flex flex-col gap-3 rounded-lg border border-destructive/40 p-4">
+								<p className="text-sm text-muted-foreground">
+									{m.project_delete_hint()}
+								</p>
+								<Field>
+									<FieldLabel htmlFor="delete-project-name">
+										{m.project_delete_confirm_label()}
+									</FieldLabel>
+									<Input
+										id="delete-project-name"
+										value={deleteName}
+										onChange={(e) => setDeleteName(e.currentTarget.value)}
+									/>
+								</Field>
+								<Button
+									variant="destructive"
+									disabled={deleteName !== project.name}
+									onClick={destroy}
+								>
+									{m.project_delete()}
+								</Button>
+							</div>
+						</>
+					)}
+				</section>
+			)}
+			{project.state !== "active" ? (
+				<p className="mt-auto pb-6 text-center text-sm text-muted-foreground">
+					{m.project_archived_read_only()}
+				</p>
+			) : project.role === "viewer" ? (
 				<p className="mt-auto pb-6 text-center text-sm text-muted-foreground">
 					{m.project_viewer_read_only()}
 				</p>

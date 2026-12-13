@@ -435,7 +435,11 @@ function ConversationView() {
 						</MessageScrollerItem>
 					)}
 				</Thread>
-				{conversation.project?.role === "viewer" ? (
+				{conversation.project && conversation.project.state !== "active" ? (
+					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
+						{m.project_archived_read_only()}
+					</p>
+				) : conversation.project?.role === "viewer" ? (
 					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
 						{m.project_viewer_read_only()}
 					</p>

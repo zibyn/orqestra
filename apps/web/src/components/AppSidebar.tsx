@@ -80,6 +80,8 @@ export function AppSidebar({
 	tasks: Task[];
 }) {
 	const { pathname } = useLocation();
+	const activeProjects = projects.filter((p) => p.state !== "archived");
+	const archivedProjects = projects.filter((p) => p.state === "archived");
 	const nav = [
 		{ to: "/library", label: m.library_page(), icon: LibraryIcon },
 		{ to: "/tasks", label: m.tasks_page(), icon: CalendarClockIcon },
@@ -134,7 +136,7 @@ export function AppSidebar({
 								{m.project_new()}
 							</SidebarMenuButton>
 						</SidebarMenuItem>
-						{projects.map((project) => (
+						{activeProjects.map((project) => (
 							<ProjectItem
 								key={project.id}
 								project={project}
@@ -145,6 +147,22 @@ export function AppSidebar({
 						))}
 					</SidebarMenu>
 				</SidebarGroup>
+				{!!archivedProjects.length && (
+					<SidebarGroup>
+						<SidebarGroupLabel>{m.project_archived()}</SidebarGroupLabel>
+						<SidebarMenu>
+							{archivedProjects.map((project) => (
+								<ProjectItem
+									key={project.id}
+									project={project}
+									conversations={conversations.filter(
+										(c) => c.projectId === project.id,
+									)}
+								/>
+							))}
+						</SidebarMenu>
+					</SidebarGroup>
+				)}
 				<SidebarGroup>
 					<SidebarGroupLabel>{m.conversations()}</SidebarGroupLabel>
 					<SidebarMenu>
