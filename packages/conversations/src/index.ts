@@ -44,6 +44,7 @@ import {
 } from "@orqestra/models";
 import {
 	getProject,
+	projectRole,
 	readableProject,
 	writableProject,
 } from "@orqestra/projects";
@@ -189,25 +190,46 @@ const readable = (userId: string) =>
 		),
 	) ?? sql`false`;
 
-/** Write access to a Conversation: its own User's, or an Owner's or Editor's of an active Project. */
-const writable = (userId: string) =>
-	or(
-		and(isNull(conversation.projectId), eq(conversation.userId, userId)),
-		and(
-			isNotNull(conversation.projectId),
-			writableProject(userId, conversation.projectId),
-		),
-	) ?? sql`false`;
-
 const owned = (userId: string, id: string) =>
 	db.query.conversation.findFirst({
 		where: and(eq(conversation.id, id), readable(userId)),
 	});
 
-const writableOwned = (userId: string, id: string) =>
-	db.query.conversation.findFirst({
-		where: and(eq(conversation.id, id), writable(userId)),
-	});
+/**
+ * Throws what the api answers when the User may read but not write this Conversation: not_found when they cannot read
+ * it, archived when its Project is not active, forbidden when they are a Viewer.
+ */
+async function writableConversationOrThrow(
+	userId: string,
+	conv: { projectId: string | null },
+) {
+	if (conv.projectId) await writableProjectOrThrow(userId, conv.projectId);
+}
+
+/**
+ * The Conversation when the User may write in it, thrown as the api answers when they may read but not write; undefined
+ * when they cannot read it, which their caller answers as not found.
+ */
+async function writableConversation(userId: string, id: string) {
+	const conv = await owned(userId, id);
+	if (!conv) return undefined;
+	await writableConversationOrThrow(userId, conv);
+	return conv;
+}
+
+/** Refuses a Project Conversation's destructive action to anyone but its creator or the Project's Owner. */
+async function requireCreatorOrOwner(
+	userId: string,
+	conv: { userId: string; projectId: string | null },
+) {
+	if (!conv.projectId || conv.userId === userId) return;
+	if ((await projectRole(userId, conv.projectId)) !== "owner")
+		throw new ConversationError(
+			"Only the Owner may do this to another Collaborator's Conversation",
+			"id",
+			"forbidden",
+		);
+}
 
 /** A message or inbox input as a Conversation's view shows it. */
 type Shown = Pick<
@@ -265,12 +287,24 @@ type Read = Pick<
 /** The parent's Subagent with this Conversation id, when the parent is the user's. */
 const ownedSubagent = async (userId: string, id: string) => {
 	const [row] = await db
-		.select({ parentId: conversation.parentId, number: subagent.number })
+		.select({
+			parentId: conversation.parentId,
+			number: subagent.number,
+			projectId: conversation.projectId,
+			ownerId: conversation.userId,
+		})
 		.from(subagent)
 		// a Subagent's Conversation carries its parent's User and Project
 		.innerJoin(conversation, eq(conversation.id, subagent.conversationId))
 		.where(and(eq(subagent.conversationId, id), readable(userId)));
-	return row as { parentId: string; number: number } | undefined;
+	return row as
+		| {
+				parentId: string;
+				number: number;
+				projectId: string | null;
+				ownerId: string;
+		  }
+		| undefined;
 };
 
 /**
@@ -634,6 +668,7 @@ export function createConversations({
 			const conv = await owned(userId, id);
 			// a Subagent's Conversation is the Agent's to write to, not the User's
 			if (!conv || conv.parentId) return undefined;
+			await writableConversationOrThrow(userId, conv);
 			if (!resolveTurn(await config(), conv.agentId))
 				throw new ConversationError(
 					"This Agent is offline",
@@ -685,7 +720,7 @@ export function createConversations({
 			}
 			const cfg = await config();
 			const existing = input.conversationId
-				? await writableOwned(userId, input.conversationId)
+				? await owned(userId, input.conversationId)
 				: undefined;
 			// the User cannot write to a Subagent: only the Agent that started it can
 			if (input.conversationId && (!existing || existing.parentId))
@@ -694,6 +729,7 @@ export function createConversations({
 					"conversationId",
 					"not_found",
 				);
+			if (existing) await writableConversationOrThrow(userId, existing);
 			if ((await spendingLimitStatus(userId))?.reached)
 				throw new ConversationError(
 					SPENDING_LIMIT_USED_UP,
@@ -802,8 +838,9 @@ export function createConversations({
 
 		/** Re-runs a failed reply to the last user message, or one that asked a Question, which it withdraws; false when the Conversation is not the user's. */
 		async retry(userId: string, id: string) {
-			const conv = await owned(userId, id);
+			const conv = await writableConversation(userId, id);
 			if (!conv) return false;
+			await requireCreatorOrOwner(userId, conv);
 			if (!resolveTurn(await config(), conv.agentId))
 				throw new ConversationError(
 					"This Agent is offline",
@@ -911,8 +948,9 @@ export function createConversations({
 		 * False when the Conversation is not the user's; else the job of the Run it stopped, or of its last Run when none was going.
 		 */
 		async stop(userId: string, id: string) {
-			const conv = await owned(userId, id);
+			const conv = await writableConversation(userId, id);
 			if (!conv) return false;
+			await requireCreatorOrOwner(userId, conv);
 			await cancelTimer(id);
 			await cancelStoppedCalls(config, id, mcp);
 			const job =
@@ -963,7 +1001,7 @@ export function createConversations({
 
 		/** Cancels the Conversation's Timer at the User's request. False when the Conversation is not the user's. */
 		async cancelTimer(userId: string, id: string) {
-			if (!(await owned(userId, id))) return false;
+			if (!(await writableConversation(userId, id))) return false;
 			await cancelTimer(id);
 			return true;
 		},
@@ -973,33 +1011,39 @@ export function createConversations({
 		 * False when the Conversation is not the user's, or the call has ended.
 		 */
 		async cancelBackgroundCall(userId: string, id: string, toolCallId: string) {
-			if (!(await owned(userId, id))) return false;
+			if (!(await writableConversation(userId, id))) return false;
 			return cancelBackgroundCall(config, id, toolCallId, mcp);
 		},
 
-		/** The User opened the Conversation: it is no longer Unread. False when it is not the user's. */
+		/** The User opened the Conversation: it is no longer Unread; a Viewer may read it but not mark it. */
 		async seen(userId: string, id: string) {
+			if (!(await writableConversation(userId, id))) return false;
 			const seen = await db
 				.update(conversation)
 				.set({ unread: false })
-				.where(and(eq(conversation.id, id), eq(conversation.userId, userId)))
+				.where(eq(conversation.id, id))
 				.returning({ id: conversation.id });
 			return seen.length > 0;
 		},
 
-		/** False when the Conversation is not the user's. */
+		/** False when the Conversation is not the user's; a Viewer may not rename, an Editor only their own. */
 		async rename(userId: string, id: string, title: string) {
+			const conv = await writableConversation(userId, id);
+			if (!conv) return false;
+			await requireCreatorOrOwner(userId, conv);
 			const renamed = await db
 				.update(conversation)
 				.set({ title, titleEdited: true })
-				.where(and(eq(conversation.id, id), eq(conversation.userId, userId)))
+				.where(eq(conversation.id, id))
 				.returning({ id: conversation.id });
 			return renamed.length > 0;
 		},
 
-		/** False when the Conversation is not the user's. */
+		/** False when the Conversation is not the user's; a Viewer may not delete, an Editor only their own. */
 		async delete(userId: string, id: string) {
-			if (!(await owned(userId, id))) return false;
+			const conv = await writableConversation(userId, id);
+			if (!conv) return false;
+			await requireCreatorOrOwner(userId, conv);
 			const tree = await db
 				.select({ id: conversation.id })
 				.from(conversation)
@@ -1087,7 +1131,8 @@ export function createConversations({
 			id: string,
 			toolCallId: string,
 		): Promise<{ error?: Undone }> {
-			if (!memoryService || !(await owned(userId, id)))
+			if (!memoryService) return { error: "not_found" };
+			if (!(await writableConversation(userId, id)))
 				return { error: "not_found" };
 			const where = and(
 				eq(message.conversationId, id),
@@ -1139,6 +1184,11 @@ export function createConversations({
 		async stopSubagent(userId: string, id: string) {
 			const row = await ownedSubagent(userId, id);
 			if (!row) return false;
+			await writableConversationOrThrow(userId, row);
+			await requireCreatorOrOwner(userId, {
+				userId: row.ownerId,
+				projectId: row.projectId,
+			});
 			await stopSubagents(row.parentId, cancelStopped(config, mcp), [
 				row.number,
 			]);

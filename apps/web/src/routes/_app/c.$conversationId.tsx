@@ -435,7 +435,11 @@ function ConversationView() {
 						</MessageScrollerItem>
 					)}
 				</Thread>
-				{conversation.readOnly ? (
+				{conversation.project?.role === "viewer" ? (
+					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
+						{m.project_viewer_read_only()}
+					</p>
+				) : conversation.readOnly ? (
 					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
 						{m.agent_offline()}
 					</p>

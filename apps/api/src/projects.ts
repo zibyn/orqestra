@@ -1,9 +1,14 @@
 import type { Conversations } from "@orqestra/conversations";
 import {
+	addCollaborator,
 	createProject,
 	getProject,
+	listCollaborators,
 	listProjects,
 	ProjectError,
+	removeCollaborator,
+	transferOwner,
+	updateCollaboratorRole,
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
@@ -11,9 +16,8 @@ import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 
 const idParams = z.object({ id: z.uuid() });
-export const projectNotFound = {
-	errors: { project: { code: "not_found" } },
-} as const;
+const collaboratorParams = idParams.extend({ userId: z.string().min(1) });
+const role = z.enum(["editor", "viewer"]);
 
 /** What a User does with their Projects; one they do not take part in reads as not found. */
 export const projectRoutes = (
@@ -25,11 +29,14 @@ export const projectRoutes = (
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
 			if (!(error instanceof ProjectError)) return;
-			// not a Collaborator, or no such Project: never say which, so its existence does not leak
-			if (error.code === "not_found") return status(404, projectNotFound);
-			return status(422, {
-				errors: { [error.field]: { code: error.code } },
-			});
+			const errors = { [error.field]: { code: error.code } };
+			// not a Collaborator, no such Project, or no User with that email
+			if (error.code === "not_found" || error.code === "email_not_found")
+				return status(404, { errors });
+			// an Editor or Viewer changing membership
+			if (error.code === "forbidden") return status(403, { errors });
+			if (error.code === "archived") return status(409, { errors });
+			return status(422, { errors });
 		})
 		.get("/projects", ({ user }) => listProjects(user.id))
 		.post(
@@ -53,6 +60,58 @@ export const projectRoutes = (
 				return project;
 			},
 			{ params: idParams },
+		)
+		/** Every Collaborator may see who else is in the Project, and with what role. */
+		.get(
+			"/projects/:id/collaborators",
+			async ({ user, params }) => {
+				if (!(await getProject(user.id, params.id)))
+					throw new ProjectError("Project not found", "project", "not_found");
+				return listCollaborators(params.id);
+			},
+			{ params: idParams },
+		)
+		.post(
+			"/projects/:id/collaborators",
+			async ({ user, params, body }) => {
+				await addCollaborator(user.id, params.id, body.email, body.role);
+			},
+			{
+				params: idParams,
+				body: z.object({ email: z.email(), role }),
+			},
+		)
+		.patch(
+			"/projects/:id/collaborators/:userId",
+			async ({ user, params, body }) => {
+				await updateCollaboratorRole(
+					user.id,
+					params.id,
+					params.userId,
+					body.role,
+				);
+			},
+			{
+				params: collaboratorParams,
+				body: z.object({ role }),
+			},
+		)
+		.delete(
+			"/projects/:id/collaborators/:userId",
+			async ({ user, params }) => {
+				await removeCollaborator(user.id, params.id, params.userId);
+			},
+			{ params: collaboratorParams },
+		)
+		.post(
+			"/projects/:id/owner",
+			async ({ user, params, body }) => {
+				await transferOwner(user.id, params.id, body.userId);
+			},
+			{
+				params: idParams,
+				body: z.object({ userId: z.string().min(1) }),
+			},
 		)
 		.get(
 			"/projects/:id/conversations",

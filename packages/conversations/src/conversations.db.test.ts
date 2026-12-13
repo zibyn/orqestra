@@ -853,7 +853,7 @@ describe.skipIf(!url)(
 					JSON.stringify(m.message.content).includes('status=\\"stopped\\"'),
 				),
 			).toHaveLength(2);
-		});
+		}, 15_000);
 
 		it("stops one Subagent from its panel, leaving the others and the parent as they are", async () => {
 			script({

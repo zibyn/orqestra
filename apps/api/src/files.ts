@@ -37,8 +37,12 @@ export async function upload(
 		return file ?? error(404, "conversation", "not_found");
 	} catch (e) {
 		if (e instanceof UploadTooLarge) return error(413, "file", "too_large");
-		// the only one: the Agent is offline
-		if (e instanceof ConversationError) return error(409, e.field, e.code);
+		if (e instanceof ConversationError) {
+			if (e.code === "forbidden") return error(403, e.field, e.code);
+			if (e.code === "archived") return error(409, e.field, e.code);
+			// the Agent is offline
+			return error(409, e.field, e.code);
+		}
 		console.error("Upload into object storage failed:", e);
 		return error(502, "file", "storage_failed");
 	}

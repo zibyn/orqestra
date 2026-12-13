@@ -6,32 +6,52 @@ import {
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
+import { useState } from "react";
 import { Composer } from "#/components/Composer";
 import { Badge } from "#/components/ui/badge";
+import { Button } from "#/components/ui/button";
+import { Field, FieldLabel } from "#/components/ui/field";
+import { Input } from "#/components/ui/input";
+import {
+	Select,
+	SelectContent,
+	SelectGroup,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "#/components/ui/select";
 import { api, ok } from "#/lib/api";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 
 export const Route = createFileRoute("/_app/projects_/$projectId")({
 	loader: async ({ params }) => {
-		const [project, conversations] = await Promise.all([
+		const [project, conversations, collaborators] = await Promise.all([
 			api().api.projects({ id: params.projectId }).get(),
 			api().api.projects({ id: params.projectId }).conversations.get(),
+			api().api.projects({ id: params.projectId }).collaborators.get(),
 		]);
 		// not a Collaborator, or no such Project
 		if (project.error?.status === 404 || conversations.error?.status === 404)
 			throw notFound();
 		if (project.error) throw project.error;
 		if (conversations.error) throw conversations.error;
-		return { project: project.data, conversations: conversations.data };
+		if (collaborators.error) throw collaborators.error;
+		return {
+			project: project.data,
+			conversations: conversations.data,
+			collaborators: collaborators.data,
+		};
 	},
 	component: ProjectView,
 });
 
 const app = getRouteApi("/_app");
 
+type MemberRole = "editor" | "viewer";
+
 function ProjectView() {
-	const { project, conversations } = Route.useLoaderData();
+	const { project, conversations, collaborators } = Route.useLoaderData();
 	const { agents } = app.useLoaderData();
 	const agentId = (
 		agents.find((a) => a.pickable && a.default) ??
@@ -39,6 +59,74 @@ function ProjectView() {
 	)?.id;
 	const navigate = useNavigate();
 	const router = useRouter();
+	const owner = project.role === "owner";
+	// the Owner is changed only by transfer, so only the others take a role or a removal
+	const memberRoles = [
+		{ value: "editor", label: m.project_role_editor() },
+		{ value: "viewer", label: m.project_role_viewer() },
+	];
+	const roleLabels = {
+		owner: m.project_role_owner,
+		editor: m.project_role_editor,
+		viewer: m.project_role_viewer,
+	};
+	const [email, setEmail] = useState("");
+	const [role, setRole] = useState<MemberRole>("viewer");
+	const [adding, setAdding] = useState(false);
+	const [error, setError] = useState<string>();
+
+	async function add(event: React.FormEvent) {
+		event.preventDefault();
+		const address = email.trim();
+		if (!address || adding) return;
+		setAdding(true);
+		setError(undefined);
+		try {
+			const { error } = await api()
+				.api.projects({ id: project.id })
+				.collaborators.post({ email: address, role });
+			if (error) {
+				setError(
+					error.status === 404
+						? m.project_collaborator_email_not_found()
+						: error.status === 422
+							? m.project_collaborator_limit()
+							: m.request_failed(),
+				);
+				return;
+			}
+			setEmail("");
+			await router.invalidate();
+		} finally {
+			setAdding(false);
+		}
+	}
+
+	async function changeRole(userId: string, next: MemberRole) {
+		await ok(
+			api()
+				.api.projects({ id: project.id })
+				.collaborators({ userId })
+				.patch({ role: next }),
+		);
+		await router.invalidate();
+	}
+
+	async function remove(userId: string, name: string) {
+		if (!window.confirm(m.project_collaborator_remove_confirm({ name })))
+			return;
+		await ok(
+			api().api.projects({ id: project.id }).collaborators({ userId }).delete(),
+		);
+		await router.invalidate();
+	}
+
+	async function transfer(userId: string, name: string) {
+		if (!window.confirm(m.project_collaborator_transfer_confirm({ name })))
+			return;
+		await ok(api().api.projects({ id: project.id }).owner.post({ userId }));
+		await router.invalidate();
+	}
 
 	return (
 		<div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-y-auto px-4 py-8">
@@ -53,6 +141,113 @@ function ProjectView() {
 					{project.description}
 				</p>
 			)}
+			<section className="pb-6">
+				<h2 className="pb-2 text-sm font-medium text-muted-foreground">
+					{m.project_collaborators()}
+				</h2>
+				<ul className="flex flex-col divide-y rounded-lg border">
+					{collaborators.map((collaborator) => {
+						const name =
+							collaborator.name ?? collaborator.email ?? collaborator.userId;
+						return (
+							<li
+								key={collaborator.userId}
+								className="flex items-center gap-3 px-4 py-3"
+							>
+								<div className="min-w-0 flex-1">
+									<p className="truncate font-medium">{name}</p>
+									{collaborator.email && (
+										<p className="truncate text-xs text-muted-foreground">
+											{collaborator.email}
+										</p>
+									)}
+								</div>
+								{owner && collaborator.role !== "owner" ? (
+									<>
+										<Select
+											items={memberRoles}
+											value={collaborator.role}
+											onValueChange={(value) =>
+												value &&
+												changeRole(collaborator.userId, value as MemberRole)
+											}
+										>
+											<SelectTrigger size="sm" aria-label={m.role()}>
+												<SelectValue />
+											</SelectTrigger>
+											<SelectContent>
+												<SelectGroup>
+													{memberRoles.map((item) => (
+														<SelectItem key={item.value} value={item.value}>
+															{item.label}
+														</SelectItem>
+													))}
+												</SelectGroup>
+											</SelectContent>
+										</Select>
+										<Button
+											variant="outline"
+											size="sm"
+											onClick={() => transfer(collaborator.userId, name)}
+										>
+											{m.project_collaborator_transfer()}
+										</Button>
+										<Button
+											variant="ghost"
+											size="sm"
+											onClick={() => remove(collaborator.userId, name)}
+										>
+											{m.remove()}
+										</Button>
+									</>
+								) : (
+									<Badge variant="outline">
+										{roleLabels[collaborator.role]()}
+									</Badge>
+								)}
+							</li>
+						);
+					})}
+				</ul>
+				{owner && (
+					<form onSubmit={add} className="flex items-end gap-3 pt-3">
+						<Field className="flex-1">
+							<FieldLabel htmlFor="collaborator-email">
+								{m.project_collaborator_email()}
+							</FieldLabel>
+							<Input
+								id="collaborator-email"
+								type="email"
+								value={email}
+								placeholder={m.project_collaborator_email_placeholder()}
+								onChange={(e) => setEmail(e.currentTarget.value)}
+							/>
+						</Field>
+						<Select
+							items={memberRoles}
+							value={role}
+							onValueChange={(value) => value && setRole(value as MemberRole)}
+						>
+							<SelectTrigger aria-label={m.role()}>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectGroup>
+									{memberRoles.map((item) => (
+										<SelectItem key={item.value} value={item.value}>
+											{item.label}
+										</SelectItem>
+									))}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+						<Button type="submit" disabled={adding || !email.trim()}>
+							{m.project_collaborator_add()}
+						</Button>
+					</form>
+				)}
+				{error && <p className="pt-2 text-sm text-destructive">{error}</p>}
+			</section>
 			{!!conversations.length && (
 				<div className="pb-6">
 					<h2 className="pb-2 text-sm font-medium text-muted-foreground">
@@ -73,7 +268,11 @@ function ProjectView() {
 					</ul>
 				</div>
 			)}
-			{agentId ? (
+			{project.role === "viewer" ? (
+				<p className="mt-auto pb-6 text-center text-sm text-muted-foreground">
+					{m.project_viewer_read_only()}
+				</p>
+			) : agentId ? (
 				<div className="mt-auto">
 					<p className="pb-2 text-sm text-muted-foreground">
 						{m.project_start_hint()}

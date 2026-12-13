@@ -23,7 +23,7 @@ A durable shared scope that owns Conversations and Files, a Brief, and its Colla
 _Avoid_: Workspace, Space, Folder, Team, Organization
 
 **Collaborator**:
-A User in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, enforced by the database. Admins have no content access to a Project unless they are Collaborators.
+A User in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, enforced by the database. The Owner adds and removes Collaborators, changes their roles and transfers ownership; an Editor writes and may delete, rename, stop or retry only the Conversations they started; a Viewer reads without writing. Admins have no content access to a Project unless they are Collaborators.
 _Avoid_: Member (an Orqestra Member is a User who is not an Admin), participant
 
 **Identity Provider**:

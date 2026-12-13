@@ -16,6 +16,7 @@ import {
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
 import { memoryStore } from "@orqestra/db/store";
+import { sql } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
 
@@ -51,8 +52,20 @@ const conversations = createConversations({
 	},
 });
 
-const ada: User = { id: "ada", name: "Ada", admin: false };
-const bob: User = { id: "bob", name: "Bob", admin: false };
+const ada: User = { id: "ada", name: "Ada", email: "ada@x.io", admin: false };
+const bob: User = { id: "bob", name: "Bob", email: "bob@x.io", admin: false };
+const cara: User = {
+	id: "cara",
+	name: "Cara",
+	email: "cara@x.io",
+	admin: false,
+};
+
+/** A User who has signed in at least once, as the email lookup reads them. */
+const addUser = (user: User) =>
+	db.execute(sql`insert into "user" (id, name, email, last_active_at)
+		values (${user.id}, ${user.name}, ${user.email ?? null}, now())
+		on conflict (id) do update set email = excluded.email`);
 
 /** The app, every request signed in as user. */
 function app(user: User | null) {
@@ -90,7 +103,7 @@ describe.skipIf(!url)("Projects through the api", () => {
 	});
 	beforeEach(async () => {
 		await db.$client.query(
-			"truncate project, conversation, usage, limits cascade",
+			'truncate project, conversation, usage, limits, "user" cascade',
 		);
 	});
 	afterAll(() => stopWorker?.());
@@ -121,6 +134,166 @@ describe.skipIf(!url)("Projects through the api", () => {
 		});
 		expect((await app(bob)("GET", "/api/projects")).body).toEqual([]);
 		expect((await app(bob)("GET", `/api/projects/${id}`)).status).toBe(404);
+	});
+
+	it("adds a User by exact email, lists the Collaborators, changes and removes them", async () => {
+		await addUser(bob);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		expect(
+			await call("POST", `/api/projects/${id}/collaborators`, {
+				email: "BOB@X.IO",
+				role: "editor",
+			}),
+		).toMatchObject({ status: 200 });
+		expect(await app(bob)("GET", `/api/projects/${id}/collaborators`)).toEqual({
+			status: 200,
+			body: [
+				expect.objectContaining({ userId: "ada", role: "owner" }),
+				expect.objectContaining({
+					userId: "bob",
+					email: "bob@x.io",
+					role: "editor",
+				}),
+			],
+		});
+		// an Editor is not the Owner
+		expect(
+			await app(bob)("PATCH", `/api/projects/${id}/collaborators/ada`, {
+				role: "viewer",
+			}),
+		).toMatchObject({ status: 403 });
+		expect(
+			await call("PATCH", `/api/projects/${id}/collaborators/bob`, {
+				role: "viewer",
+			}),
+		).toMatchObject({ status: 200 });
+		expect(
+			(await app(bob)("GET", `/api/projects/${id}/collaborators`)).body.find(
+				(c: { userId: string }) => c.userId === "bob",
+			),
+		).toMatchObject({ role: "viewer" });
+		expect(
+			await call("DELETE", `/api/projects/${id}/collaborators/bob`),
+		).toMatchObject({ status: 200 });
+		expect((await app(bob)("GET", `/api/projects/${id}`)).status).toBe(404);
+		// a non-Collaborator cannot list them either
+		expect(
+			(await app(cara)("GET", `/api/projects/${id}/collaborators`)).status,
+		).toBe(404);
+	});
+
+	it("transfers ownership to an existing Collaborator", async () => {
+		await addUser(bob);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/projects/${id}/collaborators`, {
+			email: "bob@x.io",
+			role: "editor",
+		});
+		expect(
+			await call("POST", `/api/projects/${id}/owner`, { userId: "bob" }),
+		).toMatchObject({ status: 200 });
+		const collaborators = (
+			await app(bob)("GET", `/api/projects/${id}/collaborators`)
+		).body as { userId: string; role: string }[];
+		expect(
+			Object.fromEntries(collaborators.map((c) => [c.userId, c.role])),
+		).toEqual({ ada: "editor", bob: "owner" });
+		// the old Owner no longer changes membership
+		expect(
+			(await app(ada)("DELETE", `/api/projects/${id}/collaborators/bob`))
+				.status,
+		).toBe(403);
+	});
+
+	it("answers an unknown email 404 and the Collaborator limit 422", async () => {
+		await addUser(bob);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		expect(
+			await call("POST", `/api/projects/${id}/collaborators`, {
+				email: "nobody@x.io",
+				role: "editor",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { email: { code: "email_not_found" } } },
+		});
+		await db.execute(sql`insert into limits (id, max_scheduled_tasks_per_user, min_firing_interval,
+			timer_rings_per_user_message, unattended_max_steps, unattended_max_duration, max_subagent_depth,
+			spending_limit, reset_time_zone, max_projects_per_user, max_collaborators_per_project)
+			values (1, 10, 3600, 10, 50, 1800, 2, '{"mode":"unlimited"}', 'UTC', 20, 1)`);
+		// the Owner already fills the one place
+		expect(
+			await call("POST", `/api/projects/${id}/collaborators`, {
+				email: "bob@x.io",
+				role: "viewer",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { email: { code: "limit" } } },
+		});
+	});
+
+	it("answers a Viewer's write 403 and a non-member's 404", async () => {
+		await addUser(bob);
+		const call = app(ada);
+		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
+			.body.id as string;
+		await call("POST", `/api/projects/${projectId}/collaborators`, {
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		const id = (
+			await call("POST", "/api/conversations", {
+				agentId: "faux",
+				incognito: false,
+				projectId,
+			})
+		).body.id as string;
+		// the Viewer reads the Conversation
+		expect((await app(bob)("GET", `/api/conversations/${id}`)).status).toBe(
+			200,
+		);
+		for (const [method, path, body] of [
+			["POST", "/api/messages", { conversationId: id, text: "hi" }],
+			["PATCH", `/api/conversations/${id}`, { title: "mine" }],
+			["DELETE", `/api/conversations/${id}`, undefined],
+			["POST", `/api/conversations/${id}/stop`, undefined],
+			["POST", `/api/conversations/${id}/retry`, undefined],
+			["POST", `/api/conversations/${id}/seen`, undefined],
+			["DELETE", `/api/conversations/${id}/timer`, undefined],
+		] as const) {
+			expect(
+				(await app(bob)(method, path, body)).status,
+				`${method} ${path}`,
+			).toBe(403);
+			expect(
+				(await app(cara)(method, path, body)).status,
+				`${method} ${path}`,
+			).toBe(404);
+		}
+		// uploads are a write too, on their own raw-body route
+		const owner = createApp({
+			config: createCapabilities(db, memoryStore().store),
+			session: async () => ({ user: bob, cookies: [] }),
+			auth: () => new Response(),
+			conversations,
+		});
+		expect(
+			(
+				await owner.handle(
+					new Request(
+						`http://localhost/api/conversations/${id}/uploads?name=a.txt`,
+						{ method: "POST", body: new Uint8Array([1]) },
+					),
+				)
+			).status,
+		).toBe(403);
 	});
 
 	it("starts a Project Conversation and shows it to its Collaborator only", async () => {
@@ -188,6 +361,13 @@ describe.skipIf(!url)("Projects through the api", () => {
 			status: 404,
 			body: { errors: { conversation: { code: "not_found" } } },
 		});
+		// let the Runs those messages started end before the next test truncates
+		for (const conversationId of [sent.body.conversationId, personal.body.id])
+			for (let i = 0; i < 200; i++) {
+				const view = await conversations.get("ada", conversationId);
+				if (view?.status !== "running") break;
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			}
 	});
 
 	it("refuses Incognito in a Project", async () => {
