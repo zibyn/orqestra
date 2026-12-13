@@ -47,7 +47,7 @@ The User behind an Agent Member: the Agent's Runs use this User's Spending Limit
 _Avoid_: Owner (the Project's), delegate, parent
 
 **Issue**:
-An optional contract in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, Artifacts, Activity, and links to 0..n Threads. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: a Thread exists without it, and an Issue is created from a Thread or on its own. Any Project Member may read it; an Owner or Editor may create and write it; a Viewer may not. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; deleting it unlinks its Threads but keeps them, and whether an Agent may move it to a done-type Status depends only on the Review Policy, never on its being an Agent.
+An optional contract in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, Links, Activity, and links to 0..n Threads. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: a Thread exists without it, and an Issue is created from a Thread or on its own. Any Project Member may read it; an Owner or Editor may create and write it; a Viewer may not. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; deleting it unlinks its Threads but keeps them, and whether an Agent may move it to a done-type Status depends only on the Review Policy, never on its being an Agent.
 _Avoid_: Task (unless it is an Issue Type's name), ticket, card
 
 **Issue Type**:
@@ -83,15 +83,15 @@ A Project Member explicitly attached to a Thread, either a User or an Agent. In 
 _Avoid_: Issue Participant (that is the Issue's), member
 
 **Activity**:
-An immutable Project event: a Thread created, updated or linked, an Issue created or its Status changed, a Participant added or removed, an Artifact added or removed, a Review requested/approved/changes requested, a Run started or ended, a Member added, removed or their role changed, or a Pin added or removed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Project event: a Thread created, updated or linked, an Issue created or its Status changed, a Participant added or removed, a Link added or removed, a Review requested/approved/changes requested, a Run started or ended, a Member added, removed or their role changed, or a Pin added or removed. Comments are not Activities; they are messages in a Thread. The Project Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
-**Artifact**:
-A lightweight titled link/file attached to exactly one Issue or Thread: a Project File, a URL, a pull request or a document. It carries no version, lineage or metadata; those stay in the source system (Git/CI/release, MLflow/W&B/DVC, DOI/Zenodo). Attaching the same file or link to a second object creates a second Artifact. Deleting the object removes its Artifacts, not the Files.
-_Avoid_: Attachment (a File's appearance in a message), evidence store, versioned artifact
+**Link**:
+A titled URL, pull request or document attached to exactly one Issue or Thread. It carries no version, lineage or metadata; those stay in the source system (Git/CI/release, MLflow/W&B/DVC, DOI/Zenodo). The same URL attached to a second object is a second Link. Files are not Links: a file is an Attachment in a message (or a Project File).
+_Avoid_: Artifact, evidence store, versioned link
 
 **Pin**:
-A Project-level marker putting one object at the top of the Project's shared context: an Artifact, an Issue, a Thread or a message. Any Member may read Pins; an Owner or Editor adds or removes one. Pinning does not change the object.
+A Project-level marker putting one object at the top of the Project's shared context: a Link, an Issue, a Thread or a message. Any Member may read Pins; an Owner or Editor adds or removes one. Pinning does not change the object.
 _Avoid_: Star, favorite, bookmark
 
 **Attention**:
@@ -274,7 +274,7 @@ _Avoid_: Drive, storage, files page
 
 **Attachment**:
 A File's appearance in one message of a Conversation: the file the User sends with their message, or the one the Agent attaches to its reply for the User to download, under a name unique in that Conversation and also its path in the Sandbox. Deleting the Conversation deletes its Attachments, not their Files. The Attachments of a reply withdrawn by a retry go with it, though its Library Files stay; a File uploaded into a Composer but never sent is soon discarded with its File.
-_Avoid_: Upload, artifact, document
+_Avoid_: Upload, Link, document
 
 **Turn**:
 One input, a user message that wakes the Agent, a Notification, a Timer's note or the start of a Thread that has an Agent, and the Agent's reply to it, with the Model and thinking level picked for that input. A Thread Comment that does not wake the Agent is not a Turn. Compaction never splits a Turn.

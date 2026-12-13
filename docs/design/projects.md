@@ -19,8 +19,8 @@ v4 的重心：
 ```
 Space（Project）：成员/角色、共享上下文、文件、活动、注意力
   ├─ Actor：User / Agent Member（Sponsor、身份）
-  ├─ Thread：多方、可独立存在；消息、@mention、Run、Question、Artifact
-  └─ Object：Issue / Artifact —— 可选的结构化对象，
+  ├─ Thread：多方、可独立存在；消息、@mention、Run、Question、Link
+  └─ Object：Issue / Link —— 可选的结构化对象，
              可从 Thread 产生、链接多条 Thread；Board/Status 只是视图
 ```
 
@@ -28,9 +28,9 @@ Space（Project）：成员/角色、共享上下文、文件、活动、注意�
 - **Issue 是契约**：标题、正文、Status、参与者、产物、Review；它可以关联 0..n 条 Thread，但不再是进入协作的前提。
 - **决策不是独立对象**：它可以是一个 Issue（Project 自定义 Issue Type `Decision`，配字段记录选项/结论/决定者），也可以是 Thread 里被 Pin 的结论消息。这跟 Linear/GitHub 的做法一致。
 - **Attention 是协作的注意力层**：@mention、回复、被加入、Review 请求、Agent 提问/失败，汇入每个人的 Inbox。
-- **Activity 是空间的日志**：Thread、Issue、Artifact、Member、Review、Run 的不可变事件。
+- **Activity 是空间的日志**：Thread、Issue、Link、Member、Review、Run 的不可变事件。
 
-参考：Slack/Notion 的“空间 + 线程 + 共享文档”，Linear 的“契约字段 + 状态分类”，A2A 的 Task/Artifact。取舍以 Orqestra 的 Project、Conversation/Run、Brief、Sandbox 现有形状为准。
+参考：Slack/Notion 的“空间 + 线程 + 共享文档”，Linear 的“契约字段 + 状态分类”，A2A 的 Task/Message/Artifact。取舍以 Orqestra 的 Project、Conversation/Run、Brief、Sandbox 现有形状为准。
 
 ## 2. 目标与非目标
 
@@ -57,7 +57,7 @@ Space（Project）：成员/角色、共享上下文、文件、活动、注意�
 - 一条 Thread 里多个 Agent（A2.1 / Agent Team）。
 - 固定的状态机、sprint、story point、依赖图。
 - Notion 式任意属性/公式/rollup/字段级权限；A2 的字段是受控类型，不做自定义表单编排。
-- Artifact 的版本、谱系、元数据（commit/CI/run/DOI 等）——这些留在源系统，A2 只存链接。
+- Link 的版本、谱系、元数据（commit/CI/run/DOI 等）——这些留在源系统，A2 只存链接。
 - 完整的 Notion 文档系统；A2 的共享上下文是 Brief + Files + Pins + Issue/Thread 内容。
 - 独立的 Decision 对象、决策工作流或 ADR 系统：决策用 Issue Type 或 Thread + Pin 表达。
 - Project 之间移动 Thread / Issue。
@@ -82,7 +82,7 @@ _Avoid_：bot、delegate、worker。
 **Thread**：Project 里的一段多方对话/执行，内部仍是 `conversation` 表（承载 Run/Subagent/Question/Sandbox）。可以有 0..1 个 Agent；可以挂 0..1 个 Issue；可见性 `project` 或 `private`。
 _Avoid_：Channel（UI 可以叫频道，但域里就是 Thread）、Conversation（个人会话也叫 Conversation；Project 里的 Conversation 是 Thread）。
 
-**Issue**：带类型和字段 schema 的工作对象：标题、Markdown 正文、Issue Type、Status、Participants、优先级、截止时间、自定义字段值、Artifacts、Review。可关联 0..n 条 Thread。
+**Issue**：带类型和字段 schema 的工作对象：标题、Markdown 正文、Issue Type、Status、Participants、优先级、截止时间、自定义字段值、Links、Review。可关联 0..n 条 Thread。
 _Avoid_：Task（除非是某个 Issue Type 的名字）、Ticket、Card。
 
 **Issue Type**：Project 定义的表单类型（默认 Task / Bug / Feature），决定这个 Issue 的图标/颜色、显示哪些自定义字段、哪些字段必填；每个 Type 可以在 Project 内重命名、排序、删除，Issue 可以在 Type 之间切换。
@@ -99,15 +99,15 @@ _Avoid_：metadata, custom data。
 **决策（不是对象）**：一个决策用 Issue（Project 可自定义 Issue Type `Decision`，字段记录选项、结论、决定者）或 Thread 里被 Pin 的结论消息表达；没有独立的 Decision 表、状态机或生命周期。
 _Avoid_：把决策做成第二种 Issue/工作流。
 
-**Artifact**：一条有标题的链接/文件（File / URL / PR / Document），只属于一个 Issue 或 Thread；不持有版本、谱系或元数据，这些留在源系统（Git/CI/release/MLflow/DVC/DOI）。同一份 File/链接要用在多个对象上，就贴多次。
-_Avoid_：把 Artifact 当证据仓库或版本对象（Attachment 是消息里的文件）。
+**Link**：一条有标题的 URL / PR / 文档，只属于一个 Issue 或 Thread；文件不在这里，文件是消息的 **Attachment**。不持有版本、谱系或元数据，这些留在源系统（Git/CI/release/MLflow/DVC/DOI）。同一 URL 要用在多个对象上，就贴多次。
+_Avoid_：把 Link 当证据仓库或版本对象（Attachment 是消息里的文件）。
 
-**Pin**：Project 的置顶：Issue / Artifact / Thread / Message。
+**Pin**：Project 的置顶：Issue / Link / Thread / Message。
 
 **Attention**：某个 User 的注意力条目：mention、reply、assigned、review_requested、agent_question、run_failed、thread_invite。UI 里叫 Inbox。
 _Avoid_：Alert（Alert 是个人 Conversation 的未读/完成提醒；Attention 是 Project 协作的注意力）。
 
-**Activity**：Project 的不可变事件日志（`project_event`）：Thread、Issue、Artifact、Member、Review、Run 的变更。消息本身是 Thread 的 transcript，不是 Activity。
+**Activity**：Project 的不可变事件日志（`project_event`）：Thread、Issue、Link、Member、Review、Run 的变更。消息本身是 Thread 的 transcript，不是 Activity。
 
 ### 3.1 关系图
 
@@ -117,10 +117,10 @@ Project
   ├─ Thread (visibility project|private, agent? , issue? )
   │    ├─ ThreadParticipant (User | Agent)
   │    ├─ Message (author User|Agent, mentions)
-  │    └─ Run / Subagent / Question / Artifact
-  ├─ Issue (Issue Type, Status, Participants, Field Values, Threads 0..n, Artifacts, Review)
-  ├─ Artifact (Issue | Thread)
-  ├─ Pin (Issue | Artifact | Thread | Message)
+  │    └─ Run / Subagent / Question / Link
+  ├─ Issue (Issue Type, Status, Participants, Field Values, Threads 0..n, Links, Review)
+  ├─ Link (Issue | Thread)
+  ├─ Pin (Issue | Link | Thread | Message)
   ├─ Attention (per User)
   └─ ProjectEvent (append-only Activity)
 ```
@@ -132,7 +132,7 @@ Project
 | 读 Project / Thread（可见的） | ✓ | ✓ | ✓ |
 | 建 Thread / 发消息 / @mention | ✓ | ✓ | — |
 | 管 Thread 参与者 / 可见性 | ✓ | ✓（自己可见的 Thread） | — |
-| 建/改 Issue、Issue Type、Field、Status、Participant、Artifact | ✓ | ✓ | — |
+| 建/改 Issue、Issue Type、Field、Status、Participant、Link | ✓ | ✓ | — |
 | Review：批准 Agent 的 done | ✓（人类） | ✓（人类） | — |
 | 管 Member / 归档 / 彻底删除 | ✓ | — | — |
 | 读 private Thread | 仅参与者 | 仅参与者 | 仅参与者 |
@@ -391,56 +391,55 @@ CREATE TABLE issue_field_value (
 - 字段值按类型校验：`text` 字符串、`number` 数字、`select` 一个选项 id、`multi_select` 选项 id 数组、`date` ISO 日期、`person` `{actorKind, actorId}` 且必须是 Project Member、`url` 合法 URL、`checkbox` 布尔。
 - 字段定义的类型一旦有值就不能改（409 `field_in_use`）；删除有值的字段定义同样 409。Issue Type 有 Issue 使用时不能删（409 `issue_type_in_use`）；Project 至少保留一个 Type（422 `last_issue_type`）。
 - Issue 不再自动创建 Thread；创建时可以 `threadId?` 关联一条已有 Thread。
-- 删除 Issue：Thread 保留（`issue_id` 置 null），Issue 上的 Artifact 行随 Issue 删除，File 保留，Usage 保留。
+- 删除 Issue：Thread 保留（`issue_id` 置 null），Issue 上的 Link 行随 Issue 删除，Usage 保留。
 - Issue Participant 是“契约参与者”，与 Thread Participant 分开；Viewer 可以是 Participant，但仍只读。
 - `issue.review_state` 是 `issue_review` 最新一行的投影（`none`/`requested`/`approved`/`changes_requested`），只用于筛选和看板；源数据是 Review 行。人类直接移动 Status 时，把待批准的 Review 置为 `canceled`。
 
-### 4.8 Artifact / Pin
+### 4.8 Link / Pin
 
-Artifact 是一条**有标题的链接/文件**，只属于一个 Thread 或 Issue。它不持有版本、谱系或元数据：这些留在源系统（Git、CI、release、MLflow/W&B/DVC、DOI/Zenodo、HF）。同一份 File/链接要用在两个对象上，就贴两次（两条 Artifact），与 Linear/GitHub 的附件模型一致。
+Link 是一条有标题的 **URL / PR / 文档**，只属于一个 Thread 或 Issue；文件不放在这里——文件是消息的 **Attachment**（字节在 `library_file`）。Link 不持有版本、谱系或元数据：这些留在源系统（Git、CI、release、MLflow/W&B/DVC、DOI/Zenodo、HF）。同一 URL 挂在两个对象上就是两条 Link。
 
 ```sql
-CREATE TABLE artifact (
+CREATE TABLE link (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id      uuid NOT NULL REFERENCES project(id) ON DELETE CASCADE,
   subject_kind    text NOT NULL,   -- 'thread' | 'issue'
   subject_id      uuid NOT NULL,
-  kind            text NOT NULL,   -- 'file' | 'url' | 'pull_request' | 'document'
-  file_id         uuid,            -- 不做外键：library_file 属于 conversations
-  url             text,
+  kind            text NOT NULL DEFAULT 'url',   -- 'url' | 'pull_request' | 'document'
+  url             text NOT NULL,
   title           text NOT NULL DEFAULT '',
   created_by_kind text NOT NULL,
   created_by_id   text NOT NULL,
   created_at      timestamptz NOT NULL DEFAULT now(),
   CHECK (subject_kind IN ('thread','issue')),
-  CHECK (kind IN ('file','url','pull_request','document')),
-  CHECK ((kind = 'file' AND file_id IS NOT NULL AND url IS NULL)
-      OR (kind <> 'file' AND file_id IS NULL AND url IS NOT NULL)),
+  CHECK (kind IN ('url','pull_request','document')),
+  CHECK (url <> ''),
   CHECK (created_by_kind IN ('user','agent'))
 );
-CREATE INDEX artifact_subject_idx
-  ON artifact (subject_kind, subject_id, created_at DESC);
-CREATE INDEX artifact_project_idx
-  ON artifact (project_id, created_at DESC);
+CREATE INDEX link_subject_idx
+  ON link (subject_kind, subject_id, created_at DESC);
+CREATE INDEX link_project_idx
+  ON link (project_id, created_at DESC);
 
 CREATE TABLE project_pin (
   project_id      uuid NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  subject_kind    text NOT NULL,   -- 'artifact' | 'thread' | 'issue' | 'message'
+  subject_kind    text NOT NULL,   -- 'link' | 'thread' | 'issue' | 'message'
   subject_id      text NOT NULL,
   created_by_kind text NOT NULL,
   created_by_id   text NOT NULL,
   created_at      timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id, subject_kind, subject_id),
-  CHECK (subject_kind IN ('artifact','thread','issue','message')),
+  CHECK (subject_kind IN ('link','thread','issue','message')),
   CHECK (created_by_kind IN ('user','agent'))
 );
 ```
 
-- Artifact 恰好属于一个对象；删除对象时它的 Artifact 行一起删除，File 本身保留。
-- 同一份 File/链接出现在多个对象上时，是两行独立的 Artifact；不共享、不做 M:N。
-- 可见性跟随它的对象：private Thread 上的 Artifact 只对参与者可见。
-- Project Files 仍在 `library_file`，Artifact 只引用；版本、commit、CI、run、DOI 等语义在源系统里，Orqestra 只存 URL。
-- Pin 用 `subject_kind/subject_id` 指向 Artifact / Thread / Issue / Message；不改变对象本身。
+- Link 恰好属于一个对象；删除对象时它的 Link 行一起删除。
+- 同一 URL 出现在多个对象上时，是两行独立的 Link；不共享、不做 M:N。
+- 可见性跟随它的对象：private Thread 上的 Link 只对参与者可见。
+- **Attachment** 是消息里的文件（`attachment` + `library_file`）；Issue/Thread 的文件通过它的 Thread 消息里的 Attachment 展示。删除消息删 Attachment，不删 File。
+- Project Files 仍在 `library_file`；Link 只存 URL；版本、commit、CI、run、DOI 等语义在源系统里。
+- Pin 用 `subject_kind/subject_id` 指向 Link / Thread / Issue / Message；不改变对象本身。
 
 ### 4.9 Attention（Inbox）
 
@@ -452,7 +451,7 @@ CREATE TABLE attention (
   user_id         text NOT NULL,                 -- 收件人的 Polaris sub
   project_id      uuid REFERENCES project(id) ON DELETE CASCADE,
   reason          text NOT NULL,
-  subject_kind    text NOT NULL,                 -- 'thread' | 'issue' | 'message' | 'artifact'
+  subject_kind    text NOT NULL,                 -- 'thread' | 'issue' | 'message'
   subject_id      text NOT NULL,
   conversation_id uuid REFERENCES conversation(id) ON DELETE CASCADE,
   message_id      bigint REFERENCES message(id) ON DELETE CASCADE,
@@ -462,7 +461,7 @@ CREATE TABLE attention (
   created_at      timestamptz NOT NULL DEFAULT now(),
   CHECK (reason IN ('mention','reply','assigned','review_requested',
                     'agent_question','run_failed','thread_invite')),
-  CHECK (subject_kind IN ('thread','issue','message','artifact')),
+  CHECK (subject_kind IN ('thread','issue','message')),
   CHECK (actor_kind IN ('user','agent','system'))
 );
 CREATE INDEX attention_user_idx
@@ -497,7 +496,7 @@ CREATE TABLE project_event (
   actor_kind   text NOT NULL,   -- 'user' | 'agent' | 'system'
   actor_id     text NOT NULL,
   kind         text NOT NULL,
-  subject_kind text NOT NULL,   -- 'thread' | 'issue' | 'artifact' | 'member' | 'pin'
+  subject_kind text NOT NULL,   -- 'thread' | 'issue' | 'link' | 'member' | 'pin'
   subject_id   text NOT NULL,
   payload      jsonb NOT NULL DEFAULT '{}',
   created_at   timestamptz NOT NULL DEFAULT now(),
@@ -507,13 +506,13 @@ CREATE TABLE project_event (
     'thread_participant_added','thread_participant_removed',
     'issue_created','issue_deleted','status_changed',
     'issue_participant_added','issue_participant_removed',
-    'artifact_added','artifact_removed',
+    'link_added','link_removed',
     'review_requested','approved','changes_requested',
     'run_started','run_ended',
     'member_added','member_removed','member_role_changed',
     'pinned','unpinned'
   )),
-  CHECK (subject_kind IN ('thread','issue','artifact','member','pin'))
+  CHECK (subject_kind IN ('thread','issue','link','member','pin'))
 );
 CREATE INDEX project_event_project_idx
   ON project_event (project_id, created_at, id);
@@ -522,7 +521,7 @@ CREATE INDEX project_event_subject_idx
 ```
 
 - 只插入，不更新/删除；Project 删除时级联。
-- 消息不是 Project Event（Thread 的 transcript 就是讨论）；开启/关闭 Thread、状态、参与者、Artifact、Review、Run 才是。
+- 消息不是 Project Event（Thread 的 transcript 就是讨论）；开启/关闭 Thread、状态、参与者、Link、Review、Run 才是。
 - Issue / Thread 的 Activity 是 `project_event` 按 `subject_kind/subject_id` 过滤。
 - 对象删除后事件保留（append-only）；UI 显示“已删除”。
 
@@ -553,7 +552,8 @@ ALTER TABLE limits
 - 一条 Thread 最多一个 Agent；`conversation.agent_id` 固定后不能换（要换就新建 Thread）。
 - `message.author_kind` / `author_id` 对新消息必填；旧消息为 null。
 - `project_event` 只插入；Attention 只追加与标记已读。
-- Artifact 恰好属于一个对象（Thread / Issue），对象必须同 Project；`artifact.file_id` 必须是同 Project 的 File（服务层校验）；删除对象时它的 Artifact 行一起删除，File 保留。
+- Link 恰好属于一个对象（Thread / Issue），对象必须同 Project；`link.url` 不能为空；删除对象时它的 Link 行一起删除。
+- Attachment 的 `file_id` 必须是同 Project 的 File（服务层校验），删除消息删 Attachment，File 保留。
 - 一个 Issue 同时最多一个 `status='requested'` 的 Review；`issue.review_state` 是它的投影。
 - Participant 必须是 Project Member；Sponsor 必须是同 Project 的 Owner / Editor。
 - 一个 Project 恰好一个 Owner，且 Owner 是 User。
@@ -568,7 +568,7 @@ ALTER TABLE limits
   - Project Thread：Member 且（`visibility='project'` 或 `thread_participant` 有该 Actor）。
   - 非 Member / private 非参与者：404（不泄露存在）。
 - Issue：Member 可读。
-- Artifact：跟随它所属的对象（Thread / Issue）的可见性；private Thread 上的 Artifact 只对参与者可见。
+- Link：跟随它所属的对象（Thread / Issue）的可见性；private Thread 上的 Link 只对参与者可见。
 - 子会话（Subagent）：跟随根 Thread 的可见性。
 
 ### 5.2 可写
@@ -588,8 +588,8 @@ EXISTS (
 在可写之上：
 
 - Thread：还要 `visibility='project'` 或参与该 Thread；Viewer 只读（A2）。
-- Issue / Artifact / Pin：Owner / Editor；Viewer 只读。
-- Artifact 的创建/删除要有对它所属对象的写权限；Viewer 只读。
+- Issue / Link / Pin：Owner / Editor；Viewer 只读。
+- Link 的创建/删除要有对它所属对象的写权限；Viewer 只读。
 - Review Approve / Request changes：人类 Owner / Editor；Agent 403 `not_reviewer`。
 - Member 管理、归档、彻底删除：Owner。
 
@@ -719,18 +719,18 @@ DELETE /api/projects/:id/issues/:issueId
 POST   /api/projects/:id/issues/:issueId/participants
 DELETE /api/projects/:id/issues/:issueId/participants/:actorKind/:actorId
 POST   /api/projects/:id/issues/:issueId/review
-POST   /api/projects/:id/issues/:issueId/artifacts
-DELETE /api/projects/:id/issues/:issueId/artifacts/:artifactId
+POST   /api/projects/:id/issues/:issueId/links
+DELETE /api/projects/:id/issues/:issueId/links/:linkId
 GET    /api/projects/:id/issues/:issueId/reviews
 ```
 
 - 列表：Status、Participant、标题/正文搜索、游标；任何 Member 可读。
-- 详情：Issue、Status、Participants、**链接的 Threads**、Activity、Artifacts、Review 历史、`review_state`。
+- 详情：Issue、Status、Participants、**链接的 Threads**、Activity、Links、Attachments（来自 Thread 消息）、Review 历史、`review_state`。
 - Status：没有允许/禁止矩阵；Agent 与 User Editor 同权。
 - Review：开启时，Agent 移到 `done` 类型 → 新建一行 `issue_review(status='requested', target_status_id)`，`review_state='requested'`，Status 不动，写 `review_requested`（payload 带 `reviewId`）；人类 Approve → 把 Status 移到 `target_status_id`，Review 置 `approved`，记录 `decided_by_*`/`decided_at`，`review_state='approved'`；Request changes → Review 置 `changes_requested`，Status 不动，`review_state='changes_requested'`。
 - 人类直接移动 Status 时，若有待批准 Review，把它置为 `canceled`，`review_state='none'`。
-- 删除：创建者（User/Agent）或 Owner；**Thread 保留**（`issue_id` 置 null），Issue 上的 Artifact 行随 Issue 删除，File 保留，Usage 保留。
-- Artifact 形状：file 必须 `fileId`，其他必须 `url`；File 必须同 Project（API 校验）。
+- 删除：创建者（User/Agent）或 Owner；**Thread 保留**（`issue_id` 置 null），Issue 上的 Link 行随 Issue 删除，Usage 保留。
+- Link 形状：`url` 必填，`kind` 是 url / pull_request / document；文件走 Attachment（消息附件 / Project File）。
 
 ### 6.4.1 Issue Types & Fields
 
@@ -804,28 +804,28 @@ GET /api/projects/:id/activity?subjectKind=&subjectId=&cursor=
 
 ### 6.7 归档与删除
 
-**归档 Project**（Owner）：`state='archived'`；停止所有 Run；Thread/Issue/Activity/Artifact 可读；写操作 409 `archived`。
+**归档 Project**（Owner）：`state='archived'`；停止所有 Run；Thread/Issue/Activity/Link 可读；写操作 409 `archived`。
 
 **取消归档**：回到 `active`；数据保持。
 
 **删除 Thread**（创建者或 Owner）：
 - 停止该 Thread 的 Run（含 Subagent）。
 - 删除消息、Inbox 输入、Attachment、`pending`/`conversation` 范围的 File 与对象。
-- Artifact 挂在 Thread 上时级联删除（File 本身保留）。
+- Link 挂在 Thread 上时级联删除（File 本身保留）。
 - 写 `thread_deleted`（在 Project Activity 里保留一条）。
 - 不删除 Issue；只解除链接。
 
 **删除 Issue**（创建者或 Owner）：
 - 停止链接 Thread 的 Run？不：Thread 是一等对象，Issue 删除不停止 Thread。只解除 `issue_id`。
-- 删除 Issue、Participant、Artifact 行；Project Event 保留。
+- 删除 Issue、Participant、Link 行；Project Event 保留。
 - Usage 保留 `issue_id`。
 
-**删除 Issue**：创建者或 Owner；Thread/Artifact 链接按上文处理，没有单独的决策生命周期。
+**删除 Issue**：创建者或 Owner；Thread/Link 链接按上文处理，没有单独的决策生命周期。
 
 **彻底删除 Project**（Owner，先归档）：
 1. `state='deleting'`；拒绝一切读写。
 2. 停止所有 Run；删 Thread、Subagent、Attachment、`pending`/`conversation` File。
-3. 删 Issue、Artifact、Participant、Attention、Project Event、Pin。
+3. 删 Issue、Link、Participant、Attention、Project Event、Pin。
 4. 删 Project Workspace 的 Sandbox（Phase B 再处理 Volume）。
 5. 删 Project Library File 的对象与行；删 Member 与 `project` 行。
 6. 失败重试；`deleting` 保持到成功。Usage 不删。
@@ -836,19 +836,19 @@ GET /api/projects/:id/activity?subjectKind=&subjectId=&cursor=
 | --- | --- |
 | Member | `project_member`：User 或 Agent，角色 Owner/Editor/Viewer；Owner 必须是 User |
 | Thread | 一等对象：`conversation` + `visibility`、`thread_participant`、`thread_read`；可挂 0..1 Issue |
-| Issue | 可选契约对象；Issue Type/Fields/Status/Participants/Artifacts/Review；可关联 0..n Thread |
-| Artifact | 对象级轻链接：属于 Issue / Thread 之一 |
-| Pin | Project 置顶：Artifact / Thread / Issue / Message |
+| Issue | 可选契约对象；Issue Type/Fields/Status/Participants/Links/Review；可关联 0..n Thread |
+| Link | 对象级轻链接：属于 Issue / Thread 之一 |
+| Pin | Project 置顶：Link / Thread / Issue / Message |
 | Attention | per-User 的 Inbox：mention/reply/assigned/review/agent question/failure |
 | Conversation | 个人 Conversation 不变；Project 里它就是 Thread |
-| Library File | 可以属于 Project；Artifact 引用；删除对象不删 File |
+| Library File | 可以属于 Project；Attachment 引用；删除对象不删 File |
 | Scheduled Task | Phase C：Firing 创建 Thread/Issue |
 | Memory | A2 不变：Project Thread 不读写个人 Memory/Recall |
 | Usage | 记录 `project_id`、`conversation_id`、`issue_id`、`agent_id`；Spending 按 Sponsor |
 | Sandbox | Phase B：Project Workspace；A2 仍是每个 Conversation 一个临时 Workspace |
 | Incognito | Project / Thread 不允许（422 `incognito_project`） |
 
-**为什么 Project 里不碰个人 Memory**：Memory 按 User 分路径；共享 Thread 里其他 Member 会从 Agent 的回复读到 Sponsor 的私人记忆。Project 的知识放在 Brief、Thread、Issue 正文、Artifact 里。
+**为什么 Project 里不碰个人 Memory**：Memory 按 User 分路径；共享 Thread 里其他 Member 会从 Agent 的回复读到 Sponsor 的私人记忆。Project 的知识放在 Brief、Thread、Issue 正文、Link 里。
 
 ## 8. Project Workspace（Phase B）
 
@@ -901,9 +901,9 @@ GET /api/projects/:id/activity?subjectKind=&subjectId=&cursor=
 | POST/DELETE | `/projects/:id/issues/:issueId/participants` | Owner/Editor | Issue 参与者 |
 | POST | `/projects/:id/issues/:issueId/review` | 人类 Owner/Editor | approve / changes（返回 Review） |
 | GET | `/projects/:id/issues/:issueId/reviews` | Member | Review 历史 |
-| GET/POST | `/projects/:id/artifacts?subjectKind=&subjectId=` | Member / Owner·Editor | 按对象列 Artifact / 添加一条 |
-| DELETE | `/projects/:id/artifacts/:artifactId` | Owner/Editor | 删除 Artifact（File 保留） |
-| POST/DELETE | `/projects/:id/issues/:issueId/artifacts` | Owner/Editor | 便捷：添加 / 移除 Issue 的 Artifact |
+| GET/POST | `/projects/:id/links?subjectKind=&subjectId=` | Member / Owner·Editor | 按对象列 Link / 添加一条 |
+| DELETE | `/projects/:id/links/:linkId` | Owner/Editor | 删除 Link |
+| POST/DELETE | `/projects/:id/issues/:issueId/links` | Owner/Editor | 便捷：添加 / 移除 Issue 的 Link |
 | GET | `/inbox` | 登录 User | 我的 Attention |
 | POST | `/inbox/:id/read`、`/inbox/read-all` | 登录 User | 标记已读 |
 | GET | `/my-work` | 登录 User | 聚合视图 |
@@ -913,7 +913,7 @@ GET /api/projects/:id/activity?subjectKind=&subjectId=&cursor=
 - `POST /api/messages`：新增 `threadId?`、`mentions?`、`wakeAgent?`；`threadId` 与 `conversationId` 同义。
 - `POST /api/conversations`：新增 `threadId?`、`issueId?`、`visibility?`、`participantIds?`；`incognito + project/thread` 422。
 - `GET /api/conversations` / `:id`：新增 `threadKind`（个人/项目 Thread）、`visibility`、`participants`、`issueId/title`、`unreadCount`。
-- `GET /api/files?projectId=` 继续列 Project 文件；Artifact 单独返回。
+- `GET /api/files?projectId=` 继续列 Project 文件；Link 单独返回。
 
 ### 9.5 错误码
 
@@ -945,7 +945,7 @@ GET /api/projects/:id/activity?subjectKind=&subjectId=&cursor=
 - `issue_read` / `issue_create` / `issue_update` / `issue_participant_add` / `issue_participant_remove` / `issue_delete` / `issue_attach` / `issue_request_review`：
   - 与 v3 相同；Issue 是可选对象，创建时不自动建 Thread。
 - `project_brief`：读/整体替换 Brief。
-- `pin_add` / `pin_remove`：置顶 Artifact/Thread/Issue。
+- `pin_add` / `pin_remove`：置顶 Link/Thread/Issue。
 - `ask_user` / `subagent` / `timer` 等现有工具保留。
 
 Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegate；它的角色决定权限，Sponsor 决定资源；它不能改 Sponsor、不能归档、不能管理 Member；它可以在有权限的 Thread 里发言、创建 Thread、参与 Issue。
@@ -974,16 +974,16 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 - Header：标题、visibility、参与者（可加/移除）、Agent 徽标、链接的 Issue、Pins。
 - 消息：User 名/头像、Agent 名/徽标；@mention 高亮；消息作者；附件。
 - Composer：`Comment`（不唤醒）、`Ask agent` / `@agent`（唤醒）；Agent 在跑时显示 working，提问时显示 waiting for you。
-- 右侧/折叠：Activity（Thread 事件）、Artifacts、参与者。
+- 右侧/折叠：Activity（Thread 事件）、Links、Attachments、参与者。
 - private Thread：显示“仅参与者可见”；非参与者 404。
 - Viewer：只读，composer 禁用。
 
 ### 10.4 Issues
 
 - Board / List 是 Issue 的视图；列来自 Project Status；可按 Issue Type 过滤。
-- 卡片：Type 图标/颜色、标题、Status、Participants、Artifact 数、review badge、链接的 Thread 数、最近活动。
+- 卡片：Type 图标/颜色、标题、Status、Participants、Link 数、review badge、链接的 Thread 数、最近活动。
 - `New issue`：先选 Type（默认 default Type），表单显示内置字段 + 该 Type 的必填/可选自定义字段；保存后打开 Issue。
-- 详情：Type 选择、内置字段、自定义字段值、Participants、链接的 Threads（可打开/链接更多）、Artifacts、Activity、Review。
+- 详情：Type 选择、内置字段、自定义字段值、Participants、链接的 Threads（可打开/链接更多）、Links、Attachments、Activity、Review。
 - 切换 Type：显示新 Type 的字段；新 Type 的必填字段缺失时要求补齐。
 - Settings 里增加 **Issue Types & Fields**：创建/改名/排序 Type，创建字段定义（受控类型），给 Type 挂字段、设必填/顺序；有值时删除字段/改类型给出 409 提示。
 - 从 Thread 创建 Issue：Thread 页面/菜单 → `Create issue`，预填标题，创建后链接该 Thread。
@@ -1012,21 +1012,21 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 
 | 位置 | 改动 |
 | --- | --- |
-| `packages/db/src/schema.ts` | `projectMember`；`issueType/fieldDefinition/issueTypeField/issueFieldValue`；`issueStatus/issue/issueParticipant/issueReview`；`conversation.visibility/issueId`；`threadParticipant`；`threadRead`；`message.author*`；`messageMention`；`artifact`；`projectPin`；`attention`；`projectEvent`；`limits.maxIssuesPerProject` |
+| `packages/db/src/schema.ts` | `projectMember`；`issueType/fieldDefinition/issueTypeField/issueFieldValue`；`issueStatus/issue/issueParticipant/issueReview`；`conversation.visibility/issueId`；`threadParticipant`；`threadRead`；`message.author*`；`messageMention`；`link`；`projectPin`；`attention`；`projectEvent`；`limits.maxIssuesPerProject` |
 | `packages/db/drizzle/0052_collaboration.sql` | 上述建表/加列/索引/约束；`project_collaborator` 泛化；默认 Status；回填 Thread 参与者 |
-| `packages/projects` | Member（User/Agent/Sponsor）、Status、Issue、Issue Type、Field Definition/Value、Review、Artifact、Pin、Project Event、Attention 的函数；Project 角色谓词 |
+| `packages/projects` | Member（User/Agent/Sponsor）、Status、Issue、Issue Type、Field Definition/Value、Review、Link、Pin、Project Event、Attention 的函数；Project 角色谓词 |
 | `packages/conversations` | Thread 创建/列表/详情/参与者/可见性/未读；`start`/`send` 的 thread/mention/wake；`RunHandle.thread/agentMember/issue`；Project Thread 过滤 |
 | `apps/api/src/projects.ts` | Members / Statuses / Review policy / `GET /projects/:id`；Admin 转让 Owner |
 | `apps/api/src/threads.ts` | Thread / participant / read / link / activity / pins 路由；`app.ts` 注册 |
-| `apps/api/src/issues.ts` | Issue / Issue Type / Field / Status / Participant / Review / Artifact 路由 |
+| `apps/api/src/issues.ts` | Issue / Issue Type / Field / Status / Participant / Review / Link 路由 |
 | `apps/api/src/inbox.ts` | Inbox / My Work 路由 |
 | `apps/api/src/conversations.ts` | `threadId`/`mentions`/`wakeAgent`；Thread 形状；`/conversations/:id` 兼容 |
 | `apps/worker/src/runtime` | Thread + Issue 上下文；`thread_*`/`issue_*`/`pin_*` 工具；Agent 身份 + Sponsor 资源；Run Activity |
 | `apps/web` | Project Threads 首页、Thread 页面、Issue 视图、Issue Types & Fields 设置、Inbox/My Work、侧栏、i18n |
-| `GLOSSARY.md` | Thread、Issue、Issue Type、Field、Artifact、Attention/Inbox、Pin、Shared Context；更新 Project/Member/Agent/Sponsor/Review |
+| `GLOSSARY.md` | Thread、Issue、Issue Type、Field、Link、Attention/Inbox、Pin、Shared Context；更新 Project/Member/Agent/Sponsor/Review |
 | `README.md` | 协作域功能、Thread/Issue/Issue Type、Review、Limits |
 
-**包依赖**：Project Member / Status / Issue / Artifact / Pin / Event / Attention 在 `packages/projects`（L3）；`@orqestra/conversations`（L4）依赖它。`packages/projects` 不 import conversations；`artifact.file_id` 不做 FK；Attention 的 `conversation_id/message_id` 只存 id，由 conversations 调用 projects 的函数写入。Run 结束后的 Activity 由 worker/api 调用 `projects.recordEvent(...)`。
+**包依赖**：Project Member / Status / Issue / Link / Pin / Event / Attention 在 `packages/projects`（L3）；`@orqestra/conversations`（L4）依赖它。`packages/projects` 不 import conversations；Attachment 的 `file_id` 不做 FK；Attention 的 `conversation_id/message_id` 只存 id，由 conversations 调用 projects 的函数写入。Run 结束后的 Activity 由 worker/api 调用 `projects.recordEvent(...)`。
 
 ## 12. Limits
 
@@ -1045,15 +1045,15 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 2. `project.requires_review` 默认 false。
 3. 建 `issue_type`、`field_definition`、`issue_type_field`、`issue_field_value`、`issue_status`、`issue`、`issue_participant`、`issue_review`。
 4. `conversation.visibility` 默认 `project`；`conversation.issue_id`（`ON DELETE SET NULL`）；`thread_participant`、`thread_read`；`message.author_kind/author_id`、`message_mention`。
-5. 建 `artifact`、`project_pin`、`attention`、`project_event`。
+5. 建 `link`、`project_pin`、`attention`、`project_event`。
 6. `limits.max_issues_per_project`。
 7. 为每个现有 Project 插入默认 Status（Todo/Doing/Done）与默认 Issue Type（Task / Bug / Feature）。
 8. 回填：每个现有 Project Conversation 作为 `project` Thread；创建者（`conversation.user_id`）与 Agent（如有）写入 `thread_participant`；`issue_id` 为 null。
-9. 不回填：Issue、Artifact、Attention、Project Event；旧消息 `author_*` 为 null。
+9. 不回填：Issue、Link、Attention、Project Event；旧消息 `author_*` 为 null。
 
 **测试**
 
-- DB：Member/Agent/Sponsor；默认 Status 与默认 Issue Type；Issue Type/字段定义/字段值的必填、类型、选项、person 校验；Thread 可见性/参与者/未读；private 非参与者 404；Viewer 403；归档只读；Issue 可选/链接多 Thread；删除 Issue 保留 Thread；Review 待批准唯一与历史；Artifact 形状/单对象挂载/可见性；Pin；Attention reason/subject 去重与已读；Project Event 顺序；Limits；迁移回填。
+- DB：Member/Agent/Sponsor；默认 Status 与默认 Issue Type；Issue Type/字段定义/字段值的必填、类型、选项、person 校验；Thread 可见性/参与者/未读；private 非参与者 404；Viewer 403；归档只读；Issue 可选/链接多 Thread；删除 Issue 保留 Thread；Review 待批准唯一与历史；Link 形状/单对象挂载/可见性；Pin；Attention reason/subject 去重与已读；Project Event 顺序；Limits；迁移回填。
 - API：Threads（创建/参与者/可见性/链接/未读）、消息与 @mention/wake、Issues、Inbox/My Work、Activity、Pins、错误码。
 - Worker：Thread + Issue 上下文；工具按 Agent 角色；Review 策略；@mention 唤醒；Run Activity；多 Agent 各自 Thread（A2 一条 Thread 一个 Agent）。
 - Web：`verify-orqestra` 走完 §14 的场景。
@@ -1062,7 +1062,7 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 
 **A2. 协作域（本文）**
 
-Thread 一等、Thread 参与者/可见性、Issue 可选、Issue Type + 自定义字段、Artifact、Pin、Attention/Inbox、Project Event、Web 首页/Thread 页面/Issue 表单/Inbox/My Work。决策用 Issue Type 或 Thread + Pin 表达。
+Thread 一等、Thread 参与者/可见性、Issue 可选、Issue Type + 自定义字段、Link、Pin、Attention/Inbox、Project Event、Web 首页/Thread 页面/Issue 表单/Inbox/My Work。决策用 Issue Type 或 Thread + Pin 表达。
 
 **A2.1. 协作深化**
 
@@ -1091,8 +1091,8 @@ GPU、作业队列、实验登记、目标结果校验。
 7. **评论默认不唤醒 Agent。** @Agent / Ask agent 才唤醒；Run 在跑时评论作为非唤醒输入。
 8. **Attention 是 per-User 的 Inbox。** Agent 没有 Inbox，@Agent 走 Thread/Run。
 9. **Activity 是 Project Event，消息是 Thread transcript。** 只记结构化变更。
-10. **Project Run 用 Sponsor 的资源，不碰个人 Memory。** 共享知识放 Brief、Thread、Issue 正文、Artifact。
-11. **Artifact 是一条轻链接。** 一份 File/URL 只挂一个 Thread / Issue；同一份东西要用在两个对象上就贴两次。版本、commit、CI、run、DOI 等语义留在源系统，Orqestra 只存 URL；删除对象删 Artifact 行，File 保留。
+10. **Project Run 用 Sponsor 的资源，不碰个人 Memory。** 共享知识放 Brief、Thread、Issue 正文、Link。
+11. **Link 是一条普通链接，Attachment 是普通文件。** 一个 URL 只挂一个 Thread / Issue；同一 URL 要用在两个对象上就贴两次。文件作为消息 Attachment；版本、commit、CI、run、DOI 等语义留在源系统，Orqestra 只存 URL。
 12. **Review 是一次记录，不是一个状态。** `issue_review` 保存目标 Status、请求者、决定者与评论；`issue.review_state` 只是最新 Review 的投影。
 13. **不删 Conversation。** 它仍是 Run/Subagent/Question/Timer/Compaction/Sandbox 的载体；Project 里它叫 Thread。
 14. **不做完整 Jira/Linear/Notion。** 没有固定 workflow、sprint、story point、依赖图、完整文档系统（A2.1 / 后续）。
@@ -1106,4 +1106,4 @@ GPU、作业队列、实验登记、目标结果校验。
 - Linear Conceptual model / Assigning issues：https://linear.app/docs/conceptual-model 、https://linear.app/docs/assigning-issues
 - Notion Agent / Custom Agents、Projects & Tasks：https://www.notion.com/help/notion-agent 、https://www.notion.com/help/guides/getting-started-with-projects-and-tasks
 - Slack threads / channels：https://slack.com/help/articles/115000769927-Use-threads-to-organize-discussions
-- A2A Task/Artifact：https://a2a-protocol.org/latest/specification
+- A2A Task/Link：https://a2a-protocol.org/latest/specification
