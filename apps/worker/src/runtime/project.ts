@@ -1,7 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, opt, type Schema, str } from "@earendil-works/pi-schema";
 import type { Ended, RunHandle } from "@orqestra/conversations";
-import { recordEvent } from "@orqestra/projects";
+import { recordAgentAttention, recordEvent } from "@orqestra/projects";
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
@@ -73,7 +73,8 @@ export async function recordRunStarted(run: RunHandle): Promise<void> {
 		actorId: context.agentMember.id,
 	};
 	const payload = { agentId: context.agentMember.id };
-	if (run.issue)
+	// a private Thread's Issue-subject row would show its existence to non-participants; the Thread-subject one stays hidden instead
+	if (run.issue && context.thread.visibility !== "private")
 		await recordEvent(context.projectId, {
 			...actor,
 			kind: "run_started",
@@ -92,11 +93,13 @@ export async function recordRunStarted(run: RunHandle): Promise<void> {
 
 /**
  * Appends `run_ended` with its `outcome` to the Project Activity of the Thread and its linked Issue. It changes
- * no Status: a Run ending, a failure included, never moves one.
+ * no Status: a Run ending, a failure included, never moves one. A Question or a Run that did not complete also
+ * notifies the Sponsor, the starter and the Issue's Participants in their Inbox.
  */
 export async function recordRunEnded(
 	run: RunHandle,
 	outcome: Ended["outcome"],
+	{ question = false }: { question?: boolean } = {},
 ): Promise<void> {
 	const context = runThread(run);
 	if (!context) return;
@@ -105,7 +108,7 @@ export async function recordRunEnded(
 		actorId: context.agentMember.id,
 	};
 	const payload = { agentId: context.agentMember.id, outcome };
-	if (run.issue)
+	if (run.issue && context.thread.visibility !== "private")
 		await recordEvent(context.projectId, {
 			...actor,
 			kind: "run_ended",
@@ -120,4 +123,23 @@ export async function recordRunEnded(
 		subjectId: context.thread.id,
 		payload: { ...payload, visibility: context.thread.visibility },
 	});
+	const reason = question
+		? "question"
+		: outcome === "completed"
+			? undefined
+			: "run_failed";
+	if (!reason) return;
+	try {
+		await recordAgentAttention({
+			projectId: context.projectId,
+			reason,
+			subjectKind: run.issue ? "issue" : "thread",
+			subjectId: run.issue ? run.issue.id : context.thread.id,
+			conversationId: context.thread.id,
+			agentId: context.agentMember.id,
+		});
+	} catch (error) {
+		// Attention is a projection: a failure to write it does not fail the Run
+		console.error("could not record the Run's Attention", error);
+	}
 }

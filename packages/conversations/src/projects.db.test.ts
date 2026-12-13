@@ -21,6 +21,7 @@ const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
 const { testMemoryService } = await import("@orqestra/memory/testing");
 const {
+	addAgentMember,
 	addUserMember,
 	archiveProject,
 	createProject,
@@ -96,6 +97,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	it("refuses a Viewer's write with forbidden and a non-member's with not found", async () => {
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "viewer@x.io",
 			role: "viewer",
@@ -111,6 +116,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 
 	it("stores a Project Conversation and hides it from a non-Collaborator", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const id = await conversations.start("owner", "plain", { projectId });
 		expect(await conversations.get("owner", id)).toEqual(
 			expect.objectContaining({
@@ -135,6 +144,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 
 	it("refuses Incognito in a Project, and starts one from its first message", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await expect(
 			conversations.start("owner", "plain", { projectId, incognito: true }),
 		).rejects.toMatchObject({ code: "incognito_project" });
@@ -162,6 +175,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	it("lets a Viewer read but refuses every write with forbidden", async () => {
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "viewer@x.io",
 			role: "viewer",
@@ -192,6 +209,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 
 	it("answers a non-member's write as not found", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const id = await conversations.start("owner", "plain", { projectId });
 		await expect(
 			conversations.send("other", { conversationId: id, text: "hi" }),
@@ -221,6 +242,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 
 	it("refuses writes in an archived Project with archived", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const id = await conversations.start("owner", "plain", { projectId });
 		await db
 			.update(schema.project)
@@ -233,10 +258,14 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		expect(await conversations.get("owner", id)).toBeTruthy();
 	});
 
-	it("lets only a Conversation's creator or the Owner rename, stop, retry or delete it", async () => {
+	it("lets an Editor rename a Thread but only its creator or the Owner stop, retry or delete it", async () => {
 		await addUser("ed1", "ed1@x.io");
 		await addUser("ed2", "ed2@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "ed1@x.io",
 			role: "editor",
@@ -246,8 +275,9 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			role: "editor",
 		});
 		const byEd1 = await conversations.start("ed1", "plain", { projectId });
+		// the legacy route renames through the Thread's rules: any Editor may
+		expect(await conversations.rename("ed2", byEd1, "edited")).toBe(true);
 		for (const action of [
-			() => conversations.rename("ed2", byEd1, "mine"),
 			() => conversations.stop("ed2", byEd1),
 			() => conversations.retry("ed2", byEd1),
 			() => conversations.delete("ed2", byEd1),
@@ -266,6 +296,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	it("removes a Collaborator's access while the Project's Conversations stay", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "ada@x.io",
 			role: "editor",
@@ -286,6 +320,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 
 	it("makes a Project's content unreadable the moment its deletion is asked for", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const id = await conversations.start("owner", "plain", { projectId });
 		await db.insert(schema.libraryFile).values({
 			userId: "owner",
@@ -319,6 +357,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 
 	it("lists an archived Project's Conversations only on its own page", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const id = await conversations.start("owner", "plain", { projectId });
 		const personal = await conversations.start("owner", "plain");
 		await archiveProject("owner", projectId);
@@ -335,6 +377,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	it("returns no stream to a non-member and closes a removed Collaborator's", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "ada@x.io",
 			role: "editor",
@@ -378,6 +424,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			},
 		});
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await db.insert(schema.libraryFile).values({
 			userId: "owner",
 			projectId,
@@ -400,6 +450,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 
 	it("lists a Project's top-level Conversations for a Collaborator only", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const included = await conversations.start("owner", "plain", { projectId });
 		await conversations.start("owner", "plain");
 		expect(
@@ -440,6 +494,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.finish();
 		});
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const id = await purging.send("owner", {
 			agentId: "plain",
 			text: "hi",
@@ -502,6 +560,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 
 	it("takes up again a Project a crash left deleting when the worker starts", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await archiveProject("owner", projectId);
 		await markDeleting("owner", projectId);
 		// the startup requeue finds it, and this process's purge worker removes it
@@ -526,6 +588,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			{ concurrency: 3 },
 		);
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const first = await conversations.send("owner", {
 			agentId: "plain",
 			text: "a",
@@ -579,6 +645,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.finish();
 		});
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const project = await conversations.send("owner", {
 			agentId: "plain",
 			text: "hi",
@@ -598,6 +668,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 
 	it("gives each Run the Brief as it started, and a fresh read the stored one", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await updateProject("owner", projectId, { brief: "First." });
 		let seen: unknown;
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
@@ -642,6 +716,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		});
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "viewer@x.io",
 			role: "viewer",
@@ -685,6 +763,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	it("runs a Project Conversation as the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "ada@x.io",
 			role: "editor",
@@ -708,6 +790,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	it("records a Project Run's Usage for the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "ada@x.io",
 			role: "editor",
@@ -743,6 +829,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	it("attributes a Project Run a Retry starts to the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "ada@x.io",
 			role: "editor",
@@ -772,6 +862,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 	it("runs a Project Conversation's Subagent as the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		await addUserMember("owner", projectId, {
 			email: "ada@x.io",
 			role: "editor",
@@ -816,6 +910,10 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			{ concurrency: 1 },
 		);
 		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const project = await conversations.send("owner", {
 			agentId: "plain",
 			text: "hi",

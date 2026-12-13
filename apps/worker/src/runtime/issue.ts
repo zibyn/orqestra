@@ -22,6 +22,7 @@ import {
 	listIssueTypes,
 	listStatuses,
 	listTypeFields,
+	recordAssignedAttention,
 	removeLink,
 	removeParticipant,
 	updateIssue,
@@ -184,6 +185,13 @@ export function issueTools(
 				fields: input.fields,
 				threadId: input.threadId,
 			});
+			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
+			for (const participant of input.participantIds ?? [])
+				await recordAssignedAttention(
+					participant,
+					{ projectId, issueId: created.id },
+					{ actorKind: "agent", actorId: agentId },
+				);
 			return {
 				content: text(
 					`Created the Issue "${created.title}" (${created.id}) with Type ${created.typeId} and Status ${created.statusId}.`,
@@ -242,6 +250,12 @@ export function issueTools(
 				actorKind: input.actorKind,
 				actorId: input.actorId,
 			});
+			if (input.actorKind === "user")
+				await recordAssignedAttention(
+					{ actorKind: "user", actorId: input.actorId },
+					{ projectId, issueId: id },
+					{ actorKind: "agent", actorId: agentId },
+				);
 			return { content: text("Added the Participant."), details: undefined };
 		},
 	});

@@ -30,7 +30,11 @@ const {
 	getIssue,
 	listActivity,
 	listAttention,
+	projectAccessChannel,
+	removeMember,
 } = await import("@orqestra/projects");
+const { setSpendingLimit } = await import("./users.ts");
+const { default: pg } = await import("pg");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const agent = (id: string): AgentDefinition => ({
@@ -45,10 +49,12 @@ const agent = (id: string): AgentDefinition => ({
 });
 const plain = agent("plain");
 const other = agent("other");
+const stranger = agent("stranger");
+const retired = { ...agent("retired"), pickable: false };
 const piModels = createModels();
 piModels.setProvider(faux.provider);
 const config = {
-	agents: [plain, other],
+	agents: [plain, other, stranger, retired],
 	models: faux.models,
 	streamSimple: piModels.streamSimple.bind(piModels),
 	defaultAgent: plain,
@@ -736,6 +742,348 @@ describe.skipIf(!url)("Project Threads (Postgres)", () => {
 			conversations.start("owner", "plain", { threadId: thread.id }),
 		).rejects.toMatchObject({ code: "archived" });
 	});
+	it("keeps a private Thread's Subagent Conversations to its participants", async () => {
+		const projectId = await project();
+		const thread = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{ visibility: "private", participantIds: ["ada"], agentId: "plain" },
+		);
+		const [root] = await db
+			.select()
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, thread.id));
+		// a Subagent's Conversation copies its parent's User and Project, and defaults to `project` visibility
+		const [sub] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: root.userId,
+				actorId: "owner",
+				projectId,
+				parentId: thread.id,
+				agentId: "plain",
+			})
+			.returning({ id: schema.conversation.id });
+		await db.insert(schema.subagent).values({
+			conversationId: sub.id,
+			toolCallId: "call",
+			number: 1,
+			brief: "the brief",
+		});
+		await db.insert(schema.message).values({
+			conversationId: sub.id,
+			message: { role: "user", content: "the brief", timestamp: 0 },
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+		});
+
+		// a non-participant reads none of it, though the Subagent has `project` visibility
+		expect(await conversations.get("viewer", sub.id)).toBeUndefined();
+		expect(
+			await conversations.subagentTranscript("viewer", sub.id),
+		).toBeUndefined();
+		expect(
+			await conversations.openFile("viewer", sub.id, "anything.txt"),
+		).toEqual({ error: "not_found" });
+		expect(
+			await conversations.subscribe(
+				"viewer",
+				sub.id,
+				new AbortController().signal,
+			),
+		).toBeUndefined();
+		// a participant of the root Thread reads it, as the Subagent inherits the Thread's access
+		expect((await conversations.get("ada", sub.id))?.id).toBe(sub.id);
+		expect(
+			(await conversations.subagentTranscript("ada", sub.id))?.length,
+		).toBe(1);
+	});
+
+	it("derives a Thread's creator from its thread_created Event, not its Sponsor", async () => {
+		const projectId = await project();
+		await addUser("eve", "eve@x.io");
+		await addUserMember("owner", projectId, {
+			email: "eve@x.io",
+			role: "editor",
+		});
+		// plain is sponsored by ada, who is neither the Thread's creator nor its Owner
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		const thread = await conversations.createThread("user", "eve", projectId, {
+			visibility: "project",
+			agentId: "plain",
+		});
+		const [row] = await db
+			.select({ userId: schema.conversation.userId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, thread.id));
+		expect(row.userId).toBe("ada");
+		expect(
+			await conversations.getThread("user", "eve", projectId, thread.id),
+		).toMatchObject({
+			creator: { actorKind: "user", actorId: "eve" },
+			status: "idle",
+			awaitingReply: false,
+		});
+		const listed = await conversations.listThreads("user", "eve", projectId);
+		expect(listed.items[0]).toMatchObject({
+			creator: { actorKind: "user", actorId: "eve" },
+		});
+		// the Sponsor is not the creator: only the creator or the Owner may delete
+		await expect(
+			conversations.deleteThread("user", "ada", projectId, thread.id),
+		).rejects.toMatchObject({ code: "forbidden" });
+		expect(
+			await conversations.deleteThread("user", "eve", projectId, thread.id),
+		).toBe(true);
+	});
+
+	it("lets a non-creator Editor turn a Thread private and seeds creator and actor", async () => {
+		const projectId = await project();
+		await addUser("eve", "eve@x.io");
+		await addUserMember("owner", projectId, {
+			email: "eve@x.io",
+			role: "editor",
+		});
+		const thread = await conversations.createThread("user", "eve", projectId, {
+			visibility: "project",
+			agentId: "plain",
+		});
+		// ada is neither creator nor author: the update must neither hide the Thread from her nor 404 afterwards
+		const updated = await conversations.updateThread(
+			"user",
+			"ada",
+			projectId,
+			thread.id,
+			{ visibility: "private" },
+		);
+		expect(updated.visibility).toBe("private");
+		expect(
+			updated.participants.map((p) => `${p.actorKind}:${p.actorId}`).sort(),
+		).toEqual(["agent:plain", "user:ada", "user:eve"]);
+		expect(
+			await conversations.getThread("user", "ada", projectId, thread.id),
+		).toBeTruthy();
+	});
+
+	it("renames and deletes a Project Thread through its Thread semantics", async () => {
+		const projectId = await project();
+		const thread = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{
+				visibility: "project",
+			},
+		);
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Linked",
+		});
+		await conversations.linkThread("user", "owner", projectId, thread.id, {
+			issueId: issue.id,
+		});
+		await addLink("user", "owner", projectId, {
+			subjectKind: "thread",
+			subjectId: thread.id,
+			url: "https://example.com",
+		});
+		expect(await conversations.rename("owner", thread.id, "Renamed")).toBe(
+			true,
+		);
+		expect(
+			(await conversations.getThread("user", "owner", projectId, thread.id))
+				.title,
+		).toBe("Renamed");
+		const renamed = await listActivity("user", "owner", projectId, {
+			subjectKind: "thread",
+			subjectId: thread.id,
+		});
+		expect(renamed.events.map((e) => e.kind)).toContain("thread_updated");
+
+		expect(await conversations.delete("owner", thread.id)).toBe(true);
+		const deleted = await listActivity("user", "owner", projectId, {
+			subjectKind: "thread",
+			subjectId: thread.id,
+		});
+		expect(deleted.events.map((e) => e.kind)).toContain("thread_deleted");
+		expect(
+			await db
+				.select({ id: schema.link.id })
+				.from(schema.link)
+				.where(eq(schema.link.subjectId, thread.id)),
+		).toEqual([]);
+		// the Issue stays
+		expect(
+			(await getIssue("user", "owner", projectId, issue.id)).issue.id,
+		).toBe(issue.id);
+	});
+
+	it("refuses a Thread's non-pickable Agent on creation and assignment, keeping existing ones", async () => {
+		const projectId = await project();
+		await addAgentMember("owner", projectId, {
+			agentId: "retired",
+			role: "editor",
+		});
+		await expect(
+			conversations.createThread("user", "owner", projectId, {
+				visibility: "project",
+				agentId: "retired",
+			}),
+		).rejects.toMatchObject({ code: "agent_not_pickable" });
+		await expect(
+			conversations.createThread("user", "owner", projectId, {
+				visibility: "project",
+				agentId: "stranger",
+			}),
+		).rejects.toMatchObject({ code: "agent_not_pickable" });
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Work",
+		});
+		await expect(
+			conversations.assignAgent("user", "owner", projectId, issue.id, {
+				agentId: "retired",
+			}),
+		).rejects.toMatchObject({ code: "agent_not_pickable" });
+		// an existing Thread keeps its Agent even once it stops being pickable
+		const kept = await conversations.createThread("user", "owner", projectId, {
+			visibility: "project",
+			agentId: "plain",
+		});
+		plain.pickable = false;
+		try {
+			// an existing Thread's Agent is not re-gated
+			expect(
+				await conversations.start("owner", "plain", { threadId: kept.id }),
+			).toBe(kept.id);
+			expect(
+				(await conversations.getThread("user", "owner", projectId, kept.id))
+					.agentId,
+			).toBe("plain");
+		} finally {
+			plain.pickable = true;
+		}
+	});
+
+	it("refuses removing a Thread's Agent as a participant", async () => {
+		const projectId = await project();
+		const thread = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{ visibility: "private", agentId: "plain" },
+		);
+		await expect(
+			conversations.removeThreadParticipant(
+				"user",
+				"owner",
+				projectId,
+				thread.id,
+				{ actorKind: "agent", actorId: "plain" },
+			),
+		).rejects.toMatchObject({ code: "thread_has_agent" });
+		expect(
+			(
+				await conversations.getThread("user", "owner", projectId, thread.id)
+			).participants.map((p) => `${p.actorKind}:${p.actorId}`),
+		).toContain("agent:plain");
+	});
+});
+
+describe.skipIf(!url)("Thread access (Postgres)", () => {
+	beforeEach(async () => {
+		await db.execute(
+			sql`truncate project, conversation, usage, limits, "user" cascade`,
+		);
+	});
+
+	/** Resolves `done` with the first notification, or `"timeout"`. */
+	const notification = (
+		client: InstanceType<typeof pg.Client>,
+	): Promise<"timeout" | pg.Notification> =>
+		new Promise((resolve) => {
+			const timer = setTimeout(() => resolve("timeout"), 3000);
+			client.once("notification", (notice) => {
+				clearTimeout(timer);
+				resolve(notice);
+			});
+		});
+
+	it("notifies the Project's access channel and closes a stream when access changes", async () => {
+		const projectId = await project();
+		const thread = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{
+				visibility: "project",
+			},
+		);
+		const listening = async () => {
+			const client = new pg.Client({ connectionString: url });
+			await client.connect();
+			await client.query(`LISTEN "${projectAccessChannel(projectId)}"`);
+			return client;
+		};
+		// every client and stream closes however the assertions go, so the test process can exit
+		const controller = new AbortController();
+		let stream: ReadableStream<Uint8Array> | undefined;
+		const listener = await listening();
+		try {
+			const noticed = notification(listener);
+			stream = await conversations.subscribe(
+				"ada",
+				thread.id,
+				controller.signal,
+			);
+			// ada is no author and no mentioned Member, so turning it private hides it from her
+			await conversations.updateThread("user", "owner", projectId, thread.id, {
+				visibility: "private",
+			});
+			expect(await noticed).not.toBe("timeout");
+			const reader = stream.getReader();
+			try {
+				const read = await Promise.race([
+					reader.read(),
+					new Promise<"timeout">((resolve) =>
+						setTimeout(() => resolve("timeout"), 3000),
+					),
+				]);
+				expect(read).toMatchObject({ done: true });
+			} finally {
+				reader.releaseLock();
+			}
+		} finally {
+			controller.abort();
+			await stream?.cancel().catch(() => {});
+			await listener.end().catch(() => {});
+		}
+
+		// removing a private participant notifies too
+		const secret = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{ visibility: "private", participantIds: ["ada"] },
+		);
+		const after = await listening();
+		try {
+			const removed = notification(after);
+			await conversations.removeThreadParticipant(
+				"user",
+				"owner",
+				projectId,
+				secret.id,
+				{ actorKind: "user", actorId: "ada" },
+			);
+			expect(await removed).not.toBe("timeout");
+		} finally {
+			await after.end().catch(() => {});
+		}
+	});
 });
 
 describe.skipIf(!url)("Thread sends (Postgres, scripted Runs)", () => {
@@ -1135,4 +1483,256 @@ describe.skipIf(!url)("Thread sends (Postgres, scripted Runs)", () => {
 			).agentId,
 		).toBeNull();
 	}, 15_000);
+
+	it("sends a comment even when the Sponsor's Spending Limit is used up or the Agent is offline", async () => {
+		const projectId = await project();
+		const thread = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{
+				visibility: "project",
+				agentId: "plain",
+			},
+		);
+		await setSpendingLimit("owner", { mode: "limited", usd: 0 });
+		// a comment starts no Run, so the Sponsor's limit does not refuse it
+		expect(
+			await conversations.send("ada", { threadId: thread.id, text: "note" }),
+		).toBe(thread.id);
+		// a comment whose Agent is offline is written too, with a usable Model for the record
+		const agents = config.agents;
+		config.agents = agents.filter((a) => a.id !== "plain");
+		try {
+			expect(
+				await conversations.send("ada", {
+					threadId: thread.id,
+					text: "offline",
+				}),
+			).toBe(thread.id);
+		} finally {
+			config.agents = agents;
+		}
+		const rows = await db
+			.select({
+				model: schema.message.model,
+				thinking: schema.message.thinkingLevel,
+			})
+			.from(schema.message)
+			.where(eq(schema.message.conversationId, thread.id));
+		expect(rows).toHaveLength(2);
+		for (const row of rows) {
+			expect(row.model).toBe("faux/faux-1");
+			expect(row.thinking).toBeTruthy();
+		}
+		// asking the Agent is still refused once the limit is used up
+		await expect(
+			conversations.send("ada", {
+				threadId: thread.id,
+				text: "wake",
+				wakeAgent: true,
+			}),
+		).rejects.toMatchObject({ code: "spending_limit_reached" });
+	});
+
+	it("requires an Agent Member to start or send in a Project and takes its Sponsor as user_id", async () => {
+		const projectId = await project();
+		await expect(
+			conversations.start("owner", "stranger", { projectId }),
+		).rejects.toMatchObject({ code: "agent_not_pickable" });
+		await expect(
+			conversations.send("owner", {
+				projectId,
+				agentId: "stranger",
+				text: "hi",
+			}),
+		).rejects.toMatchObject({ code: "agent_not_pickable" });
+
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		const started = await conversations.start("owner", "plain", { projectId });
+		const [startedRow] = await db
+			.select({ userId: schema.conversation.userId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, started));
+		expect(startedRow.userId).toBe("ada");
+		const activity = await listActivity("user", "owner", projectId, {
+			subjectKind: "thread",
+			subjectId: started,
+		});
+		expect(activity.events.map((e) => e.kind)).toEqual(["thread_created"]);
+		expect(activity.events[0]).toMatchObject({
+			actorKind: "user",
+			actorId: "owner",
+		});
+
+		const sent = await conversations.send("owner", {
+			projectId,
+			agentId: "plain",
+			text: "hi",
+		});
+		const [sentRow] = await db
+			.select({ userId: schema.conversation.userId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, sent));
+		expect(sentRow.userId).toBe("ada");
+	});
+
+	it("uses the Agent's current Sponsor for spending and Usage after a re-sponsor", async () => {
+		const projectId = await project();
+		const thread = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{
+				visibility: "project",
+				agentId: "plain",
+			},
+		);
+		// plain moves to ada, whose limit is used up
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		await setSpendingLimit("ada", { mode: "limited", usd: 0 });
+		await expect(
+			conversations.send("owner", {
+				threadId: thread.id,
+				text: "wake",
+				wakeAgent: true,
+			}),
+		).rejects.toMatchObject({ code: "spending_limit_reached" });
+
+		await setSpendingLimit("ada", { mode: "default" });
+		let seen: RunHandle | undefined;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			seen = run;
+			faux.setResponses([fauxAssistantMessage("counted")]);
+			const stream = await run.streamSimple("step")(faux.getModel(), {
+				messages: [{ role: "user", content: "hi", timestamp: 0 }],
+			});
+			await stream.result();
+			await run.save(fauxAssistantMessage("done"));
+			await run.finish();
+		});
+		await conversations.send("owner", {
+			threadId: thread.id,
+			text: "hi",
+			wakeAgent: true,
+		});
+		await waitFor(
+			() => conversations.getThread("user", "owner", projectId, thread.id),
+			(v) => v.messages.length === 2,
+		);
+		expect(seen?.userId).toBe("ada");
+		const usage = await db
+			.select({ userId: schema.usage.userId })
+			.from(schema.usage)
+			.where(eq(schema.usage.conversationId, thread.id));
+		expect(usage[0].userId).toBe("ada");
+	}, 15_000);
+
+	it("runs an existing Thread after its old Sponsor is removed, billing the new one", async () => {
+		const projectId = await project();
+		// plain starts sponsored by ada, and the Thread's user_id keeps ada after
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		const thread = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{
+				visibility: "project",
+				agentId: "plain",
+			},
+		);
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Work",
+		});
+		await conversations.linkThread("user", "owner", projectId, thread.id, {
+			issueId: issue.id,
+		});
+		// the Sponsor moves to the Owner, and the old Sponsor leaves the Project
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+			sponsorUserId: "owner",
+		});
+		await removeMember("owner", projectId, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+		let seen: RunHandle | undefined;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			seen = run;
+			faux.setResponses([fauxAssistantMessage("counted")]);
+			const stream = await run.streamSimple("step")(faux.getModel(), {
+				messages: [{ role: "user", content: "hi", timestamp: 0 }],
+			});
+			await stream.result();
+			await run.save(fauxAssistantMessage("done"));
+			await run.finish();
+		});
+		await conversations.send("owner", {
+			threadId: thread.id,
+			text: "hi",
+			wakeAgent: true,
+		});
+		const view = await waitFor(
+			() => conversations.getThread("user", "owner", projectId, thread.id),
+			(v) => v.messages.length === 2,
+		);
+		expect(view.messages[1]).toMatchObject({
+			authorKind: "agent",
+			authorId: "plain",
+		});
+		expect(seen?.userId).toBe("owner");
+		expect(seen?.agentMember?.sponsorUserId).toBe("owner");
+		const usage = await db
+			.select({ userId: schema.usage.userId })
+			.from(schema.usage)
+			.where(eq(schema.usage.conversationId, thread.id));
+		expect(usage[0].userId).toBe("owner");
+	}, 15_000);
+
+	it("keeps the assigning Actor as the author of a running Thread's starter message", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Work",
+		});
+		const assigned = await conversations.assignAgent(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		// the Run is already going: assignAgent stages its starter message in the inbox
+		await db
+			.update(schema.conversation)
+			.set({ status: "running" })
+			.where(eq(schema.conversation.id, assigned.threadId));
+		await conversations.assignAgent("user", "owner", projectId, issue.id, {
+			agentId: "plain",
+			wake: true,
+		});
+		const [row] = await db
+			.select({ message: schema.inbox.message })
+			.from(schema.inbox)
+			.where(eq(schema.inbox.conversationId, assigned.threadId));
+		expect(row.message).toMatchObject({
+			_threadAuthor: {
+				actorKind: "user",
+				actorId: "owner",
+				mentions: [],
+			},
+		});
+	});
 });

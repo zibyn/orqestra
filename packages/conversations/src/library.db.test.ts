@@ -20,7 +20,9 @@ const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
-const { addUserMember, createProject } = await import("@orqestra/projects");
+const { addAgentMember, addUserMember, createProject } = await import(
+	"@orqestra/projects"
+);
 const { storeAttachment } = await import("./uploads.ts");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -193,6 +195,10 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 
 	it("records the Conversation's Project on a User's upload and an Agent's attach, and none personally", async () => {
 		const projectId = await createProject(userId, { name: "Paper" });
+		await addAgentMember(userId, projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const id = await conversations.start(userId, "plain", { projectId });
 		await upload(id, "by-user.txt", stream("user"));
 		await storeAttachment(
@@ -222,6 +228,10 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 
 	it("refuses an Attachment that belongs to the other Library scope", async () => {
 		const projectId = await createProject(userId, { name: "Paper" });
+		await addAgentMember(userId, projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const projectConversation = await conversations.start(userId, "plain", {
 			projectId,
 		});
@@ -381,6 +391,10 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			role: "viewer",
 		});
 		const file = await makeFile("shared.txt", { projectId, body: "shared" });
+		await addAgentMember(userId, projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
 		const conversation = await conversations.start(userId, "plain", {
 			projectId,
 		});

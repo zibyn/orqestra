@@ -561,9 +561,9 @@ async function reply(
 			quiet?.reset();
 		}
 		span.setAttributes({ "orqestra.run.outcome": ended().outcome });
-		await recordRunEnded(run, ended().outcome).catch((error) =>
-			console.error("could not record the Run's end", error),
-		);
+		await recordRunEnded(run, ended().outcome, {
+			question: question.asked,
+		}).catch((error) => console.error("could not record the Run's end", error));
 		if (sub) return;
 		// a Question leaves its Tool result last
 		const answer = (agent.state.messages as Message[])
