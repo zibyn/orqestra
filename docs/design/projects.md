@@ -4,7 +4,7 @@
 >
 > 一句话：Project 是人和 Agent 一起待着的**共享空间**；大家在线程里说话、共享上下文、做决定；需要正式承诺时才立一张 Issue，看板只是 Issue 的一个视图。
 
-## 1. 为什么从 Issue 转向协作域
+## 1. 为什么从 Work Item 转向协作域
 
 v1 把 Conversation 当第一对象：一个 Project 是一组共享会话，团队能看到彼此说过什么，但看不到“现在有哪几件事”。v3 把 Work Item 变成第一对象（本文改称 Issue）：标题、状态、参与者、产物都挂在卡上，Thread 变成卡的子对象，Project 首页默认看板。
 
@@ -130,7 +130,7 @@ Project
 | --- | --- | --- | --- |
 | 读 Project / Thread（可见的） | ✓ | ✓ | ✓ |
 | 建 Thread / 发消息 / @mention | ✓ | ✓ | — |
-| 管 Thread 参与者 / 可见性 | ✓ | ✓（自己可见的 Thread） | — |
+| 管 private Thread 参与者 / 可见性 | ✓ | ✓（自己可见的 Thread） | — |
 | 建/改 Issue、Issue Type、Field、Status、Participant、Link | ✓ | ✓ | — |
 | 管 Member / 归档 / 彻底删除 | ✓ | — | — |
 | 读 private Thread | 仅参与者 | 仅参与者 | 仅参与者 |
@@ -363,7 +363,7 @@ CREATE TABLE issue_field_value (
 - Issue Participant 是“契约参与者”，与 Thread Participant 分开；Viewer 可以是 Participant，但仍只读。
 - Review 不是 Issue 上的字段：需要 sign-off 时，Project 定义一个 `Review` Status，参与者在 Status 变更时用评论记录决定；没有 `review_state` 或 `issue_review`。
 
-### 4.8 Link
+### 4.7 Link
 
 Link 是一条有标题的 **URL / PR / 文档**，只属于一个 Thread 或 Issue；文件不放在这里——文件是消息的 **Attachment**（字节在 `library_file`）。Link 不持有版本、谱系或元数据：这些留在源系统（Git、CI、release、MLflow/W&B/DVC、DOI/Zenodo、HF）。同一 URL 挂在两个对象上就是两条 Link。
 
@@ -396,7 +396,7 @@ CREATE INDEX link_project_idx
 - **Attachment** 是消息里的文件（`attachment` + `library_file`）；Issue/Thread 的文件通过它的 Thread 消息里的 Attachment 展示。删除消息删 Attachment，不删 File。
 - Project Files 仍在 `library_file`；Link 只存 URL；版本、commit、CI、run、DOI 等语义在源系统里。
 
-### 4.9 Attention（Inbox）
+### 4.8 Attention（Inbox）
 
 Attention 统一用 `reason` + `subject` 表达“谁因为什么、被什么东西提醒”，不再为 Thread / Issue 各放一个可空外键。`conversation_id` / `message_id` 只是导航用的上下文。
 
@@ -442,7 +442,7 @@ CREATE TABLE thread_read (
 - 去重键：`(user_id, reason, subject_kind, subject_id)` 在未读期间只保留一条；已读后同一对象再有新动静可再插入。
 - Thread 未读数 = `last_read_message_id` 之后的消息数；个人 Conversation 继续用现有 `unread`/Alert。
 
-### 4.10 Project Event（Activity）
+### 4.9 Project Event（Activity）
 
 ```sql
 CREATE TABLE project_event (
@@ -478,7 +478,7 @@ CREATE INDEX project_event_subject_idx
 - Issue / Thread 的 Activity 是 `project_event` 按 `subject_kind/subject_id` 过滤。
 - 对象删除后事件保留（append-only）；UI 显示“已删除”。
 
-### 4.11 Conversation / Message / Usage / Limits
+### 4.10 Conversation / Message / Usage / Limits
 
 ```sql
 ALTER TABLE message
@@ -497,7 +497,7 @@ ALTER TABLE limits
 - `usage.user_id` = Sponsor，`usage.agent_id` = Agent，`usage.issue_id` = 当前 Issue（如果 Run 的上下文有）。
 - `limits.max_issues_per_project` 默认 500；A2 不新增 Thread 上限。
 
-### 4.12 不可变规则
+### 4.11 不可变规则
 
 - `issue.project_id`、`conversation.project_id` 创建后不可改。
 - `issue.status_id` 必须属于同一个 Project；Status 由 Project 自己管理。
@@ -903,13 +903,13 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 ### 10.2 Project 首页（Threads）
 
 - 顶部：Project 名、我的角色、`New thread`、`New issue`、`Invite member`。
-- Threads 列表：标题、参与者（User/Agent 头像）、Agent 徽标、visibility、链接的 Issue、未读、最近活动。
+- Threads 列表：标题、作者/private 参与者、Agent 徽标、visibility、链接的 Issue、未读、最近活动。
 - 过滤：All / My threads / My agents / Unread / Issue threads。
 - 没有 Thread 时的空状态：引导“开一条线程”或“从一条线程建 Issue”。
 
 ### 10.3 Thread 页面
 
-- Header：标题、visibility、参与者（可加/移除）、Agent 徽标、链接的 Issue。
+- Header：标题、visibility、private 参与者（可加/移除）、Agent 徽标、链接的 Issue。
 - 消息：User 名/头像、Agent 名/徽标；@mention 高亮；消息作者；附件。
 - Composer：`Comment`（不唤醒）、`Ask agent` / `@agent`（唤醒）；Agent 在跑时显示 working，提问时显示 waiting for you。
 - 右侧/折叠：Activity（Thread 事件）、Links、Attachments、参与者。
@@ -999,11 +999,11 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 
 **A2. 协作域（本文）**
 
-Thread 一等、Thread 参与者/可见性、Issue 可选、Issue Type + 自定义字段、Link、Attention/Inbox、Project Event、Web 首页/Thread 页面/Issue 表单/Inbox/My Work。决策用 Issue Type 或 Thread 结论消息表达。
+Thread 一等、private Thread 参与者/可见性、Issue 可选、Issue Type + 自定义字段、Link、Attention/Inbox、Project Event、Web 首页/Thread 页面/Issue 表单/Inbox/My Work。决策用 Issue Type 或 Thread 结论消息表达。
 
 **A2.1. 协作深化**
 
-一条 Thread 多个 Agent / Agent Team、Viewer 评论、Human @mention 通知细化、labels、relations（blocks/blocked by）、子项、saved views、Thread 归档/关闭、成本视图、Agent 自发创建限流。
+一条 Thread 多个 Agent / Agent Team、Pin（共享置顶）、Viewer 评论、Human @mention 通知细化、labels、relations（blocks/blocked by）、子项、saved views、Thread 归档/关闭、成本视图、Agent 自发创建限流。
 
 **B. Project Workspace**
 
