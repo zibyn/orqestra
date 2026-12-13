@@ -209,15 +209,19 @@ const readable = (userId: string) =>
 		and(
 			isNotNull(conversation.projectId),
 			readableProject("user", userId, conversation.projectId),
-			// a private Thread reads only to its participants; a non-participant sees no Thread at all
-			or(
-				ne(conversation.visibility, "private"),
-				sql`exists (
-					select 1 from thread_participant tp
-					where tp.conversation_id = ${conversation.id}
-						and tp.actor_kind = 'user' and tp.actor_id = ${userId}
-				)`,
-			),
+			// a Subagent's Conversation follows the visibility of the Thread at its root; a top-level Thread is its own root
+			sql`exists (
+				select 1 from conversation root
+				where root.id = ${conversation.rootId}
+					and (
+						root.visibility <> 'private'
+						or exists (
+							select 1 from thread_participant tp
+							where tp.conversation_id = root.id
+								and tp.actor_kind = 'user' and tp.actor_id = ${userId}
+						)
+					)
+			)`,
 		),
 	) ?? sql`false`;
 
@@ -750,6 +754,35 @@ export function createConversations({
 			createdAt: sql`clock_timestamp()`,
 		});
 
+	/** Tells the Project's open streams to re-check their reader's access; sent after the change commits. */
+	const notifyProjectAccess = (projectId: string) =>
+		db.execute(
+			sql`select pg_notify(${projectAccessChannel(projectId)}, ${""})`,
+		);
+
+	/** The Thread's creator, as its `thread_created` Event's actor; null when it has none. */
+	async function threadCreator(projectId: string, threadId: string) {
+		const [event] = await db
+			.select({
+				actorKind: projectEvent.actorKind,
+				actorId: projectEvent.actorId,
+			})
+			.from(projectEvent)
+			.where(
+				and(
+					eq(projectEvent.projectId, projectId),
+					eq(projectEvent.kind, "thread_created"),
+					eq(projectEvent.subjectKind, "thread"),
+					eq(projectEvent.subjectId, threadId),
+				),
+			)
+			.orderBy(asc(projectEvent.createdAt), asc(projectEvent.id))
+			.limit(1);
+		if (!event || (event.actorKind !== "user" && event.actorKind !== "agent"))
+			return null;
+		return { actorKind: event.actorKind, actorId: event.actorId };
+	}
+
 	/** The Agent Member's Sponsor: the User a Project Run acts and pays for. */
 	async function agentSponsor(projectId: string, agentId: string) {
 		const [member] = await db
@@ -797,41 +830,43 @@ export function createConversations({
 			threadId,
 		);
 		const cfg = await config();
-		const [participants, issueView, messages, read] = await Promise.all([
-			thread.visibility === "private"
-				? db
-						.select()
-						.from(threadParticipant)
-						.where(eq(threadParticipant.conversationId, threadId))
-						.orderBy(
-							asc(threadParticipant.createdAt),
-							asc(threadParticipant.actorKind),
-							asc(threadParticipant.actorId),
-						)
-				: [],
-			thread.issueId
-				? issueSummary(projectId, thread.issueId)
-				: Promise.resolve(undefined),
-			db
-				.select({
-					id: message.id,
-					message: message.message,
-					authorKind: message.authorKind,
-					authorId: message.authorId,
-					createdAt: message.createdAt,
-				})
-				.from(message)
-				.where(eq(message.conversationId, threadId))
-				.orderBy(asc(message.id)),
-			actorKind === "user"
-				? db.query.threadRead.findFirst({
-						where: and(
-							eq(threadRead.conversationId, threadId),
-							eq(threadRead.userId, actorId),
-						),
+		const [participants, issueView, messages, read, creator] =
+			await Promise.all([
+				thread.visibility === "private"
+					? db
+							.select()
+							.from(threadParticipant)
+							.where(eq(threadParticipant.conversationId, threadId))
+							.orderBy(
+								asc(threadParticipant.createdAt),
+								asc(threadParticipant.actorKind),
+								asc(threadParticipant.actorId),
+							)
+					: [],
+				thread.issueId
+					? issueSummary(projectId, thread.issueId)
+					: Promise.resolve(undefined),
+				db
+					.select({
+						id: message.id,
+						message: message.message,
+						authorKind: message.authorKind,
+						authorId: message.authorId,
+						createdAt: message.createdAt,
 					})
-				: Promise.resolve(undefined),
-		]);
+					.from(message)
+					.where(eq(message.conversationId, threadId))
+					.orderBy(asc(message.id)),
+				actorKind === "user"
+					? db.query.threadRead.findFirst({
+							where: and(
+								eq(threadRead.conversationId, threadId),
+								eq(threadRead.userId, actorId),
+							),
+						})
+					: Promise.resolve(undefined),
+				threadCreator(projectId, threadId),
+			]);
 		const lastReadMessageId = read?.lastReadMessageId ?? 0;
 		const [{ unread }] = await db
 			.select({ unread: sql<number>`count(*)::int` })
@@ -875,6 +910,9 @@ export function createConversations({
 			projectId: thread.projectId as string,
 			title: thread.title,
 			visibility: thread.visibility,
+			creator,
+			status: thread.status,
+			awaitingReply: thread.awaitingReply,
 			agentId: thread.agentId,
 			agent,
 			issueId: thread.issueId,
@@ -933,6 +971,14 @@ export function createConversations({
 			if (!member)
 				throw new ProjectError(
 					"This Agent is not a Member of the Project",
+					"agentId",
+					"agent_not_pickable",
+				);
+			// only a pickable Agent Definition may be chosen; an existing Thread keeps its Agent
+			const cfg = await config();
+			if (!cfg.agents.find((a) => a.id === input.agentId)?.pickable)
+				throw new ProjectError(
+					"This Agent cannot be picked",
 					"agentId",
 					"agent_not_pickable",
 				);
@@ -1077,9 +1123,12 @@ export function createConversations({
 				})
 				.where(eq(conversation.id, threadId));
 			if (visibility === "private" && thread.visibility !== "private") {
+				// the creator (the `thread_created` Event's actor, not the Sponsor) and the acting Actor always stay
+				const creator = await threadCreator(projectId, threadId);
 				const seeds: { actorKind: ProjectMemberKind; actorId: string }[] = [
-					{ actorKind: "user", actorId: thread.userId },
+					{ actorKind, actorId },
 				];
+				if (creator) seeds.push(creator);
 				if (thread.agentId)
 					seeds.push({ actorKind: "agent", actorId: thread.agentId });
 				const authors = await tx
@@ -1150,6 +1199,8 @@ export function createConversations({
 				{ changed },
 			);
 		});
+		// after the commit, so a stream that re-checks sees the new visibility
+		if (changed.includes("visibility")) await notifyProjectAccess(projectId);
 		return readThread(actorKind, actorId, projectId, threadId);
 	}
 
@@ -1263,7 +1314,17 @@ export function createConversations({
 			actorKind === participant.actorKind && actorId === participant.actorId;
 		if (role !== "owner" && role !== "editor" && !leaving)
 			throw new ProjectError("Thread not found", "threadId", "not_found");
-		return db.transaction(async (tx) => {
+		// the Agent is the Thread's, not a removable participant: `detachAgent` clears it
+		if (
+			participant.actorKind === "agent" &&
+			participant.actorId === thread.agentId
+		)
+			throw new ProjectError(
+				"Remove the Thread's Agent by detaching it, not as a participant",
+				"actorId",
+				"thread_has_agent",
+			);
+		const removed = await db.transaction(async (tx) => {
 			const removed = await tx
 				.delete(threadParticipant)
 				.where(
@@ -1287,6 +1348,9 @@ export function createConversations({
 				);
 			return removed.length > 0;
 		});
+		// after the commit, so a stream that re-checks sees the participant gone
+		if (removed) await notifyProjectAccess(projectId);
+		return removed;
 	}
 
 	/** Marks how far a User has read a Thread, never moving backwards; a non-participant reads as missing. */
@@ -1445,7 +1509,10 @@ export function createConversations({
 		if (!thread)
 			throw new ProjectError("Thread not found", "threadId", "not_found");
 		const role = await projectRole(actorKind, actorId, projectId);
-		const creator = actorKind === "user" && thread.userId === actorId;
+		// the creator is the `thread_created` Event's actor; an Agent Thread's `user_id` is its Sponsor instead
+		const created = await threadCreator(projectId, threadId);
+		const creator =
+			created?.actorKind === actorKind && created.actorId === actorId;
 		if (role !== "owner" && !creator) {
 			// a private Thread hides from everyone but its participants
 			if (
@@ -1522,6 +1589,12 @@ export function createConversations({
 				"agentId",
 				"agent_offline",
 			);
+		if (!turn.agent.pickable)
+			throw new ConversationError(
+				"This Agent cannot be picked",
+				"agentId",
+				"agent_not_pickable",
+			);
 		const result = await db.transaction(async (tx) => {
 			const participant = await addParticipantIn(
 				tx,
@@ -1587,7 +1660,15 @@ export function createConversations({
 				if (existing?.status === "running") {
 					await tx.insert(inbox).values({
 						conversationId: threadId,
-						message: messageValue,
+						message: {
+							...messageValue,
+							// `drain` writes the author from it, as for `sendThread`'s staged messages
+							_threadAuthor: {
+								actorKind,
+								actorId,
+								mentions: [],
+							},
+						},
 						model: modelRef(turn.model),
 						thinkingLevel: turn.thinking,
 						wake: true,
@@ -1822,6 +1903,40 @@ export function createConversations({
 					.where(inArray(issue.id, issueIds))
 			: [];
 		const issueById = new Map(issues.map((i) => [i.id, i]));
+		const creatorRows = page.length
+			? await db
+					.select({
+						subjectId: projectEvent.subjectId,
+						actorKind: projectEvent.actorKind,
+						actorId: projectEvent.actorId,
+					})
+					.from(projectEvent)
+					.where(
+						and(
+							eq(projectEvent.projectId, projectId),
+							eq(projectEvent.kind, "thread_created"),
+							eq(projectEvent.subjectKind, "thread"),
+							inArray(
+								projectEvent.subjectId,
+								page.map((r) => r.id),
+							),
+						),
+					)
+					.orderBy(asc(projectEvent.createdAt), asc(projectEvent.id))
+			: [];
+		const creatorOf = new Map<
+			string,
+			{ actorKind: "user" | "agent"; actorId: string }
+		>();
+		for (const event of creatorRows)
+			if (
+				!creatorOf.has(event.subjectId) &&
+				(event.actorKind === "user" || event.actorKind === "agent")
+			)
+				creatorOf.set(event.subjectId, {
+					actorKind: event.actorKind,
+					actorId: event.actorId,
+				});
 		const byThread = new Map<string, typeof participants>();
 		for (const p of participants) {
 			const list = byThread.get(p.conversationId) ?? [];
@@ -1839,6 +1954,7 @@ export function createConversations({
 				: null,
 			participants: byThread.get(row.id) ?? [],
 			issue: row.issueId ? (issueById.get(row.issueId) ?? null) : null,
+			creator: creatorOf.get(row.id) ?? null,
 		}));
 		const last = page.at(-1);
 		return {
@@ -1947,41 +2063,77 @@ export function createConversations({
 				wakingAgent = candidate;
 			}
 		}
-		// an Agent Thread's user_id is its Agent Member's Sponsor; Spending follows that Sponsor
-		const sponsorId =
-			existing?.userId ??
-			(agentId ? ((await agentSponsor(projectId, agentId)) ?? userId) : userId);
-		if ((await spendingLimitStatus(sponsorId))?.reached)
-			throw new ConversationError(
-				SPENDING_LIMIT_USED_UP,
-				"text",
-				"spending_limit_reached",
-			);
+		// an Agent starting a new Project Thread must be a Project Agent Member; an existing Thread keeps its Agent
+		if (!existing && agentId) {
+			const [member] = await db
+				.select({ sponsorUserId: projectMember.sponsorUserId })
+				.from(projectMember)
+				.where(
+					and(
+						eq(projectMember.projectId, projectId),
+						eq(projectMember.actorKind, "agent"),
+						eq(projectMember.actorId, agentId),
+					),
+				);
+			if (!member)
+				throw new ConversationError(
+					"This Agent is not a Member of the Project",
+					"agentId",
+					"agent_not_pickable",
+				);
+		}
+		// an Agent Thread's user_id is its Agent Member's current Sponsor; Spending follows that Sponsor
+		const sponsorId = agentId
+			? ((await agentSponsor(projectId, agentId)) ?? userId)
+			: (existing?.userId ?? userId);
 		const turn = resolveTurn(
 			cfg,
 			wakingAgent ?? agentId ?? cfg.defaultAgent?.id,
 			input,
 		);
-		if (!turn)
-			throw new ConversationError(
-				"This Agent is offline",
-				"agentId",
-				"agent_offline",
-			);
-		if (!existing && !turn.agent.pickable)
-			throw new ConversationError(
-				"This Agent cannot be picked",
-				"agentId",
-				"agent_not_pickable",
-			);
-		const content = await expandSkill(cfg, turn.agent, input.text);
+		// a comment starts no Run: the Sponsor's limit and the Agent's availability only matter when asking
+		if (wake) {
+			if ((await spendingLimitStatus(sponsorId))?.reached)
+				throw new ConversationError(
+					SPENDING_LIMIT_USED_UP,
+					"text",
+					"spending_limit_reached",
+				);
+			if (!turn)
+				throw new ConversationError(
+					"This Agent is offline",
+					"agentId",
+					"agent_offline",
+				);
+			if (!existing && !turn.agent.pickable)
+				throw new ConversationError(
+					"This Agent cannot be picked",
+					"agentId",
+					"agent_not_pickable",
+				);
+		}
+		// a comment still records a Model and thinking level: the first enabled one, or a sentinel when none is
+		const fallback = defaultModelOf(cfg);
+		const messageModel = turn
+			? modelRef(turn.model)
+			: fallback
+				? modelRef(fallback)
+				: "unknown";
+		const messageThinking = turn
+			? turn.thinking
+			: fallback
+				? resolveThinking(fallback).default
+				: ("off" as const);
+		const content = turn
+			? await expandSkill(cfg, turn.agent, input.text)
+			: input.text;
 		const attached = await sendAttachments(
 			{ store, orrery },
 			existing?.id,
 			input.attachments ?? [],
 			{
 				sandboxProvider: cfg.sandboxProvider,
-				parse: turn.agent.tools.includes("parse") && !!cfg.tools.parse,
+				parse: !!turn?.agent.tools.includes("parse") && !!cfg.tools.parse,
 			},
 		);
 		const messageValue = attached
@@ -2011,7 +2163,7 @@ export function createConversations({
 						timerRingsSinceUser: 0,
 						awaitingReply: false,
 						unattended: !!input.origin,
-						...(addedAgent ? { agentId: addedAgent } : {}),
+						...(addedAgent ? { agentId: addedAgent, userId: sponsorId } : {}),
 					})
 					.where(eq(conversation.id, id));
 			} else {
@@ -2076,8 +2228,8 @@ export function createConversations({
 							mentions,
 						},
 					},
-					model: modelRef(turn.model),
-					thinkingLevel: turn.thinking,
+					model: messageModel,
+					thinkingLevel: messageThinking,
 					origin: input.origin,
 					wake,
 				});
@@ -2090,8 +2242,8 @@ export function createConversations({
 					authorKind: "user",
 					authorId: userId,
 					message: messageValue,
-					model: modelRef(turn.model),
-					thinkingLevel: turn.thinking,
+					model: messageModel,
+					thinkingLevel: messageThinking,
 					origin: input.origin,
 				})
 				.returning({ id: message.id });
@@ -2421,6 +2573,25 @@ export function createConversations({
 				);
 			if (projectId) await writableProjectOrThrow(userId, projectId);
 			const cfg = await config();
+			// a Project Thread's Agent must be a Project Agent Member, not merely a pickable Definition
+			if (projectId) {
+				const [member] = await db
+					.select({ actorId: projectMember.actorId })
+					.from(projectMember)
+					.where(
+						and(
+							eq(projectMember.projectId, projectId),
+							eq(projectMember.actorKind, "agent"),
+							eq(projectMember.actorId, agentId),
+						),
+					);
+				if (!member)
+					throw new ConversationError(
+						"This Agent is not a Member of the Project",
+						"agentId",
+						"agent_not_pickable",
+					);
+			}
 			const turn = resolveTurn(cfg, agentId);
 			if (!turn)
 				throw new ConversationError(
@@ -2438,16 +2609,31 @@ export function createConversations({
 			const sponsor = projectId
 				? await agentSponsor(projectId, agentId)
 				: undefined;
-			const [{ id }] = await db
-				.insert(conversation)
-				.values({
-					userId: sponsor ?? userId,
-					actorId: userId,
-					agentId,
-					incognito,
-					projectId,
-				})
-				.returning({ id: conversation.id });
+			const id = await db.transaction(async (tx) => {
+				const [{ id }] = await tx
+					.insert(conversation)
+					.values({
+						userId: sponsor ?? userId,
+						actorId: userId,
+						agentId,
+						incognito,
+						projectId,
+					})
+					.returning({ id: conversation.id });
+				// a Thread exists without messages: its creation is the Project Activity's first row
+				if (projectId)
+					await recordThreadEvent(
+						tx,
+						projectId,
+						"user",
+						userId,
+						"thread_created",
+						id,
+						"project",
+						{ agentId },
+					);
+				return id;
+			});
 			return id;
 		},
 
@@ -2791,6 +2977,11 @@ export function createConversations({
 		async rename(userId: string, id: string, title: string) {
 			const conv = await writableConversation(userId, id);
 			if (!conv) return false;
+			// a Project Thread renames through its own rules, writing `thread_updated`
+			if (conv.projectId) {
+				await updateThread("user", userId, conv.projectId, id, { title });
+				return true;
+			}
 			await requireCreatorOrOwner(userId, conv);
 			const renamed = await db
 				.update(conversation)
@@ -2804,6 +2995,11 @@ export function createConversations({
 		async delete(userId: string, id: string) {
 			const conv = await writableConversation(userId, id);
 			if (!conv) return false;
+			// a Project Thread deletes through its own rules, writing `thread_deleted` and removing its Links
+			if (conv.projectId) {
+				await deleteThread("user", userId, conv.projectId, id);
+				return true;
+			}
 			await requireCreatorOrOwner(userId, conv);
 			return deleteConversation(id);
 		},
@@ -2948,11 +3144,11 @@ export function createConversations({
 						} catch {} // already closed
 					};
 					client.on("notification", (n) => {
-						// the Project may have removed this reader, or begun its purge: re-check before sending more
+						// the Thread may have turned private or dropped this reader: re-check it, not only the Project
 						if (projectId && n.channel === projectAccessChannel(projectId)) {
-							void getProject(userId, projectId).then(
-								(project) => {
-									if (!project) close();
+							void owned(userId, id).then(
+								(conv) => {
+									if (!conv) close();
 								},
 								() => close(),
 							);

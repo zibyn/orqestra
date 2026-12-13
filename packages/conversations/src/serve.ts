@@ -611,19 +611,8 @@ async function open(
 					where: eq(conversation.id, conv.rootId),
 				})
 			: conv;
-	const sponsorId = isThread ? (rootThread?.userId ?? conv.userId) : actorId;
-	const threadParticipants =
-		rootThread?.visibility === "private"
-			? await db
-					.select()
-					.from(threadParticipant)
-					.where(eq(threadParticipant.conversationId, rootThread.id))
-					.orderBy(
-						asc(threadParticipant.createdAt),
-						asc(threadParticipant.actorKind),
-						asc(threadParticipant.actorId),
-					)
-			: [];
+	// the Agent Member's Sponsor as it stands now: re-sponsoring changes billing and Connections, and removing an old
+	// Sponsor leaves the Thread runnable
 	const agentMemberRow =
 		isThread && rootThread?.agentId
 			? (
@@ -642,6 +631,21 @@ async function open(
 						)
 				)[0]
 			: undefined;
+	const sponsorId = isThread
+		? (agentMemberRow?.sponsorUserId ?? rootThread?.userId ?? conv.userId)
+		: actorId;
+	const threadParticipants =
+		rootThread?.visibility === "private"
+			? await db
+					.select()
+					.from(threadParticipant)
+					.where(eq(threadParticipant.conversationId, rootThread.id))
+					.orderBy(
+						asc(threadParticipant.createdAt),
+						asc(threadParticipant.actorKind),
+						asc(threadParticipant.actorId),
+					)
+			: [];
 	const issueView =
 		isThread && rootThread?.issueId
 			? await getIssue(
