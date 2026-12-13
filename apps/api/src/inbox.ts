@@ -91,18 +91,26 @@ export const inboxRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 							...issue,
 							projectName: project.name,
 						});
+					const agents = (await listMembers(project.id)).filter(
+						(member) =>
+							member.actorKind === "agent" && member.sponsorUserId === user.id,
+					);
+					const sponsored = new Set(agents.map((agent) => agent.actorId));
+					// a project Thread has no participant rows, so "mine" also means created or written in
 					const threads = await conversations.listThreads(
 						"user",
 						user.id,
 						project.id,
 						{
-							participantKind: "user",
-							participantId: user.id,
+							involvingKind: "user",
+							involvingId: user.id,
 							limit: 100,
 						},
 					);
 					const inThreads = new Set<string>();
 					for (const thread of threads.items) {
+						// a Thread run by the User's Agent is listed under My Agents' Threads instead
+						if (thread.agentId && sponsored.has(thread.agentId)) continue;
 						inThreads.add(thread.id);
 						items.push({
 							kind: "thread",
@@ -111,10 +119,6 @@ export const inboxRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 							projectName: project.name,
 						});
 					}
-					const agents = (await listMembers(project.id)).filter(
-						(member) =>
-							member.actorKind === "agent" && member.sponsorUserId === user.id,
-					);
 					for (const agent of agents) {
 						const owned = await conversations.listThreads(
 							"user",

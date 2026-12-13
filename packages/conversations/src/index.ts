@@ -1699,6 +1699,9 @@ export function createConversations({
 			issueId?: string;
 			participantKind?: ProjectMemberKind;
 			participantId?: string;
+			/** The Threads this Actor takes part in: they created or sent one, or are a private Thread's participant. */
+			involvingKind?: ProjectMemberKind;
+			involvingId?: string;
 			unread?: boolean;
 			q?: string;
 			cursor?: string;
@@ -1740,6 +1743,25 @@ export function createConversations({
 						where tp.conversation_id = ${conversation.id}
 							and tp.actor_kind = ${query.participantKind}
 							and tp.actor_id = ${query.participantId}
+					)`
+				: undefined,
+			// a project Thread stores no participants, so "mine" also means its creator and its User authors
+			query.involvingKind && query.involvingId
+				? sql`(
+						${conversation.userId} = ${query.involvingId}
+						or ${conversation.actorId} = ${query.involvingId}
+						or exists (
+							select 1 from message m
+							where m.conversation_id = ${conversation.id}
+								and m.author_kind = ${query.involvingKind}
+								and m.author_id = ${query.involvingId}
+						)
+						or exists (
+							select 1 from thread_participant tp
+							where tp.conversation_id = ${conversation.id}
+								and tp.actor_kind = ${query.involvingKind}
+								and tp.actor_id = ${query.involvingId}
+						)
 					)`
 				: undefined,
 			query.unread === true

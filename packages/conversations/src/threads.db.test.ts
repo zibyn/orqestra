@@ -192,6 +192,34 @@ describe.skipIf(!url)("Project Threads (Postgres)", () => {
 		).rejects.toMatchObject({ code: "not_found" });
 	});
 
+	it("lists the Threads an Actor takes part in, including authored project Threads", async () => {
+		const projectId = await project();
+		const byAda = await conversations.createThread("user", "ada", projectId, {
+			title: "Ada's",
+			visibility: "project",
+		});
+		const byOwner = await conversations.createThread(
+			"user",
+			"owner",
+			projectId,
+			{ title: "Owner's", visibility: "project" },
+		);
+		await conversations.send("ada", { threadId: byOwner.id, text: "hello" });
+
+		const mine = await conversations.listThreads("user", "ada", projectId, {
+			involvingKind: "user",
+			involvingId: "ada",
+		});
+		expect(mine.items.map((t) => t.id).sort()).toEqual(
+			[byAda.id, byOwner.id].sort(),
+		);
+		const none = await conversations.listThreads("user", "viewer", projectId, {
+			involvingKind: "user",
+			involvingId: "viewer",
+		});
+		expect(none.items).toEqual([]);
+	});
+
 	it("keeps personal Conversations in list() and shows Threads through listProject", async () => {
 		const projectId = await project();
 		const thread = await conversations.createThread(

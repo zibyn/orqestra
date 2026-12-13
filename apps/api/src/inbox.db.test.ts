@@ -277,6 +277,20 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 				agentId: "faux",
 			})
 		).body.id as string;
+		// a project Thread has no participant rows: mine means created, or written in
+		const mineId = (
+			await app(bob)("POST", `/api/projects/${first}/threads`, {
+				visibility: "project",
+				title: "Mine",
+			})
+		).body.id as string;
+		const sharedId = (
+			await call("POST", `/api/projects/${first}/threads`, {
+				visibility: "project",
+				title: "Shared",
+			})
+		).body.id as string;
+		await conversations.send("bob", { threadId: sharedId, text: "in it" });
 
 		const second = await createProject(call, "Other");
 		await call("POST", `/api/projects/${second}/members`, {
@@ -311,6 +325,16 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 					projectId: first,
 				}),
 				expect.objectContaining({
+					kind: "thread",
+					id: mineId,
+					projectId: first,
+				}),
+				expect.objectContaining({
+					kind: "thread",
+					id: sharedId,
+					projectId: first,
+				}),
+				expect.objectContaining({
 					kind: "agent_thread",
 					id: agentThreadId,
 					agentId: "faux",
@@ -324,7 +348,7 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 				}),
 			]),
 		);
-		expect(work.body.items).toHaveLength(4);
+		expect(work.body.items).toHaveLength(6);
 
 		// one page at a time, the cursor keeping the order
 		const one = await app(bob)("GET", "/api/my-work?limit=1");
