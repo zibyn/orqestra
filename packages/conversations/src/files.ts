@@ -4,10 +4,15 @@ import {
 	type FileKind,
 	type FileOrigin,
 	libraryFile,
+	project,
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
-import { getProject, projectRole } from "@orqestra/projects";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import {
+	getProject,
+	readableProject,
+	writableProject,
+} from "@orqestra/projects";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 /** A File as the Library lists it. */
@@ -93,7 +98,14 @@ export async function listFiles(
 	query: ListFilesQuery = {},
 ): Promise<{ files: ListedFile[]; next?: string } | undefined> {
 	const { projectId } = query;
-	if (projectId && !(await projectRole(userId, projectId))) return undefined;
+	// the Project must be one the User may read; the same predicate decides it as lists its Conversations
+	if (projectId) {
+		const [readable] = await db
+			.select({ id: project.id })
+			.from(project)
+			.where(readableProject(userId, project.id));
+		if (!readable) return undefined;
+	}
 	const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_LIMIT);
 	const cursor = decodeCursor(query.cursor);
 	// the top-level Conversation the File came from, a Subagent's root
@@ -171,13 +183,17 @@ export async function openLibraryFile(
 	| undefined
 > {
 	const row = await db.query.libraryFile.findFirst({
-		where: and(eq(libraryFile.id, id), eq(libraryFile.scope, "library")),
+		where: and(
+			eq(libraryFile.id, id),
+			eq(libraryFile.scope, "library"),
+			// a personal File belongs to its User; a Project File to any of its Collaborators
+			or(
+				and(eq(libraryFile.userId, userId), isNull(libraryFile.projectId)),
+				readableProject(userId, libraryFile.projectId),
+			),
+		),
 	});
 	if (!row) return undefined;
-	// a personal File belongs to its User; a Project File to any of its Collaborators
-	if (row.projectId) {
-		if (!(await projectRole(userId, row.projectId))) return undefined;
-	} else if (row.userId !== userId) return undefined;
 	const object = await store.get(row.key);
 	return object
 		? {
@@ -208,10 +224,20 @@ export async function deleteLibraryFile(
 	});
 	if (!row) return "not_found";
 	if (row.projectId) {
-		const project = await getProject(userId, row.projectId);
-		if (!project) return "not_found";
-		if (project.state !== "active") return "archived";
-		if (project.role === "viewer") return "forbidden";
+		// an Owner or Editor of an active Project may delete; the one predicate decides it
+		const [writable] = await db
+			.select({ id: project.id })
+			.from(project)
+			.where(
+				and(eq(project.id, row.projectId), writableProject(userId, project.id)),
+			);
+		if (!writable) {
+			// then the Project itself only says whether it is a Viewer's (403) or archived (409)
+			const viewed = await getProject(userId, row.projectId);
+			if (!viewed) return "not_found";
+			if (viewed.state !== "active") return "archived";
+			return "forbidden";
+		}
 	} else if (row.userId !== userId) return "not_found";
 	try {
 		await store.delete(row.key);

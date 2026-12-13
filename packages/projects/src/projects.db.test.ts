@@ -19,7 +19,6 @@ const {
 	listProjectsForAdmin,
 	markDeleting,
 	projectRole,
-	ProjectError,
 	removeCollaborator,
 	transferOwner,
 	transferOwnerAsAdmin,
@@ -71,15 +70,24 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 	});
 
 	it("refuses a Project past the User's maxProjectsPerUser, counted over the ones they own", async () => {
-		await limitTo(1);
+		await limitTo(2);
+		await addUser("u1", "u1@x.io");
+		await addUser("u2", "u2@x.io");
+		// u1 owns one Project and is only an Editor in another User's
 		await createProject("u1", { name: "One" });
-		// another User's own count is separate
-		await createProject("u2", { name: "Theirs" });
-		await expect(createProject("u1", { name: "Two" })).rejects.toMatchObject({
+		const theirs = await createProject("u2", { name: "Theirs" });
+		await addCollaborator("u2", theirs, "u1@x.io", "editor");
+		// a second owned Project is within the limit: the Editor place does not count
+		const second = await createProject("u1", { name: "Two" });
+		expect(await getProject("u1", second)).toEqual(
+			expect.objectContaining({ id: second, role: "owner" }),
+		);
+		// a third owned Project exceeds it
+		await expect(createProject("u1", { name: "Three" })).rejects.toMatchObject({
 			name: "ProjectError",
 			code: "limit",
 		});
-		expect(await listProjects("u1")).toHaveLength(1);
+		expect(await listProjects("u1")).toHaveLength(3);
 		expect(await listProjects("u2")).toHaveLength(1);
 	});
 
@@ -469,10 +477,5 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await expect(
 			archiveProjectAsAdmin("00000000-0000-0000-0000-000000000000"),
 		).rejects.toMatchObject({ field: "project", code: "not_found" });
-	});
-
-	it("exposes ProjectError with the field and code the api answers", () => {
-		const error = new ProjectError("Too many", "name", "limit");
-		expect([error.field, error.code]).toEqual(["name", "limit"]);
 	});
 });

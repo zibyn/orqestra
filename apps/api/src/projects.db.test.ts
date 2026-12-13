@@ -15,9 +15,9 @@ import {
 } from "@orqestra/conversations";
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
-import { usage } from "@orqestra/db/schema";
+import { project, usage } from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
 
@@ -100,6 +100,33 @@ const used = (
 
 const january = "from=2026-01-01T00%3A00%3A00Z&to=2026-02-01T00%3A00%3A00Z";
 
+/** Resolves once `signal` aborts, at once if it already has: a Stop can land before the handler listens. */
+const untilAborted = (signal: AbortSignal) =>
+	new Promise<void>((resolve) =>
+		signal.aborted
+			? resolve()
+			: signal.addEventListener("abort", () => resolve(), { once: true }),
+	);
+
+/** A reply that never comes: it ends only when the Run is stopped. */
+let hang = false;
+/** Resolves once the hanging handler is really running, not merely queued. */
+let begun = Promise.resolve();
+let markBegun = () => {};
+
+async function waitFor<T>(
+	read: () => Promise<T>,
+	ok: (value: T) => boolean,
+	tries = 200,
+) {
+	for (let i = 0; i < tries; i++) {
+		const value = await read();
+		if (ok(value)) return value;
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+	throw new Error("timed out");
+}
+
 /** The app, every request signed in as user. */
 function app(user: User | null) {
 	const api = createApp({
@@ -130,11 +157,19 @@ describe.skipIf(!url)("Projects through the api", () => {
 	let stopWorker: () => Promise<void>;
 	beforeAll(async () => {
 		stopWorker = await conversations.serveRuns(async (run) => {
+			if (hang) {
+				markBegun();
+				await untilAborted(run.signal);
+				throw new Error("aborted");
+			}
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
 	});
 	beforeEach(async () => {
+		hang = false;
+		begun = Promise.resolve();
+		markBegun = () => {};
 		await db.$client.query(
 			'truncate project, conversation, usage, limits, "user" cascade',
 		);
@@ -467,6 +502,78 @@ describe.skipIf(!url)("Projects through the api", () => {
 		expect((await app(bob)("GET", "/api/projects")).body).toEqual([]);
 	});
 
+	it("stops a running Project Run when its Owner archives the Project", async () => {
+		const call = app(ada);
+		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
+			.body.id as string;
+		const id = (
+			await call("POST", "/api/conversations", {
+				agentId: "faux",
+				incognito: false,
+				projectId,
+			})
+		).body.id as string;
+		hang = true;
+		begun = new Promise<void>((resolve) => {
+			markBegun = resolve;
+		});
+		expect(
+			(await call("POST", "/api/messages", { conversationId: id, text: "hi" }))
+				.status,
+		).toBe(200);
+		// the worker really has the Run, not merely a queued job
+		await begun;
+		expect((await call("GET", `/api/conversations/${id}`)).body.status).toBe(
+			"running",
+		);
+
+		expect(
+			(await call("POST", `/api/projects/${projectId}/archive`)).status,
+		).toBe(200);
+		await waitFor(
+			() => conversations.get("ada", id),
+			(view) => view?.status !== "running",
+		);
+	});
+
+	it("purges an archived Project's row after DELETE", async () => {
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/projects/${id}/archive`);
+		expect((await call("DELETE", `/api/projects/${id}`)).status).toBe(202);
+		// the real purge worker started with serveRuns removes the rows
+		await waitFor(
+			() => db.select().from(project).where(eq(project.id, id)),
+			(rows) => rows.length === 0,
+		);
+		expect(
+			await db.select().from(project).where(eq(project.id, id)),
+		).toHaveLength(0);
+	});
+
+	it("validates PATCH field lengths and answers an empty update with the Project", async () => {
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+
+		expect(await call("PATCH", `/api/projects/${id}`, {})).toEqual({
+			status: 200,
+			body: expect.objectContaining({ id, name: "Paper", state: "active" }),
+		});
+		for (const [field, value] of [
+			["name", "x".repeat(101)],
+			["description", "x".repeat(501)],
+			["brief", "x".repeat(20_001)],
+		] as const) {
+			const response = await call("PATCH", `/api/projects/${id}`, {
+				[field]: value,
+			});
+			expect(response.status, field).toBe(422);
+			expect(response.body.errors[field].code, field).toBe("invalid");
+		}
+	});
+
 	it("updates the Brief through PATCH for an Owner or Editor, and refuses a Viewer, non-member or archived Project", async () => {
 		await addUser(ada);
 		await addUser(bob);
@@ -517,7 +624,9 @@ describe.skipIf(!url)("Projects through the api", () => {
 			}),
 		).toEqual({
 			status: 422,
-			body: { errors: { brief: { code: "too_long" } } },
+			body: {
+				errors: { brief: { code: "invalid", detail: expect.any(String) } },
+			},
 		});
 
 		await db.execute(

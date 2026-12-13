@@ -44,7 +44,12 @@ const filesApi = () => api().api.files;
 type OriginFilter = "all" | FileOrigin;
 type KindFilter = "all" | FileKind;
 type Status = "loading" | "ready" | "error";
-type ProjectOption = { id: string; name: string };
+type ProjectOption = {
+	id: string;
+	name: string;
+	role: "owner" | "editor" | "viewer";
+	state: "active" | "archived" | "deleting";
+};
 
 /**
  * A Library's Files, searched, filtered, previewed, downloaded and deleted: a Project's, or the User's personal one
@@ -82,6 +87,13 @@ export function LibraryFiles({
 	// a Project's tab or the personal Library, or the personal one narrowed to a Project
 	const projectId = fixedProjectId ?? (project === "all" ? undefined : project);
 	const pickable = !fixedProjectId && !!projects?.length;
+	// deleting is an Owner's or Editor's of an active Project; a narrowed personal Library follows the Project
+	const selected = fixedProjectId
+		? undefined
+		: projects?.find((p) => p.id === project);
+	const canDeleteFiles = selected
+		? selected.state === "active" && selected.role !== "viewer"
+		: canDelete;
 
 	// typing waits until the User pauses, so a search is one request, not one per keystroke
 	useEffect(() => {
@@ -328,7 +340,7 @@ export function LibraryFiles({
 										>
 											<DownloadIcon />
 										</Button>
-										{canDelete && (
+										{canDeleteFiles && (
 											<DeleteButton
 												busy={busy === file.id}
 												disabled={!!busy}

@@ -1,5 +1,19 @@
-import { beforeEach, describe, expect, it } from "bun:test";
-import type { Conversations } from "@orqestra/conversations";
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+} from "bun:test";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import type { AgentDefinition } from "@orqestra/agents";
+import {
+	createConversations,
+	DEFAULT_LIMITS,
+	type Snapshots,
+} from "@orqestra/conversations";
+import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
 import { memoryStore } from "@orqestra/db/store";
 import { sql } from "drizzle-orm";
@@ -8,6 +22,35 @@ import { createCapabilities } from "./capabilities.ts";
 
 // Needs a migrated, throwaway Postgres: TEST_DATABASE_URL, wiped before every test (see test-env.ts)
 const url = process.env.TEST_DATABASE_URL;
+
+const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+const agent = (id: string): AgentDefinition => ({
+	id,
+	name: id,
+	description: "test Agent",
+	instructions: "",
+	default: id === "faux",
+	pickable: true,
+	tools: [],
+	skills: [],
+});
+const config = {
+	agents: [agent("faux")],
+	models: faux.models,
+	defaultAgent: agent("faux"),
+	skills: {},
+	tools: {},
+	mcpServers: {},
+	limits: { ...DEFAULT_LIMITS },
+} as unknown as Snapshots;
+const conversations = createConversations({
+	store: memoryStore().store,
+	capabilities: {
+		...noMcpServerDeletes,
+		current: async () => config,
+		skillFiles: async () => [],
+	},
+});
 
 const ada: User = { id: "ada", name: "Ada", email: "ada@x.io", admin: false };
 const bob: User = { id: "bob", name: "Bob", email: "bob@x.io", admin: false };
@@ -24,15 +67,26 @@ const addUser = (user: User) =>
 		values (${user.id}, ${user.name}, ${user.email ?? null}, now())
 		on conflict (id) do update set name = excluded.name, email = excluded.email`);
 
-/** The app, every request signed in as user; `conversations` is never reached by these routes but stopping Runs is. */
+async function waitFor<T>(
+	read: () => Promise<T>,
+	ok: (value: T) => boolean,
+	tries = 200,
+) {
+	for (let i = 0; i < tries; i++) {
+		const value = await read();
+		if (ok(value)) return value;
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+	throw new Error("timed out");
+}
+
+/** The app, every request signed in as user. */
 function app(user: User | null) {
 	const api = createApp({
 		config: createCapabilities(db, memoryStore().store),
 		session: async () => ({ user, cookies: [] }),
 		auth: () => new Response(),
-		conversations: {
-			stopProject: async () => {},
-		} as unknown as Conversations,
+		conversations,
 	});
 	return async (method: string, path: string, body?: unknown) => {
 		const response = await api.handle(
@@ -57,11 +111,39 @@ function app(user: User | null) {
 }
 
 describe.skipIf(!url)("Admin Projects through the api", () => {
+	let stopWorker: () => Promise<void>;
+	/** A reply that never comes: it ends only when the Run is stopped. */
+	let hang = false;
+	/** Resolves once the hanging handler is really running, not merely queued. */
+	let begun = Promise.resolve();
+	let markBegun = () => {};
+
+	beforeAll(async () => {
+		stopWorker = await conversations.serveRuns(async (run) => {
+			if (hang) {
+				markBegun();
+				await new Promise<void>((resolve) =>
+					run.signal.aborted
+						? resolve()
+						: run.signal.addEventListener("abort", () => resolve(), {
+								once: true,
+							}),
+				);
+				throw new Error("aborted");
+			}
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+	});
 	beforeEach(async () => {
+		hang = false;
+		begun = Promise.resolve();
+		markBegun = () => {};
 		await db.$client.query(
 			'truncate project, conversation, usage, limits, "user" cascade',
 		);
 	});
+	afterAll(() => stopWorker?.());
 
 	it("lists every Project's metadata to an Admin, and no Brief, Conversation or File content", async () => {
 		await addUser(ada);
@@ -167,15 +249,44 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 		});
 	});
 
-	it("archives any Project for an Admin, and answers a missing Project 404", async () => {
+	it("archives any Project for an Admin, stopping its running Run, and answers a missing Project 404", async () => {
 		await addUser(ada);
-		const id = (await app(ada)("POST", "/api/projects", { name: "Paper" })).body
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
 			.id as string;
+		const conversationId = (
+			await call("POST", "/api/conversations", {
+				agentId: "faux",
+				incognito: false,
+				projectId: id,
+			})
+		).body.id as string;
+		hang = true;
+		begun = new Promise<void>((resolve) => {
+			markBegun = resolve;
+		});
+		expect(
+			(
+				await call("POST", "/api/messages", {
+					conversationId,
+					text: "hi",
+				})
+			).status,
+		).toBe(200);
+		await begun;
+		expect(
+			(await call("GET", `/api/conversations/${conversationId}`)).body.status,
+		).toBe("running");
+
 		expect(
 			await app(root)("POST", `/api/admin/projects/${id}/archive`),
 		).toEqual({ status: 200, body: { id, state: "archived" } });
 		expect((await app(ada)("GET", `/api/projects/${id}`)).body.state).toBe(
 			"archived",
+		);
+		await waitFor(
+			() => conversations.get("ada", conversationId),
+			(view) => view?.status !== "running",
 		);
 		expect(
 			await app(root)(

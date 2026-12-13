@@ -261,6 +261,8 @@ type Read = Pick<
 	| "unread"
 	| "awaitingReply"
 > & {
+	/** The User whose Conversation it is: a shared Project Conversation keeps its creator. */
+	createdBy: string;
 	projectId: string | null;
 	messages: Shown[];
 	pending: Shown[];
@@ -723,6 +725,7 @@ export function createConversations({
 				rows: [read],
 			} = await db.execute<Read>(sql`
 				select ${conversation.id}, ${conversation.agentId} "agentId", ${conversation.title}, ${conversation.status}, ${conversation.failure},
+					${conversation.userId} "createdBy",
 					${conversation.incognito}, ${conversation.unread}, ${conversation.awaitingReply} "awaitingReply", ${conversation.projectId} "projectId",
 					(select coalesce(json_agg(json_build_object('id', ${message.id}, 'message', ${message.message}, 'model', ${message.model},
 						'thinkingLevel', ${message.thinkingLevel}, 'subagentId', ${message.subagentId}, 'backgroundCallId', ${message.backgroundCallId},
@@ -764,6 +767,7 @@ export function createConversations({
 			return {
 				id: conv.id,
 				agentId: conv.agentId,
+				createdBy: conv.createdBy,
 				title: conv.title,
 				status: conv.status,
 				/** Why the last Run failed, while it stands failed; null otherwise. */

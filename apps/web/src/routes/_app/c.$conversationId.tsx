@@ -235,10 +235,23 @@ const memoryKind = (message: object) =>
 function ConversationView() {
 	const conversation = Route.useLoaderData();
 	const { agents } = app.useLoaderData();
+	const { user } = app.useRouteContext();
 	const router = useRouter();
 	const replies = useLiveReplies(conversation.id);
 	// a crashed Run never sends `end`: its reply stops showing with the status
 	const live = conversation.status === "running" ? replies[""] : undefined;
+	// destructive controls are the creator's or the Project Owner's; an archived Project refuses them all
+	const canWrite = conversation.project
+		? conversation.project.state === "active" &&
+			conversation.project.role !== "viewer" &&
+			(conversation.createdBy === user.id ||
+				conversation.project.role === "owner")
+		: conversation.createdBy === user.id;
+	// `seen` is a write too: a Viewer and an archived Project may not mark it read
+	const canMarkSeen =
+		!conversation.project ||
+		(conversation.project.state === "active" &&
+			conversation.project.role !== "viewer");
 	// kept on close so the panel keeps its content while it slides out
 	const [panel, setPanel] = useState<{
 		run: SubagentTranscript;
@@ -287,12 +300,12 @@ function ConversationView() {
 
 	// opening it, or a reply landing while it is open, is seeing it
 	useEffect(() => {
-		if (conversation.unread)
+		if (conversation.unread && canMarkSeen)
 			void api()
 				.api.conversations({ id: conversation.id })
 				.seen.post()
 				.then(() => router.invalidate());
-	}, [conversation.id, conversation.unread, router]);
+	}, [conversation.id, conversation.unread, canMarkSeen, router]);
 
 	return (
 		<PanelContext
@@ -379,6 +392,7 @@ function ConversationView() {
 													})
 											: undefined
 									}
+									canRetry={canWrite}
 								/>
 							) : null}
 						</MessageScrollerItem>
@@ -401,7 +415,7 @@ function ConversationView() {
 							{conversation.failure === "spending_limit"
 								? m.run_failed_spending_limit()
 								: m.run_failed()}
-							<RetryButton conversationId={conversation.id} />
+							{canWrite && <RetryButton conversationId={conversation.id} />}
 						</MessageScrollerItem>
 					)}
 					{queued.map((row) => (
@@ -431,6 +445,7 @@ function ConversationView() {
 								conversationId={conversation.id}
 								note={conversation.timer.note}
 								ringsAt={new Date(conversation.timer.ringsAt)}
+								canWrite={canWrite}
 							/>
 						</MessageScrollerItem>
 					)}
@@ -487,6 +502,7 @@ function ConversationView() {
 						panel.run)
 				}
 				open={!!panel?.open}
+				canWrite={canWrite}
 				onClose={() => setPanel((p) => p && { ...p, open: false })}
 			/>
 			<FormSheet
@@ -615,11 +631,14 @@ function Question({
 	suggestions = [],
 	answer,
 	conversationId,
+	canRetry = false,
 }: {
 	question: string;
 	suggestions?: string[];
 	answer?: (text: string) => Promise<void>;
 	conversationId?: string;
+	/** The signed-in User may retry: the creator or the Project Owner of an active Project. */
+	canRetry?: boolean;
 }) {
 	const [sending, sendAnswer] = useBusy();
 	return (
@@ -638,7 +657,7 @@ function Question({
 							{s}
 						</Button>
 					))}
-					<RetryButton conversationId={conversationId} />
+					{canRetry && <RetryButton conversationId={conversationId} />}
 				</div>
 			)}
 		</div>
@@ -1074,10 +1093,13 @@ function TimerBar({
 	conversationId,
 	note,
 	ringsAt,
+	canWrite,
 }: {
 	conversationId: string;
 	note: string;
 	ringsAt: Date;
+	/** A Viewer and an archived Project may not cancel it. */
+	canWrite: boolean;
 }) {
 	const router = useRouter();
 	const [cancelling, cancel] = useBusy();
@@ -1095,21 +1117,23 @@ function TimerBar({
 			<span className="min-w-0 flex-1 break-words">
 				{m.timer_set({ time, note })}
 			</span>
-			<Button
-				variant="ghost"
-				size="sm"
-				disabled={cancelling}
-				onClick={() =>
-					cancel(async () => {
-						await ok(
-							api().api.conversations({ id: conversationId }).timer.delete(),
-						);
-						await router.invalidate();
-					})
-				}
-			>
-				{m.timer_cancel()}
-			</Button>
+			{canWrite && (
+				<Button
+					variant="ghost"
+					size="sm"
+					disabled={cancelling}
+					onClick={() =>
+						cancel(async () => {
+							await ok(
+								api().api.conversations({ id: conversationId }).timer.delete(),
+							);
+							await router.invalidate();
+						})
+					}
+				>
+					{m.timer_cancel()}
+				</Button>
+			)}
 		</div>
 	);
 }
@@ -1118,10 +1142,13 @@ function TimerBar({
 function SubagentPanel({
 	run,
 	open,
+	canWrite,
 	onClose,
 }: {
 	run?: SubagentTranscript;
 	open: boolean;
+	/** Only the creator or the Project Owner may stop it. */
+	canWrite: boolean;
 	onClose: () => void;
 }) {
 	const router = useRouter();
@@ -1214,7 +1241,7 @@ function SubagentPanel({
 							{outcomeLabel(run?.outcome)}
 						</SheetDescription>
 					</div>
-					{active && id && (
+					{active && id && canWrite && (
 						<Button
 							variant="outline"
 							size="sm"
@@ -1390,6 +1417,7 @@ function AgentReply({
 	conversationId,
 	answer,
 	openDraft,
+	canRetry,
 }: {
 	message: AssistantMessage;
 	results: Results;
@@ -1399,6 +1427,8 @@ function AgentReply({
 	conversationId?: string;
 	/** Sends the User's answer to its Question, while it waits for one. */
 	answer?: (text: string) => Promise<void>;
+	/** Whether the User may withdraw the Question with Retry. */
+	canRetry?: boolean;
 }) {
 	const download = (part: AssistantMessage["content"][number]) =>
 		part.type === "toolCall" && conversationId
@@ -1451,6 +1481,7 @@ function AgentReply({
 								{...question}
 								answer={answer}
 								conversationId={conversationId}
+								canRetry={canRetry}
 							/>
 						);
 					const draft = drafted(run);

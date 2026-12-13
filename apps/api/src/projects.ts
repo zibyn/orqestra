@@ -90,9 +90,9 @@ export const projectRoutes = (
 			{
 				params: idParams,
 				body: z.object({
-					name: z.string().optional(),
-					description: z.string().optional(),
-					brief: z.string().optional(),
+					name: z.string().max(100).optional(),
+					description: z.string().max(500).optional(),
+					brief: z.string().max(20_000).optional(),
 				}),
 			},
 		)
