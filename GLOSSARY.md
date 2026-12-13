@@ -64,6 +64,9 @@ _Avoid_: metadata, custom data
 
 **Participant**:
 A Project Member attached to an Issue, either a User or an Agent. An Issue may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Project role still decides what its holder may do. Any Owner or Editor may add or remove one. It is distinct from a Thread Participant: an Issue links Threads, but its Participants are not automatically in them.
+
+**Assign to Agent**:
+An action on an Issue that makes an Agent Member a Participant, ensures that Agent's Thread on the Issue, and optionally wakes it. It is a composite of existing objects, not a separate domain object. Removing the Agent Member later sets the Thread's `agent_id` to null, so it stops running until assigned again.
 _Avoid_: Assignee (the v2 term), owner, delegate
 
 **Issue Status**:
@@ -91,7 +94,7 @@ A titled URL, pull request or document attached to exactly one Issue or Thread. 
 _Avoid_: Artifact, evidence store, versioned link
 
 **Attention**:
-A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a private Thread they are on, being added to an Issue, a Question or a failed Run, or being invited to a private Thread. It records the Project, a reason and a subject (Thread/Issue/message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in a Thread they authored or are a private participant of, being added to an Issue, a Question or a failed Run, or being invited to a private Thread. It records the Project, a reason and a subject (Thread/Issue/message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Thread Comment**:

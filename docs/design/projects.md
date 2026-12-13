@@ -218,7 +218,7 @@ CREATE INDEX thread_participant_actor_idx
 - `private` Thread：participants 就是访问名单；非参与者一律 404（不泄露存在）。
 - 只有 private Thread 在创建时把创建者与 Agent（如有）写入 participant；project Thread 不写。
 - 被 @ 的 User 在 private Thread 里加入 participant（邀请）；在 project Thread 里只是 mention，不写 participant。
-- `reply` Attention 只发给 private Thread 的参与者；project Thread 靠 `mention` Attention。
+- `reply` Attention 发给 private Thread 的参与者，以及 project Thread 里发过言的 User 作者（sender 除外）；Agent 作者没有 Inbox。
 - Agent participant 的 `sponsor_user_id` 来自 `project_member`。
 
 ### 4.5 Message / Mention
@@ -508,6 +508,7 @@ ALTER TABLE limits
 - Link 恰好属于一个对象（Thread / Issue），对象必须同 Project；`link.url` 不能为空；删除对象时它的 Link 行一起删除。
 - Attachment 的 `file_id` 必须是同 Project 的 File（服务层校验），删除消息删 Attachment，File 保留。
 - Participant 必须是 Project Member；Sponsor 必须是同 Project 的 Owner / Editor。
+- 一条 Thread 的 `conversation.agent_id` 固定；移除该 Agent Member 时把它置 null（Thread 变成 Discussion Thread），之后不再启动新的 Run，直到重新 Assign to Agent。
 - 一个 Project 恰好一个 Owner，且 Owner 是 User。
 
 ## 5. 访问规则
@@ -568,7 +569,7 @@ EXISTS (
 
 **移除 Member**：
 - 如果被移除的 User 是某个 Agent 的 Sponsor：先改派 Sponsor 或移除该 Agent，否则 409 `sponsor_has_agents`。
-- 如果被移除的是 Agent：停止它的 Thread 的 Run；Thread 保留，Participant 关系保留，UI 显示“已移除的 Agent”。
+- 如果被移除的是 Agent：停止它作为 `conversation.agent_id` 的 Thread 的 Run，把这些 Thread 的 `agent_id` 置 null（变成 Discussion Thread），删除它在 private Thread 的 participant 行；Thread 与消息保留，UI 显示“已移除的 Agent”；重新加入后再走 Assign to Agent 才会跑。
 - 写 `member_removed`，并在提交后发 Project access NOTIFY。
 
 **转 Owner**：只能转给一个 User Member；旧 Owner 变为 Editor；Agent 不能当 Owner（422 `owner_must_be_user`）。Admin 转 Owner 只改元数据，目标必须是 User。
@@ -604,7 +605,7 @@ DELETE /api/projects/:id/threads/:threadId/participants/:actorKind/:actorId
 **可见性**
 
 - `PATCH /api/projects/:id/threads/:threadId { visibility }`：Owner / Editor；`project` ↔ `private`。
-- 改成 private 时，把创建者与 Agent（如有）写成 participant；非参与者立即 404。
+- 改成 private 时，在一个事务里把**所有消息作者（User/Agent）、被 @ 的 Project Member、创建者与 Agent**写入 participant；非参与者随后 404。调用者可以再移除参与者。
 - 改成 project 时，删除 participant 行；所有 Member 可读。
 
 **链接对象**
@@ -644,8 +645,8 @@ POST /api/messages
   - Thread 已有另一个 Agent：422 `thread_has_agent`（A2.1 再放开多 Agent）。
 - **@User**：收件人收 `mention` Attention；private Thread 里若还不是 participant，加入 participant（邀请）；project Thread 只 mention。
 - Agent 回复写在自己的 Thread；`author_kind='agent'`, `author_id=agentId`；多个 Agent 各自 Thread。
-- Question：Sponsor + Thread 参与者收 `question` Attention。
-- Run 失败：Sponsor + Thread 参与者收 `run_failed` Attention；不自动改 Status。
+- Question：**Sponsor + 发起 Run 的 User（`conversation.actor_id`）+ 若 Thread 链了 Issue 则 Issue Participants + private Thread 参与者**（都只取 User；Agent 没有 Inbox）收 `question` Attention。
+- Run 失败：同样的收件人收 `run_failed` Attention；不自动改 Status。
 
 ### 6.4 Issue
 
@@ -677,6 +678,21 @@ DELETE /api/projects/:id/issues/:issueId/links/:linkId
 - Status：没有允许/禁止矩阵；Agent 与 User Editor 同权。Review 用普通 Status（Project 可定义一个 `Review` Status）+ 评论；没有 `review_state` 字段或 `/review` 路由。
 - 删除：创建者（User/Agent）或 Owner；**Thread 保留**（`issue_id` 置 null），Issue 上的 Link 行随 Issue 删除，Usage 保留。
 - Link 形状：`url` 必填，`kind` 是 url / pull_request / document；文件走 Attachment（消息附件 / Project File）。
+
+**Assign to Agent**
+
+```
+POST /api/projects/:id/issues/:issueId/assign
+  { agentId, wake? }
+```
+
+- Owner / Editor；`agentId` 必须是 Project 的 Agent Member（pickable 由 API 检查）。
+- 一个事务：
+  1. 把 Agent 加为 Issue Participant（幂等）；
+  2. 确保该 Agent 在这张 Issue 上的 Thread：`agent_id=agentId`、`issue_id=issueId`、`user_id=Sponsor`、`visibility=project`；已存在则复用；
+  3. `wake=true` 时，由发起者发一条起始消息（正文可用 Issue 标题）并 enqueue Run。
+- 返回 `{ threadId, participant, runId? }`。
+- 这是 User 的“指派”动作；它由现有的 Participant 与 Thread 组合而成，不是新对象。Agent 工具 `issue_assign_agent` 做同样的事。
 
 ### 6.4.1 Issue Types & Fields
 
@@ -784,7 +800,7 @@ GET /api/projects/:id/activity?subjectKind=&subjectId=&cursor=
 | Thread | 一等对象：`conversation` + `visibility`、`thread_read`；private Thread 另有 `thread_participant` 访问名单；可挂 0..1 Issue |
 | Issue | 可选契约对象；Issue Type/Fields/Status/Participants/Links/Attachments；可关联 0..n Thread |
 | Link | 对象级轻链接：属于 Issue / Thread 之一 |
-| Attention | per-User 的 Inbox：mention/reply/assigned/agent question/failure |
+| Attention | per-User 的 Inbox：mention/reply/assigned/question/failure |
 | Conversation | 个人 Conversation 不变；Project 里它就是 Thread |
 | Library File | 可以属于 Project；Attachment 引用；删除对象不删 File |
 | Scheduled Task | Phase C：Firing 创建 Thread/Issue |
@@ -842,6 +858,7 @@ GET /api/projects/:id/activity?subjectKind=&subjectId=&cursor=
 | GET/POST | `/projects/:id/issues` | Member / Owner·Editor | 列表 / 创建 |
 | GET/PATCH/DELETE | `/projects/:id/issues/:issueId` | Member / Owner·Editor / 创建者·Owner | 详情 / 改 / 删 |
 | POST/DELETE | `/projects/:id/issues/:issueId/participants` | Owner/Editor | Issue 参与者 |
+| POST | `/projects/:id/issues/:issueId/assign` | Owner/Editor | Assign to Agent：Participant + Agent Thread（可选唤醒） |
 | GET/POST | `/projects/:id/links?subjectKind=&subjectId=` | Member / Owner·Editor | 按对象列 Link / 添加一条 |
 | DELETE | `/projects/:id/links/:linkId` | Owner/Editor | 删除 Link |
 | POST/DELETE | `/projects/:id/issues/:issueId/links` | Owner/Editor | 便捷：添加 / 移除 Issue 的 Link |
@@ -866,6 +883,7 @@ GET /api/projects/:id/activity?subjectKind=&subjectId=&cursor=
 - `invalid_status` 422：Status 不属于该 Project。
 - `status_in_use` 409：删除被 Issue 使用的 Status。
 - `participant_invalid` 422：Participant 不是 Project Member。
+- `thread_not_private` 422：project Thread 不接受 participant 操作。
 - `thread_has_agent` 422：Thread 已有另一个 Agent。
 - `private_thread` 404：private Thread 的非参与者（不泄露存在）。
 - `agent_not_pickable` 422：Agent 不可选。
@@ -921,7 +939,8 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 - Board / List 是 Issue 的视图；列来自 Project Status；可按 Issue Type 过滤。
 - 卡片：Type 图标/颜色、标题、Status、Participants、Link 数、链接的 Thread 数、最近活动。
 - `New issue`：先选 Type（默认 default Type），表单显示内置字段 + 该 Type 的必填/可选自定义字段；保存后打开 Issue。
-- 详情：Type 选择、内置字段、自定义字段值、Participants、链接的 Threads（可打开/链接更多）、Links、Attachments、Activity。
+- 详情：Type 选择、内置字段、自定义字段值、Participants、**Assign to Agent**、链接的 Threads（可打开/链接更多）、Links、Attachments、Activity。
+- Assign to Agent：选 Agent Member，可选 `wake`；成功后打开/显示它的 Thread；已移除的 Agent 的 Thread 显示为只读 Discussion Thread。
 - 切换 Type：显示新 Type 的字段；新 Type 的必填字段缺失时要求补齐。
 - Settings 里增加 **Issue Types & Fields**：创建/改名/排序 Type，创建字段定义（受控类型），给 Type 挂字段、设必填/顺序；有值时删除字段/改类型给出 409 提示。
 - 从 Thread 创建 Issue：Thread 页面/菜单 → `Create issue`，预填标题，创建后链接该 Thread。
@@ -953,13 +972,13 @@ Agent 的提示里明确：它是 Project Member，不是某个 User 的 delegat
 | `packages/db/src/schema.ts` | `projectMember`；`issueType/fieldDefinition/issueTypeField/issueFieldValue`；`issueStatus/issue/issueParticipant`；`conversation.visibility/issueId`；`threadParticipant`；`threadRead`；`message.author*`；`messageMention`；`link`；`attention`；`projectEvent`；`limits.maxIssuesPerProject` |
 | `packages/db/drizzle/0052_collaboration.sql` | 上述建表/加列/索引/约束；`project_collaborator` 泛化；默认 Status；回填 Thread 参与者 |
 | `packages/projects` | Member（User/Agent/Sponsor）、Status、Issue、Issue Type、Field Definition/Value、Link、Project Event、Attention 的函数；Project 角色谓词 |
-| `packages/conversations` | Thread 创建/列表/详情/参与者/可见性/未读；`start`/`send` 的 thread/mention/wake；`RunHandle.thread/agentMember/issue`；Project Thread 过滤 |
+| `packages/conversations` | Thread 创建/列表/详情/参与者/可见性/未读；`start`/`send` 的 thread/mention/wake；`assignAgent` / `detachAgent`；`RunHandle.thread/agentMember/issue`；Project Thread 过滤 |
 | `apps/api/src/projects.ts` | Members / Statuses / `GET /projects/:id`；Admin 转让 Owner |
 | `apps/api/src/threads.ts` | Thread / participant / read / link / activity 路由；`app.ts` 注册 |
-| `apps/api/src/issues.ts` | Issue / Issue Type / Field / Status / Participant / Link 路由 |
+| `apps/api/src/issues.ts` | Issue / Issue Type / Field / Status / Participant / Link / Assign 路由 |
 | `apps/api/src/inbox.ts` | Inbox / My Work 路由 |
 | `apps/api/src/conversations.ts` | `threadId`/`mentions`/`wakeAgent`；Thread 形状；`/conversations/:id` 兼容 |
-| `apps/worker/src/runtime` | Thread + Issue 上下文；`thread_*`/`issue_*`/`link_*` 工具；Agent 身份 + Sponsor 资源；Run Activity |
+| `apps/worker/src/runtime` | Thread + Issue 上下文；`thread_*`/`issue_*`（含 `issue_assign_agent`）/`link_*` 工具；Agent 身份 + Sponsor 资源；Run Activity |
 | `apps/web` | Project Threads 首页、Thread 页面、Issue 视图、Issue Types & Fields 设置、Inbox/My Work、侧栏、i18n |
 | `GLOSSARY.md` | Thread、Issue、Issue Type、Field、Link、Attention/Inbox、Shared Context；更新 Project/Member/Agent/Sponsor/Status |
 | `README.md` | 协作域功能、Thread/Issue/Issue Type、Status、Limits |
