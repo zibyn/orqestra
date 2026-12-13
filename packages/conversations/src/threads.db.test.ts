@@ -1002,8 +1002,8 @@ describe.skipIf(!url)("Thread access (Postgres)", () => {
 
 	/** Resolves `done` with the first notification, or `"timeout"`. */
 	const notification = (
-		client: InstanceType<typeof pg.Client>,
-	): Promise<"timeout" | pg.Notification> =>
+		client: import("pg").Client,
+	): Promise<"timeout" | import("pg").Notification> =>
 		new Promise((resolve) => {
 			const timer = setTimeout(() => resolve("timeout"), 3000);
 			client.once("notification", (notice) => {
@@ -1044,6 +1044,7 @@ describe.skipIf(!url)("Thread access (Postgres)", () => {
 				visibility: "private",
 			});
 			expect(await noticed).not.toBe("timeout");
+			if (!stream) throw new Error("the Thread is readable, so it has a stream");
 			const reader = stream.getReader();
 			try {
 				const read = await Promise.race([
