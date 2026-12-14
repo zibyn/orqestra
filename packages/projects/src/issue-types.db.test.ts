@@ -123,6 +123,7 @@ describe.skipIf(!url)("Project Issue Types (Postgres)", () => {
 		const [, todo] = await listStatuses("user", "owner", projectId);
 		await db.insert(schema.issue).values({
 			projectId,
+			number: 1,
 			typeId: bug.id,
 			title: "Uses Bug",
 			statusId: todo.id,

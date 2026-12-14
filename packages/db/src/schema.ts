@@ -49,6 +49,8 @@ export const project = pgTable(
 		description: text("description").default("").notNull(),
 		// Markdown, injected into a Project Conversation's Run (a later ticket)
 		brief: text("brief").default("").notNull(),
+		// the last Issue Number handed out in this Project; numbers start at 1 and are never reused
+		issueCounter: integer("issue_counter").default(0).notNull(),
 		// active: read and write; archived: read only; deleting: a purge is under way
 		state: text("state")
 			.$type<"active" | "archived" | "deleting">()
@@ -269,6 +271,12 @@ export const issue = pgTable(
 		projectId: uuid("project_id")
 			.notNull()
 			.references(() => project.id, { onDelete: "cascade" }),
+		// immutable, unique within its Project, shown as #N; never reused after deletion
+		number: integer("number").notNull(),
+		// the Parent Issue in the same Project; deleting it unparents its direct children
+		parentId: uuid("parent_id").references((): AnyPgColumn => issue.id, {
+			onDelete: "set null",
+		}),
 		// no cascade: a Type in use cannot be deleted
 		typeId: uuid("type_id")
 			.notNull()
@@ -294,6 +302,7 @@ export const issue = pgTable(
 			.notNull(),
 	},
 	(table) => [
+		unique().on(table.projectId, table.number),
 		check(
 			"issue_created_by_kind",
 			sql`${table.createdByKind} in ('user', 'agent')`,
@@ -307,6 +316,8 @@ export const issue = pgTable(
 			sql`char_length(${table.title}) between 1 and 200`,
 		),
 		check("issue_body_length", sql`char_length(${table.body}) <= 20000`),
+		check("issue_parent_not_self", sql`${table.parentId} <> ${table.id}`),
+		index("issue_parent_idx").on(table.projectId, table.parentId),
 		index("issue_project_idx").on(
 			table.projectId,
 			table.statusId,
@@ -359,6 +370,54 @@ export const issueParticipant = pgTable(
 	],
 );
 
+/** How an Issue Relation is stored: `blocks` is directed blocker -> blocked; `related` is symmetric. */
+export type IssueRelationKind = "blocks" | "related";
+
+// A display-only relation between two Issues of the same Project
+export const issueRelation = pgTable(
+	"issue_relation",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		relatedIssueId: uuid("related_issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		kind: text("kind").$type<IssueRelationKind>().notNull(),
+		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
+		createdById: text("created_by_id").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check("issue_relation_kind", sql`${table.kind} in ('blocks', 'related')`),
+		check(
+			"issue_relation_not_self",
+			sql`${table.issueId} <> ${table.relatedIssueId}`,
+		),
+		check(
+			"issue_relation_related_order",
+			sql`${table.kind} <> 'related' or ${table.issueId} < ${table.relatedIssueId}`,
+		),
+		check(
+			"issue_relation_created_by_kind",
+			sql`${table.createdByKind} in ('user', 'agent')`,
+		),
+		uniqueIndex("issue_relation_pair_unique").on(
+			table.projectId,
+			sql`least(${table.issueId}, ${table.relatedIssueId})`,
+			sql`greatest(${table.issueId}, ${table.relatedIssueId})`,
+		),
+		index("issue_relation_issue_idx").on(table.issueId),
+		index("issue_relation_related_issue_idx").on(table.relatedIssueId),
+	],
+);
+
 // A custom Field's value on an Issue; the service allows only Fields its Type shows
 export const issueFieldValue = pgTable(
 	"issue_field_value",
@@ -392,6 +451,9 @@ export type ProjectEventKind =
 	| "status_changed"
 	| "issue_participant_added"
 	| "issue_participant_removed"
+	| "issue_parent_changed"
+	| "issue_relation_added"
+	| "issue_relation_removed"
 	| "link_added"
 	| "link_removed"
 	| "run_started"
@@ -825,6 +887,8 @@ export const projectEvent = pgTable(
 			sql`${table.kind} in (
 				'issue_created', 'issue_deleted', 'status_changed',
 				'issue_participant_added', 'issue_participant_removed',
+				'issue_parent_changed',
+				'issue_relation_added', 'issue_relation_removed',
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
 				'member_added', 'member_removed', 'member_role_changed'

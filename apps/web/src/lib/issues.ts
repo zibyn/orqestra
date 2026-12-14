@@ -68,6 +68,7 @@ export type IssueParticipant = ThreadParticipant & {
 export type IssueRecord = {
 	id: string;
 	projectId: string;
+	number: number;
 	typeId: string;
 	title: string;
 	body: string;
@@ -76,8 +77,28 @@ export type IssueRecord = {
 	createdById: string;
 	priority: IssuePriority;
 	dueAt: Date | string | null;
+	parentId: string | null;
 	createdAt: Date | string;
 	updatedAt: Date | string;
+};
+
+/** Another Issue as a parent or sub-issue row shows it. */
+export type IssueReference = {
+	id: string;
+	number: number;
+	title: string;
+	type: IssueType;
+	status: ProjectStatus;
+};
+
+/** How an Issue relates to another, from the acting Issue's perspective. */
+export type IssueRelationKind = "blocks" | "blocked_by" | "related";
+
+/** One relation as `getIssue` returns it, with the other Issue and the perspective kind. */
+export type IssueRelation = {
+	id: string;
+	kind: IssueRelationKind;
+	issue: IssueReference;
 };
 
 export type IssueLink = {
@@ -115,6 +136,10 @@ export type IssueEvent = {
 
 export type IssueDetail = {
 	issue: IssueRecord;
+	parent: IssueReference | null;
+	subIssues: IssueReference[];
+	progress: { total: number; done: number };
+	relations: IssueRelation[];
 	type: IssueType;
 	status: ProjectStatus;
 	participants: IssueParticipant[];
@@ -129,6 +154,8 @@ export type IssueListSummary = IssueRecord & {
 	status: ProjectStatus;
 	participants: IssueParticipant[];
 	linkCount: number;
+	subIssueTotal: number;
+	subIssueDone: number;
 };
 
 /** The Field attachments of every Type of a Project, by Type id. */
@@ -229,29 +256,6 @@ export function issueFieldParams(
 	return params;
 }
 
-/** Parses option lines (`id|label`, or a label whose id is its slug) for a select Field. */
-export function parseOptions(text: string): FieldOption[] {
-	return text
-		.split("\n")
-		.map((line) => line.trim())
-		.filter(Boolean)
-		.map((line) => {
-			const [first, ...rest] = line.split("|");
-			const label = rest.length ? rest.join("|").trim() : first.trim();
-			const id = rest.length
-				? first.trim()
-				: label
-						.toLowerCase()
-						.replace(/[^a-z0-9]+/g, "-")
-						.replace(/^-|-$/g, "") || label;
-			return { id, label };
-		});
-}
-
-/** Options as the edit form shows them, keeping each id explicit. */
-export const optionsText = (options: FieldOption[]) =>
-	options.map((option) => `${option.id}|${option.label}`).join("\n");
-
 const texts: Record<string, () => string> = {
 	required: m.issue_error_required,
 	too_long: m.issue_error_too_long,
@@ -278,6 +282,12 @@ const texts: Record<string, () => string> = {
 	status_in_use: m.status_error_in_use,
 	last_status: m.status_error_last,
 	invalid_link: m.issue_error_invalid_link,
+	invalid_parent: m.issue_error_invalid_parent,
+	parent_cycle: m.issue_error_parent_cycle,
+	parent_depth: m.issue_error_parent_depth,
+	parent_limit: m.issue_error_parent_limit,
+	relation_duplicate: m.issue_error_relation_duplicate,
+	invalid_relation: m.issue_error_invalid_relation,
 	reply_depth: m.comment_reply_depth,
 };
 

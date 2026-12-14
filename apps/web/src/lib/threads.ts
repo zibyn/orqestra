@@ -74,33 +74,6 @@ export function parseMentions(
 		}));
 }
 
-/** The text split at the names it mentions, so the UI can highlight each. */
-export function mentionSegments(
-	text: string,
-	members: ProjectMember[],
-	mentions: ActorRef[],
-) {
-	const names = mentions
-		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
-		.filter(Boolean)
-		.sort((a, b) => b.length - a.length);
-	if (!names.length) return [{ text, mention: false }];
-	const pattern = new RegExp(
-		`@(?:${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`,
-		"gi",
-	);
-	const segments: { text: string; mention: boolean }[] = [];
-	let at = 0;
-	for (const match of text.matchAll(pattern)) {
-		if (match.index > at)
-			segments.push({ text: text.slice(at, match.index), mention: false });
-		segments.push({ text: match[0], mention: true });
-		at = match.index + match[0].length;
-	}
-	if (at < text.length) segments.push({ text: text.slice(at), mention: false });
-	return segments;
-}
-
 /** The files a Message was sent with. */
 export const messageAttachments = (message: unknown) => {
 	const attachments = (

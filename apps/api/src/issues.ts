@@ -1,5 +1,6 @@
 import { ConversationError, type Conversations } from "@orqestra/conversations";
 import {
+	addIssueRelation,
 	addLink,
 	addParticipant,
 	attachField,
@@ -21,6 +22,7 @@ import {
 	listTypeFields,
 	ProjectError,
 	recordAssignedAttention,
+	removeIssueRelation,
 	removeLink,
 	removeParticipant,
 	updateField,
@@ -39,6 +41,8 @@ const typeParams = idParams.extend({ typeId: z.uuid() });
 const fieldParams = idParams.extend({ fieldId: z.uuid() });
 const statusParams = idParams.extend({ statusId: z.uuid() });
 const issueParams = idParams.extend({ issueId: z.uuid() });
+const relationParams = issueParams.extend({ relationId: z.uuid() });
+const relationKind = z.enum(["blocks", "blocked_by", "related"]);
 const actor = z.enum(["user", "agent"]);
 const priority = z.enum(["low", "normal", "high", "urgent"]);
 const fieldType = z.enum([
@@ -69,7 +73,10 @@ const issueQuery = z.object({
 });
 
 const issueInput = z.object({
+	// allocated by the server; refused if supplied
+	number: z.never().optional(),
 	typeId: z.uuid().optional(),
+	parentId: z.uuid().optional(),
 	title: z.string().trim().min(1).max(200),
 	body: z.string().max(20_000).optional(),
 	statusId: z.uuid().optional(),
@@ -84,7 +91,10 @@ const issueInput = z.object({
 });
 
 const issuePatch = z.object({
+	// immutable; refused if supplied
+	number: z.never().optional(),
 	typeId: z.uuid().optional(),
+	parentId: z.uuid().nullable().optional(),
 	title: z.string().trim().min(1).max(200).optional(),
 	body: z.string().max(20_000).optional(),
 	statusId: z.uuid().optional(),
@@ -367,6 +377,30 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 					actorId: z.string().min(1),
 				}),
 			},
+		)
+		.post(
+			"/projects/:id/issues/:issueId/relations",
+			({ user, params, body }) =>
+				addIssueRelation("user", user.id, params.id, params.issueId, body),
+			{
+				params: issueParams,
+				body: z.object({
+					relatedIssueId: z.uuid(),
+					kind: relationKind,
+				}),
+			},
+		)
+		.delete(
+			"/projects/:id/issues/:issueId/relations/:relationId",
+			({ user, params }) =>
+				removeIssueRelation(
+					"user",
+					user.id,
+					params.id,
+					params.issueId,
+					params.relationId,
+				),
+			{ params: relationParams },
 		)
 		.get(
 			"/projects/:id/issues/:issueId/comments",

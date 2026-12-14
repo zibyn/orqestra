@@ -12,7 +12,6 @@ import {
 	issueTypeField,
 	limits,
 	link,
-	type ProjectEventKind,
 	type ProjectMemberKind,
 	project,
 	projectEvent,
@@ -21,12 +20,14 @@ import {
 } from "@orqestra/db/schema";
 import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { resolveFieldValues } from "./fields.ts";
+import { ProjectError, requireMember, requireWriter } from "./index.ts";
 import {
-	ProjectError,
-	requireMember,
-	requireWriter,
+	issueRefColumns,
+	issueReference,
+	recordIssueEvent,
 	type Tx,
-} from "./index.ts";
+} from "./issue-refs.ts";
+import { relationViewsForIssue } from "./relations.ts";
 import { defaultStatusId } from "./statuses.ts";
 
 /** An Issue as stored. */
@@ -42,6 +43,7 @@ export type CreateIssueInput = {
 	typeId?: string;
 	title: string;
 	body?: string;
+	parentId?: string;
 	statusId?: string;
 	participantIds?: IssueParticipantInput[];
 	priority?: IssuePriority;
@@ -53,6 +55,7 @@ export type UpdateIssueInput = {
 	typeId?: string;
 	title?: string;
 	body?: string;
+	parentId?: string | null;
 	priority?: IssuePriority;
 	dueAt?: Date | null;
 	statusId?: string;
@@ -98,6 +101,8 @@ export type IssueWithTypeAndStatus = ProjectIssue & {
 	};
 	participants: IssueParticipantView[];
 	linkCount: number;
+	subIssueTotal: number;
+	subIssueDone: number;
 };
 
 export type IssuePage = {
@@ -111,6 +116,8 @@ const MAX_TITLE = 200;
 const MAX_BODY = 20_000;
 const DEFAULT_MAX_ISSUES_PER_PROJECT = 500;
 const MAX_LIMIT = 100;
+const MAX_ISSUE_DEPTH = 8;
+const MAX_DIRECT_SUB_ISSUES = 100;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AT = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?$/;
@@ -153,30 +160,6 @@ function decodeCursor(cursor: string | undefined) {
 	} catch {
 		return undefined;
 	}
-}
-
-/** Appends one Activity row in the caller's transaction, so a change and its Event commit together. */
-async function recordIssueEvent(
-	tx: Tx,
-	projectId: string,
-	actorKind: ProjectMemberKind,
-	actorId: string,
-	kind: ProjectEventKind,
-	subjectKind: "issue",
-	subjectId: string,
-	payload: Record<string, unknown> = {},
-): Promise<void> {
-	await tx.insert(projectEvent).values({
-		projectId,
-		actorKind,
-		actorId,
-		kind,
-		subjectKind,
-		subjectId,
-		payload,
-		// the transaction's now() is the same for every Event in it; the wall clock keeps their insertion order
-		createdAt: sql`clock_timestamp()`,
-	});
 }
 
 function issueTitle(raw: string): string {
@@ -309,6 +292,95 @@ async function requireParticipantMember(
 /** A query runner: the database, or a transaction. */
 type Executor = Pick<Tx, "select">;
 
+/** The parent Issue: missing is `not_found`, and another Project's is `invalid_parent`. */
+async function resolveParent(
+	tx: Executor,
+	projectId: string,
+	parentId: string,
+): Promise<ProjectIssue> {
+	const [row] = await tx.select().from(issue).where(eq(issue.id, parentId));
+	if (!row)
+		throw new ProjectError("Parent Issue not found", "parentId", "not_found");
+	if (row.projectId !== projectId)
+		throw new ProjectError(
+			"The parent Issue does not belong to this Project",
+			"parentId",
+			"invalid_parent",
+		);
+	return row;
+}
+
+/** Serializes hierarchy changes in one Project so concurrent moves and creates cannot race past the rules. */
+async function lockProject(tx: Tx, projectId: string): Promise<void> {
+	await tx
+		.select({ id: project.id })
+		.from(project)
+		.where(eq(project.id, projectId))
+		.for("update");
+}
+
+/** Refuses a parent that is the Issue itself or a descendant, or a move past the depth limit. */
+async function validateParent(
+	tx: Tx,
+	projectId: string,
+	parentId: string,
+	movingIssueId?: string,
+): Promise<ProjectIssue> {
+	const parent = await resolveParent(tx, projectId, parentId);
+	const { rows: ancestors } = await tx.execute<{ id: string }>(sql`
+		with recursive up as (
+			select id, parent_id
+			from issue
+			where id = ${parent.id} and project_id = ${projectId}
+			union
+			select i.id, i.parent_id
+			from issue i
+			join up on i.id = up.parent_id
+		)
+		select id from up
+	`);
+	if (movingIssueId && ancestors.some((row) => row.id === movingIssueId))
+		throw new ProjectError(
+			"An Issue cannot become a sub-issue of itself or its descendant",
+			"parentId",
+			"parent_cycle",
+		);
+	let height = 1;
+	if (movingIssueId) {
+		const { rows } = await tx.execute<{ height: number }>(sql`
+			with recursive down as (
+				select id, 1::int as depth
+				from issue
+				where id = ${movingIssueId} and project_id = ${projectId}
+				union
+				select i.id, down.depth + 1
+				from issue i
+				join down on i.parent_id = down.id
+				where down.depth < ${MAX_ISSUE_DEPTH}
+			)
+			select coalesce(max(depth), 0)::int as height from down
+		`);
+		height = Number(rows[0]?.height ?? 1);
+	}
+	if (ancestors.length + height > MAX_ISSUE_DEPTH)
+		throw new ProjectError(
+			`Sub-issues can nest at most ${MAX_ISSUE_DEPTH} levels deep`,
+			"parentId",
+			"parent_depth",
+		);
+	const [{ count }] = await tx
+		.select({ count: sql<number>`count(*)::int` })
+		.from(issue)
+		.where(and(eq(issue.projectId, projectId), eq(issue.parentId, parent.id)));
+	if (count >= MAX_DIRECT_SUB_ISSUES)
+		throw new ProjectError(
+			`An Issue can have at most ${MAX_DIRECT_SUB_ISSUES} direct sub-issues`,
+			"parentId",
+			"parent_limit",
+		);
+	return parent;
+}
+
 /** The Issue, refusing a missing or other-Project one as not found. */
 async function requireIssue(
 	tx: Executor,
@@ -406,7 +478,6 @@ export async function addParticipantIn(
 		actorKind,
 		actorId,
 		"issue_participant_added",
-		"issue",
 		issueId,
 		{ actorKind: participant.actorKind, actorId: participant.actorId },
 	);
@@ -427,9 +498,16 @@ export async function createIssueIn(
 	await requireWriter(actorKind, actorId, projectId);
 	const title = issueTitle(input.title);
 	const body = issueBody(input.body ?? "");
-	const priority = issuePriority(input.priority ?? "normal");
+	let parent: ProjectIssue | undefined;
+	if (input.parentId !== undefined) {
+		await lockProject(tx, projectId);
+		parent = await validateParent(tx, projectId, input.parentId);
+	}
+	const priority = issuePriority(
+		input.priority ?? parent?.priority ?? "normal",
+	);
 	const dueAt = issueDueAt(input.dueAt);
-	const type = await resolveType(tx, projectId, input.typeId);
+	const type = await resolveType(tx, projectId, input.typeId ?? parent?.typeId);
 	const statusId = await resolveStatus(tx, projectId, input.statusId);
 	const resolvedFields = await resolveFieldValues(type.id, input.fields ?? {});
 
@@ -461,10 +539,22 @@ export async function createIssueIn(
 		participants.push(participant);
 	}
 
+	// the counter row update locks the Project, so concurrent creates take consecutive numbers; a rollback returns it
+	const [counter] = await tx
+		.update(project)
+		.set({
+			issueCounter: sql`${project.issueCounter} + 1`,
+			// creating an Issue does not touch the Project's own updated_at
+			updatedAt: project.updatedAt,
+		})
+		.where(eq(project.id, projectId))
+		.returning({ number: project.issueCounter });
 	const [created] = await tx
 		.insert(issue)
 		.values({
 			projectId,
+			number: counter.number,
+			parentId: parent?.id ?? null,
 			typeId: type.id,
 			title,
 			body,
@@ -481,9 +571,13 @@ export async function createIssueIn(
 		actorKind,
 		actorId,
 		"issue_created",
-		"issue",
 		created.id,
-		{ title, typeId: type.id, statusId },
+		{
+			title,
+			typeId: type.id,
+			statusId,
+			...(parent ? { parentId: parent.id } : {}),
+		},
 	);
 	for (const participant of participants)
 		await addParticipantIn(
@@ -547,7 +641,8 @@ export async function getIssue(
 		.select()
 		.from(issueStatus)
 		.where(eq(issueStatus.id, found.statusId));
-	const participants = (await participantsOf(db, [issueId])).map(
+	const issueRecordId = found.id;
+	const participants = (await participantsOf(db, [issueRecordId])).map(
 		({ issueId: _issueId, ...participant }) => participant,
 	);
 	const activity = await db
@@ -557,7 +652,7 @@ export async function getIssue(
 			and(
 				eq(projectEvent.projectId, projectId),
 				eq(projectEvent.subjectKind, "issue"),
-				eq(projectEvent.subjectId, issueId),
+				eq(projectEvent.subjectId, issueRecordId),
 			),
 		)
 		.orderBy(asc(projectEvent.createdAt), asc(projectEvent.id));
@@ -590,12 +685,33 @@ export async function getIssue(
 			and(
 				eq(link.projectId, projectId),
 				eq(link.subjectKind, "issue"),
-				eq(link.subjectId, issueId),
+				eq(link.subjectId, issueRecordId),
 			),
 		)
 		.orderBy(desc(link.createdAt), desc(link.id));
+	const subIssues = await db
+		.select(issueRefColumns)
+		.from(issue)
+		.innerJoin(issueType, eq(issueType.id, issue.typeId))
+		.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+		.where(
+			and(eq(issue.projectId, projectId), eq(issue.parentId, issueRecordId)),
+		)
+		.orderBy(asc(issue.number));
+	const parent = found.parentId
+		? await issueReference(db, projectId, found.parentId)
+		: null;
+	const relations = await relationViewsForIssue(projectId, issueRecordId);
 	return {
 		issue: found,
+		parent,
+		subIssues,
+		relations,
+		progress: {
+			total: subIssues.length,
+			done: subIssues.filter((subIssue) => subIssue.status.type === "done")
+				.length,
+		},
 		type,
 		status,
 		participants,
@@ -637,6 +753,8 @@ export async function listIssues(
 		.select({
 			id: issue.id,
 			projectId: issue.projectId,
+			number: issue.number,
+			parentId: issue.parentId,
 			typeId: issue.typeId,
 			title: issue.title,
 			body: issue.body,
@@ -675,6 +793,10 @@ export async function listIssues(
 	const ids = page.map((row) => row.id);
 	const participantsByIssue = new Map<string, IssueParticipantView[]>();
 	const linkCountByIssue = new Map<string, number>();
+	const subIssueCountsByParent = new Map<
+		string,
+		{ total: number; done: number }
+	>();
 	if (ids.length) {
 		for (const { issueId, ...participant } of await participantsOf(db, ids)) {
 			const list = participantsByIssue.get(issueId);
@@ -694,13 +816,33 @@ export async function listIssues(
 			.groupBy(link.subjectId);
 		for (const { issueId, count } of linkCounts)
 			linkCountByIssue.set(issueId, count);
+		const subIssueCounts = await db
+			.select({
+				parentId: issue.parentId,
+				total: sql<number>`count(*)::int`,
+				done: sql<number>`(count(*) filter (where ${issueStatus.type} = 'done'))::int`,
+			})
+			.from(issue)
+			.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+			.where(and(eq(issue.projectId, projectId), inArray(issue.parentId, ids)))
+			.groupBy(issue.parentId);
+		for (const { parentId, total, done } of subIssueCounts)
+			if (parentId) subIssueCountsByParent.set(parentId, { total, done });
 	}
+	const issues: IssueWithTypeAndStatus[] = page.map(
+		({ cursorAt: _cursorAt, ...row }) => {
+			const subIssueCounts = subIssueCountsByParent.get(row.id);
+			return {
+				...row,
+				participants: participantsByIssue.get(row.id) ?? [],
+				linkCount: linkCountByIssue.get(row.id) ?? 0,
+				subIssueTotal: subIssueCounts?.total ?? 0,
+				subIssueDone: subIssueCounts?.done ?? 0,
+			};
+		},
+	);
 	return {
-		issues: page.map(({ cursorAt: _cursorAt, ...row }) => ({
-			...row,
-			participants: participantsByIssue.get(row.id) ?? [],
-			linkCount: linkCountByIssue.get(row.id) ?? 0,
-		})),
+		issues,
 		next:
 			rows.length > limit && last
 				? encodeCursor({ at: last.cursorAt, id: last.id })
@@ -721,13 +863,46 @@ export async function updateIssue(
 ): Promise<ProjectIssue> {
 	await requireWriter(actorKind, actorId, projectId);
 	return db.transaction(async (tx) => {
-		const current = await requireIssue(tx, projectId, issueId);
+		let current = await requireIssue(tx, projectId, issueId);
 		const changes: Partial<typeof issue.$inferInsert> = {};
 		if (input.title !== undefined) changes.title = issueTitle(input.title);
 		if (input.body !== undefined) changes.body = issueBody(input.body);
 		if (input.priority !== undefined)
 			changes.priority = issuePriority(input.priority);
 		if (input.dueAt !== undefined) changes.dueAt = issueDueAt(input.dueAt);
+		let parentChanged = false;
+		let nextParentId: string | null = null;
+		if (input.parentId !== undefined) {
+			const requested = input.parentId;
+			const requestedChange =
+				requested === null
+					? current.parentId !== null
+					: requested.toLowerCase() !== current.parentId;
+			if (requestedChange) {
+				await lockProject(tx, projectId);
+				// another transaction may have moved the Issue while this one waited for the Project
+				current = await requireIssue(tx, projectId, current.id);
+				if (requested === null) {
+					if (current.parentId !== null) {
+						changes.parentId = null;
+						nextParentId = null;
+						parentChanged = true;
+					}
+				} else if (requested.toLowerCase() !== current.parentId) {
+					const parent = await validateParent(
+						tx,
+						projectId,
+						requested,
+						current.id,
+					);
+					if (parent.id !== current.parentId) {
+						changes.parentId = parent.id;
+						nextParentId = parent.id;
+						parentChanged = true;
+					}
+				}
+			}
+		}
 		const type =
 			input.typeId !== undefined
 				? await resolveType(tx, projectId, input.typeId)
@@ -775,7 +950,7 @@ export async function updateIssue(
 		const [saved] = await tx
 			.update(issue)
 			.set(changes)
-			.where(eq(issue.id, issueId))
+			.where(eq(issue.id, current.id))
 			.returning();
 		const byKey = new Map(resolvedFields.map((field) => [field.key, field]));
 		for (const [key, value] of Object.entries(input.fields ?? {})) {
@@ -786,7 +961,7 @@ export async function updateIssue(
 					.delete(issueFieldValue)
 					.where(
 						and(
-							eq(issueFieldValue.issueId, issueId),
+							eq(issueFieldValue.issueId, current.id),
 							eq(issueFieldValue.fieldId, field.fieldId),
 						),
 					);
@@ -811,9 +986,18 @@ export async function updateIssue(
 				actorKind,
 				actorId,
 				"status_changed",
-				"issue",
-				issueId,
+				current.id,
 				{ from: current.statusId, to: changes.statusId },
+			);
+		if (parentChanged)
+			await recordIssueEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"issue_parent_changed",
+				current.id,
+				{ from: current.parentId, to: nextParentId },
 			);
 		return saved;
 	});
@@ -843,8 +1027,7 @@ export async function changeStatus(
 			actorKind,
 			actorId,
 			"status_changed",
-			"issue",
-			issueId,
+			current.id,
 			{ from: current.statusId, to: status },
 		);
 		return saved;
@@ -894,7 +1077,7 @@ export async function deleteIssue(
 				and(
 					eq(link.projectId, projectId),
 					eq(link.subjectKind, "issue"),
-					eq(link.subjectId, issueId),
+					eq(link.subjectId, current.id),
 				),
 			);
 		// its Inbox rows go too, so no Attention opens a deleted Issue
@@ -915,8 +1098,7 @@ export async function deleteIssue(
 			actorKind,
 			actorId,
 			"issue_deleted",
-			"issue",
-			issueId,
+			current.id,
 			{ title: current.title },
 		);
 	});
@@ -951,7 +1133,6 @@ export async function removeParticipant(
 			actorKind,
 			actorId,
 			"issue_participant_removed",
-			"issue",
 			issueId,
 			{ actorKind: participant.actorKind, actorId: participant.actorId },
 		);

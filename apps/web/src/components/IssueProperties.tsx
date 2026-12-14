@@ -1,5 +1,8 @@
-import { BotIcon, PlusIcon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { BotIcon, ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
+import { Fragment, useState } from "react";
+import { IssueFieldInputs, IssuePicker } from "#/components/IssueForm";
+import { IssueRelations } from "#/components/IssueRelations";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -32,15 +35,19 @@ import {
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
+	type IssueFieldValue,
+	type IssueListSummary,
 	type IssuePriority,
+	type IssueRelationKind,
 	type IssueType,
 	memberLabel,
 	type ProjectMember,
 	type ProjectStatus,
 	priorityLabels,
+	type TypeField,
 	typeLabel,
 } from "#/lib/issues";
-import { memberName, threadTime } from "#/lib/threads";
+import { type ActorKind, memberName, threadTime } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -93,37 +100,102 @@ const dueText = (value: Date | string | null, locale: string) =>
 		? new Date(value).toLocaleDateString(locale, { dateStyle: "medium" })
 		: m.issue_due_none();
 
-/** The Properties rail: compact controls that save on change, and the People block. */
+/** A custom Field's stored value as the reader sees it, with select and person values shown by name. */
+function fieldText(
+	field: IssueFieldValue,
+	members: ProjectMember[],
+	locale: string,
+): string {
+	const value = field.value;
+	if (field.type === "checkbox")
+		return value === true ? m.issue_field_yes() : m.issue_field_no();
+	if (
+		value === null ||
+		value === undefined ||
+		value === "" ||
+		(Array.isArray(value) && value.length === 0)
+	)
+		return m.issue_field_none();
+	if (field.type === "multi_select")
+		return (Array.isArray(value) ? value : [])
+			.map(
+				(id) => field.options.find((option) => option.id === id)?.label ?? id,
+			)
+			.join(", ");
+	if (field.type === "select")
+		return (
+			field.options.find((option) => option.id === value)?.label ??
+			String(value)
+		);
+	if (field.type === "date")
+		return new Date(value as string).toLocaleDateString(locale, {
+			dateStyle: "medium",
+		});
+	if (field.type === "person") {
+		const person = value as {
+			actorKind?: ActorKind | null;
+			actorId?: string | null;
+		};
+		return (
+			memberName(members, person.actorKind ?? null, person.actorId ?? null) ||
+			m.issue_unknown()
+		);
+	}
+	return String(value);
+}
+
+/** The Properties rail: compact controls that save on change, People and the custom Fields. */
 export function IssueProperties({
 	detail,
 	members,
+	issues,
 	agent,
 	statuses,
 	types,
+	fields,
 	canWrite,
 	draft,
 	onChange,
+	onFieldChange,
 	fieldError,
+	fieldsError,
+	missingFields,
 	peopleBusy,
 	peopleError,
 	onAddParticipant,
 	onRemoveParticipant,
 	onAssignAgent,
+	relationsBusy,
+	relationsError,
+	onAddRelation,
+	onRemoveRelation,
 }: {
 	detail: IssueDetail;
 	members: ProjectMember[];
+	issues: IssueListSummary[];
 	agent: AgentSummary;
 	statuses: ProjectStatus[];
 	types: IssueType[];
+	fields: TypeField[];
 	canWrite: boolean;
 	draft: IssueDraft;
 	onChange: (patch: Partial<IssueDraft>) => void;
+	onFieldChange: (key: string, value: unknown) => void;
 	fieldError: string;
+	fieldsError: string;
+	missingFields: TypeField[];
 	peopleBusy: boolean;
 	peopleError: string;
 	onAddParticipant: (member: ProjectMember) => void;
 	onRemoveParticipant: (person: Person) => void;
 	onAssignAgent: (agentId: string, wake: boolean) => void;
+	relationsBusy: boolean;
+	relationsError: string;
+	onAddRelation: (
+		relatedIssueId: string,
+		kind: IssueRelationKind,
+	) => Promise<boolean>;
+	onRemoveRelation: (relationId: string) => Promise<boolean>;
 }) {
 	const locale = getLocale();
 	const issue = detail.issue;
@@ -137,6 +209,11 @@ export function IssueProperties({
 	const createdBy =
 		memberName(members, issue.createdByKind, issue.createdById) ||
 		m.issue_unknown();
+	const parent =
+		draft.parentId === null
+			? null
+			: (issues.find((item) => item.id === draft.parentId) ??
+				(detail.parent?.id === draft.parentId ? detail.parent : null));
 	return (
 		<aside
 			aria-labelledby="issue-properties-heading"
@@ -279,6 +356,80 @@ export function IssueProperties({
 						dueText(issue.dueAt, locale)
 					)}
 				</Field>
+				<Field orientation="horizontal" className="gap-2">
+					<FieldLabel
+						htmlFor={canWrite ? "issue-property-parent" : undefined}
+						className="w-16 shrink-0 flex-none! text-muted-foreground"
+					>
+						{m.issue_parent()}
+					</FieldLabel>
+					{canWrite ? (
+						parent ? (
+							<div className="flex min-w-0 flex-1 items-center gap-1">
+								<Link
+									to="/projects/$projectId/issues/$issueId"
+									params={{ projectId: issue.projectId, issueId: parent.id }}
+									search
+									className="min-w-0 flex-1 truncate text-sm hover:underline"
+								>
+									<span className="tabular-nums text-muted-foreground">
+										#{parent.number}
+									</span>{" "}
+									— {parent.title}
+								</Link>
+								<IssuePicker
+									issues={issues}
+									excludeId={issue.id}
+									value={draft.parentId}
+									onSelect={(parentId) => onChange({ parentId })}
+									triggerLabel={m.issue_parent_change()}
+									triggerVariant="ghost"
+									align="end"
+									className="shrink-0"
+									triggerClassName="size-7 px-0"
+									triggerContent={<ChevronDownIcon className="size-3.5" />}
+								/>
+								<Button
+									variant="ghost"
+									size="icon"
+									className="size-7 shrink-0"
+									aria-label={m.issue_parent_clear()}
+									onClick={() => onChange({ parentId: null })}
+								>
+									<XIcon className="size-3.5" />
+								</Button>
+							</div>
+						) : (
+							<IssuePicker
+								issues={issues}
+								excludeId={issue.id}
+								value={null}
+								onSelect={(parentId) => onChange({ parentId })}
+								triggerLabel={m.issue_parent_add()}
+								triggerVariant="outline"
+								className="min-w-0 flex-1"
+								triggerClassName="h-8 w-full min-w-0 justify-start font-normal text-muted-foreground"
+								triggerContent={<span>{m.issue_parent_add()}</span>}
+							/>
+						)
+					) : parent ? (
+						<Link
+							to="/projects/$projectId/issues/$issueId"
+							params={{ projectId: issue.projectId, issueId: parent.id }}
+							search
+							className="min-w-0 flex-1 truncate text-sm hover:underline"
+						>
+							<span className="tabular-nums text-muted-foreground">
+								#{parent.number}
+							</span>{" "}
+							— {parent.title}
+						</Link>
+					) : (
+						<span className="min-w-0 flex-1 text-muted-foreground">
+							{m.issue_field_none()}
+						</span>
+					)}
+				</Field>
 			</FieldGroup>
 			{fieldError && <FieldError>{fieldError}</FieldError>}
 			<FieldSet className="flex flex-col gap-2 border-t pt-3">
@@ -402,6 +553,63 @@ export function IssueProperties({
 					</ul>
 				)}
 			</FieldSet>
+			{(canWrite ? fields.length > 0 : detail.fields.length > 0) ||
+			fieldsError ||
+			missingFields.length > 0 ? (
+				<div className="flex flex-col gap-2 border-t pt-3">
+					<h3 className="text-sm font-medium">{m.issue_fields()}</h3>
+					{canWrite ? (
+						<IssueFieldInputs
+							compact
+							fields={fields}
+							values={draft.fields}
+							members={members}
+							onChange={onFieldChange}
+						/>
+					) : (
+						<dl className="grid grid-cols-[minmax(4rem,auto)_1fr] gap-x-4 gap-y-2 text-sm">
+							{detail.fields.map((field) => (
+								<Fragment key={field.id}>
+									<dt className="text-muted-foreground">
+										{field.name}
+										{field.required && (
+											<span className="text-destructive"> *</span>
+										)}
+									</dt>
+									<dd className="min-w-0 break-words">
+										{fieldText(field, members, locale)}
+									</dd>
+								</Fragment>
+							))}
+						</dl>
+					)}
+					{fieldsError && <FieldError>{fieldsError}</FieldError>}
+					{missingFields.length > 0 && (
+						<div
+							role="alert"
+							className="flex flex-col gap-1 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm text-destructive"
+						>
+							<p>{m.issue_change_type_required()}</p>
+							<ul className="list-inside list-disc">
+								{missingFields.map((field) => (
+									<li key={field.id}>{field.name}</li>
+								))}
+							</ul>
+						</div>
+					)}
+				</div>
+			) : null}
+			<IssueRelations
+				projectId={issue.projectId}
+				currentIssueId={issue.id}
+				relations={detail.relations}
+				issues={issues}
+				canWrite={canWrite}
+				busy={relationsBusy}
+				error={relationsError}
+				onAddRelation={onAddRelation}
+				onRemoveRelation={onRemoveRelation}
+			/>
 			<div className="flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
 				<p>{m.issue_created_by({ name: createdBy })}</p>
 				<p>{threadTime(issue.createdAt, locale)}</p>

@@ -18,6 +18,7 @@ import { IssueList } from "#/components/IssueList";
 import { LibraryFiles } from "#/components/LibraryFiles";
 import { NewIssueDialog } from "#/components/NewIssueDialog";
 import { ProjectActivity } from "#/components/ProjectActivity";
+import { ProjectBriefPage } from "#/components/ProjectBriefPage";
 import {
 	ProjectSettings,
 	type SettingsSection,
@@ -44,13 +45,14 @@ import {
 } from "#/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import { api, ok } from "#/lib/api";
-import type { TypeFields } from "#/lib/issues";
+import type { IssueListSummary, TypeFields } from "#/lib/issues";
 import {
 	conversationTitle,
 	emptyState,
 	groupConversations,
 	type ProjectConversation,
 } from "#/lib/project-conversations";
+import { type ContentTab, contentTabs } from "#/lib/project-tabs";
 import {
 	filterIssues,
 	groupIssues,
@@ -64,23 +66,16 @@ import { errorText } from "#/lib/save-errors";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
-type ContentTab = "issues" | "chats" | "activity" | "files";
 type Tab = ContentTab | "settings";
-
-const contentTabs: { value: ContentTab; label: () => string }[] = [
-	{ value: "issues", label: m.project_tab_issues },
-	{ value: "chats", label: m.project_tab_chats },
-	{ value: "activity", label: m.project_tab_activity },
-	{ value: "files", label: m.project_tab_files },
-];
 
 const isSettingsSection = (value: unknown): value is SettingsSection =>
 	typeof value === "string" &&
 	settingsSections.includes(value as SettingsSection);
 
 /**
- * The `tab` search contract. The four content tabs are Issues, Chats, Activity and Files; Settings is a
- * separate view. Old links map onto it: conversations opens Chats, and members/statuses/settings open Settings.
+ * The `tab` search contract. The five content tabs are Issues, Brief, Chats, Activity and Files;
+ * Settings is a separate view. Old links map onto it: conversations opens Chats, members/statuses/settings
+ * open Settings, and the old Settings Brief section opens the Brief tab.
  */
 function parseTab(search: Record<string, unknown>): {
 	tab?: Tab;
@@ -90,13 +85,16 @@ function parseTab(search: Record<string, unknown>): {
 	if (value === "conversations") return { tab: "chats" };
 	if (value === "members") return { tab: "settings", section: "members" };
 	if (value === "statuses") return { tab: "settings", section: "statuses" };
-	if (value === "settings")
+	if (value === "settings") {
+		if (search.section === "brief") return { tab: "brief" };
 		return {
 			tab: "settings",
 			section: isSettingsSection(search.section) ? search.section : "general",
 		};
+	}
 	if (
 		value === "issues" ||
+		value === "brief" ||
 		value === "chats" ||
 		value === "activity" ||
 		value === "files"
@@ -153,11 +151,12 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const typeFields: TypeFields = Object.fromEntries(
 			types.map((type, index) => [type.id, typeFieldLists[index]]),
 		);
+		const issues: IssueListSummary[] = issuePage.issues;
 		return {
 			project: project.data,
 			projectConversations,
 			members,
-			issues: issuePage.issues,
+			issues,
 			activity: activity.events,
 			statuses,
 			types,
@@ -512,6 +511,14 @@ function ProjectView() {
 										: "mx-auto w-full max-w-4xl",
 								)}
 							>
+								{tab === "brief" && (
+									<ProjectBriefPage
+										projectId={project.id}
+										brief={project.brief}
+										canWrite={canWrite}
+									/>
+								)}
+
 								{tab === "chats" && (
 									<ProjectChats
 										projectId={project.id}
@@ -619,6 +626,7 @@ function ProjectView() {
 				statuses={statuses}
 				typeFields={typeFields}
 				members={members}
+				issues={issues}
 				currentUserId={user.id}
 				onCreated={(issueId) => {
 					setNewIssue(false);

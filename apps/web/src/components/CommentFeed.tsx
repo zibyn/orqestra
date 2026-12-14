@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MessageResponse } from "#/components/ai-elements/message";
+import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import {
 	Attachment,
 	AttachmentContent,
@@ -27,7 +28,6 @@ import {
 	MessageGroup,
 	MessageHeader,
 } from "#/components/ui/message";
-import { Textarea } from "#/components/ui/textarea";
 import {
 	Trace,
 	TraceCollapsible,
@@ -53,7 +53,6 @@ import { type IssueEvent, issueErrorText } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import {
 	memberName,
-	mentionSegments,
 	messageText,
 	type ProjectMember,
 	threadTime,
@@ -68,6 +67,9 @@ const eventLabels: Record<string, () => string> = {
 	status_changed: m.activity_status_changed,
 	issue_participant_added: m.activity_issue_participant_added,
 	issue_participant_removed: m.activity_issue_participant_removed,
+	issue_parent_changed: m.activity_issue_parent_changed,
+	issue_relation_added: m.activity_issue_relation_added,
+	issue_relation_removed: m.activity_issue_relation_removed,
 	link_added: m.activity_link_added,
 	link_removed: m.activity_link_removed,
 };
@@ -99,7 +101,9 @@ function CommentItem({
 	const agent = comment.authorKind === "agent";
 	const activity = agent ? commentActivity(comment) : undefined;
 	const replyText = agent ? messageText(comment.message) : "";
-	const segments = mentionSegments(comment.text, members, comment.mentions);
+	const mentionNames = comment.mentions
+		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
+		.filter(Boolean);
 	return (
 		<Message align="start">
 			<MessageContent>
@@ -165,19 +169,11 @@ function CommentItem({
 						)}
 					</div>
 				) : (
-					<p className="text-sm leading-relaxed whitespace-pre-wrap">
-						{segments.map((segment, i) =>
-							segment.mention ? (
-								// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
-								<mark key={i} className="rounded bg-signal/20 px-0.5">
-									{segment.text}
-								</mark>
-							) : (
-								// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
-								<span key={i}>{segment.text}</span>
-							),
-						)}
-					</p>
+					<MarkdownPreview
+						value={comment.text}
+						previewVariant="comment"
+						mentionNames={mentionNames}
+					/>
 				)}
 				{comment.attachments.length > 0 && (
 					<AttachmentGroup aria-label={m.attachments()} role="list">
@@ -522,8 +518,12 @@ export function CommentComposer({
 		}
 	}
 
+	const mentionNames = mentionTargets(text, members)
+		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
+		.filter(Boolean);
+
 	return (
-		<div className="flex flex-col gap-2 rounded-xl border p-3">
+		<div className="flex flex-col gap-2">
 			{replyToId !== undefined && (
 				<div className="flex items-center gap-2 text-sm text-muted-foreground">
 					<ReplyIcon className="size-4" />
@@ -537,16 +537,20 @@ export function CommentComposer({
 					</button>
 				</div>
 			)}
-			<Textarea
-				ref={textarea}
-				aria-label={m.comment_placeholder()}
+			<MarkdownEditor
+				textareaRef={textarea}
+				ariaLabel={m.comment_placeholder()}
 				placeholder={m.comment_placeholder()}
 				value={text}
 				rows={3}
-				onChange={(event) => {
-					const value = event.currentTarget.value;
+				previewVariant="comment"
+				mentionNames={mentionNames}
+				onModeChange={(next) => {
+					if (next === "preview") setMention(null);
+				}}
+				onChange={(value, caret) => {
 					setText(value);
-					setMention(mentionAt(value, event.currentTarget.selectionStart));
+					setMention(mentionAt(value, caret));
 				}}
 				onKeyDown={(event) => {
 					if (event.key === "Escape" && mention) {
@@ -559,85 +563,94 @@ export function CommentComposer({
 						void send();
 					}
 				}}
-			/>
-			{mention && matches.length > 0 && (
-				<div
-					aria-label={m.comment_mention()}
-					role="listbox"
-					className="flex max-h-48 flex-col overflow-y-auto rounded-md border bg-popover p-1 text-sm shadow-md"
-				>
-					{matches.map((member) => (
-						<button
-							key={`${member.actorKind}:${member.actorId}`}
-							type="button"
-							role="option"
-							aria-selected={false}
-							className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted"
-							onMouseDown={(event) => event.preventDefault()}
-							onClick={() => chooseMention(member)}
-						>
-							{member.actorKind === "agent" && <BotIcon className="size-3.5" />}
-							<span>
-								{memberName(members, member.actorKind, member.actorId)}
-							</span>
-						</button>
-					))}
-				</div>
-			)}
-			{files.length > 0 && (
-				<div className="flex flex-wrap gap-2">
-					{files.map((file, i) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: two picks of one file share every other key
-						<Badge key={`${file.name}-${i}`} variant="outline">
-							<FileIcon />
-							{file.name}
-							<button
-								type="button"
-								aria-label={m.remove_attachment({ name: file.name })}
-								onClick={() => setFiles(files.filter((f) => f !== file))}
+				footer={
+					<>
+						{mention && matches.length > 0 && (
+							<div
+								aria-label={m.comment_mention()}
+								role="listbox"
+								className="flex max-h-48 flex-col overflow-y-auto rounded-md border bg-popover p-1 text-sm shadow-md"
 							>
-								<XIcon className="size-3" />
-							</button>
-						</Badge>
-					))}
-				</div>
-			)}
-			<div className="flex flex-wrap items-center gap-2">
-				<input
-					ref={picker}
-					type="file"
-					multiple
-					hidden
-					onChange={(event) => {
-						const picked = [...(event.target.files ?? [])];
-						event.target.value = "";
-						setFiles([...files, ...picked]);
-					}}
-				/>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					disabled={!page.conversationId}
-					onClick={() => picker.current?.click()}
-				>
-					<PlusIcon data-icon="inline-start" />
-					{m.attach_files()}
-				</Button>
-				<div className="ml-auto flex items-center gap-2">
-					<Button
-						type="button"
-						disabled={!text.trim() || sending}
-						onClick={() => void send()}
-					>
-						{sending && (
-							<Loader2Icon className="animate-spin" data-icon="inline-start" />
+								{matches.map((member) => (
+									<button
+										key={`${member.actorKind}:${member.actorId}`}
+										type="button"
+										role="option"
+										aria-selected={false}
+										className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted"
+										onMouseDown={(event) => event.preventDefault()}
+										onClick={() => chooseMention(member)}
+									>
+										{member.actorKind === "agent" && (
+											<BotIcon className="size-3.5" />
+										)}
+										<span>
+											{memberName(members, member.actorKind, member.actorId)}
+										</span>
+									</button>
+								))}
+							</div>
 						)}
-						{m.comment_submit()}
-					</Button>
-				</div>
-			</div>
-			{error && <p className="text-sm text-destructive">{error}</p>}
+						{files.length > 0 && (
+							<div className="flex flex-wrap gap-2">
+								{files.map((file, i) => (
+									// biome-ignore lint/suspicious/noArrayIndexKey: two picks of one file share every other key
+									<Badge key={`${file.name}-${i}`} variant="outline">
+										<FileIcon />
+										{file.name}
+										<button
+											type="button"
+											aria-label={m.remove_attachment({ name: file.name })}
+											onClick={() => setFiles(files.filter((f) => f !== file))}
+										>
+											<XIcon className="size-3" />
+										</button>
+									</Badge>
+								))}
+							</div>
+						)}
+						<div className="flex flex-wrap items-center gap-2">
+							<input
+								ref={picker}
+								type="file"
+								multiple
+								hidden
+								onChange={(event) => {
+									const picked = [...(event.target.files ?? [])];
+									event.target.value = "";
+									setFiles([...files, ...picked]);
+								}}
+							/>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								disabled={!page.conversationId}
+								onClick={() => picker.current?.click()}
+							>
+								<PlusIcon data-icon="inline-start" />
+								{m.attach_files()}
+							</Button>
+							<div className="ml-auto flex items-center gap-2">
+								<Button
+									type="button"
+									disabled={!text.trim() || sending}
+									onClick={() => void send()}
+								>
+									{sending && (
+										<Loader2Icon
+											className="animate-spin"
+											data-icon="inline-start"
+										/>
+									)}
+									{m.comment_submit()}
+								</Button>
+							</div>
+						</div>
+						{error && <p className="text-sm text-destructive">{error}</p>}
+					</>
+				}
+			/>
 		</div>
 	);
 }

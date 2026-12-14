@@ -47,8 +47,24 @@ The User behind an Agent Member: the Agent's Runs use this User's Spending Limit
 _Avoid_: Owner (the Project's), delegate, parent
 
 **Issue**:
-An optional contract in a Project: a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: Project Conversations exist without it, and an Issue is created from a Project Conversation or on its own. Any Project Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Project for life and never moves. Its creator or the Project Owner may delete it; deleting it deletes its comment conversation, while any Project Conversation it was copied from stays. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
+An optional contract in a Project: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, an optional Parent Issue with its own Sub-issues, display-only Issue Relations to other Issues in the same Project, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: Project Conversations exist without it, and an Issue is created from a Project Conversation or on its own. Any Project Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Project for life and never moves; its Parent Issue is in the same Project and the tree nests at most eight levels deep. Its creator or the Project Owner may delete it; deleting it leaves its direct Sub-issues alive and unparented, and deletes its comment conversation, while any Project Conversation it was copied from stays. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
 _Avoid_: Task (unless it is an Issue Type's name), ticket, card
+
+**Issue Number**:
+The immutable integer a Project assigns to each Issue when it is created, unique within that Project and shown as `#N`. Numbers start at 1 per Project; a Project keeps a counter incremented in the same transaction as the Issue, so a failed or rolled-back creation consumes none, and deleting an Issue never reuses its number. Issues created before numbers existed were numbered in creation order. Routes and copied links stay UUID-based, with no project key prefix.
+_Avoid_: Key (a prefix like `PROJ-12`), id
+
+**Parent Issue**:
+An Issue that another Issue is a direct Sub-issue of, in the same Project. An Issue has at most one Parent Issue; setting, changing or removing it is recorded in Activity as `issue_parent_changed`. A Parent Issue may itself be a Sub-issue, up to eight levels of nesting in total with the root at level 1, and has at most 100 direct Sub-issues. Deleting a Parent Issue leaves its direct Sub-issues alive and unparented.
+_Avoid_: Epic, umbrella
+
+**Sub-issue**:
+An Issue whose Parent Issue is another Issue in the same Project. A new Sub-issue inherits its Parent Issue's Issue Type and priority when they are not given, takes the Project's default Status and the creator as Participant, and keeps its own Issue Number. A Parent Issue shows its direct Sub-issues ordered by number and progress counting those whose Status type is `done`; deleting the Parent Issue unparents its direct Sub-issues rather than deleting them.
+_Avoid_: Subtask, child task
+
+**Issue Relation**:
+A display-only link between two Issues of the same Project, seen from each Issue as `blocks`, `blocked_by` or `related`. Storage is normalized: `blocks` is directed blocker → blocked, a client's `blocked_by` is stored as the reverse `blocks`, and `related` is symmetric and stored once with the Issue id pair in canonical order. An Issue pair has at most one relation in any direction or kind; an Issue cannot relate to itself or to another Project's Issue. Owners and Editors add and remove relations, all Members read them from both sides, and adding or removing writes `issue_relation_added` or `issue_relation_removed` Activity on the Issue whose endpoint acted. Deleting either Issue cascades its relation rows. Relations are display-only: they never change a Status, block writes or change permissions.
+_Avoid_: Dependency, Link (a Link is a titled URL, pull request or document), Parent Issue (that is hierarchy)
 
 **Issue Type**:
 A Project-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Project starts with Task (default), Bug and Feature, and may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
@@ -82,7 +98,7 @@ A private conversation a User holds with an Agent about a Project: a title, mess
 _Avoid_: Thread, Project Chat, chat room, temporary chat
 
 **Activity**:
-An immutable Project event: an Issue created or its Status changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed. Comments are not Activities; they are messages in an Issue's comment conversation, and private Project Conversations write none. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Project event: an Issue created, deleted, its Status or Parent Issue changed, an Issue Relation added or removed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed. Comments are not Activities; they are messages in an Issue's comment conversation, and private Project Conversations write none. The Project Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:

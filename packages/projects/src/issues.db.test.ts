@@ -16,7 +16,6 @@ const {
 	listActivity,
 	listIssueTypes,
 	listIssues,
-	listParticipants,
 	listStatuses,
 	removeParticipant,
 	addParticipant,
@@ -32,7 +31,9 @@ const limitIssuesTo = (maxIssuesPerProject: number) =>
 			max_projects_per_user, max_collaborators_per_project, max_issues_per_project)
 			values (1, 10, 3600, 10, 50, 1800, 2, '{"mode":"unlimited"}', 'UTC', 20, 20, ${maxIssuesPerProject})`,
 	);
-const { createIssue, getIssue } = await import("./issues.ts");
+const { createIssue, createIssueIn, getIssue, listParticipants } = await import(
+	"./issues.ts"
+);
 
 /** A User who has signed in at least once, as the email lookup reads them. */
 const addUser = (id: string, email: string | null) =>
@@ -96,6 +97,175 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 			"issue_created",
 			"issue_participant_added",
 		]);
+	});
+
+	it("numbers Issues sequentially from 1 within a Project and exposes number everywhere", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const first = await createIssue("user", "owner", projectId, {
+			title: "First",
+		});
+		const second = await createIssue("user", "owner", projectId, {
+			title: "Second",
+		});
+
+		expect(first.number).toBe(1);
+		expect(second.number).toBe(2);
+		expect(
+			(await getIssue("user", "owner", projectId, first.id)).issue.number,
+		).toBe(1);
+		expect(
+			Object.fromEntries(
+				(await listIssues("user", "owner", projectId)).issues.map((row) => [
+					row.title,
+					row.number,
+				]),
+			),
+		).toEqual({ First: 1, Second: 2 });
+	});
+
+	it("allocates distinct consecutive numbers to concurrent creates", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const created = await Promise.all(
+			Array.from({ length: 8 }, (_, index) =>
+				createIssue("user", "owner", projectId, { title: `Issue ${index}` }),
+			),
+		);
+		expect(created.map((issue) => issue.number).sort((a, b) => a - b)).toEqual([
+			1, 2, 3, 4, 5, 6, 7, 8,
+		]);
+	});
+
+	it("numbers independently per Project and never reuses a deleted number", async () => {
+		const paper = await createProject("owner", { name: "Paper" });
+		const other = await createProject("owner", { name: "Other" });
+		const first = await createIssue("user", "owner", paper, { title: "First" });
+		const second = await createIssue("user", "owner", paper, {
+			title: "Second",
+		});
+		const otherFirst = await createIssue("user", "owner", other, {
+			title: "Other first",
+		});
+
+		expect([first.number, second.number, otherFirst.number]).toEqual([1, 2, 1]);
+
+		await deleteIssue("user", "owner", paper, second.id);
+		const third = await createIssue("user", "owner", paper, { title: "Third" });
+		expect(third.number).toBe(3);
+	});
+
+	it("creates a sub-issue with its parent, inheriting Type and Priority and keeping its own number", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const types = await listIssueTypes("user", "owner", projectId);
+		const statuses = await listStatuses("user", "owner", projectId);
+		const task = types.find((type) => type.isDefault)!;
+		const bug = types.find((type) => type.name === "Bug")!;
+		const parent = await createIssue("user", "owner", projectId, {
+			title: "Parent",
+			typeId: bug.id,
+			priority: "urgent",
+			statusId: statuses.find((status) => status.type === "done")!.id,
+		});
+
+		const child = await createIssue("user", "owner", projectId, {
+			title: "Child",
+			parentId: parent.id,
+		});
+
+		expect(child).toEqual(
+			expect.objectContaining({
+				parentId: parent.id,
+				typeId: bug.id,
+				priority: "urgent",
+				number: 2,
+			}),
+		);
+		const detail = await getIssue("user", "owner", projectId, child.id);
+		expect(detail.status).toEqual(
+			expect.objectContaining({ name: "Todo", type: "todo" }),
+		);
+		expect(detail.participants).toEqual([
+			expect.objectContaining({
+				actorKind: "user",
+				actorId: "owner",
+			}),
+		]);
+		expect(
+			detail.activity.find((event) => event.kind === "issue_created")?.payload,
+		).toEqual(expect.objectContaining({ parentId: parent.id }));
+
+		const explicit = await createIssue("user", "owner", projectId, {
+			title: "Explicit",
+			parentId: parent.id,
+			typeId: task.id,
+			priority: "low",
+		});
+		expect(explicit).toEqual(
+			expect.objectContaining({
+				parentId: parent.id,
+				typeId: task.id,
+				priority: "low",
+			}),
+		);
+	});
+
+	it("refuses a missing or other-Project parent on create", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const other = await createProject("owner", { name: "Other" });
+		const foreign = await createIssue("user", "owner", other, {
+			title: "Foreign",
+		});
+
+		await expect(
+			createIssue("user", "owner", projectId, {
+				title: "Orphan",
+				parentId: foreign.id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "invalid_parent" });
+		await expect(
+			createIssue("user", "owner", projectId, {
+				title: "Orphan",
+				parentId: "00000000-0000-0000-0000-000000000000",
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "not_found" });
+	});
+
+	it("keeps the number immutable when an Issue is updated", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Original",
+		});
+		const updated = await updateIssue("user", "owner", projectId, issue.id, {
+			title: "Renamed",
+		});
+		expect(updated.title).toBe("Renamed");
+		expect(updated.number).toBe(1);
+		expect(
+			(await getIssue("user", "owner", projectId, issue.id)).issue.number,
+		).toBe(1);
+	});
+
+	it("consumes no number when a create fails or rolls back", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const first = await createIssue("user", "owner", projectId, {
+			title: "First",
+		});
+		await expect(
+			createIssue("user", "owner", projectId, { title: "" }),
+		).rejects.toMatchObject({ field: "title", code: "required" });
+		await expect(
+			db.transaction(async (tx) => {
+				await createIssueIn(tx, "user", "owner", projectId, {
+					title: "Rolled back",
+				});
+				throw new Error("boom");
+			}),
+		).rejects.toThrow("boom");
+
+		const second = await createIssue("user", "owner", projectId, {
+			title: "Second",
+		});
+		expect(first.number).toBe(1);
+		expect(second.number).toBe(2);
 	});
 
 	it("lets an Agent Editor create an Issue exactly as a User Editor does", async () => {
@@ -342,6 +512,73 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 		expect(rows.get("Solo")?.linkCount).toBe(0);
 	});
 
+	it("lists parentId and direct sub-issue progress counts on every row", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const statuses = await listStatuses("user", "owner", projectId);
+		const done = statuses.find((status) => status.type === "done")!;
+		const parent = await createIssue("user", "owner", projectId, {
+			title: "Parent",
+		});
+		const childDone = await createIssue("user", "owner", projectId, {
+			title: "Child done",
+			parentId: parent.id,
+			statusId: done.id,
+		});
+		const childTodo = await createIssue("user", "owner", projectId, {
+			title: "Child todo",
+			parentId: parent.id,
+		});
+		await createIssue("user", "owner", projectId, {
+			title: "Grandchild done",
+			parentId: childTodo.id,
+			statusId: done.id,
+		});
+		await createIssue("user", "owner", projectId, { title: "Solo" });
+
+		const rows = new Map(
+			(await listIssues("user", "owner", projectId)).issues.map((row) => [
+				row.title,
+				row,
+			]),
+		);
+		expect(rows.get("Parent")).toEqual(
+			expect.objectContaining({
+				parentId: null,
+				subIssueTotal: 2,
+				subIssueDone: 1,
+			}),
+		);
+		expect(rows.get("Child done")).toEqual(
+			expect.objectContaining({
+				parentId: parent.id,
+				subIssueTotal: 0,
+				subIssueDone: 0,
+			}),
+		);
+		expect(rows.get("Child todo")).toEqual(
+			expect.objectContaining({
+				id: childTodo.id,
+				parentId: parent.id,
+				subIssueTotal: 1,
+				subIssueDone: 1,
+			}),
+		);
+		expect(rows.get("Child done")?.id).toBe(childDone.id);
+		expect(rows.get("Grandchild done")).toEqual(
+			expect.objectContaining({
+				subIssueTotal: 0,
+				subIssueDone: 0,
+			}),
+		);
+		expect(rows.get("Solo")).toEqual(
+			expect.objectContaining({
+				parentId: null,
+				subIssueTotal: 0,
+				subIssueDone: 0,
+			}),
+		);
+	});
+
 	it("filters by Type, Status, Participant and title/body search", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
@@ -461,6 +698,273 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				},
 			),
 		).rejects.toMatchObject({ field: "issueId", code: "not_found" });
+	});
+
+	it("sets, changes and removes an Issue's parent, recording issue_parent_changed only on real changes", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const first = await createIssue("user", "owner", projectId, {
+			title: "First parent",
+		});
+		const second = await createIssue("user", "owner", projectId, {
+			title: "Second parent",
+		});
+		const child = await createIssue("user", "owner", projectId, {
+			title: "Child",
+		});
+
+		const attached = await updateIssue("user", "owner", projectId, child.id, {
+			parentId: first.id,
+		});
+		expect(attached.parentId).toBe(first.id);
+		let detail = await getIssue("user", "owner", projectId, child.id);
+		expect(detail.issue.parentId).toBe(first.id);
+		let events = detail.activity.filter(
+			(event) => event.kind === "issue_parent_changed",
+		);
+		expect(events.map((event) => event.payload)).toEqual([
+			{ from: null, to: first.id },
+		]);
+
+		await updateIssue("user", "owner", projectId, child.id, {
+			parentId: first.id,
+		});
+		detail = await getIssue("user", "owner", projectId, child.id);
+		expect(
+			detail.activity.filter((event) => event.kind === "issue_parent_changed"),
+		).toHaveLength(1);
+
+		const moved = await updateIssue("user", "owner", projectId, child.id, {
+			parentId: second.id,
+		});
+		expect(moved.parentId).toBe(second.id);
+		detail = await getIssue("user", "owner", projectId, child.id);
+		events = detail.activity.filter(
+			(event) => event.kind === "issue_parent_changed",
+		);
+		expect(events.map((event) => event.payload)).toEqual([
+			{ from: null, to: first.id },
+			{ from: first.id, to: second.id },
+		]);
+
+		const cleared = await updateIssue("user", "owner", projectId, child.id, {
+			parentId: null,
+		});
+		expect(cleared.parentId).toBeNull();
+		detail = await getIssue("user", "owner", projectId, child.id);
+		expect(
+			detail.activity
+				.filter((event) => event.kind === "issue_parent_changed")
+				.map((event) => event.payload),
+		).toEqual([
+			{ from: null, to: first.id },
+			{ from: first.id, to: second.id },
+			{ from: second.id, to: null },
+		]);
+	});
+
+	it("rejects a missing, other-Project, self or descendant parent on update", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const other = await createProject("owner", { name: "Other" });
+		const foreign = await createIssue("user", "owner", other, {
+			title: "Foreign",
+		});
+		const root = await createIssue("user", "owner", projectId, {
+			title: "Root",
+		});
+		const child = await createIssue("user", "owner", projectId, {
+			title: "Child",
+			parentId: root.id,
+		});
+		const grandchild = await createIssue("user", "owner", projectId, {
+			title: "Grandchild",
+			parentId: child.id,
+		});
+
+		await expect(
+			updateIssue("user", "owner", projectId, root.id, {
+				parentId: "00000000-0000-0000-0000-000000000000",
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "not_found" });
+		await expect(
+			updateIssue("user", "owner", projectId, root.id, {
+				parentId: foreign.id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "invalid_parent" });
+		await expect(
+			updateIssue("user", "owner", projectId, root.id, {
+				parentId: root.id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_cycle" });
+		await expect(
+			updateIssue("user", "owner", projectId, root.id, {
+				parentId: grandchild.id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_cycle" });
+		await expect(
+			updateIssue("user", "owner", projectId, child.id, {
+				parentId: grandchild.id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_cycle" });
+
+		const detail = await getIssue("user", "owner", projectId, root.id);
+		expect(detail.issue.parentId).toBeNull();
+		expect(
+			detail.activity.filter((event) => event.kind === "issue_parent_changed"),
+		).toEqual([]);
+	});
+
+	it("allows eight levels of nesting, rejecting a create or move deeper than that", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const chain = [
+			await createIssue("user", "owner", projectId, { title: "L1" }),
+		];
+		for (let level = 2; level <= 8; level++)
+			chain.push(
+				await createIssue("user", "owner", projectId, {
+					title: `L${level}`,
+					parentId: chain[level - 2].id,
+				}),
+			);
+		expect(chain[7].parentId).toBe(chain[6].id);
+
+		await expect(
+			createIssue("user", "owner", projectId, {
+				title: "L9",
+				parentId: chain[7].id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_depth" });
+
+		const branch = [
+			await createIssue("user", "owner", projectId, { title: "B1" }),
+		];
+		branch.push(
+			await createIssue("user", "owner", projectId, {
+				title: "B2",
+				parentId: branch[0].id,
+			}),
+		);
+		branch.push(
+			await createIssue("user", "owner", projectId, {
+				title: "B3",
+				parentId: branch[1].id,
+			}),
+		);
+		// a 3-level subtree below a level-6 parent would reach level 9
+		await expect(
+			updateIssue("user", "owner", projectId, branch[0].id, {
+				parentId: chain[5].id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_depth" });
+		const moved = await updateIssue("user", "owner", projectId, branch[0].id, {
+			parentId: chain[4].id,
+		});
+		expect(moved.parentId).toBe(chain[4].id);
+	});
+
+	it("caps a parent at 100 direct sub-issues on create and move", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const parent = await createIssue("user", "owner", projectId, {
+			title: "Crowded",
+		});
+		for (let index = 0; index < 100; index++)
+			await createIssue("user", "owner", projectId, {
+				title: `Child ${index}`,
+				parentId: parent.id,
+			});
+
+		await expect(
+			createIssue("user", "owner", projectId, {
+				title: "One too many",
+				parentId: parent.id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_limit" });
+
+		const mover = await createIssue("user", "owner", projectId, {
+			title: "Mover",
+		});
+		await expect(
+			updateIssue("user", "owner", projectId, mover.id, {
+				parentId: parent.id,
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_limit" });
+	});
+
+	it("rejects a cycle and writes canonical parent ids when ids are given in uppercase", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const root = await createIssue("user", "owner", projectId, {
+			title: "Root",
+		});
+		const child = await createIssue("user", "owner", projectId, {
+			title: "Child",
+			parentId: root.id,
+		});
+		const grandchild = await createIssue("user", "owner", projectId, {
+			title: "Grandchild",
+			parentId: child.id,
+		});
+		const other = await createIssue("user", "owner", projectId, {
+			title: "Other",
+		});
+
+		await expect(
+			updateIssue("user", "owner", projectId, root.id.toUpperCase(), {
+				parentId: grandchild.id.toUpperCase(),
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_cycle" });
+
+		const attached = await updateIssue(
+			"user",
+			"owner",
+			projectId,
+			child.id.toUpperCase(),
+			{ parentId: other.id.toUpperCase() },
+		);
+		expect(attached).toEqual(
+			expect.objectContaining({ id: child.id, parentId: other.id }),
+		);
+		let events = (await getIssue("user", "owner", projectId, child.id)).activity
+			.filter((event) => event.kind === "issue_parent_changed")
+			.map((event) => event.payload);
+		expect(events).toEqual([{ from: root.id, to: other.id }]);
+
+		// setting the same parent with a different spelling is not a change
+		await updateIssue("user", "owner", projectId, child.id.toUpperCase(), {
+			parentId: other.id.toUpperCase(),
+		});
+		events = (await getIssue("user", "owner", projectId, child.id)).activity
+			.filter((event) => event.kind === "issue_parent_changed")
+			.map((event) => event.payload);
+		expect(events).toEqual([{ from: root.id, to: other.id }]);
+	});
+
+	it("rejects a cycle under concurrent opposite-direction parent moves", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const a = await createIssue("user", "owner", projectId, { title: "A" });
+		const b = await createIssue("user", "owner", projectId, { title: "B" });
+
+		const outcomes = await Promise.all([
+			updateIssue("user", "owner", projectId, a.id, { parentId: b.id }).then(
+				() => "ok" as const,
+				(error: unknown) => error,
+			),
+			updateIssue("user", "owner", projectId, b.id, { parentId: a.id }).then(
+				() => "ok" as const,
+				(error: unknown) => error,
+			),
+		]);
+		expect(outcomes.filter((outcome) => outcome === "ok")).toHaveLength(1);
+		const failure = outcomes.find((outcome) => outcome !== "ok");
+		expect(failure).toMatchObject({ field: "parentId", code: "parent_cycle" });
+
+		const [savedA, savedB] = await Promise.all([
+			getIssue("user", "owner", projectId, a.id),
+			getIssue("user", "owner", projectId, b.id),
+		]);
+		const parents = [
+			[savedA.issue.id, savedA.issue.parentId],
+			[savedB.issue.id, savedB.issue.parentId],
+		];
+		expect(parents.filter(([, parentId]) => parentId !== null)).toHaveLength(1);
 	});
 
 	it("writes status_changed only when the Status actually moves", async () => {
@@ -764,6 +1268,143 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				})
 			).events.map((event) => event.kind),
 		).toContain("issue_deleted");
+	});
+
+	it("returns the parent, direct sub-issues ordered by number and direct-child progress", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const types = await listIssueTypes("user", "owner", projectId);
+		const statuses = await listStatuses("user", "owner", projectId);
+		const task = types.find((type) => type.isDefault)!;
+		const bug = types.find((type) => type.name === "Bug")!;
+		const todo = statuses.find((status) => status.type === "todo")!;
+		const done = statuses.find((status) => status.type === "done")!;
+		const parent = await createIssue("user", "owner", projectId, {
+			title: "Parent",
+		});
+		const firstChild = await createIssue("user", "owner", projectId, {
+			title: "First child",
+			parentId: parent.id,
+		});
+		const secondChild = await createIssue("user", "owner", projectId, {
+			title: "Second child",
+			parentId: parent.id,
+			typeId: bug.id,
+			statusId: done.id,
+		});
+		await createIssue("user", "owner", projectId, {
+			title: "Grandchild",
+			parentId: firstChild.id,
+			statusId: done.id,
+		});
+
+		const detail = await getIssue("user", "owner", projectId, parent.id);
+		expect(detail.parent).toBeNull();
+		expect(detail.subIssues).toEqual([
+			{
+				id: firstChild.id,
+				number: 2,
+				title: "First child",
+				type: {
+					id: task.id,
+					name: "Task",
+					icon: task.icon,
+					color: task.color,
+					position: task.position,
+					isDefault: true,
+				},
+				status: {
+					id: todo.id,
+					name: "Todo",
+					type: "todo",
+					position: todo.position,
+				},
+			},
+			{
+				id: secondChild.id,
+				number: 3,
+				title: "Second child",
+				type: {
+					id: bug.id,
+					name: "Bug",
+					icon: bug.icon,
+					color: bug.color,
+					position: bug.position,
+					isDefault: false,
+				},
+				status: {
+					id: done.id,
+					name: "Done",
+					type: "done",
+					position: done.position,
+				},
+			},
+		]);
+		expect(detail.progress).toEqual({ total: 2, done: 1 });
+
+		const childDetail = await getIssue(
+			"user",
+			"owner",
+			projectId,
+			firstChild.id,
+		);
+		expect(childDetail.parent).toEqual({
+			id: parent.id,
+			number: 1,
+			title: "Parent",
+			type: {
+				id: task.id,
+				name: "Task",
+				icon: task.icon,
+				color: task.color,
+				position: task.position,
+				isDefault: true,
+			},
+			status: {
+				id: todo.id,
+				name: "Todo",
+				type: "todo",
+				position: todo.position,
+			},
+		});
+		expect(childDetail.subIssues.map((issue) => issue.title)).toEqual([
+			"Grandchild",
+		]);
+		expect(childDetail.progress).toEqual({ total: 1, done: 1 });
+	});
+
+	it("deletes a parent leaving its direct children alive and unparented, without per-child events", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const parent = await createIssue("user", "owner", projectId, {
+			title: "Parent",
+		});
+		const child = await createIssue("user", "owner", projectId, {
+			title: "Child",
+			parentId: parent.id,
+		});
+		const grandchild = await createIssue("user", "owner", projectId, {
+			title: "Grandchild",
+			parentId: child.id,
+		});
+
+		await deleteIssue("user", "owner", projectId, parent.id);
+
+		const remaining = await db
+			.select()
+			.from(schema.issue)
+			.where(eq(schema.issue.projectId, projectId));
+		expect(remaining.map((row) => [row.id, row.parentId]).sort()).toEqual(
+			[
+				[child.id, null],
+				[grandchild.id, child.id],
+			].sort(),
+		);
+		const childDetail = await getIssue("user", "owner", projectId, child.id);
+		expect(childDetail.issue.parentId).toBeNull();
+		expect(
+			childDetail.activity.filter(
+				(event) => event.kind === "issue_parent_changed",
+			),
+		).toEqual([]);
 	});
 
 	it("lets the Owner or the creator delete, refusing every other Editor", async () => {

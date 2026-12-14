@@ -260,6 +260,7 @@ describe.skipIf(!url)("Project Statuses (Postgres)", () => {
 		const [, doing] = await listStatuses("user", "owner", id);
 		await db.insert(schema.issue).values({
 			projectId: id,
+			number: 1,
 			typeId: issueType.id,
 			title: "An Issue",
 			statusId: doing.id,
@@ -281,6 +282,7 @@ describe.skipIf(!url)("Project Statuses (Postgres)", () => {
 		await deleteStatus("user", "owner", id, doing.id);
 		await db.insert(schema.issue).values({
 			projectId: id,
+			number: 1,
 			typeId: issueType.id,
 			title: "An Issue",
 			statusId: done.id,

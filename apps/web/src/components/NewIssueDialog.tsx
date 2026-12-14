@@ -1,5 +1,5 @@
 import { XIcon } from "lucide-react";
-import { IssueForm } from "#/components/IssueForm";
+import { type InitialIssueParent, IssueForm } from "#/components/IssueForm";
 import { Button } from "#/components/ui/button";
 import {
 	Dialog,
@@ -9,6 +9,7 @@ import {
 	DialogTitle,
 } from "#/components/ui/dialog";
 import type {
+	IssueListSummary,
 	IssueType,
 	ProjectMember,
 	ProjectStatus,
@@ -16,7 +17,7 @@ import type {
 } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
-/** The centered Create issue modal: the shared Issue form, with the title focused and no destination tabs. */
+/** The compact centered Create issue modal: borderless title, Markdown description, property pills and Fields. */
 export function NewIssueDialog({
 	open,
 	onOpenChange,
@@ -25,7 +26,10 @@ export function NewIssueDialog({
 	statuses,
 	typeFields,
 	members,
+	issues,
 	currentUserId,
+	initialParent,
+	stayOpenOnCreate,
 	onCreated,
 }: {
 	open: boolean;
@@ -35,7 +39,11 @@ export function NewIssueDialog({
 	statuses: ProjectStatus[];
 	typeFields: TypeFields;
 	members: ProjectMember[];
+	/** The Project's loaded Issues, for the Parent picker. */
+	issues: IssueListSummary[];
 	currentUserId: string;
+	initialParent?: InitialIssueParent;
+	stayOpenOnCreate?: boolean;
 	onCreated: (issueId: string) => void;
 }) {
 	return (
@@ -43,26 +51,35 @@ export function NewIssueDialog({
 			<DialogContent
 				initialFocus={() => document.getElementById("new-issue-title")}
 				showCloseButton={false}
-				className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-y-auto p-4 sm:max-w-[42rem]"
+				className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 sm:max-w-[42rem]"
 			>
 				<DialogHeader className="flex-row items-center justify-between gap-2">
-					<DialogTitle>{m.issue_new()}</DialogTitle>
+					<DialogTitle className="text-sm font-medium text-muted-foreground">
+						{initialParent ? m.issue_sub_issue_new() : m.issue_new()}
+					</DialogTitle>
 					<DialogClose
 						render={
-							<Button variant="ghost" size="icon-sm" aria-label={m.close()} />
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon-sm"
+								aria-label={m.close()}
+							/>
 						}
 					>
 						<XIcon />
 					</DialogClose>
 				</DialogHeader>
 				<IssueForm
-					dialog
 					projectId={projectId}
 					types={types}
 					statuses={statuses}
 					typeFields={typeFields}
 					members={members}
+					issues={issues}
 					currentUserId={currentUserId}
+					initialParent={initialParent}
+					stayOpenOnCreate={stayOpenOnCreate}
 					onCreated={onCreated}
 				/>
 			</DialogContent>
