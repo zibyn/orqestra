@@ -37,7 +37,7 @@
   "project_settings_brief": "项目简报",
   "project_settings_members": "成员",
   "project_settings_statuses": "状态",
-  "project_settings_types": "议题类型与字段",
+  "project_settings_types": "议题类型",
   "project_settings_usage": "用量",
   "project_settings_danger": "归档与删除",
   "project_archive": "归档项目",
@@ -53,6 +53,7 @@
   "project_usage_total": "合计",
   "project_tabs": "项目标签页",
   "project_tab_issues": "议题",
+  "project_tab_brief": "简报",
   "project_tab_chats": "对话",
   "project_tab_activity": "活动",
   "project_tab_files": "文件",
@@ -1011,7 +1012,7 @@
   "status_error_required": "名称不能为空。",
   "status_error_too_long": "名称最多 50 个字符。",
   "status_error_unknown": "请求失败。",
-  "settings_hint": "重命名项目并编辑描述。项目简报是每次运行都能看到的共享背景。",
+  "settings_hint": "重命名项目并编辑描述。",
   "settings_name": "项目名称",
   "settings_description": "描述",
   "settings_save": "保存项目",
@@ -1025,6 +1026,14 @@
   "markdown_link": "链接",
   "markdown_bullet_list": "无序列表",
   "markdown_numbered_list": "有序列表",
-  "markdown_preview_empty": "暂无可预览的内容。"
-
+  "markdown_preview_empty": "暂无可预览的内容。",
+  "settings_nav": "设置分区",
+  "settings_group_project": "项目",
+  "settings_group_danger": "危险区域",
+  "settings_saving": "正在保存…",
+  "settings_retry": "重试",
+  "project_archive_confirm_action": "归档",
+  "project_unarchive_confirm": "取消归档 {name}？成员将可以再次编辑并运行它。",
+  "project_unarchive_confirm_action": "取消归档",
+  "project_delete_confirm_action": "永久删除"
 }

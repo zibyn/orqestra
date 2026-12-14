@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ChevronLeftIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IssueTypeFieldsSettings } from "#/components/IssueTypeFieldsSettings";
 import { ProjectMembers } from "#/components/ProjectMembers";
 import { ProjectStatuses } from "#/components/ProjectStatuses";
@@ -12,8 +12,24 @@ import {
 	CardHeader,
 	CardTitle,
 } from "#/components/ui/card";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "#/components/ui/dialog";
 import { Field, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import {
+	Select,
+	SelectContent,
+	SelectGroup,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "#/components/ui/select";
 import {
 	Table,
 	TableBody,
@@ -35,12 +51,12 @@ import type {
 } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import { type UsagePreset, usageRange } from "#/lib/usage";
+import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
 export const settingsSections = [
 	"general",
-	"brief",
 	"members",
 	"statuses",
 	"types",
@@ -61,7 +77,6 @@ type SettingsProject = {
 
 const sectionLabels: Record<SettingsSection, () => string> = {
 	general: m.project_settings_general,
-	brief: m.project_settings_brief,
 	members: m.project_settings_members,
 	statuses: m.project_settings_statuses,
 	types: m.project_settings_types,
@@ -69,9 +84,27 @@ const sectionLabels: Record<SettingsSection, () => string> = {
 	danger: m.project_settings_danger,
 };
 
+const navGroups: {
+	id: string;
+	label: () => string;
+	sections: SettingsSection[];
+}[] = [
+	{
+		id: "project",
+		label: m.settings_group_project,
+		sections: ["general", "members", "statuses", "types", "usage"],
+	},
+	{
+		id: "danger",
+		label: m.settings_group_danger,
+		sections: ["danger"],
+	},
+];
+
 /**
- * A Project's administration, opened from its header: general details, the Brief, Members, Statuses,
- * Issue Types and Fields, Usage, and the archive/delete actions. Not one of the content tabs.
+ * A Project's administration in settings: a grouped left nav beside one section pane. Sections are
+ * driven by `?tab=settings&section=<section>`; General, Members, Statuses, Issue Types, Usage, and
+ * the Owner-only Archive and delete page.
  */
 export function ProjectSettings({
 	project,
@@ -96,19 +129,43 @@ export function ProjectSettings({
 	fields: FieldDefinition[];
 	typeFields: TypeFields;
 }) {
+	const navigate = useNavigate();
 	const owner = project.myRole === "owner";
 	const archived = project.state !== "active";
+	const dangerAvailable = owner && project.state !== "deleting";
+	const activeSection: SettingsSection =
+		section && (section !== "danger" || dangerAvailable) ? section : "general";
 
-	// an old ?tab=members or ?tab=statuses link lands on that section
+	// a non-Owner deep link to the Owner-only page lands on General
 	useEffect(() => {
-		if (!section) return;
-		document
-			.getElementById(`settings-${section}`)
-			?.scrollIntoView({ block: "start" });
-	}, [section]);
+		if (section !== "danger" || dangerAvailable) return;
+		void navigate({
+			to: "/projects/$projectId",
+			params: { projectId: project.id },
+			search: (prev) => ({ ...prev, tab: "settings", section: "general" }),
+			replace: true,
+		});
+	}, [section, dangerAvailable, navigate, project.id]);
+	const visibleGroups = navGroups
+		.map((group) => ({
+			...group,
+			sections: group.sections.filter(
+				(value) => value !== "danger" || dangerAvailable,
+			),
+		}))
+		.filter((group) => group.sections.length > 0);
+	const visibleSections = visibleGroups.flatMap((group) => group.sections);
+
+	function selectSection(next: SettingsSection) {
+		void navigate({
+			to: "/projects/$projectId",
+			params: { projectId: project.id },
+			search: (prev) => ({ ...prev, tab: "settings", section: next }),
+		});
+	}
 
 	return (
-		<div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
+		<div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<Button
 					variant="ghost"
@@ -127,99 +184,150 @@ export function ProjectSettings({
 				<h2 className="text-xl font-semibold">{m.project_settings()}</h2>
 			</div>
 
-			<nav aria-label={m.project_settings()} className="flex flex-wrap gap-1">
-				{settingsSections
-					.filter(
-						(value) =>
-							value !== "danger" || (owner && project.state !== "deleting"),
-					)
-					.map((value) => (
-						<a
-							key={value}
-							href={`#settings-${value}`}
-							className="rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-						>
-							{sectionLabels[value]()}
-						</a>
+			<div className="flex flex-col gap-4 md:grid md:grid-cols-[13rem_minmax(0,1fr)] md:gap-8">
+				<nav
+					aria-label={m.settings_nav()}
+					className="hidden flex-col gap-5 md:flex"
+				>
+					{visibleGroups.map((group) => (
+						<div key={group.id} className="flex flex-col gap-1">
+							<h3 className="px-2 pb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+								{group.label()}
+							</h3>
+							{group.sections.map((value) => {
+								const active = activeSection === value;
+								return (
+									<Link
+										key={value}
+										to="/projects/$projectId"
+										params={{ projectId: project.id }}
+										search={(prev) => ({
+											...prev,
+											tab: "settings",
+											section: value,
+										})}
+										aria-current={active ? "page" : undefined}
+										className={cn(
+											"rounded-md px-2 py-1.5 text-sm transition-colors",
+											active
+												? "bg-muted font-medium text-foreground"
+												: "text-muted-foreground hover:bg-accent hover:text-foreground",
+										)}
+									>
+										{sectionLabels[value]()}
+									</Link>
+								);
+							})}
+						</div>
 					))}
-			</nav>
+				</nav>
 
-			<section id="settings-general" className="scroll-mt-4">
-				<ProjectDetails project={project} canWrite={canWrite} />
-			</section>
+				<div className="md:hidden">
+					<Select
+						items={visibleSections.map((value) => ({
+							value,
+							label: sectionLabels[value](),
+						}))}
+						value={activeSection}
+						onValueChange={(value) => {
+							if (value) selectSection(value as SettingsSection);
+						}}
+					>
+						<SelectTrigger className="w-full" aria-label={m.settings_nav()}>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectGroup>
+								{visibleSections.map((value) => (
+									<SelectItem key={value} value={value}>
+										{sectionLabels[value]()}
+									</SelectItem>
+								))}
+							</SelectGroup>
+						</SelectContent>
+					</Select>
+				</div>
 
-			<section id="settings-brief" className="scroll-mt-4">
-				<ProjectBrief project={project} canWrite={canWrite} />
-			</section>
+				<main className="min-w-0">
+					{activeSection === "general" && (
+						<ProjectGeneral project={project} canWrite={canWrite} />
+					)}
 
-			<section id="settings-members" className="scroll-mt-4">
-				<Card>
-					<CardContent>
-						<ProjectMembers
-							projectId={project.id}
-							members={members}
-							agents={agents}
-							currentUserId={currentUserId}
-							isOwner={owner}
-							canWrite={canWrite}
-							readOnlyNotice={
-								archived
-									? m.project_archived_read_only()
-									: project.myRole !== "owner"
-										? m.member_read_only()
-										: undefined
-							}
-						/>
-					</CardContent>
-				</Card>
-			</section>
+					{activeSection === "members" && (
+						<Card>
+							<CardContent>
+								<ProjectMembers
+									projectId={project.id}
+									members={members}
+									agents={agents}
+									currentUserId={currentUserId}
+									isOwner={owner}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole !== "owner"
+												? m.member_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
 
-			<section id="settings-statuses" className="scroll-mt-4">
-				<Card>
-					<CardContent>
-						<ProjectStatuses
-							projectId={project.id}
-							statuses={statuses}
-							canWrite={canWrite}
-							readOnlyNotice={
-								archived
-									? m.project_archived_read_only()
-									: project.myRole === "viewer"
-										? m.status_read_only()
-										: undefined
-							}
-						/>
-					</CardContent>
-				</Card>
-			</section>
+					{activeSection === "statuses" && (
+						<Card>
+							<CardContent>
+								<ProjectStatuses
+									projectId={project.id}
+									statuses={statuses}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.status_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
 
-			<section id="settings-types" className="scroll-mt-4">
-				<Card>
-					<CardContent>
-						<IssueTypeFieldsSettings
-							projectId={project.id}
-							types={types}
-							fields={fields}
-							typeFields={typeFields}
-							canWrite={canWrite}
-						/>
-					</CardContent>
-				</Card>
-			</section>
+					{activeSection === "types" && (
+						<Card>
+							<CardContent>
+								<IssueTypeFieldsSettings
+									projectId={project.id}
+									types={types}
+									fields={fields}
+									typeFields={typeFields}
+									canWrite={canWrite}
+								/>
+							</CardContent>
+						</Card>
+					)}
 
-			<section id="settings-usage" className="scroll-mt-4">
-				<ProjectUsage projectId={project.id} />
-			</section>
+					{activeSection === "usage" && <ProjectUsage projectId={project.id} />}
 
-			{owner && project.state !== "deleting" && (
-				<ProjectDanger project={project} />
-			)}
+					{activeSection === "danger" && dangerAvailable && (
+						<ProjectDanger project={project} />
+					)}
+				</main>
+			</div>
 		</div>
 	);
 }
 
-/** The Project's name and description, editable by an Owner or Editor while it is active. */
-function ProjectDetails({
+type GeneralDraft = { name: string; description: string };
+
+const generalDraft = (project: SettingsProject): GeneralDraft => ({
+	name: project.name,
+	description: project.description ?? "",
+});
+
+/** The Project's name and description, display-first inline fields that autosave. */
+function ProjectGeneral({
 	project,
 	canWrite,
 }: {
@@ -229,23 +337,110 @@ function ProjectDetails({
 	const router = useRouter();
 	const [name, setName] = useState(project.name);
 	const [description, setDescription] = useState(project.description ?? "");
-	const [saving, setSaving] = useState(false);
-	const [status, setStatus] = useState<"saved" | "failed">();
+	const [status, setStatus] = useState<"saving" | "saved" | "failed">();
+	const draftRef = useRef<GeneralDraft>(generalDraft(project));
+	const savedRef = useRef<GeneralDraft>(generalDraft(project));
+	const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const savingRef = useRef(false);
 
-	async function save(event: React.FormEvent) {
-		event.preventDefault();
-		if (saving || !name.trim()) return;
-		setSaving(true);
-		setStatus(undefined);
+	function clearTimer() {
+		if (timerRef.current) {
+			clearTimeout(timerRef.current);
+			timerRef.current = null;
+		}
+	}
+
+	function scheduleSave() {
+		clearTimer();
+		timerRef.current = setTimeout(() => {
+			timerRef.current = null;
+			void save();
+		}, 800);
+	}
+
+	// adopt server changes while there is no unsaved draft
+	useEffect(() => {
+		const next = { name: project.name, description: project.description ?? "" };
+		if (
+			draftRef.current.name === savedRef.current.name &&
+			draftRef.current.description === savedRef.current.description
+		) {
+			savedRef.current = next;
+			draftRef.current = next;
+			setName(next.name);
+			setDescription(next.description);
+		}
+	}, [project.name, project.description]);
+
+	useEffect(
+		() => () => {
+			if (timerRef.current) clearTimeout(timerRef.current);
+		},
+		[],
+	);
+
+	async function save() {
+		if (!canWrite || savingRef.current) return;
+		const draft = draftRef.current;
+		const patch = { name: draft.name.trim(), description: draft.description };
+		if (
+			patch.name === savedRef.current.name &&
+			patch.description === savedRef.current.description
+		)
+			return;
+		clearTimer();
+		savingRef.current = true;
+		setStatus("saving");
+		let saved = false;
 		try {
 			const { error } = await api()
 				.api.projects({ id: project.id })
-				.patch({ name: name.trim(), description });
-			setStatus(error ? "failed" : "saved");
-			if (!error) await router.invalidate();
+				.patch(patch);
+			if (error) {
+				setStatus("failed");
+			} else {
+				savedRef.current = patch;
+				saved = true;
+				if (
+					draftRef.current.name.trim() === patch.name &&
+					draftRef.current.description === patch.description
+				) {
+					draftRef.current = patch;
+					setName(patch.name);
+					setDescription(patch.description);
+				}
+				setStatus("saved");
+				await router.invalidate();
+			}
+		} catch {
+			setStatus("failed");
 		} finally {
-			setSaving(false);
+			savingRef.current = false;
+			if (
+				saved &&
+				(draftRef.current.name.trim() !== savedRef.current.name ||
+					draftRef.current.description !== savedRef.current.description)
+			)
+				scheduleSave();
 		}
+	}
+
+	function edit(next: GeneralDraft) {
+		draftRef.current = next;
+		setName(next.name);
+		setDescription(next.description);
+		setStatus((current) => (current === "saving" ? current : undefined));
+		scheduleSave();
+	}
+
+	function blur() {
+		clearTimer();
+		void save();
+	}
+
+	function retry() {
+		clearTimer();
+		void save();
 	}
 
 	return (
@@ -256,7 +451,7 @@ function ProjectDetails({
 			</CardHeader>
 			<CardContent>
 				{canWrite ? (
-					<form onSubmit={save} className="flex flex-col gap-3">
+					<div className="flex flex-col gap-5">
 						<Field>
 							<FieldLabel htmlFor="settings-project-name">
 								{m.settings_name()}
@@ -265,10 +460,11 @@ function ProjectDetails({
 								id="settings-project-name"
 								value={name}
 								maxLength={100}
-								onChange={(event) => {
-									setName(event.currentTarget.value);
-									setStatus(undefined);
-								}}
+								className="h-auto border-transparent px-2 py-1.5 text-base font-medium shadow-none hover:border-input focus-visible:border-ring"
+								onChange={(event) =>
+									edit({ ...draftRef.current, name: event.currentTarget.value })
+								}
+								onBlur={blur}
 							/>
 						</Field>
 						<Field>
@@ -280,42 +476,68 @@ function ProjectDetails({
 								value={description}
 								maxLength={500}
 								rows={3}
-								onChange={(event) => {
-									setDescription(event.currentTarget.value);
-									setStatus(undefined);
-								}}
+								className="border-transparent px-2 py-1.5 shadow-none hover:border-input focus-visible:border-ring"
+								onChange={(event) =>
+									edit({
+										...draftRef.current,
+										description: event.currentTarget.value,
+									})
+								}
+								onBlur={blur}
 							/>
 						</Field>
-						<div className="flex items-center gap-3">
-							<Button
-								type="submit"
-								disabled={
-									saving ||
-									!name.trim() ||
-									(name.trim() === project.name &&
-										description === (project.description ?? ""))
-								}
-							>
-								{m.settings_save()}
-							</Button>
+						<div
+							role="status"
+							aria-live="polite"
+							className="flex min-h-7 items-center gap-2 text-sm"
+						>
+							{status === "saving" && (
+								<span className="text-muted-foreground">
+									{m.settings_saving()}
+								</span>
+							)}
 							{status === "saved" && (
-								<p className="text-sm text-muted-foreground">
+								<span className="text-muted-foreground">
 									{m.settings_saved()}
-								</p>
+								</span>
 							)}
 							{status === "failed" && (
-								<p className="text-sm text-destructive">
-									{m.settings_failed()}
-								</p>
+								<>
+									<span className="text-destructive">
+										{m.settings_failed()}
+									</span>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										onClick={retry}
+									>
+										{m.settings_retry()}
+									</Button>
+								</>
 							)}
 						</div>
-					</form>
+					</div>
 				) : (
-					<div className="flex flex-col gap-1 text-sm">
-						<p className="font-medium">{project.name}</p>
-						{project.description && (
-							<p className="text-muted-foreground">{project.description}</p>
-						)}
+					<div className="flex flex-col gap-4">
+						<div className="flex flex-col gap-1">
+							<p className="text-sm font-medium text-muted-foreground">
+								{m.settings_name()}
+							</p>
+							<p className="font-medium">{project.name}</p>
+						</div>
+						<div className="flex flex-col gap-1">
+							<p className="text-sm font-medium text-muted-foreground">
+								{m.settings_description()}
+							</p>
+							{project.description ? (
+								<p className="whitespace-pre-wrap text-sm text-muted-foreground">
+									{project.description}
+								</p>
+							) : (
+								<p className="text-sm text-muted-foreground">—</p>
+							)}
+						</div>
 					</div>
 				)}
 			</CardContent>
@@ -323,154 +545,207 @@ function ProjectDetails({
 	);
 }
 
-/** The shared Brief every Run reads, editable by an Owner or Editor while the Project is active. */
-function ProjectBrief({
-	project,
-	canWrite,
-}: {
-	project: SettingsProject;
-	canWrite: boolean;
-}) {
+/** Archive, unarchive and permanently delete the Project; Owner only, confirmed in dialogs. */
+function ProjectDanger({ project }: { project: SettingsProject }) {
 	const router = useRouter();
-	const [brief, setBrief] = useState(project.brief);
-	const [saving, setSaving] = useState(false);
-	const [status, setStatus] = useState<"saved" | "failed">();
+	const navigate = useNavigate();
+	const [dialog, setDialog] = useState<"archive" | "unarchive" | "delete">();
+	const [deleteName, setDeleteName] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
 
-	async function save(event: React.FormEvent) {
-		event.preventDefault();
-		if (saving) return;
-		setSaving(true);
-		setStatus(undefined);
+	function close() {
+		if (busy) return;
+		setDialog(undefined);
+		setDeleteName("");
+		setError("");
+	}
+
+	async function archive() {
+		if (busy) return;
+		setBusy(true);
+		setError("");
 		try {
-			const { error } = await api()
-				.api.projects({ id: project.id })
-				.patch({ brief });
-			setStatus(error ? "failed" : "saved");
-			if (!error) await router.invalidate();
+			await ok(api().api.projects({ id: project.id }).archive.post());
+			setDialog(undefined);
+			await router.invalidate();
+		} catch (e) {
+			setError(errorText(e));
 		} finally {
-			setSaving(false);
+			setBusy(false);
+		}
+	}
+
+	async function unarchive() {
+		if (busy) return;
+		setBusy(true);
+		setError("");
+		try {
+			await ok(api().api.projects({ id: project.id }).unarchive.post());
+			setDialog(undefined);
+			await router.invalidate();
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function destroy() {
+		if (busy || deleteName !== project.name) return;
+		setBusy(true);
+		setError("");
+		try {
+			await ok(api().api.projects({ id: project.id }).delete());
+			setDialog(undefined);
+			await router.invalidate();
+			await navigate({ to: "/projects" });
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setBusy(false);
 		}
 	}
 
 	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>{m.project_brief()}</CardTitle>
-			</CardHeader>
-			<CardContent>
-				{canWrite ? (
-					<form onSubmit={save} className="flex flex-col gap-3">
-						<Textarea
-							id="project-brief"
-							aria-label={m.project_brief()}
-							value={brief}
-							maxLength={20_000}
-							rows={10}
-							placeholder={m.project_brief_placeholder()}
-							onChange={(event) => {
-								setBrief(event.currentTarget.value);
-								setStatus(undefined);
-							}}
-						/>
-						<div className="flex items-center gap-3">
-							<Button
-								type="submit"
-								disabled={saving || brief === project.brief}
-							>
-								{m.project_brief_save()}
-							</Button>
-							{status === "saved" && (
-								<p className="text-sm text-muted-foreground">
-									{m.project_brief_saved()}
-								</p>
-							)}
-							{status === "failed" && (
-								<p className="text-sm text-destructive">
-									{m.project_brief_failed()}
-								</p>
-							)}
-						</div>
-					</form>
-				) : (
-					<p className="whitespace-pre-wrap text-sm">
-						{project.brief || m.project_brief_empty()}
-					</p>
-				)}
-				<p className="text-xs text-muted-foreground">
-					{m.project_brief_hint()}
-				</p>
-			</CardContent>
-		</Card>
-	);
-}
-
-/** Archive, unarchive and permanently delete the Project; Owner only. */
-function ProjectDanger({ project }: { project: SettingsProject }) {
-	const router = useRouter();
-	const navigate = useNavigate();
-	const [deleteName, setDeleteName] = useState("");
-
-	async function archive() {
-		if (!window.confirm(m.project_archive_confirm({ name: project.name })))
-			return;
-		await ok(api().api.projects({ id: project.id }).archive.post());
-		await router.invalidate();
-	}
-
-	async function unarchive() {
-		await ok(api().api.projects({ id: project.id }).unarchive.post());
-		await router.invalidate();
-	}
-
-	async function destroy() {
-		if (deleteName !== project.name) return;
-		await ok(api().api.projects({ id: project.id }).delete());
-		await router.invalidate();
-		await navigate({ to: "/projects" });
-	}
-
-	return (
-		<Card id="settings-danger" className="scroll-mt-4 ring-destructive/40">
+		<Card className="ring-destructive/40">
 			<CardHeader>
 				<CardTitle className="text-muted-foreground">
 					{m.project_settings_danger()}
 				</CardTitle>
 			</CardHeader>
-			<CardContent>
+			<CardContent className="flex flex-col gap-4">
 				{project.state === "active" ? (
-					<Button variant="outline" onClick={archive}>
+					<Button
+						variant="outline"
+						onClick={() => {
+							setError("");
+							setDialog("archive");
+						}}
+					>
 						{m.project_archive()}
 					</Button>
 				) : (
 					<>
-						<Button variant="outline" onClick={unarchive}>
+						<Button
+							variant="outline"
+							onClick={() => {
+								setError("");
+								setDialog("unarchive");
+							}}
+						>
 							{m.project_unarchive()}
 						</Button>
-						<div className="flex flex-col gap-3">
+						<div className="flex flex-col items-start gap-3 rounded-lg border border-destructive/30 p-4">
 							<p className="text-sm text-muted-foreground">
 								{m.project_delete_hint()}
 							</p>
-							<Field>
-								<FieldLabel htmlFor="delete-project-name">
-									{m.project_delete_confirm_label()}
-								</FieldLabel>
-								<Input
-									id="delete-project-name"
-									value={deleteName}
-									onChange={(event) => setDeleteName(event.currentTarget.value)}
-								/>
-							</Field>
 							<Button
 								variant="destructive"
-								disabled={deleteName !== project.name}
-								onClick={destroy}
+								onClick={() => {
+									setError("");
+									setDeleteName("");
+									setDialog("delete");
+								}}
 							>
 								{m.project_delete()}
 							</Button>
 						</div>
 					</>
 				)}
+				{error && dialog === undefined && (
+					<p className="text-sm text-destructive">{error}</p>
+				)}
 			</CardContent>
+
+			<Dialog
+				open={dialog === "archive"}
+				onOpenChange={(open) => {
+					if (!open) close();
+				}}
+			>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>{m.project_archive()}</DialogTitle>
+						<DialogDescription>
+							{m.project_archive_confirm({ name: project.name })}
+						</DialogDescription>
+					</DialogHeader>
+					{error && <p className="text-sm text-destructive">{error}</p>}
+					<DialogFooter>
+						<Button variant="outline" disabled={busy} onClick={close}>
+							{m.cancel()}
+						</Button>
+						<Button disabled={busy} onClick={() => void archive()}>
+							{m.project_archive_confirm_action()}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			<Dialog
+				open={dialog === "unarchive"}
+				onOpenChange={(open) => {
+					if (!open) close();
+				}}
+			>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>{m.project_unarchive()}</DialogTitle>
+						<DialogDescription>
+							{m.project_unarchive_confirm({ name: project.name })}
+						</DialogDescription>
+					</DialogHeader>
+					{error && <p className="text-sm text-destructive">{error}</p>}
+					<DialogFooter>
+						<Button variant="outline" disabled={busy} onClick={close}>
+							{m.cancel()}
+						</Button>
+						<Button disabled={busy} onClick={() => void unarchive()}>
+							{m.project_unarchive_confirm_action()}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			<Dialog
+				open={dialog === "delete"}
+				onOpenChange={(open) => {
+					if (!open) close();
+				}}
+			>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>{m.project_delete()}</DialogTitle>
+						<DialogDescription>{m.project_delete_hint()}</DialogDescription>
+					</DialogHeader>
+					<Field>
+						<FieldLabel htmlFor="delete-project-name">
+							{m.project_delete_confirm_label()}
+						</FieldLabel>
+						<Input
+							id="delete-project-name"
+							value={deleteName}
+							autoComplete="off"
+							disabled={busy}
+							onChange={(event) => setDeleteName(event.currentTarget.value)}
+						/>
+					</Field>
+					{error && <p className="text-sm text-destructive">{error}</p>}
+					<DialogFooter>
+						<Button variant="outline" disabled={busy} onClick={close}>
+							{m.cancel()}
+						</Button>
+						<Button
+							variant="destructive"
+							disabled={busy || deleteName !== project.name}
+							onClick={() => void destroy()}
+						>
+							{m.project_delete_confirm_action()}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
 		</Card>
 	);
 }

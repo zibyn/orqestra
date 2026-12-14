@@ -37,7 +37,7 @@
   "project_settings_brief": "Project Brief",
   "project_settings_members": "Members",
   "project_settings_statuses": "Statuses",
-  "project_settings_types": "Issue Types & Fields",
+  "project_settings_types": "Issue Types",
   "project_settings_usage": "Usage",
   "project_settings_danger": "Archive and delete",
   "project_archive": "Archive Project",
@@ -53,6 +53,7 @@
   "project_usage_total": "Total",
   "project_tabs": "Project tabs",
   "project_tab_issues": "Issues",
+  "project_tab_brief": "Brief",
   "project_tab_chats": "Chats",
   "project_tab_activity": "Activity",
   "project_tab_files": "Files",
@@ -1011,7 +1012,7 @@
   "status_error_required": "A name is required.",
   "status_error_too_long": "The name is at most 50 characters.",
   "status_error_unknown": "The request failed.",
-  "settings_hint": "Rename the Project and edit its description. The Brief is the shared background every Run sees.",
+  "settings_hint": "Rename the Project and edit its description.",
   "settings_name": "Project name",
   "settings_description": "Description",
   "settings_save": "Save Project",
@@ -1025,6 +1026,14 @@
   "markdown_link": "Link",
   "markdown_bullet_list": "Bulleted list",
   "markdown_numbered_list": "Numbered list",
-  "markdown_preview_empty": "Nothing to preview."
-
+  "markdown_preview_empty": "Nothing to preview.",
+  "settings_nav": "Settings sections",
+  "settings_group_project": "Project",
+  "settings_group_danger": "Danger zone",
+  "settings_saving": "Saving…",
+  "settings_retry": "Retry",
+  "project_archive_confirm_action": "Archive",
+  "project_unarchive_confirm": "Unarchive {name}? Its Members can edit and run it again.",
+  "project_unarchive_confirm_action": "Unarchive",
+  "project_delete_confirm_action": "Delete permanently"
 }
