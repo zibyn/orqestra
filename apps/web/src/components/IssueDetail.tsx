@@ -34,6 +34,7 @@ import {
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
+	dueDateParam,
 	type IssueDetail,
 	type IssueFieldValue,
 	type IssueType,
@@ -171,16 +172,26 @@ export function IssueDetailView({
 		setDraftState(next);
 	}, []);
 
-	// a failed PATCH puts the properties it optimistically changed back to the saved values
+	// a failed PATCH puts the properties it optimistically changed back to the saved values, unless
+	// the user changed that property again while the request was in flight (then the newer value stays
+	// queued and is sent next)
 	const revertProperties = useCallback(
 		(patch: IssuePatch, baseline: IssueDraft) => {
+			const current = draftRef.current;
 			const revert: Partial<IssueDraft> = {};
-			if (patch.statusId !== undefined) revert.statusId = baseline.statusId;
-			if (patch.priority !== undefined) revert.priority = baseline.priority;
-			if (patch.typeId !== undefined) revert.typeId = baseline.typeId;
-			if (patch.dueAt !== undefined) revert.due = baseline.due;
-			if (Object.keys(revert).length)
-				updateDraft({ ...draftRef.current, ...revert });
+			if (patch.statusId !== undefined && current.statusId === patch.statusId)
+				revert.statusId = baseline.statusId;
+			if (patch.priority !== undefined && current.priority === patch.priority)
+				revert.priority = baseline.priority;
+			if (patch.typeId !== undefined && current.typeId === patch.typeId)
+				revert.typeId = baseline.typeId;
+			if (
+				patch.dueAt !== undefined &&
+				(dueDateParam(current.due)?.getTime() ?? null) ===
+					(patch.dueAt?.getTime() ?? null)
+			)
+				revert.due = baseline.due;
+			if (Object.keys(revert).length) updateDraft({ ...current, ...revert });
 		},
 		[updateDraft],
 	);
@@ -333,6 +344,13 @@ export function IssueDetailView({
 				event.altKey
 			)
 				return;
+			const target = event.target as HTMLElement | null;
+			if (
+				target?.closest(
+					'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+				)
+			)
+				return;
 			if (event.key === "Escape") {
 				event.preventDefault();
 				void navigate({
@@ -342,13 +360,6 @@ export function IssueDetailView({
 				});
 				return;
 			}
-			const target = event.target as HTMLElement | null;
-			if (
-				target?.closest(
-					'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
-				)
-			)
-				return;
 			if (event.key === "j" || event.key === "ArrowDown") {
 				event.preventDefault();
 				goTo(nextId);
@@ -368,7 +379,9 @@ export function IssueDetailView({
 
 	async function copyLink() {
 		try {
-			await navigator.clipboard.writeText(window.location.href);
+			await navigator.clipboard.writeText(
+				`${window.location.origin}/projects/${project.id}/issues/${issue.id}`,
+			);
 			setCopied(true);
 			window.setTimeout(() => setCopied(false), 2000);
 		} catch {

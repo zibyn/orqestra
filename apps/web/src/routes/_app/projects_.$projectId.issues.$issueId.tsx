@@ -77,6 +77,7 @@ function IssuePage() {
 	return (
 		<div className="absolute inset-0 flex flex-col bg-background">
 			<IssueDetailView
+				key={detail.issue.id}
 				project={project}
 				detail={detail}
 				members={members}
