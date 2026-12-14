@@ -92,6 +92,7 @@ export {
 	getIssue,
 	type IssuePage,
 	type IssueParticipantInput,
+	type IssueReference,
 	type IssueWithTypeAndStatus,
 	type ListIssuesQuery,
 	listIssues,

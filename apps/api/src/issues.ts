@@ -72,6 +72,7 @@ const issueInput = z.object({
 	// allocated by the server; refused if supplied
 	number: z.never().optional(),
 	typeId: z.uuid().optional(),
+	parentId: z.uuid().optional(),
 	title: z.string().trim().min(1).max(200),
 	body: z.string().max(20_000).optional(),
 	statusId: z.uuid().optional(),
@@ -89,6 +90,7 @@ const issuePatch = z.object({
 	// immutable; refused if supplied
 	number: z.never().optional(),
 	typeId: z.uuid().optional(),
+	parentId: z.uuid().nullable().optional(),
 	title: z.string().trim().min(1).max(200).optional(),
 	body: z.string().max(20_000).optional(),
 	statusId: z.uuid().optional(),
