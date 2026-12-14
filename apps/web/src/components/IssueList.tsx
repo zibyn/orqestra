@@ -10,26 +10,43 @@ import {
 	TableRow,
 } from "#/components/ui/table";
 import {
-	type IssueDetail,
+	type IssueListSummary,
 	type ProjectMember,
 	priorityLabels,
 } from "#/lib/issues";
+import type { IssueDisplayProperty, IssueGroup } from "#/lib/project-view";
 import { memberName, threadTime } from "#/lib/threads";
+import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
-/** The List: the same Issue fields as the Board, as a table. */
+const propertyLabels: Record<IssueDisplayProperty, () => string> = {
+	status: m.issue_status,
+	priority: m.issue_priority,
+	participants: m.issue_participants,
+	links: m.board_links,
+	updated: m.board_updated,
+};
+
+/** The List: named groups in the view's group order, each row showing the properties Display options keeps. */
 export function IssueList({
 	projectId,
-	issues,
+	groups,
 	members,
+	display,
+	highlightedId,
+	onHighlight,
 }: {
 	projectId: string;
-	issues: IssueDetail[];
+	groups: IssueGroup[];
 	members: ProjectMember[];
+	display: IssueDisplayProperty[];
+	highlightedId: string | null;
+	onHighlight: (issueId: string) => void;
 }) {
 	const locale = getLocale();
-	const names = (issue: IssueDetail) =>
+	const has = (property: IssueDisplayProperty) => display.includes(property);
+	const names = (issue: IssueListSummary) =>
 		issue.participants
 			.map((participant) =>
 				memberName(members, participant.actorKind, participant.actorId),
@@ -37,52 +54,86 @@ export function IssueList({
 			.filter(Boolean)
 			.join(", ");
 	return (
-		<div className="overflow-x-auto rounded-xl border">
-			<Table>
-				<TableHeader>
-					<TableRow>
-						<TableHead>{m.issue_type()}</TableHead>
-						<TableHead>{m.issue_title()}</TableHead>
-						<TableHead>{m.issue_status()}</TableHead>
-						<TableHead>{m.issue_priority()}</TableHead>
-						<TableHead>{m.issue_participants()}</TableHead>
-						<TableHead className="text-right">{m.board_links()}</TableHead>
-						<TableHead className="text-right">{m.board_updated()}</TableHead>
-					</TableRow>
-				</TableHeader>
-				<TableBody>
-					{issues.map((issue) => (
-						<TableRow key={issue.issue.id}>
-							<TableCell>
-								<span className="flex items-center gap-2">
-									<TypeMark type={issue.type} />
-									{issue.type.name}
-								</span>
-							</TableCell>
-							<TableCell className="max-w-xs truncate font-medium">
-								<Link
-									to="/projects/$projectId/issues/$issueId"
-									params={{ projectId, issueId: issue.issue.id }}
-									className="hover:underline"
-								>
-									{issue.issue.title}
-								</Link>
-							</TableCell>
-							<TableCell>
-								<Badge variant="outline">{issue.status.name}</Badge>
-							</TableCell>
-							<TableCell>{priorityLabels[issue.issue.priority]()}</TableCell>
-							<TableCell className="max-w-xs truncate text-muted-foreground">
-								{names(issue) || m.issue_participants_none()}
-							</TableCell>
-							<TableCell className="text-right">{issue.links.length}</TableCell>
-							<TableCell className="text-right text-xs text-muted-foreground">
-								{threadTime(issue.issue.updatedAt, locale)}
-							</TableCell>
-						</TableRow>
-					))}
-				</TableBody>
-			</Table>
+		<div className="flex flex-col gap-3">
+			{groups.map((group) => (
+				<section key={group.key} className="flex flex-col gap-1">
+					<h2 className="flex items-center gap-2 px-1 text-sm font-medium">
+						<span>{group.name}</span>
+						<span className="text-xs text-muted-foreground">{group.count}</span>
+					</h2>
+					<div className="overflow-x-auto rounded-xl border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{m.issue_type()}</TableHead>
+									<TableHead>{m.issue_title()}</TableHead>
+									{display.map((property) => (
+										<TableHead
+											key={property}
+											className={
+												property === "links" || property === "updated"
+													? "text-right"
+													: undefined
+											}
+										>
+											{propertyLabels[property]()}
+										</TableHead>
+									))}
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{group.issues.map((issue) => (
+									<TableRow
+										key={issue.id}
+										className={cn(highlightedId === issue.id && "bg-accent")}
+										onMouseEnter={() => onHighlight(issue.id)}
+									>
+										<TableCell>
+											<span className="flex items-center gap-2">
+												<TypeMark type={issue.type} />
+												{issue.type.name}
+											</span>
+										</TableCell>
+										<TableCell className="max-w-xs truncate font-medium">
+											<Link
+												to="/projects/$projectId/issues/$issueId"
+												params={{ projectId, issueId: issue.id }}
+												search
+												className="hover:underline"
+											>
+												{issue.title}
+											</Link>
+										</TableCell>
+										{has("status") && (
+											<TableCell>
+												<Badge variant="outline">{issue.status.name}</Badge>
+											</TableCell>
+										)}
+										{has("priority") && (
+											<TableCell>{priorityLabels[issue.priority]()}</TableCell>
+										)}
+										{has("participants") && (
+											<TableCell className="max-w-xs truncate text-muted-foreground">
+												{names(issue) || m.issue_participants_none()}
+											</TableCell>
+										)}
+										{has("links") && (
+											<TableCell className="text-right">
+												{issue.linkCount}
+											</TableCell>
+										)}
+										{has("updated") && (
+											<TableCell className="text-right text-xs text-muted-foreground">
+												{threadTime(issue.updatedAt, locale)}
+											</TableCell>
+										)}
+									</TableRow>
+								))}
+							</TableBody>
+						</Table>
+					</div>
+				</section>
+			))}
 		</div>
 	);
 }

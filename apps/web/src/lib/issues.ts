@@ -123,6 +123,14 @@ export type IssueDetail = {
 	links: IssueLink[];
 };
 
+/** One Issue as the list and board read it: the card fields, without the detail's Fields, Activity or Links. */
+export type IssueListSummary = IssueRecord & {
+	type: IssueType;
+	status: ProjectStatus;
+	participants: IssueParticipant[];
+	linkCount: number;
+};
+
 /** The Field attachments of every Type of a Project, by Type id. */
 export type TypeFields = Record<string, TypeField[]>;
 
@@ -161,19 +169,6 @@ export const linkKindLabels: Record<LinkKind, () => string> = {
 export const typeLabel = (type: IssueType) =>
 	type.icon ? `${type.icon} ${type.name}` : type.name;
 
-/** The Field a value belongs to, looked up in the Issue's shown Fields. */
-export const fieldValue = (fields: IssueFieldValue[], key: string) =>
-	fields.find((field) => field.key === key)?.value;
-
-export const emptyFieldValue = (type: FieldType) =>
-	type === "checkbox"
-		? false
-		: type === "multi_select"
-			? []
-			: type === "number"
-				? ""
-				: "";
-
 /** Whether a value counts as missing for a required Field of the given type. */
 export function fieldMissing(type: FieldType, value: unknown) {
 	if (value === undefined || value === null || value === "") return true;
@@ -181,21 +176,6 @@ export function fieldMissing(type: FieldType, value: unknown) {
 		return !Array.isArray(value) || value.length === 0;
 	return false;
 }
-
-/** The values an Issue's fields map to by key, as the form holds them. */
-export const valuesByKey = (fields: IssueFieldValue[]) =>
-	Object.fromEntries(
-		fields.map((field) => [
-			field.key,
-			field.value === null || field.value === undefined
-				? emptyFieldValue(field.type)
-				: field.value,
-		]),
-	);
-
-/** A due date as a date input shows it, leaving the date/time alone. */
-export const dueDateValue = (dueAt: Date | string | null) =>
-	dueAt ? new Date(dueAt).toISOString().slice(0, 10) : "";
 
 /** The due date the api takes from a date input, or null. */
 export const dueDateParam = (value: string) =>
@@ -243,26 +223,6 @@ export function issueFieldParams(
 		if (fieldMissing(field.type, value)) {
 			if (field.required) continue;
 			if (field.type !== "checkbox") continue;
-		}
-		params[field.key] = fieldParam(field.type, value);
-	}
-	return params;
-}
-
-/**
- * The values of the shown Fields as an edit takes them: an empty optional Field is sent as `null`, so the api
- * deletes its stored value. An empty required Field is left to the form's check.
- */
-export function issueFieldParamsForUpdate(
-	fields: TypeField[],
-	values: Record<string, unknown>,
-) {
-	const params: Record<string, unknown> = {};
-	for (const field of fields) {
-		const value = values[field.key];
-		if (fieldMissing(field.type, value)) {
-			if (!field.required) params[field.key] = null;
-			continue;
 		}
 		params[field.key] = fieldParam(field.type, value);
 	}

@@ -5,6 +5,7 @@ import {
 	Loader2Icon,
 	PlusIcon,
 	ReplyIcon,
+	WrenchIcon,
 	XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -17,22 +18,25 @@ import {
 	AttachmentTitle,
 } from "#/components/ui/attachment";
 import { Badge } from "#/components/ui/badge";
-import { Bubble, BubbleContent } from "#/components/ui/bubble";
 import { Button } from "#/components/ui/button";
+import { Marker, MarkerContent } from "#/components/ui/marker";
 import {
 	Message,
 	MessageContent,
+	MessageFooter,
+	MessageGroup,
 	MessageHeader,
 } from "#/components/ui/message";
-import {
-	Select,
-	SelectContent,
-	SelectGroup,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "#/components/ui/select";
 import { Textarea } from "#/components/ui/textarea";
+import {
+	Trace,
+	TraceCollapsible,
+	TraceCollapsibleContent,
+	TraceCollapsibleTrigger,
+	TraceIcon,
+	TraceLine,
+	TraceTitle,
+} from "#/components/ui/trace";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
@@ -44,7 +48,8 @@ import {
 	mentionTargets,
 	replyTarget,
 } from "#/lib/comments";
-import { issueErrorText } from "#/lib/issues";
+import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
+import { type IssueEvent, issueErrorText } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import {
 	memberName,
@@ -57,7 +62,25 @@ import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
-/** One comment: its author, text with mentions highlighted, Attachments and reply control. */
+const eventLabels: Record<string, () => string> = {
+	issue_created: m.activity_issue_created,
+	issue_deleted: m.activity_issue_deleted,
+	status_changed: m.activity_status_changed,
+	issue_participant_added: m.activity_issue_participant_added,
+	issue_participant_removed: m.activity_issue_participant_removed,
+	link_added: m.activity_link_added,
+	link_removed: m.activity_link_removed,
+};
+
+/** The mention token `@` starts before the caret, if the caret sits in one. */
+function mentionAt(text: string, caret: number | null) {
+	const end = caret ?? text.length;
+	const match = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, end));
+	if (!match) return null;
+	return { start: match.index + match[1].length, end, query: match[2] };
+}
+
+/** One comment: its author, text with mentions highlighted, Attachments and reply control, all left-aligned. */
 function CommentItem({
 	comment,
 	members,
@@ -78,10 +101,10 @@ function CommentItem({
 	const replyText = agent ? messageText(comment.message) : "";
 	const segments = mentionSegments(comment.text, members, comment.mentions);
 	return (
-		<Message align={agent ? "start" : "end"}>
+		<Message align="start">
 			<MessageContent>
-				<MessageHeader className="flex-wrap gap-2">
-					<span className="font-medium text-foreground">
+				<MessageHeader className="flex-wrap gap-2 px-0">
+					<span className="text-sm font-medium text-foreground">
 						{name || m.comment_author_unknown()}
 					</span>
 					{agent && (
@@ -90,7 +113,7 @@ function CommentItem({
 							{m.comment_agent_badge()}
 						</Badge>
 					)}
-					<span>{time}</span>
+					<time>{time}</time>
 				</MessageHeader>
 				{agent ? (
 					<div className="flex w-full flex-col items-start gap-3">
@@ -117,37 +140,44 @@ function CommentItem({
 							</div>
 						)}
 						{activity && activity.tools.length > 0 && (
-							<details className="text-xs text-muted-foreground">
-								<summary className="w-fit cursor-pointer">
-									{m.comment_agent_activity_show()}
-								</summary>
-								<ul className="mt-1 flex flex-col gap-0.5 pl-4">
-									{activity.tools.map((tool, i) => (
-										// biome-ignore lint/suspicious/noArrayIndexKey: a tool may run more than once
-										<li key={`${tool}-${i}`}>
-											<code className="font-mono">{tool}</code>
-										</li>
-									))}
-								</ul>
-							</details>
+							<Trace>
+								<TraceCollapsible>
+									<TraceCollapsibleTrigger>
+										<TraceLine>
+											<TraceIcon>
+												<WrenchIcon />
+											</TraceIcon>
+											<TraceTitle>{m.comment_agent_activity_show()}</TraceTitle>
+										</TraceLine>
+									</TraceCollapsibleTrigger>
+									<TraceCollapsibleContent>
+										<ul className="flex flex-col gap-0.5">
+											{activity.tools.map((tool, i) => (
+												// biome-ignore lint/suspicious/noArrayIndexKey: a tool may run more than once
+												<li key={`${tool}-${i}`}>
+													<code className="font-mono">{tool}</code>
+												</li>
+											))}
+										</ul>
+									</TraceCollapsibleContent>
+								</TraceCollapsible>
+							</Trace>
 						)}
 					</div>
 				) : (
-					<Bubble align="end" variant="muted">
-						<BubbleContent className="rounded-2xl px-4 py-2.5 text-base whitespace-pre-wrap">
-							{segments.map((segment, i) =>
-								segment.mention ? (
-									// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
-									<mark key={i} className="rounded bg-signal/20 px-0.5">
-										{segment.text}
-									</mark>
-								) : (
-									// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
-									<span key={i}>{segment.text}</span>
-								),
-							)}
-						</BubbleContent>
-					</Bubble>
+					<p className="text-sm leading-relaxed whitespace-pre-wrap">
+						{segments.map((segment, i) =>
+							segment.mention ? (
+								// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
+								<mark key={i} className="rounded bg-signal/20 px-0.5">
+									{segment.text}
+								</mark>
+							) : (
+								// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
+								<span key={i}>{segment.text}</span>
+							),
+						)}
+					</p>
 				)}
 				{comment.attachments.length > 0 && (
 					<AttachmentGroup aria-label={m.attachments()} role="list">
@@ -176,35 +206,39 @@ function CommentItem({
 						))}
 					</AttachmentGroup>
 				)}
-				<Button
-					type="button"
-					variant="ghost"
-					size="sm"
-					className="w-fit"
-					onClick={() => onReply(replyTarget(comment))}
-				>
-					<ReplyIcon data-icon="inline-start" />
-					{m.comment_reply()}
-				</Button>
+				<MessageFooter className="px-0">
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						className="w-fit"
+						onClick={() => onReply(replyTarget(comment))}
+					>
+						<ReplyIcon data-icon="inline-start" />
+						{m.comment_reply()}
+					</Button>
+				</MessageFooter>
 			</MessageContent>
 		</Message>
 	);
 }
 
 /**
- * An Issue's comment feed: the shared hidden Conversation's comments, its Agent's replies and status, and the composer.
- * A Viewer and an archived Project read it without the composer.
+ * An Issue's Activity timeline: activity events and comments oldest first, with replies nested under their comment,
+ * the Agent's status and one composer. A Viewer and an archived Project read it without the composer.
  */
-export function CommentFeed({
+export function IssueTimeline({
 	projectId,
 	issueId,
 	page,
+	activity,
 	members,
 	canWrite,
 }: {
 	projectId: string;
 	issueId: string;
 	page: CommentPage;
+	activity: IssueEvent[];
 	members: ProjectMember[];
 	canWrite: boolean;
 }) {
@@ -214,15 +248,22 @@ export function CommentFeed({
 	const [next, setNext] = useState(page.next);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [moreError, setMoreError] = useState("");
-	const threads = groupComments(comments);
-	const status = commentStatus(page);
 	const [replyToId, setReplyToId] = useState<number | undefined>(undefined);
-
-	// a page from the loader (a new reply, or the feed reloaded) replaces the pages loaded so far
 	const pageRef = useRef(page);
+	const threads = groupComments(comments);
+	const threadById = new Map(
+		threads.map((thread) => [thread.comment.id, thread]),
+	);
+	const timeline = mergeTimeline(
+		threads.map((thread) => thread.comment),
+		activity,
+	);
+	const status = commentStatus(page);
+
+	// a page from the loader keeps the history loaded so far; the Issue's key remounts this for another Issue
 	useEffect(() => {
 		pageRef.current = page;
-		setComments(page.comments);
+		setComments((current) => mergeCommentPages(current, page.comments));
 		setNext(page.next);
 	}, [page]);
 
@@ -258,7 +299,7 @@ export function CommentFeed({
 			);
 			// the feed was reloaded while this page was in flight: it belongs to the old page
 			if (pageRef.current !== startedOn) return;
-			setComments((current) => [...current, ...result.comments]);
+			setComments((current) => mergeCommentPages(current, result.comments));
 			setNext(result.next);
 		} catch (e) {
 			setMoreError(issueErrorText(e));
@@ -270,8 +311,85 @@ export function CommentFeed({
 	return (
 		<section className="flex flex-col gap-4">
 			<h2 className="text-sm font-medium text-muted-foreground">
-				{m.comments()}
+				{m.issue_activity()}
 			</h2>
+			{next && (
+				<div className="flex flex-col items-center gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						disabled={loadingMore}
+						onClick={() => void loadMore()}
+					>
+						{loadingMore && (
+							<Loader2Icon data-icon="inline-start" className="animate-spin" />
+						)}
+						{m.comment_load_earlier()}
+					</Button>
+					{moreError && <p className="text-sm text-destructive">{moreError}</p>}
+				</div>
+			)}
+			{timeline.length === 0 && (
+				<p className="py-10 text-center text-sm text-muted-foreground">
+					{m.issue_activity_none()}
+				</p>
+			)}
+			<MessageGroup className="gap-6">
+				{timeline.map((item) =>
+					item.kind === "activity" ? (
+						<Marker
+							key={`event-${item.event.id}`}
+							variant="border"
+							className="items-baseline pb-3 last:border-b-0"
+						>
+							<MarkerContent className="flex flex-wrap items-baseline gap-x-2">
+								<span className="font-medium">
+									{item.event.actorKind === "system"
+										? m.activity_system()
+										: memberName(
+												members,
+												item.event.actorKind,
+												item.event.actorId,
+											)}
+								</span>
+								<span className="text-muted-foreground">
+									{(eventLabels[item.event.kind] ?? (() => item.event.kind))()}
+								</span>
+								<time className="ml-auto text-xs text-muted-foreground">
+									{threadTime(item.event.createdAt, locale)}
+								</time>
+							</MarkerContent>
+						</Marker>
+					) : (
+						<div
+							key={`comment-${item.comment.id}`}
+							className="flex flex-col gap-4"
+						>
+							<CommentItem
+								comment={item.comment}
+								members={members}
+								locale={locale}
+								conversationId={page.conversationId}
+								onReply={setReplyToId}
+							/>
+							{threadById.get(item.comment.id)?.replies.length ? (
+								<div className="ml-6 flex flex-col gap-4 border-l pl-4">
+									{threadById.get(item.comment.id)?.replies.map((reply) => (
+										<CommentItem
+											key={reply.id}
+											comment={reply}
+											members={members}
+											locale={locale}
+											conversationId={page.conversationId}
+											onReply={setReplyToId}
+										/>
+									))}
+								</div>
+							) : null}
+						</div>
+					),
+				)}
+			</MessageGroup>
 			{(status === "working" || status === "waiting") && (
 				<p className="flex items-center gap-2 text-sm text-muted-foreground">
 					{status === "working" ? (
@@ -291,59 +409,12 @@ export function CommentFeed({
 					)}
 				</p>
 			)}
-			<div className="flex flex-col gap-6">
-				{threads.length === 0 && (
-					<p className="py-10 text-center text-sm text-muted-foreground">
-						{m.comments_empty()}
-					</p>
-				)}
-				{threads.map((thread) => (
-					<div key={thread.comment.id} className="flex flex-col gap-4">
-						<CommentItem
-							comment={thread.comment}
-							members={members}
-							locale={locale}
-							conversationId={page.conversationId}
-							onReply={setReplyToId}
-						/>
-						{thread.replies.length > 0 && (
-							<div className="ml-8 flex flex-col gap-4 border-l pl-4">
-								{thread.replies.map((reply) => (
-									<CommentItem
-										key={reply.id}
-										comment={reply}
-										members={members}
-										locale={locale}
-										conversationId={page.conversationId}
-										onReply={setReplyToId}
-									/>
-								))}
-							</div>
-						)}
-					</div>
-				))}
-			</div>
-			{next && (
-				<div className="flex flex-col items-center gap-2">
-					<Button
-						type="button"
-						variant="outline"
-						disabled={loadingMore}
-						onClick={() => void loadMore()}
-					>
-						{loadingMore && (
-							<Loader2Icon data-icon="inline-start" className="animate-spin" />
-						)}
-						{m.library_load_more()}
-					</Button>
-					{moreError && <p className="text-sm text-destructive">{moreError}</p>}
-				</div>
-			)}
 			{canWrite ? (
 				<CommentComposer
 					projectId={projectId}
 					issueId={issueId}
-					page={{ ...page, comments }}
+					page={page}
+					comments={comments}
 					members={members}
 					replyToId={replyToId}
 					onCancelReply={() => setReplyToId(undefined)}
@@ -358,11 +429,12 @@ export function CommentFeed({
 	);
 }
 
-/** The composer below the feed: a comment, or asking the assigned Agent, with replies, mentions and Attachments. */
+/** The single composer below the timeline: a comment with Attachments, mentions and one submit action. */
 export function CommentComposer({
 	projectId,
 	issueId,
 	page,
+	comments,
 	members,
 	replyToId,
 	onCancelReply,
@@ -371,6 +443,7 @@ export function CommentComposer({
 	projectId: string;
 	issueId: string;
 	page: CommentPage;
+	comments: Comment[];
 	members: ProjectMember[];
 	replyToId?: number;
 	onCancelReply: () => void;
@@ -378,30 +451,46 @@ export function CommentComposer({
 }) {
 	const router = useRouter();
 	const picker = useRef<HTMLInputElement>(null);
+	const textarea = useRef<HTMLTextAreaElement>(null);
 	const [text, setText] = useState("");
 	const [files, setFiles] = useState<File[]>([]);
-	const [mentionKey, setMentionKey] = useState("");
+	const [mention, setMention] = useState<{
+		start: number;
+		end: number;
+		query: string;
+	} | null>(null);
 	const [sending, setSending] = useState(false);
 	const [error, setError] = useState("");
-	const replyTo = page.comments.find((comment) => comment.id === replyToId);
+	const replyTo = comments.find((comment) => comment.id === replyToId);
 	const replyName = replyTo ? commentAuthor(replyTo, members) : "";
-	const working = commentStatus(page) === "working";
+	const matches = mention
+		? members.filter((member) =>
+				memberName(members, member.actorKind, member.actorId)
+					.toLowerCase()
+					.includes(mention.query.toLowerCase()),
+			)
+		: [];
 
-	async function send(wake: boolean) {
+	function chooseMention(member: ProjectMember) {
+		if (!mention) return;
+		const name = memberName(members, member.actorKind, member.actorId);
+		const caret = mention.start + name.length + 2;
+		setText(
+			`${text.slice(0, mention.start)}@${name} ${text.slice(mention.end)}`,
+		);
+		setMention(null);
+		requestAnimationFrame(() => {
+			textarea.current?.focus();
+			textarea.current?.setSelectionRange(caret, caret);
+		});
+	}
+
+	async function send() {
 		if (!text.trim() || sending) return;
 		setSending(true);
 		setError("");
 		try {
 			const mentions = mentionTargets(text, members);
-			if (
-				wake &&
-				page.agent &&
-				!mentions.some(
-					(mention) =>
-						mention.actorKind === "agent" && mention.actorId === page.agent?.id,
-				)
-			)
-				mentions.push({ actorKind: "agent", actorId: page.agent.id });
 			const attachments =
 				files.length && page.conversationId
 					? await uploadFiles(page.conversationId, files)
@@ -419,6 +508,7 @@ export function CommentComposer({
 			);
 			setText("");
 			setFiles([]);
+			setMention(null);
 			onSent();
 			await router.invalidate();
 		} catch (e) {
@@ -448,12 +538,52 @@ export function CommentComposer({
 				</div>
 			)}
 			<Textarea
+				ref={textarea}
 				aria-label={m.comment_placeholder()}
 				placeholder={m.comment_placeholder()}
 				value={text}
 				rows={3}
-				onChange={(event) => setText(event.currentTarget.value)}
+				onChange={(event) => {
+					const value = event.currentTarget.value;
+					setText(value);
+					setMention(mentionAt(value, event.currentTarget.selectionStart));
+				}}
+				onKeyDown={(event) => {
+					if (event.key === "Escape" && mention) {
+						event.preventDefault();
+						setMention(null);
+						return;
+					}
+					if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+						event.preventDefault();
+						void send();
+					}
+				}}
 			/>
+			{mention && matches.length > 0 && (
+				<div
+					aria-label={m.comment_mention()}
+					role="listbox"
+					className="flex max-h-48 flex-col overflow-y-auto rounded-md border bg-popover p-1 text-sm shadow-md"
+				>
+					{matches.map((member) => (
+						<button
+							key={`${member.actorKind}:${member.actorId}`}
+							type="button"
+							role="option"
+							aria-selected={false}
+							className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted"
+							onMouseDown={(event) => event.preventDefault()}
+							onClick={() => chooseMention(member)}
+						>
+							{member.actorKind === "agent" && <BotIcon className="size-3.5" />}
+							<span>
+								{memberName(members, member.actorKind, member.actorId)}
+							</span>
+						</button>
+					))}
+				</div>
+			)}
 			{files.length > 0 && (
 				<div className="flex flex-wrap gap-2">
 					{files.map((file, i) => (
@@ -494,63 +624,16 @@ export function CommentComposer({
 					<PlusIcon data-icon="inline-start" />
 					{m.attach_files()}
 				</Button>
-				<Select
-					items={members.map((member) => ({
-						value: `${member.actorKind}:${member.actorId}`,
-						label: memberName(members, member.actorKind, member.actorId),
-					}))}
-					value={mentionKey || null}
-					onValueChange={(value) => {
-						if (!value) return;
-						const [actorKind, ...id] = value.split(":");
-						const name = memberName(
-							members,
-							actorKind as "user" | "agent",
-							id.join(":"),
-						);
-						setText(
-							(current) =>
-								`${current}${current && !current.endsWith(" ") ? " " : ""}@${name} `,
-						);
-						setMentionKey("");
-					}}
-				>
-					<SelectTrigger size="sm" aria-label={m.comment_mention()}>
-						<SelectValue placeholder={m.comment_mention()} />
-					</SelectTrigger>
-					<SelectContent>
-						<SelectGroup>
-							{members.map((member) => (
-								<SelectItem
-									key={`${member.actorKind}:${member.actorId}`}
-									value={`${member.actorKind}:${member.actorId}`}
-								>
-									{memberName(members, member.actorKind, member.actorId)}
-								</SelectItem>
-							))}
-						</SelectGroup>
-					</SelectContent>
-				</Select>
 				<div className="ml-auto flex items-center gap-2">
 					<Button
 						type="button"
-						variant="outline"
 						disabled={!text.trim() || sending}
-						onClick={() => void send(false)}
+						onClick={() => void send()}
 					>
-						{m.comment_submit()}
-					</Button>
-					<Button
-						type="button"
-						disabled={!text.trim() || sending || working || !page.agent}
-						onClick={() => void send(true)}
-					>
-						{working ? (
+						{sending && (
 							<Loader2Icon className="animate-spin" data-icon="inline-start" />
-						) : (
-							<BotIcon data-icon="inline-start" />
 						)}
-						{m.comment_ask_agent()}
+						{m.comment_submit()}
 					</Button>
 				</div>
 			</div>

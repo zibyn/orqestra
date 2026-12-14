@@ -12,13 +12,12 @@ import {
 	union,
 	unknown,
 } from "@earendil-works/pi-schema";
-import type { Conversations, RunHandle } from "@orqestra/conversations";
+import type { Conversations } from "@orqestra/conversations";
 import type { ProjectMemberKind, ProjectRole } from "@orqestra/projects";
 import {
 	addLink,
 	addParticipant,
 	createIssue,
-	createIssueFromConversation,
 	deleteIssue,
 	getIssue,
 	listIssueTypes,
@@ -133,68 +132,6 @@ function issueSchemaTool(
 			};
 		},
 	});
-}
-
-/**
- * The Issue Tools of the Agent in a private Project Conversation: the form's schema and creating an Issue from the
- * Chat. Both act as the Conversation's User, so a Viewer is refused and another User's Chat reads as missing. There
- * is no Issue Tool and no linked Issue: the Chat and the Issue stay independent.
- */
-export function projectConversationIssueTools(run: RunHandle): AgentTool[] {
-	const projectId = run.project?.id;
-	if (!projectId) return [];
-	const schema = issueSchemaTool("user", run.userId, projectId);
-	const create = tool({
-		name: "issue_create",
-		label: "Create an Issue",
-		description:
-			"Create an Issue in this Project from this conversation, but only when the User explicitly asks for it in this conversation. Read `issue_schema` first for the Types, Fields and Statuses the form accepts. Only the title and body you pass are copied; no comments are copied.",
-		parameters: obj({
-			...issueFields(),
-			title: str({ minLength: 1, maxLength: 200 }),
-			participantIds: opt(
-				arr(actor, { description: "Project Members to add as Participants" }),
-			),
-		}),
-		execute: async (_id, input) => {
-			const created = await createIssueFromConversation(
-				"user",
-				run.userId,
-				projectId,
-				run.conversationId,
-				{
-					typeId: input.typeId,
-					title: input.title,
-					body: input.body,
-					statusId: input.statusId,
-					participantIds: input.participantIds,
-					priority: input.priority,
-					dueAt: due(input.dueAt),
-					fields: input.fields,
-				},
-			);
-			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
-			for (const participant of input.participantIds ?? [])
-				if (
-					!(
-						participant.actorKind === "user" &&
-						participant.actorId === run.userId
-					)
-				)
-					await recordAssignedAttention(
-						participant,
-						{ projectId, issueId: created.id },
-						{ actorKind: "user", actorId: run.userId },
-					);
-			return {
-				content: text(
-					`Created the Issue "${created.title}" (${created.id}) with Type ${created.typeId} and Status ${created.statusId}.`,
-				),
-				details: { issueId: created.id },
-			};
-		},
-	});
-	return [schema, create];
 }
 
 /**

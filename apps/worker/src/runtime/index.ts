@@ -23,11 +23,7 @@ import type { ToolGovernor } from "@orqestra/integrations/governor";
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
-import {
-	type IssueAssignments,
-	issueTools,
-	projectConversationIssueTools,
-} from "./issue.ts";
+import { type IssueAssignments, issueTools } from "./issue.ts";
 import {
 	convertToLlm,
 	lastMemory,
@@ -434,14 +430,9 @@ async function reply(
 						role: run.agentMember.role,
 					}
 				: undefined;
-		// a private Project Conversation is no Issue comment feed, but its Agent may still create an Issue from it as the User
-		const projectConversation =
-			!!run.project && !run.thread && !run.agentMember && !sub;
 		const agentTools = context
 			? issueTools(context, threads as IssueAssignments, run.issue?.id)
-			: projectConversation
-				? projectConversationIssueTools(run)
-				: [];
+			: [];
 		// the Brief is the Agent's to change only as far as its own role allows; a Viewer gets no Brief Tool
 		const brief =
 			project &&

@@ -1,40 +1,43 @@
 import { useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import { IssueCard } from "#/components/IssueCard";
-import {
-	Select,
-	SelectContent,
-	SelectGroup,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "#/components/ui/select";
 import { api, ok } from "#/lib/api";
 import {
-	type IssueDetail,
+	type IssueListSummary,
 	issueErrorText,
 	type ProjectMember,
 	type ProjectStatus,
 } from "#/lib/issues";
+import type { IssueDisplayProperty } from "#/lib/project-view";
 import { m } from "#/paraglide/messages";
 
-/** The Board: one column per Status in position order, with cards moved by drag or the Status picker. */
+/**
+ * The Board: one column per Status in position order with its count. Cards move by drag, or by the card menu
+ * for keyboard and touch, and scroll horizontally when the screen is narrow.
+ */
 export function IssueBoard({
 	projectId,
 	statuses,
 	issues,
 	members,
+	display,
+	highlightedId,
+	onHighlight,
 	canWrite,
 }: {
 	projectId: string;
 	statuses: ProjectStatus[];
-	issues: IssueDetail[];
+	issues: IssueListSummary[];
 	members: ProjectMember[];
+	display: IssueDisplayProperty[];
+	highlightedId: string | null;
+	onHighlight: (issueId: string) => void;
 	canWrite: boolean;
 }) {
 	const router = useRouter();
 	const [busy, setBusy] = useState("");
 	const [error, setError] = useState("");
+	const columns = [...statuses].sort((a, b) => a.position - b.position);
 
 	async function move(issueId: string, statusId: string) {
 		setBusy(issueId);
@@ -58,10 +61,8 @@ export function IssueBoard({
 		<div className="flex flex-col gap-2">
 			{error && <p className="text-sm text-destructive">{error}</p>}
 			<div className="flex gap-3 overflow-x-auto pb-2">
-				{statuses.map((status) => {
-					const column = issues.filter(
-						(issue) => issue.issue.statusId === status.id,
-					);
+				{columns.map((status) => {
+					const column = issues.filter((issue) => issue.statusId === status.id);
 					return (
 						<section
 							key={status.id}
@@ -92,14 +93,11 @@ export function IssueBoard({
 								{column.map((issue) => (
 									// biome-ignore lint/a11y/noStaticElementInteractions: a card is dragged, not activated
 									<div
-										key={issue.issue.id}
+										key={issue.id}
 										className="flex flex-col gap-1"
 										draggable={canWrite}
 										onDragStart={(event) => {
-											event.dataTransfer.setData(
-												"text/issue-id",
-												issue.issue.id,
-											);
+											event.dataTransfer.setData("text/issue-id", issue.id);
 											event.dataTransfer.effectAllowed = "move";
 										}}
 									>
@@ -107,38 +105,16 @@ export function IssueBoard({
 											projectId={projectId}
 											issue={issue}
 											members={members}
+											display={display}
+											highlighted={highlightedId === issue.id}
+											onHighlight={onHighlight}
+											statuses={columns}
+											canWrite={canWrite}
+											busy={busy === issue.id}
+											onMove={(issueId, statusId) =>
+												void move(issueId, statusId)
+											}
 										/>
-										{canWrite && (
-											<Select
-												items={statuses.map((item) => ({
-													value: item.id,
-													label: item.name,
-												}))}
-												value={issue.issue.statusId}
-												onValueChange={(value) => {
-													if (value && value !== issue.issue.statusId)
-														void move(issue.issue.id, value);
-												}}
-											>
-												<SelectTrigger
-													size="sm"
-													className="w-full"
-													disabled={busy === issue.issue.id}
-													aria-label={m.issue_move_status()}
-												>
-													<SelectValue />
-												</SelectTrigger>
-												<SelectContent>
-													<SelectGroup>
-														{statuses.map((item) => (
-															<SelectItem key={item.id} value={item.id}>
-																{item.name}
-															</SelectItem>
-														))}
-													</SelectGroup>
-												</SelectContent>
-											</Select>
-										)}
 									</div>
 								))}
 							</div>

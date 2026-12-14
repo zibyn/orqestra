@@ -23,7 +23,7 @@ import {
 	Trash2Icon,
 	XCircleIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { NavUser } from "#/components/NavUser";
 import { UnreadMark } from "#/components/UnreadMark";
 import { Button } from "#/components/ui/button";
@@ -225,60 +225,22 @@ export function AppSidebar({
 	);
 }
 
-/** A Project in the sidebar: its Issues and Activity. */
+/** A Project in the sidebar: one link to the Project, whose header carries its content tabs. */
 function ProjectItem({ project }: { project: Project }) {
 	const params = useParams({ strict: false });
-	const { searchStr } = useLocation();
 	const active = params.projectId === project.id;
-	const tab = active ? new URLSearchParams(searchStr).get("tab") : null;
-	// controlled: opening the Project's page expands it without changing an uncontrolled default
-	const [open, setOpen] = useState(active);
-	useEffect(() => {
-		if (active) setOpen(true);
-	}, [active]);
 	return (
-		<Collapsible
-			open={open}
-			onOpenChange={setOpen}
-			render={<SidebarMenuItem />}
-		>
-			<CollapsibleTrigger render={<SidebarMenuButton isActive={active} />}>
+		<SidebarMenuItem>
+			<SidebarMenuButton
+				isActive={active}
+				render={
+					<Link to="/projects/$projectId" params={{ projectId: project.id }} />
+				}
+			>
 				<FolderKanbanIcon className="text-muted-foreground" />
 				<span className="truncate">{project.name}</span>
-			</CollapsibleTrigger>
-			<CollapsibleContent>
-				<SidebarMenuSub>
-					<SidebarMenuSubItem>
-						<SidebarMenuSubButton
-							isActive={active && (tab === null || tab === "issues")}
-							render={
-								<Link
-									to="/projects/$projectId"
-									params={{ projectId: project.id }}
-									search={{ tab: "issues" }}
-								/>
-							}
-						>
-							<span className="truncate">{m.project_tab_issues()}</span>
-						</SidebarMenuSubButton>
-					</SidebarMenuSubItem>
-					<SidebarMenuSubItem>
-						<SidebarMenuSubButton
-							isActive={active && tab === "activity"}
-							render={
-								<Link
-									to="/projects/$projectId"
-									params={{ projectId: project.id }}
-									search={{ tab: "activity" }}
-								/>
-							}
-						>
-							<span className="truncate">{m.project_tab_activity()}</span>
-						</SidebarMenuSubButton>
-					</SidebarMenuSubItem>
-				</SidebarMenuSub>
-			</CollapsibleContent>
-		</Collapsible>
+			</SidebarMenuButton>
+		</SidebarMenuItem>
 	);
 }
 

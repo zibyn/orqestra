@@ -1,7 +1,12 @@
 import { BotIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "#/components/ui/button";
-import { Field, FieldLabel } from "#/components/ui/field";
+import {
+	Field,
+	FieldDescription,
+	FieldGroup,
+	FieldLabel,
+} from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -30,6 +35,7 @@ import {
 	type TypeFields,
 	typeLabel,
 } from "#/lib/issues";
+import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
 /** The inputs of one Issue Type's custom Fields, shared by creation and the detail editor. */
@@ -53,36 +59,46 @@ export function IssueFieldInputs({
 			</p>
 		);
 	return (
-		<div className="flex flex-col gap-3">
-			{fields.map((field) => (
-				<div key={field.id} className="flex flex-col gap-1.5">
-					<span className="text-sm font-medium">
-						{field.name}
-						{field.required && <span className="text-destructive"> *</span>}
-						<span className="pl-2 text-xs font-normal text-muted-foreground">
-							{fieldTypeLabels[field.type]()}
-						</span>
-					</span>
-					<FieldInput
-						field={field}
-						value={values[field.key]}
-						members={members}
-						disabled={disabled}
-						onChange={(value) => onChange(field.key, value)}
-					/>
-				</div>
-			))}
-		</div>
+		<FieldGroup className="gap-3">
+			{fields.map((field) => {
+				const id = `issue-field-${field.id}`;
+				return (
+					<Field
+						key={field.id}
+						className="gap-1.5"
+						data-disabled={disabled || undefined}
+					>
+						<FieldLabel
+							htmlFor={field.type === "multi_select" ? undefined : id}
+						>
+							{field.name}
+							{field.required && <span className="text-destructive"> *</span>}
+						</FieldLabel>
+						<FieldDescription>{fieldTypeLabels[field.type]()}</FieldDescription>
+						<FieldInput
+							id={id}
+							field={field}
+							value={values[field.key]}
+							members={members}
+							disabled={disabled}
+							onChange={(value) => onChange(field.key, value)}
+						/>
+					</Field>
+				);
+			})}
+		</FieldGroup>
 	);
 }
 
 function FieldInput({
+	id,
 	field,
 	value,
 	members,
 	disabled,
 	onChange,
 }: {
+	id: string;
 	field: TypeField;
 	value: unknown;
 	members: ProjectMember[];
@@ -91,15 +107,12 @@ function FieldInput({
 }) {
 	if (field.type === "checkbox")
 		return (
-			<span className="flex items-center gap-2 text-sm">
-				<Switch
-					aria-label={field.name}
-					checked={value === true}
-					disabled={disabled}
-					onCheckedChange={(checked) => onChange(checked)}
-				/>
-				<span>{field.name}</span>
-			</span>
+			<Switch
+				id={id}
+				checked={value === true}
+				disabled={disabled}
+				onCheckedChange={(checked) => onChange(checked)}
+			/>
 		);
 	if (field.type === "select")
 		return (
@@ -111,7 +124,7 @@ function FieldInput({
 				value={typeof value === "string" && value ? value : null}
 				onValueChange={(next) => onChange(next ?? "")}
 			>
-				<SelectTrigger disabled={disabled} aria-label={field.name}>
+				<SelectTrigger id={id} disabled={disabled}>
 					<SelectValue placeholder={m.field_type_select()} />
 				</SelectTrigger>
 				<SelectContent>
@@ -163,7 +176,7 @@ function FieldInput({
 				value={typeof value === "string" && value ? value : null}
 				onValueChange={(next) => onChange(next ?? "")}
 			>
-				<SelectTrigger disabled={disabled} aria-label={field.name}>
+				<SelectTrigger id={id} disabled={disabled}>
 					<SelectValue placeholder={m.field_type_person()} />
 				</SelectTrigger>
 				<SelectContent>
@@ -183,8 +196,8 @@ function FieldInput({
 	if (field.type === "date")
 		return (
 			<Input
+				id={id}
 				type="date"
-				aria-label={field.name}
 				disabled={disabled}
 				value={typeof value === "string" ? value : ""}
 				onChange={(event) => onChange(event.currentTarget.value)}
@@ -192,6 +205,7 @@ function FieldInput({
 		);
 	return (
 		<Input
+			id={id}
 			type={
 				field.type === "number"
 					? "number"
@@ -199,7 +213,6 @@ function FieldInput({
 						? "url"
 						: "text"
 			}
-			aria-label={field.name}
 			disabled={disabled}
 			value={value === undefined || value === null ? "" : String(value)}
 			onChange={(event) => onChange(event.currentTarget.value)}
@@ -227,6 +240,7 @@ export function IssueForm({
 	currentUserId,
 	onCreated,
 	onCancel,
+	dialog = false,
 }: {
 	projectId: string;
 	initialTitle?: string;
@@ -238,6 +252,7 @@ export function IssueForm({
 	currentUserId: string;
 	onCreated: (issueId: string) => void;
 	onCancel?: () => void;
+	dialog?: boolean;
 }) {
 	const initialType =
 		types.find((type) => type.isDefault) ?? types[0] ?? undefined;
@@ -305,176 +320,233 @@ export function IssueForm({
 		}
 	}
 
+	function submitOnModifierEnter(event: React.KeyboardEvent<HTMLFormElement>) {
+		if (!dialog) return;
+		if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+			event.preventDefault();
+			event.currentTarget.requestSubmit();
+		}
+	}
+
+	const titleField = (
+		<Field>
+			<FieldLabel htmlFor="new-issue-title">{m.issue_title()}</FieldLabel>
+			<Input
+				id="new-issue-title"
+				value={title}
+				maxLength={200}
+				onChange={(event) => setTitle(event.currentTarget.value)}
+			/>
+		</Field>
+	);
+	const bodyField = (
+		<Field>
+			<FieldLabel htmlFor="new-issue-body">{m.issue_body()}</FieldLabel>
+			<Textarea
+				id="new-issue-body"
+				value={body}
+				rows={dialog ? 3 : 4}
+				placeholder={m.issue_body_placeholder()}
+				onChange={(event) => setBody(event.currentTarget.value)}
+			/>
+		</Field>
+	);
+	const typeStatusFields = (
+		<div className={cn("flex flex-wrap", dialog ? "gap-2" : "gap-3")}>
+			<Field className="min-w-44">
+				<FieldLabel>{m.issue_type()}</FieldLabel>
+				<Select
+					items={types.map((type) => ({
+						value: type.id,
+						label: typeLabel(type),
+					}))}
+					value={typeId || null}
+					onValueChange={(value) => value && setTypeId(value)}
+				>
+					<SelectTrigger
+						aria-label={m.issue_type()}
+						size={dialog ? "sm" : "default"}
+					>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectGroup>
+							{types.map((type) => (
+								<SelectItem key={type.id} value={type.id}>
+									{typeLabel(type)}
+								</SelectItem>
+							))}
+						</SelectGroup>
+					</SelectContent>
+				</Select>
+			</Field>
+			<Field className="min-w-44">
+				<FieldLabel>{m.issue_status()}</FieldLabel>
+				<Select
+					items={statuses.map((status) => ({
+						value: status.id,
+						label: status.name,
+					}))}
+					value={statusId || null}
+					onValueChange={(value) => value && setStatusId(value)}
+				>
+					<SelectTrigger
+						aria-label={m.issue_status()}
+						size={dialog ? "sm" : "default"}
+					>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectGroup>
+							{statuses.map((status) => (
+								<SelectItem key={status.id} value={status.id}>
+									{status.name}
+								</SelectItem>
+							))}
+						</SelectGroup>
+					</SelectContent>
+				</Select>
+			</Field>
+		</div>
+	);
+	const priorityDueFields = (
+		<div className={cn("flex flex-wrap", dialog ? "gap-2" : "gap-3")}>
+			<Field className="min-w-32">
+				<FieldLabel>{m.issue_priority()}</FieldLabel>
+				<Select
+					items={(Object.keys(priorityLabels) as IssuePriority[]).map(
+						(value) => ({ value, label: priorityLabels[value]() }),
+					)}
+					value={priority}
+					onValueChange={(value) =>
+						value && setPriority(value as IssuePriority)
+					}
+				>
+					<SelectTrigger
+						aria-label={m.issue_priority()}
+						size={dialog ? "sm" : "default"}
+					>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectGroup>
+							{(Object.keys(priorityLabels) as IssuePriority[]).map((value) => (
+								<SelectItem key={value} value={value}>
+									{priorityLabels[value]()}
+								</SelectItem>
+							))}
+						</SelectGroup>
+					</SelectContent>
+				</Select>
+			</Field>
+			<Field className="min-w-44">
+				<FieldLabel htmlFor="new-issue-due">{m.issue_due()}</FieldLabel>
+				<Input
+					id="new-issue-due"
+					type="date"
+					value={due}
+					onChange={(event) => setDue(event.currentTarget.value)}
+				/>
+			</Field>
+		</div>
+	);
+	const participantsField = (
+		<Field>
+			<FieldLabel>{m.issue_participants()}</FieldLabel>
+			<div className="flex flex-wrap gap-2">
+				{others.length === 0 && (
+					<p className="text-sm text-muted-foreground">
+						{m.issue_participants_none()}
+					</p>
+				)}
+				{others.map((member) => {
+					const key = `${member.actorKind}:${member.actorId}`;
+					const picked = participantKeys.includes(key);
+					return (
+						<Button
+							key={key}
+							type="button"
+							size="sm"
+							variant={picked ? "default" : "outline"}
+							onClick={() =>
+								setParticipantKeys(
+									picked
+										? participantKeys.filter((item) => item !== key)
+										: [...participantKeys, key],
+								)
+							}
+						>
+							{member.actorKind === "agent" && <BotIcon />}
+							{memberLabel(member)}
+						</Button>
+					);
+				})}
+			</div>
+		</Field>
+	);
+	const customFields = fields.length > 0 && (
+		<div
+			className={cn(
+				"flex flex-col",
+				dialog ? "gap-2" : "gap-3 rounded-lg border p-3",
+			)}
+		>
+			<h3 className="text-sm font-medium">{m.issue_custom_fields()}</h3>
+			<IssueFieldInputs
+				fields={fields}
+				values={values}
+				members={members}
+				onChange={(key, value) =>
+					setValues((current) => ({ ...current, [key]: value }))
+				}
+			/>
+		</div>
+	);
+	const actions = (
+		<div className="flex items-center gap-3 pt-1">
+			<Button type="submit" disabled={saving || !types.length}>
+				<PlusIcon data-icon="inline-start" />
+				{m.issue_create()}
+			</Button>
+			{onCancel && (
+				<Button type="button" variant="ghost" onClick={onCancel}>
+					{m.cancel()}
+				</Button>
+			)}
+			{error && <p className="text-sm text-destructive">{error}</p>}
+		</div>
+	);
+
 	return (
 		<form
 			onSubmit={create}
-			className="flex flex-col gap-3 rounded-xl border p-4"
-		>
-			<h2 className="font-medium">{m.issue_new()}</h2>
-			<div className="flex flex-wrap gap-3">
-				<Field className="min-w-44">
-					<FieldLabel>{m.issue_type()}</FieldLabel>
-					<Select
-						items={types.map((type) => ({
-							value: type.id,
-							label: typeLabel(type),
-						}))}
-						value={typeId || null}
-						onValueChange={(value) => value && setTypeId(value)}
-					>
-						<SelectTrigger aria-label={m.issue_type()}>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectGroup>
-								{types.map((type) => (
-									<SelectItem key={type.id} value={type.id}>
-										{typeLabel(type)}
-									</SelectItem>
-								))}
-							</SelectGroup>
-						</SelectContent>
-					</Select>
-				</Field>
-				<Field className="min-w-44">
-					<FieldLabel>{m.issue_status()}</FieldLabel>
-					<Select
-						items={statuses.map((status) => ({
-							value: status.id,
-							label: status.name,
-						}))}
-						value={statusId || null}
-						onValueChange={(value) => value && setStatusId(value)}
-					>
-						<SelectTrigger aria-label={m.issue_status()}>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectGroup>
-								{statuses.map((status) => (
-									<SelectItem key={status.id} value={status.id}>
-										{status.name}
-									</SelectItem>
-								))}
-							</SelectGroup>
-						</SelectContent>
-					</Select>
-				</Field>
-			</div>
-			<Field>
-				<FieldLabel htmlFor="new-issue-title">{m.issue_title()}</FieldLabel>
-				<Input
-					id="new-issue-title"
-					value={title}
-					maxLength={200}
-					onChange={(event) => setTitle(event.currentTarget.value)}
-				/>
-			</Field>
-			<Field>
-				<FieldLabel htmlFor="new-issue-body">{m.issue_body()}</FieldLabel>
-				<Textarea
-					id="new-issue-body"
-					value={body}
-					rows={4}
-					placeholder={m.issue_body_placeholder()}
-					onChange={(event) => setBody(event.currentTarget.value)}
-				/>
-			</Field>
-			<div className="flex flex-wrap gap-3">
-				<Field className="min-w-32">
-					<FieldLabel>{m.issue_priority()}</FieldLabel>
-					<Select
-						items={(Object.keys(priorityLabels) as IssuePriority[]).map(
-							(value) => ({ value, label: priorityLabels[value]() }),
-						)}
-						value={priority}
-						onValueChange={(value) =>
-							value && setPriority(value as IssuePriority)
-						}
-					>
-						<SelectTrigger aria-label={m.issue_priority()}>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectGroup>
-								{(Object.keys(priorityLabels) as IssuePriority[]).map(
-									(value) => (
-										<SelectItem key={value} value={value}>
-											{priorityLabels[value]()}
-										</SelectItem>
-									),
-								)}
-							</SelectGroup>
-						</SelectContent>
-					</Select>
-				</Field>
-				<Field className="min-w-44">
-					<FieldLabel htmlFor="new-issue-due">{m.issue_due()}</FieldLabel>
-					<Input
-						id="new-issue-due"
-						type="date"
-						value={due}
-						onChange={(event) => setDue(event.currentTarget.value)}
-					/>
-				</Field>
-			</div>
-			<Field>
-				<FieldLabel>{m.issue_participants()}</FieldLabel>
-				<div className="flex flex-wrap gap-2">
-					{others.length === 0 && (
-						<p className="text-sm text-muted-foreground">
-							{m.issue_participants_none()}
-						</p>
-					)}
-					{others.map((member) => {
-						const key = `${member.actorKind}:${member.actorId}`;
-						const picked = participantKeys.includes(key);
-						return (
-							<Button
-								key={key}
-								type="button"
-								size="sm"
-								variant={picked ? "default" : "outline"}
-								onClick={() =>
-									setParticipantKeys(
-										picked
-											? participantKeys.filter((item) => item !== key)
-											: [...participantKeys, key],
-									)
-								}
-							>
-								{member.actorKind === "agent" && <BotIcon />}
-								{memberLabel(member)}
-							</Button>
-						);
-					})}
-				</div>
-			</Field>
-			{fields.length > 0 && (
-				<div className="flex flex-col gap-3 rounded-lg border p-3">
-					<h3 className="text-sm font-medium">{m.issue_custom_fields()}</h3>
-					<IssueFieldInputs
-						fields={fields}
-						values={values}
-						members={members}
-						onChange={(key, value) =>
-							setValues((current) => ({ ...current, [key]: value }))
-						}
-					/>
-				</div>
+			onKeyDown={submitOnModifierEnter}
+			className={cn(
+				"flex flex-col",
+				dialog ? "gap-2" : "gap-3 rounded-xl border p-4",
 			)}
-			<div className="flex items-center gap-3">
-				<Button type="submit" disabled={saving || !types.length}>
-					<PlusIcon data-icon="inline-start" />
-					{m.issue_create()}
-				</Button>
-				{onCancel && (
-					<Button type="button" variant="ghost" onClick={onCancel}>
-						{m.cancel()}
-					</Button>
+		>
+			{!dialog && <h2 className="font-medium">{m.issue_new()}</h2>}
+			<FieldGroup className={cn(dialog ? "gap-2" : "gap-3")}>
+				{dialog && (
+					<>
+						{titleField}
+						{bodyField}
+						{typeStatusFields}
+					</>
 				)}
-				{error && <p className="text-sm text-destructive">{error}</p>}
-			</div>
+				{!dialog && (
+					<>
+						{typeStatusFields}
+						{titleField}
+						{bodyField}
+					</>
+				)}
+				{priorityDueFields}
+				{participantsField}
+				{customFields}
+			</FieldGroup>
+			{actions}
 		</form>
 	);
 }

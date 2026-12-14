@@ -36,7 +36,8 @@ import { Route as ConsoleUsageRouteImport } from './routes/console/usage'
 import { Route as ConsoleUsersRouteImport } from './routes/console/users'
 import { Route as AppCConversationIdRouteImport } from './routes/_app/c.$conversationId'
 import { Route as AppProjectsProjectIdRouteImport } from './routes/_app/projects_.$projectId'
-import { Route as AppProjectsProjectIdIssuesIssueIdRouteImport } from './routes/_app/projects_.$projectId_.issues.$issueId'
+import { Route as AppProjectsProjectIdIndexRouteImport } from './routes/_app/projects_.$projectId.index'
+import { Route as AppProjectsProjectIdIssuesIssueIdRouteImport } from './routes/_app/projects_.$projectId.issues.$issueId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -172,11 +173,17 @@ const AppProjectsProjectIdRoute = AppProjectsProjectIdRouteImport.update({
   path: '/projects/$projectId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppProjectsProjectIdIndexRoute =
+  AppProjectsProjectIdIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AppProjectsProjectIdRoute,
+  } as any)
 const AppProjectsProjectIdIssuesIssueIdRoute =
   AppProjectsProjectIdIssuesIssueIdRouteImport.update({
-    id: '/projects_/$projectId_/issues/$issueId',
-    path: '/projects/$projectId/issues/$issueId',
-    getParentRoute: () => AppRoute,
+    id: '/issues/$issueId',
+    path: '/issues/$issueId',
+    getParentRoute: () => AppProjectsProjectIdRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -205,7 +212,8 @@ export interface FileRoutesByFullPath {
   '/console/users': typeof ConsoleUsersRoute
   '/console/': typeof ConsoleIndexRoute
   '/c/$conversationId': typeof AppCConversationIdRoute
-  '/projects/$projectId': typeof AppProjectsProjectIdRoute
+  '/projects/$projectId': typeof AppProjectsProjectIdRouteWithChildren
+  '/projects/$projectId/': typeof AppProjectsProjectIdIndexRoute
   '/projects/$projectId/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
 }
 export interface FileRoutesByTo {
@@ -233,7 +241,7 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/console': typeof ConsoleIndexRoute
   '/c/$conversationId': typeof AppCConversationIdRoute
-  '/projects/$projectId': typeof AppProjectsProjectIdRoute
+  '/projects/$projectId': typeof AppProjectsProjectIdIndexRoute
   '/projects/$projectId/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
 }
 export interface FileRoutesById {
@@ -264,8 +272,9 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/console/': typeof ConsoleIndexRoute
   '/_app/c/$conversationId': typeof AppCConversationIdRoute
-  '/_app/projects_/$projectId': typeof AppProjectsProjectIdRoute
-  '/_app/projects_/$projectId_/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
+  '/_app/projects_/$projectId': typeof AppProjectsProjectIdRouteWithChildren
+  '/_app/projects_/$projectId/': typeof AppProjectsProjectIdIndexRoute
+  '/_app/projects_/$projectId/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -296,6 +305,7 @@ export interface FileRouteTypes {
     | '/console/'
     | '/c/$conversationId'
     | '/projects/$projectId'
+    | '/projects/$projectId/'
     | '/projects/$projectId/issues/$issueId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -354,7 +364,8 @@ export interface FileRouteTypes {
     | '/console/'
     | '/_app/c/$conversationId'
     | '/_app/projects_/$projectId'
-    | '/_app/projects_/$projectId_/issues/$issueId'
+    | '/_app/projects_/$projectId/'
+    | '/_app/projects_/$projectId/issues/$issueId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -553,15 +564,36 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppProjectsProjectIdRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/projects_/$projectId_/issues/$issueId': {
-      id: '/_app/projects_/$projectId_/issues/$issueId'
-      path: '/projects/$projectId/issues/$issueId'
+    '/_app/projects_/$projectId/': {
+      id: '/_app/projects_/$projectId/'
+      path: '/'
+      fullPath: '/projects/$projectId/'
+      preLoaderRoute: typeof AppProjectsProjectIdIndexRouteImport
+      parentRoute: typeof AppProjectsProjectIdRoute
+    }
+    '/_app/projects_/$projectId/issues/$issueId': {
+      id: '/_app/projects_/$projectId/issues/$issueId'
+      path: '/issues/$issueId'
       fullPath: '/projects/$projectId/issues/$issueId'
       preLoaderRoute: typeof AppProjectsProjectIdIssuesIssueIdRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppProjectsProjectIdRoute
     }
   }
 }
+
+interface AppProjectsProjectIdRouteChildren {
+  AppProjectsProjectIdIndexRoute: typeof AppProjectsProjectIdIndexRoute
+  AppProjectsProjectIdIssuesIssueIdRoute: typeof AppProjectsProjectIdIssuesIssueIdRoute
+}
+
+const AppProjectsProjectIdRouteChildren: AppProjectsProjectIdRouteChildren = {
+  AppProjectsProjectIdIndexRoute: AppProjectsProjectIdIndexRoute,
+  AppProjectsProjectIdIssuesIssueIdRoute:
+    AppProjectsProjectIdIssuesIssueIdRoute,
+}
+
+const AppProjectsProjectIdRouteWithChildren =
+  AppProjectsProjectIdRoute._addFileChildren(AppProjectsProjectIdRouteChildren)
 
 interface AppRouteChildren {
   AppConnectionsRoute: typeof AppConnectionsRoute
@@ -574,8 +606,7 @@ interface AppRouteChildren {
   AppUsageRoute: typeof AppUsageRoute
   AppIndexRoute: typeof AppIndexRoute
   AppCConversationIdRoute: typeof AppCConversationIdRoute
-  AppProjectsProjectIdRoute: typeof AppProjectsProjectIdRoute
-  AppProjectsProjectIdIssuesIssueIdRoute: typeof AppProjectsProjectIdIssuesIssueIdRoute
+  AppProjectsProjectIdRoute: typeof AppProjectsProjectIdRouteWithChildren
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -589,9 +620,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppUsageRoute: AppUsageRoute,
   AppIndexRoute: AppIndexRoute,
   AppCConversationIdRoute: AppCConversationIdRoute,
-  AppProjectsProjectIdRoute: AppProjectsProjectIdRoute,
-  AppProjectsProjectIdIssuesIssueIdRoute:
-    AppProjectsProjectIdIssuesIssueIdRoute,
+  AppProjectsProjectIdRoute: AppProjectsProjectIdRouteWithChildren,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

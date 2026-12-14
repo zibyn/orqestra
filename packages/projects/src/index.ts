@@ -84,11 +84,9 @@ export {
 export {
 	addParticipant,
 	addParticipantIn,
-	type CreateIssueFromConversationInput,
 	type CreateIssueInput,
 	changeStatus,
 	createIssue,
-	createIssueFromConversation,
 	createIssueIn,
 	deleteIssue,
 	getIssue,

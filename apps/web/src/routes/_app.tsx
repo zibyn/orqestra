@@ -1,5 +1,6 @@
 import { createFileRoute, Outlet } from "@tanstack/react-router";
 import { AppSidebar } from "#/components/AppSidebar";
+import { CommandMenuProvider } from "#/components/CommandMenu";
 import {
 	SidebarInset,
 	SidebarProvider,
@@ -42,20 +43,22 @@ function AppLayout() {
 	const { user } = Route.useRouteContext();
 	const { conversations, projects, tasks, attention } = Route.useLoaderData();
 	return (
-		<SidebarProvider>
-			<AppSidebar
-				user={user}
-				conversations={conversations}
-				projects={projects}
-				tasks={tasks}
-				attention={attention}
-			/>
-			<SidebarInset className="h-svh overflow-hidden md:h-[calc(100svh-1rem)]">
-				<header className="flex h-12 shrink-0 items-center px-2">
-					<SidebarTrigger aria-label={m.toggle_sidebar()} />
-				</header>
-				<Outlet />
-			</SidebarInset>
-		</SidebarProvider>
+		<CommandMenuProvider>
+			<SidebarProvider>
+				<AppSidebar
+					user={user}
+					conversations={conversations}
+					projects={projects}
+					tasks={tasks}
+					attention={attention}
+				/>
+				<SidebarInset className="h-svh overflow-hidden md:h-[calc(100svh-1rem)]">
+					<header className="flex h-12 shrink-0 items-center px-2">
+						<SidebarTrigger aria-label={m.toggle_sidebar()} />
+					</header>
+					<Outlet />
+				</SidebarInset>
+			</SidebarProvider>
+		</CommandMenuProvider>
 	);
 }
