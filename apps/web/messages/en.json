@@ -982,5 +982,15 @@
   "settings_description": "Description",
   "settings_save": "Save Project",
   "settings_saved": "Saved",
-  "settings_failed": "Could not save the Project."
+  "settings_failed": "Could not save the Project.",
+  "markdown_write": "Write",
+  "markdown_toolbar": "Formatting",
+  "markdown_bold": "Bold",
+  "markdown_italic": "Italic",
+  "markdown_code": "Inline code",
+  "markdown_link": "Link",
+  "markdown_bullet_list": "Bulleted list",
+  "markdown_numbered_list": "Numbered list",
+  "markdown_preview_empty": "Nothing to preview."
+
 }

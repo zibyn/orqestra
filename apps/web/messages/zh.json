@@ -982,5 +982,15 @@
   "settings_description": "描述",
   "settings_save": "保存项目",
   "settings_saved": "已保存",
-  "settings_failed": "无法保存项目。"
+  "settings_failed": "无法保存项目。",
+  "markdown_write": "编写",
+  "markdown_toolbar": "格式",
+  "markdown_bold": "加粗",
+  "markdown_italic": "斜体",
+  "markdown_code": "行内代码",
+  "markdown_link": "链接",
+  "markdown_bullet_list": "无序列表",
+  "markdown_numbered_list": "有序列表",
+  "markdown_preview_empty": "暂无可预览的内容。"
+
 }
