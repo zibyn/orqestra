@@ -892,6 +892,288 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 	});
 
+	it("adds and removes Issue relations through the api and returns them on both sides", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { projectId } = await project(call);
+		const issueA = (
+			await call("POST", `/api/projects/${projectId}/issues`, { title: "A" })
+		).body.issue.id as string;
+		const issueB = (
+			await call("POST", `/api/projects/${projectId}/issues`, { title: "B" })
+		).body.issue.id as string;
+
+		const added = await call(
+			"POST",
+			`/api/projects/${projectId}/issues/${issueA}/relations`,
+			{ relatedIssueId: issueB, kind: "blocks" },
+		);
+		expect(added).toMatchObject({
+			status: 200,
+			body: {
+				kind: "blocks",
+				issue: {
+					id: issueB,
+					number: 2,
+					title: "B",
+					type: expect.objectContaining({ name: "Task" }),
+					status: expect.objectContaining({ name: "Todo", type: "todo" }),
+				},
+			},
+		});
+		const relationId = added.body.id as string;
+		expect(typeof relationId).toBe("string");
+
+		const detailA = (
+			await call("GET", `/api/projects/${projectId}/issues/${issueA}`)
+		).body;
+		expect(detailA.relations).toEqual([
+			expect.objectContaining({
+				id: relationId,
+				kind: "blocks",
+				issue: {
+					id: issueB,
+					number: 2,
+					title: "B",
+					type: expect.objectContaining({ name: "Task", isDefault: true }),
+					status: expect.objectContaining({
+						name: "Todo",
+						type: "todo",
+						position: 0,
+					}),
+				},
+			}),
+		]);
+		expect(detailA.activity).toContainEqual(
+			expect.objectContaining({
+				kind: "issue_relation_added",
+				subjectKind: "issue",
+				subjectId: issueA,
+				payload: {
+					relationId,
+					relatedIssueId: issueB,
+					kind: "blocks",
+					relatedNumber: 2,
+					relatedTitle: "B",
+				},
+			}),
+		);
+		const detailB = (
+			await call("GET", `/api/projects/${projectId}/issues/${issueB}`)
+		).body;
+		expect(detailB.relations).toEqual([
+			expect.objectContaining({
+				id: relationId,
+				kind: "blocked_by",
+				issue: expect.objectContaining({ id: issueA, number: 1, title: "A" }),
+			}),
+		]);
+
+		// removing from the opposite side works through its endpoint
+		expect(
+			(
+				await call(
+					"DELETE",
+					`/api/projects/${projectId}/issues/${issueB}/relations/${relationId}`,
+				)
+			).status,
+		).toBe(200);
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues/${issueA}`)).body
+				.relations,
+		).toEqual([]);
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues/${issueB}`)).body
+				.relations,
+		).toEqual([]);
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues/${issueB}`)).body
+				.activity,
+		).toContainEqual(
+			expect.objectContaining({
+				kind: "issue_relation_removed",
+				subjectId: issueB,
+				payload: {
+					relationId,
+					relatedIssueId: issueA,
+					kind: "blocked_by",
+					relatedNumber: 1,
+					relatedTitle: "A",
+				},
+			}),
+		);
+	});
+
+	it("maps relation errors to the Project envelope and enforces roles", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		const call = app(ada);
+		const { projectId } = await project(call);
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		const issueA = (
+			await call("POST", `/api/projects/${projectId}/issues`, { title: "A" })
+		).body.issue.id as string;
+		const issueB = (
+			await call("POST", `/api/projects/${projectId}/issues`, { title: "B" })
+		).body.issue.id as string;
+		const issueC = (
+			await call("POST", `/api/projects/${projectId}/issues`, { title: "C" })
+		).body.issue.id as string;
+		const missingId = "00000000-0000-0000-0000-000000000000";
+		const relationsUrl = `/api/projects/${projectId}/issues/${issueA}/relations`;
+
+		const added = await call("POST", relationsUrl, {
+			relatedIssueId: issueB,
+			kind: "related",
+		});
+		expect(added.status).toBe(200);
+		const relationId = added.body.id as string;
+
+		// a Viewer reads from either side, and gets 403 on writes
+		const viewer = app(bob);
+		expect(
+			(await viewer("GET", `/api/projects/${projectId}/issues/${issueB}`)).body
+				.relations,
+		).toEqual([expect.objectContaining({ id: relationId, kind: "related" })]);
+		expect(
+			await viewer("POST", relationsUrl, {
+				relatedIssueId: issueC,
+				kind: "blocks",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer(
+				"DELETE",
+				`/api/projects/${projectId}/issues/${issueA}/relations/${relationId}`,
+			),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		// a non-Member reads the Project as missing
+		expect(
+			await app(cara)("POST", relationsUrl, {
+				relatedIssueId: issueC,
+				kind: "blocks",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+
+		// duplicate, self and cross-Project are 422; missing related Issue is 404
+		expect(
+			await call("POST", relationsUrl, {
+				relatedIssueId: issueB,
+				kind: "blocks",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { relatedIssueId: { code: "relation_duplicate" } } },
+		});
+		expect(
+			await call("POST", relationsUrl, {
+				relatedIssueId: issueA,
+				kind: "blocks",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { relatedIssueId: { code: "invalid_relation" } } },
+		});
+		const other = await project(call);
+		const foreignId = (
+			await call("POST", `/api/projects/${other.projectId}/issues`, {
+				title: "Foreign",
+			})
+		).body.issue.id as string;
+		expect(
+			await call("POST", relationsUrl, {
+				relatedIssueId: foreignId,
+				kind: "blocks",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { relatedIssueId: { code: "invalid_relation" } } },
+		});
+		expect(
+			await call("POST", relationsUrl, {
+				relatedIssueId: missingId,
+				kind: "blocks",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { relatedIssueId: { code: "not_found" } } },
+		});
+		expect(
+			await call(
+				"POST",
+				`/api/projects/${projectId}/issues/${missingId}/relations`,
+				{ relatedIssueId: issueB, kind: "blocks" },
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { issueId: { code: "not_found" } } },
+		});
+		expect(
+			await call(
+				"POST",
+				`/api/projects/${projectId}/issues/${foreignId}/relations`,
+				{ relatedIssueId: issueB, kind: "blocks" },
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { issueId: { code: "not_found" } } },
+		});
+		// unknown kind and malformed body are refused
+		expect(
+			(
+				await call("POST", relationsUrl, {
+					relatedIssueId: issueC,
+					kind: "owns",
+				})
+			).status,
+		).toBe(422);
+		expect((await call("POST", relationsUrl, { kind: "blocks" })).status).toBe(
+			422,
+		);
+
+		// deleting through the wrong Issue or a missing relation is 404
+		expect(
+			await call(
+				"DELETE",
+				`/api/projects/${projectId}/issues/${issueC}/relations/${relationId}`,
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { relationId: { code: "not_found" } } },
+		});
+		expect(
+			await call(
+				"DELETE",
+				`/api/projects/${projectId}/issues/${issueA}/relations/${missingId}`,
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { relationId: { code: "not_found" } } },
+		});
+		expect(
+			await call(
+				"DELETE",
+				`/api/projects/${projectId}/issues/${missingId}/relations/${relationId}`,
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { issueId: { code: "not_found" } } },
+		});
+	});
+
 	it("posts Issue comments, enforces roles and replies, and wakes the Agent", async () => {
 		await addUser(ada);
 		await addUser(bob);
