@@ -25,6 +25,7 @@ import {
 	DropdownMenu,
 	DropdownMenuCheckboxItem,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuLabel,
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
@@ -371,7 +372,7 @@ export function Composer({
 									className="max-h-64 overflow-y-auto"
 								>
 									{references.issues.length > 0 && (
-										<>
+										<DropdownMenuGroup>
 											<DropdownMenuLabel>
 												{m.reference_issues()}
 											</DropdownMenuLabel>
@@ -384,25 +385,27 @@ export function Composer({
 													<span className="truncate">{issue.title}</span>
 												</DropdownMenuCheckboxItem>
 											))}
-										</>
+										</DropdownMenuGroup>
 									)}
 									{references.files.length > 0 && (
 										<>
 											{references.issues.length > 0 && (
 												<DropdownMenuSeparator />
 											)}
-											<DropdownMenuLabel>
-												{m.reference_files()}
-											</DropdownMenuLabel>
-											{references.files.map((file) => (
-												<DropdownMenuCheckboxItem
-													key={file.id}
-													checked={selected.fileIds.includes(file.id)}
-													onCheckedChange={() => toggle("fileIds", file.id)}
-												>
-													<span className="truncate">{file.name}</span>
-												</DropdownMenuCheckboxItem>
-											))}
+											<DropdownMenuGroup>
+												<DropdownMenuLabel>
+													{m.reference_files()}
+												</DropdownMenuLabel>
+												{references.files.map((file) => (
+													<DropdownMenuCheckboxItem
+														key={file.id}
+														checked={selected.fileIds.includes(file.id)}
+														onCheckedChange={() => toggle("fileIds", file.id)}
+													>
+														<span className="truncate">{file.name}</span>
+													</DropdownMenuCheckboxItem>
+												))}
+											</DropdownMenuGroup>
 										</>
 									)}
 								</DropdownMenuContent>

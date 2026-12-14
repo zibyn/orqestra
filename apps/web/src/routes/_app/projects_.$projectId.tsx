@@ -20,6 +20,7 @@ import { Button } from "#/components/ui/button";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuLabel,
 	DropdownMenuTrigger,
@@ -781,18 +782,20 @@ function ProjectChats({
 							{m.project_chat_new()}
 						</DropdownMenuTrigger>
 						<DropdownMenuContent align="end">
-							<DropdownMenuLabel>
-								{m.project_chat_pick_agent()}
-							</DropdownMenuLabel>
-							{agents.map((agent) => (
-								<DropdownMenuItem
-									key={agent.id}
-									disabled={creating}
-									onClick={() => void start(agent.id)}
-								>
-									{agent.name}
-								</DropdownMenuItem>
-							))}
+							<DropdownMenuGroup>
+								<DropdownMenuLabel>
+									{m.project_chat_pick_agent()}
+								</DropdownMenuLabel>
+								{agents.map((agent) => (
+									<DropdownMenuItem
+										key={agent.id}
+										disabled={creating}
+										onClick={() => void start(agent.id)}
+									>
+										{agent.name}
+									</DropdownMenuItem>
+								))}
+							</DropdownMenuGroup>
 						</DropdownMenuContent>
 					</DropdownMenu>
 				)}
