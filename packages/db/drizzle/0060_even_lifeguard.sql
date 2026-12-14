@@ -1,0 +1,2 @@
+DROP INDEX "issue_relation_pair_kind_unique";--> statement-breakpoint
+CREATE UNIQUE INDEX "issue_relation_pair_unique" ON "issue_relation" USING btree ("project_id",least("issue_id", "related_issue_id"),greatest("issue_id", "related_issue_id"));

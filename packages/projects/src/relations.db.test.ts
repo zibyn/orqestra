@@ -331,6 +331,124 @@ describe.skipIf(!url)("Issue Relations (Postgres)", () => {
 		).rejects.toMatchObject({ field: "project", code: "archived" });
 	});
 
+	it("leaves exactly one row when two kinds of relation are added concurrently", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const a = await createIssue("user", "owner", projectId, { title: "A" });
+		const b = await createIssue("user", "owner", projectId, { title: "B" });
+
+		const outcomes = await Promise.all([
+			addIssueRelation("user", "owner", projectId, a.id, {
+				relatedIssueId: b.id,
+				kind: "blocks",
+			}).then(
+				() => "ok" as const,
+				(error: unknown) => error,
+			),
+			addIssueRelation("user", "owner", projectId, a.id, {
+				relatedIssueId: b.id,
+				kind: "related",
+			}).then(
+				() => "ok" as const,
+				(error: unknown) => error,
+			),
+		]);
+		expect(outcomes.filter((outcome) => outcome === "ok")).toHaveLength(1);
+		const failure = outcomes.find((outcome) => outcome !== "ok");
+		expect(failure).toMatchObject({
+			field: "relatedIssueId",
+			code: "relation_duplicate",
+		});
+		expect(
+			await db
+				.select()
+				.from(schema.issueRelation)
+				.where(eq(schema.issueRelation.projectId, projectId)),
+		).toHaveLength(1);
+	});
+
+	it("handles uppercase UUIDs for self, duplicate, perspective and removal", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const a = await createIssue("user", "owner", projectId, { title: "A" });
+		const b = await createIssue("user", "owner", projectId, { title: "B" });
+
+		await expect(
+			addIssueRelation("user", "owner", projectId, a.id.toUpperCase(), {
+				relatedIssueId: a.id,
+				kind: "blocks",
+			}),
+		).rejects.toMatchObject({
+			field: "relatedIssueId",
+			code: "invalid_relation",
+		});
+		await expect(
+			addIssueRelation("user", "owner", projectId, a.id, {
+				relatedIssueId: a.id.toUpperCase(),
+				kind: "related",
+			}),
+		).rejects.toMatchObject({
+			field: "relatedIssueId",
+			code: "invalid_relation",
+		});
+
+		const added = await addIssueRelation(
+			"user",
+			"owner",
+			projectId,
+			a.id.toUpperCase(),
+			{ relatedIssueId: b.id.toUpperCase(), kind: "blocks" },
+		);
+		await expect(
+			addIssueRelation("user", "owner", projectId, b.id.toUpperCase(), {
+				relatedIssueId: a.id,
+				kind: "blocks",
+			}),
+		).rejects.toMatchObject({
+			field: "relatedIssueId",
+			code: "relation_duplicate",
+		});
+
+		const detailB = await getIssue(
+			"user",
+			"owner",
+			projectId,
+			b.id.toUpperCase(),
+		);
+		expect(detailB.relations).toEqual([
+			expect.objectContaining({
+				id: added.id,
+				kind: "blocked_by",
+				issue: expect.objectContaining({ id: a.id }),
+			}),
+		]);
+
+		await removeIssueRelation(
+			"user",
+			"owner",
+			projectId,
+			b.id.toUpperCase(),
+			added.id.toUpperCase(),
+		);
+		expect(
+			(await getIssue("user", "owner", projectId, a.id)).relations,
+		).toEqual([]);
+		expect(
+			(await getIssue("user", "owner", projectId, b.id)).activity.filter(
+				(event) => event.kind === "issue_relation_removed",
+			),
+		).toEqual([
+			expect.objectContaining({
+				subjectId: b.id,
+				payload: {
+					relationId: added.id,
+					relatedIssueId: a.id,
+					kind: "blocked_by",
+					relatedNumber: 1,
+					relatedTitle: "A",
+				},
+			}),
+		]);
+	});
+
 	it("cascades relation rows when either Issue is deleted and stays display-only", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		const a = await createIssue("user", "owner", projectId, { title: "A" });

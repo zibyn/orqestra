@@ -25,107 +25,57 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
+import type { Tx } from "./issue-refs.ts";
 
 export {
-	type AgentAttentionInput,
-	type Attention,
-	type AttentionActor,
-	type AttentionPage,
-	type AttentionReason,
-	type AttentionSubjectKind,
-	type IssueAttentionContext,
-	type ListAttentionQuery,
 	listAttention,
-	type MessageAttentionContext,
 	markAllAttentionRead,
 	markAttentionRead,
-	type RecordAttentionInput,
 	recordAgentAttention,
 	recordAssignedAttention,
 	recordAttention,
 	recordMentionAttention,
 	recordReplyAttention,
 } from "./attention.ts";
+export { listActivity, recordEvent } from "./events.ts";
 export {
-	type ActivityPage,
-	type ListActivityQuery,
-	listActivity,
-	type ProjectEvent,
-	type ProjectEventSubjectKind,
-	type RecordEventInput,
-	recordEvent,
-} from "./events.ts";
-export {
-	type AttachedField,
-	type AttachFieldInput,
 	attachField,
-	type CreateFieldInput,
 	createField,
 	deleteField,
 	detachField,
 	listFields,
 	listTypeFields,
-	type ProjectField,
-	type ResolvedFieldValue,
-	resolveFieldValues,
-	type TypeField,
-	type UpdateFieldInput,
 	updateField,
 } from "./fields.ts";
 export {
-	type CreateIssueTypeInput,
 	createIssueType,
 	deleteIssueType,
 	listIssueTypes,
-	type ProjectIssueType,
-	type UpdateIssueTypeInput,
 	updateIssueType,
 } from "./issue-types.ts";
 export {
 	addParticipant,
-	addParticipantIn,
-	type CreateIssueInput,
 	changeStatus,
 	createIssue,
-	createIssueIn,
 	deleteIssue,
 	getIssue,
-	type IssuePage,
-	type IssueParticipantInput,
-	type IssueReference,
-	type IssueWithTypeAndStatus,
-	type ListIssuesQuery,
 	listIssues,
-	listParticipants,
-	type ProjectIssue,
 	removeParticipant,
-	type UpdateIssueInput,
 	updateIssue,
 } from "./issues.ts";
 export {
-	type AddLinkInput,
 	addLink,
-	type LinkSubjectKind,
-	type ListLinksQuery,
 	listLinks,
-	type ProjectLink,
 	removeLink,
 } from "./links.ts";
 export {
-	type AddIssueRelationInput,
 	addIssueRelation,
-	type IssueRelationInputKind,
-	type IssueRelationIssue,
-	type IssueRelationView,
-	relationViewsForIssue,
 	removeIssueRelation,
 } from "./relations.ts";
 export {
 	createStatus,
-	defaultStatusId,
 	deleteStatus,
 	listStatuses,
-	type ProjectStatus,
 	updateStatus,
 } from "./statuses.ts";
 export type { ProjectMemberKind, ProjectRole };
@@ -141,9 +91,6 @@ export class ProjectError extends Error {
 		super(message);
 	}
 }
-
-/** A transaction, or the database itself, for the membership changes that must read and write together. */
-export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
  * NOTIFY channel telling the open streams of a Project's Conversations to re-check their reader's access;
@@ -242,13 +189,13 @@ const recordMemberEvent = (
 		payload,
 	});
 
-export type ProjectInput = {
+type ProjectInput = {
 	name: string;
 	description?: string;
 };
 
 /** What an Owner or Editor may change; absent fields stay as they are, the Brief replaced whole. */
-export type ProjectUpdate = {
+type ProjectUpdate = {
 	name?: string;
 	description?: string;
 	brief?: string;
@@ -339,7 +286,7 @@ export async function listProjects(userId: string) {
 }
 
 /** A Project as an Admin sees it: its metadata, Owner and counts, never its Brief, Conversations, Files or usage. */
-export type AdminProject = {
+type AdminProject = {
 	id: string;
 	name: string;
 	owner: { id: string; name: string; email: string | null } | null;
@@ -537,7 +484,7 @@ export async function updateProject(
 	return saved;
 }
 
-export type AddUserMemberInput = {
+type AddUserMemberInput = {
 	email: string;
 	role: Exclude<ProjectRole, "owner">;
 };
@@ -615,7 +562,7 @@ export async function addUserMember(
 	});
 }
 
-export type AddAgentMemberInput = {
+type AddAgentMemberInput = {
 	agentId: string;
 	role: Exclude<ProjectRole, "owner">;
 	sponsorUserId?: string;
@@ -702,7 +649,7 @@ export async function addAgentMember(
 	});
 }
 
-export type UpdateMemberRoleInput = {
+type UpdateMemberRoleInput = {
 	actorKind: ProjectMemberKind;
 	actorId: string;
 	role: Exclude<ProjectRole, "owner">;
@@ -766,7 +713,7 @@ export async function updateMemberRole(
 	});
 }
 
-export type RemoveMemberInput = {
+type RemoveMemberInput = {
 	actorKind: ProjectMemberKind;
 	actorId: string;
 };
