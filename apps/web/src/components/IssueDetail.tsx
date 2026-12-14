@@ -155,14 +155,18 @@ export function IssueDetailView({
 	// the user changed that property again while the request was in flight (then the newer value stays
 	// queued and is sent next)
 	const revertProperties = useCallback(
-		(patch: IssuePatch, baseline: IssueDraft) => {
+		(patch: IssuePatch, baseline: IssueDraft, keepType = false) => {
 			const current = draftRef.current;
 			const revert: Partial<IssueDraft> = {};
 			if (patch.statusId !== undefined && current.statusId === patch.statusId)
 				revert.statusId = baseline.statusId;
 			if (patch.priority !== undefined && current.priority === patch.priority)
 				revert.priority = baseline.priority;
-			if (patch.typeId !== undefined && current.typeId === patch.typeId)
+			if (
+				!keepType &&
+				patch.typeId !== undefined &&
+				current.typeId === patch.typeId
+			)
 				revert.typeId = baseline.typeId;
 			if (
 				patch.dueAt !== undefined &&
@@ -231,7 +235,12 @@ export function IssueDetailView({
 					keys.includes(field.key),
 				),
 			);
-			revertProperties(plan.patch, savedRef.current);
+			// a Type change refused for missing required Fields keeps the new Type so its inputs stay
+			revertProperties(
+				plan.patch,
+				savedRef.current,
+				plan.patch.typeId !== undefined && keys.length > 0,
+			);
 		} finally {
 			savingRef.current = false;
 			if (queuedRef.current) {
@@ -279,7 +288,10 @@ export function IssueDetailView({
 
 	useEffect(
 		() => () => {
-			if (timerRef.current) window.clearTimeout(timerRef.current);
+			if (timerRef.current === undefined) return;
+			window.clearTimeout(timerRef.current);
+			timerRef.current = undefined;
+			void saveRef.current();
 		},
 		[],
 	);

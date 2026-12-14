@@ -256,29 +256,6 @@ export function issueFieldParams(
 	return params;
 }
 
-/** Parses option lines (`id|label`, or a label whose id is its slug) for a select Field. */
-export function parseOptions(text: string): FieldOption[] {
-	return text
-		.split("\n")
-		.map((line) => line.trim())
-		.filter(Boolean)
-		.map((line) => {
-			const [first, ...rest] = line.split("|");
-			const label = rest.length ? rest.join("|").trim() : first.trim();
-			const id = rest.length
-				? first.trim()
-				: label
-						.toLowerCase()
-						.replace(/[^a-z0-9]+/g, "-")
-						.replace(/^-|-$/g, "") || label;
-			return { id, label };
-		});
-}
-
-/** Options as the edit form shows them, keeping each id explicit. */
-export const optionsText = (options: FieldOption[]) =>
-	options.map((option) => `${option.id}|${option.label}`).join("\n");
-
 const texts: Record<string, () => string> = {
 	required: m.issue_error_required,
 	too_long: m.issue_error_too_long,
