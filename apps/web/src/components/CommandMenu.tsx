@@ -30,7 +30,12 @@ import {
 	type ProjectStatus,
 	priorityLabels,
 } from "#/lib/issues";
-import { contentTabs } from "#/lib/project-tabs";
+import {
+	allProjectJumps,
+	type NavigationProject,
+	type ProjectJump,
+	projectJumps,
+} from "#/lib/navigation";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
@@ -71,7 +76,13 @@ export function useCommandMenu() {
  * menu reads the current Project and Issue from what the routes register, so the shell stays free of Project
  * data.
  */
-export function CommandMenuProvider({ children }: { children: ReactNode }) {
+export function CommandMenuProvider({
+	children,
+	projects,
+}: {
+	children: ReactNode;
+	projects: NavigationProject[];
+}) {
 	const [project, setProjectContext] = useState<CommandProjectContext | null>(
 		null,
 	);
@@ -95,6 +106,7 @@ export function CommandMenuProvider({ children }: { children: ReactNode }) {
 				open={menuOpen}
 				onOpenChange={setMenuOpen}
 				context={project}
+				projects={projects}
 				openIssueId={openIssueId}
 			/>
 			<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
@@ -133,11 +145,13 @@ function CommandMenu({
 	open,
 	onOpenChange,
 	context,
+	projects,
 	openIssueId,
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	context: CommandProjectContext | null;
+	projects: NavigationProject[];
 	openIssueId: string | null;
 }) {
 	const navigate = useNavigate();
@@ -268,6 +282,21 @@ function CommandMenu({
 		},
 	}));
 
+	const jumpCommands = (jumps: ProjectJump[]): CommandOption[] =>
+		jumps.map((jump) => ({
+			id: `project-${jump.id}`,
+			label: jump.label,
+			keywords: jump.keywords,
+			run: () => {
+				close();
+				void navigate({
+					to: "/projects/$projectId",
+					params: { projectId: jump.projectId },
+					search: (prev) => ({ ...prev, ...jump.search }),
+				});
+			},
+		}));
+
 	const projectCommands: CommandOption[] = context
 		? [
 				...(context.canWrite
@@ -283,40 +312,13 @@ function CommandMenu({
 							},
 						]
 					: []),
-				{
-					id: "project-settings",
-					label: m.project_settings(),
-					run: () => {
-						close();
-						void navigate({
-							to: "/projects/$projectId",
-							params: { projectId: context.project.id },
-							search: (prev) => ({
-								...prev,
-								tab: "settings",
-								section: "general",
-							}),
-						});
-					},
-				},
-				...contentTabs.map((tab) => ({
-					id: `tab-${tab.value}`,
-					label: tab.label(),
-					run: () => {
-						close();
-						void navigate({
-							to: "/projects/$projectId",
-							params: { projectId: context.project.id },
-							search: (prev) => ({
-								...prev,
-								tab: tab.value,
-								section: undefined,
-							}),
-						});
-					},
-				})),
+				...jumpCommands(projectJumps(context.project)),
 			]
 		: [];
+
+	const globalProjectCommands: CommandOption[] = context
+		? []
+		: jumpCommands(allProjectJumps(projects));
 
 	const issueCommands: CommandOption[] =
 		context && issueId
@@ -387,7 +389,12 @@ function CommandMenu({
 
 	const options = picker
 		? pickerCommands
-		: [...navigationCommands, ...projectCommands, ...issueCommands];
+		: [
+				...navigationCommands,
+				...projectCommands,
+				...issueCommands,
+				...globalProjectCommands,
+			];
 	const filtered = options.filter((option) => matches(option, query));
 	const active = filtered.length
 		? Math.min(Math.max(activeIndex, 0), filtered.length - 1)
