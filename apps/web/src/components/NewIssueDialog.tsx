@@ -1,5 +1,5 @@
 import { XIcon } from "lucide-react";
-import { IssueForm } from "#/components/IssueForm";
+import { type InitialIssueParent, IssueForm } from "#/components/IssueForm";
 import { Button } from "#/components/ui/button";
 import {
 	Dialog,
@@ -9,6 +9,7 @@ import {
 	DialogTitle,
 } from "#/components/ui/dialog";
 import type {
+	IssueListSummary,
 	IssueType,
 	ProjectMember,
 	ProjectStatus,
@@ -25,7 +26,10 @@ export function NewIssueDialog({
 	statuses,
 	typeFields,
 	members,
+	issues,
 	currentUserId,
+	initialParent,
+	stayOpenOnCreate,
 	onCreated,
 }: {
 	open: boolean;
@@ -35,7 +39,11 @@ export function NewIssueDialog({
 	statuses: ProjectStatus[];
 	typeFields: TypeFields;
 	members: ProjectMember[];
+	/** The Project's loaded Issues, for the Parent picker. */
+	issues: IssueListSummary[];
 	currentUserId: string;
+	initialParent?: InitialIssueParent;
+	stayOpenOnCreate?: boolean;
 	onCreated: (issueId: string) => void;
 }) {
 	return (
@@ -47,7 +55,7 @@ export function NewIssueDialog({
 			>
 				<DialogHeader className="flex-row items-center justify-between gap-2">
 					<DialogTitle className="text-sm font-medium text-muted-foreground">
-						{m.issue_new()}
+						{initialParent ? m.issue_sub_issue_new() : m.issue_new()}
 					</DialogTitle>
 					<DialogClose
 						render={
@@ -68,7 +76,10 @@ export function NewIssueDialog({
 					statuses={statuses}
 					typeFields={typeFields}
 					members={members}
+					issues={issues}
 					currentUserId={currentUserId}
+					initialParent={initialParent}
+					stayOpenOnCreate={stayOpenOnCreate}
 					onCreated={onCreated}
 				/>
 			</DialogContent>

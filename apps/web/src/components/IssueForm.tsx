@@ -5,7 +5,7 @@ import {
 	UsersIcon,
 	XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Button } from "#/components/ui/button";
@@ -44,6 +44,7 @@ import {
 	dueDateParam,
 	fieldMissing,
 	fieldTypeLabels,
+	type IssueListSummary,
 	type IssuePriority,
 	type IssueType,
 	issueErrorText,
@@ -321,6 +322,146 @@ const pillTriggerClass =
 	"h-7 gap-1 rounded-full border-input px-2.5 py-0 text-xs shadow-none data-[size=sm]:h-7";
 const pillLabelClass = "text-muted-foreground";
 
+export type IssueChoice = Pick<IssueListSummary, "id" | "number" | "title">;
+
+/** A searchable picker over the Project's loaded Issues. */
+export function IssuePicker({
+	issues,
+	excludeId,
+	value,
+	onSelect,
+	triggerContent,
+	triggerLabel,
+	triggerClassName,
+	triggerVariant = "outline",
+	align = "start",
+	className,
+}: {
+	issues: IssueChoice[];
+	excludeId?: string;
+	value: string | null;
+	onSelect: (issueId: string) => void;
+	triggerContent: ReactNode;
+	triggerLabel: string;
+	triggerClassName?: string;
+	triggerVariant?: "outline" | "ghost";
+	align?: "start" | "end";
+	className?: string;
+}) {
+	const [open, setOpen] = useState(false);
+	const [query, setQuery] = useState("");
+	const rootRef = useRef<HTMLDivElement>(null);
+	const needle = query.trim().toLowerCase();
+	const options = issues
+		.filter((issue) => issue.id !== excludeId)
+		.filter(
+			(issue) =>
+				!needle ||
+				`#${issue.number} ${issue.title}`.toLowerCase().includes(needle),
+		)
+		.sort((a, b) => a.number - b.number);
+
+	useEffect(() => {
+		if (!open) return;
+		function onPointerDown(event: PointerEvent) {
+			if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+		}
+		document.addEventListener("pointerdown", onPointerDown);
+		return () => document.removeEventListener("pointerdown", onPointerDown);
+	}, [open]);
+
+	return (
+		<div ref={rootRef} className={cn("relative", className)}>
+			<Button
+				type="button"
+				variant={triggerVariant}
+				size="sm"
+				aria-label={triggerLabel}
+				aria-haspopup="listbox"
+				aria-expanded={open}
+				className={triggerClassName}
+				onClick={() => {
+					setQuery("");
+					setOpen((current) => !current);
+				}}
+			>
+				{triggerContent}
+			</Button>
+			{open && (
+				<div
+					role="dialog"
+					aria-label={triggerLabel}
+					onKeyDown={(event) => {
+						if (event.key === "Escape") {
+							event.preventDefault();
+							event.stopPropagation();
+							setOpen(false);
+						}
+					}}
+					className={cn(
+						"absolute z-50 mt-1 flex w-72 max-w-[min(20rem,calc(100vw-2rem))] flex-col gap-2 rounded-md border bg-popover p-2 shadow-md",
+						align === "end" ? "right-0" : "left-0",
+					)}
+				>
+					<Input
+						type="search"
+						autoFocus
+						aria-label={m.issue_parent_search()}
+						placeholder={m.issue_parent_search()}
+						value={query}
+						onChange={(event) => setQuery(event.currentTarget.value)}
+						className="h-8"
+					/>
+					<div
+						role="listbox"
+						aria-label={triggerLabel}
+						className="flex max-h-60 flex-col overflow-y-auto"
+					>
+						{options.map((issue) => (
+							<button
+								key={issue.id}
+								type="button"
+								role="option"
+								aria-selected={issue.id === value}
+								className={cn(
+									"flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted",
+									issue.id === value && "bg-muted",
+								)}
+								onClick={() => {
+									onSelect(issue.id);
+									setOpen(false);
+									setQuery("");
+								}}
+							>
+								<span className="shrink-0 text-muted-foreground tabular-nums">
+									#{issue.number}
+								</span>
+								<span className="truncate">{issue.title}</span>
+							</button>
+						))}
+						{options.length === 0 && (
+							<p className="px-2 py-1.5 text-xs text-muted-foreground">
+								{m.issue_parent_none()}
+							</p>
+						)}
+					</div>
+					<p className="text-[11px] text-muted-foreground">
+						{m.issue_parent_picker_hint()}
+					</p>
+				</div>
+			)}
+		</div>
+	);
+}
+
+export type InitialIssueParent = {
+	id: string;
+	number: number;
+	title: string;
+	typeId: string;
+	priority: IssuePriority;
+};
+
 /** The compact Create issue composer: borderless title, Markdown description, property pills, Fields and footer. */
 export function IssueForm({
 	projectId,
@@ -328,7 +469,10 @@ export function IssueForm({
 	statuses,
 	typeFields,
 	members,
+	issues,
 	currentUserId,
+	initialParent,
+	stayOpenOnCreate = false,
 	onCreated,
 }: {
 	projectId: string;
@@ -336,17 +480,30 @@ export function IssueForm({
 	statuses: ProjectStatus[];
 	typeFields: TypeFields;
 	members: ProjectMember[];
+	issues: IssueListSummary[];
 	currentUserId: string;
+	initialParent?: InitialIssueParent;
+	/** Keep the composer open and reset it after creating, for adding several sub-issues in a row. */
+	stayOpenOnCreate?: boolean;
 	onCreated: (issueId: string) => void;
 }) {
 	const initialType =
 		types.find((type) => type.isDefault) ?? types[0] ?? undefined;
-	const [typeId, setTypeId] = useState(initialType?.id ?? "");
+	const [typeId, setTypeId] = useState(
+		initialParent?.typeId ?? initialType?.id ?? "",
+	);
 	const [title, setTitle] = useState("");
 	const [body, setBody] = useState("");
 	const [statusId, setStatusId] = useState(defaultStatusId(statuses));
-	const [priority, setPriority] = useState<IssuePriority>("normal");
+	const [priority, setPriority] = useState<IssuePriority>(
+		initialParent?.priority ?? "normal",
+	);
 	const [due, setDue] = useState("");
+	const [parentId, setParentId] = useState<string | null>(
+		initialParent?.id ?? null,
+	);
+	const [typeTouched, setTypeTouched] = useState(false);
+	const [priorityTouched, setPriorityTouched] = useState(false);
 	const [participantKeys, setParticipantKeys] = useState<string[]>([]);
 	const [values, setValues] = useState<Record<string, unknown>>({});
 	const [titleError, setTitleError] = useState("");
@@ -355,6 +512,10 @@ export function IssueForm({
 	const [error, setError] = useState("");
 
 	const fields = typeFields[typeId] ?? [];
+	const selectedParent = parentId
+		? (issues.find((issue) => issue.id === parentId) ??
+			(initialParent?.id === parentId ? initialParent : undefined))
+		: undefined;
 	const requiredFields = fields.filter((field) => field.required);
 	const optionalFields = fields.filter((field) => !field.required);
 	const others = members.filter(
@@ -376,6 +537,37 @@ export function IssueForm({
 		setParticipantKeys((current) =>
 			picked ? [...current, key] : current.filter((item) => item !== key),
 		);
+	}
+
+	function resetForm() {
+		setTypeId(initialParent?.typeId ?? initialType?.id ?? "");
+		setTitle("");
+		setBody("");
+		setStatusId(defaultStatusId(statuses));
+		setPriority(initialParent?.priority ?? "normal");
+		setDue("");
+		setParentId(initialParent?.id ?? null);
+		setTypeTouched(false);
+		setPriorityTouched(false);
+		setParticipantKeys([]);
+		setValues({});
+		setTitleError("");
+		setFieldErrors({});
+		setError("");
+	}
+
+	function chooseParent(nextParentId: string) {
+		const parent =
+			issues.find((issue) => issue.id === nextParentId) ??
+			(initialParent?.id === nextParentId ? initialParent : undefined);
+		setParentId(nextParentId);
+		if (!parent) return;
+		if (!typeTouched) {
+			setTypeId(parent.typeId);
+			setValues({});
+			setFieldErrors({});
+		}
+		if (!priorityTouched) setPriority(parent.priority);
 	}
 
 	async function create(event: React.FormEvent) {
@@ -411,6 +603,7 @@ export function IssueForm({
 						body: body || undefined,
 						statusId: statusId || undefined,
 						priority,
+						parentId: parentId ?? undefined,
 						dueAt: due ? dueDateParam(due) : undefined,
 						participantIds: participantKeys.map((key) => {
 							const [actorKind, ...id] = key.split(":");
@@ -424,7 +617,15 @@ export function IssueForm({
 							: undefined,
 					}),
 			);
-			onCreated(created.issue.id);
+			if (stayOpenOnCreate) {
+				resetForm();
+				onCreated(created.issue.id);
+				requestAnimationFrame(() =>
+					document.getElementById("new-issue-title")?.focus(),
+				);
+			} else {
+				onCreated(created.issue.id);
+			}
 		} catch (e) {
 			setError(issueErrorText(e));
 		} finally {
@@ -491,6 +692,7 @@ export function IssueForm({
 					onValueChange={(value) => {
 						if (!value) return;
 						setTypeId(value);
+						setTypeTouched(true);
 						setValues({});
 						setFieldErrors({});
 					}}
@@ -546,9 +748,11 @@ export function IssueForm({
 						(value) => ({ value, label: priorityLabels[value]() }),
 					)}
 					value={priority}
-					onValueChange={(value) =>
-						value && setPriority(value as IssuePriority)
-					}
+					onValueChange={(value) => {
+						if (!value) return;
+						setPriority(value as IssuePriority);
+						setPriorityTouched(true);
+					}}
 				>
 					<SelectTrigger
 						aria-label={m.issue_priority()}
@@ -660,6 +864,47 @@ export function IssueForm({
 						</DropdownMenuGroup>
 					</DropdownMenuContent>
 				</DropdownMenu>
+
+				{parentId && selectedParent ? (
+					<span className="inline-flex h-7 items-center gap-1 rounded-full border border-input bg-background pl-2.5 pr-1 text-xs shadow-xs">
+						<IssuePicker
+							issues={issues}
+							value={parentId}
+							onSelect={chooseParent}
+							triggerLabel={m.issue_parent_change()}
+							triggerVariant="ghost"
+							triggerClassName="h-6 gap-1 rounded-full px-0 text-xs font-normal shadow-none hover:bg-transparent"
+							triggerContent={
+								<>
+									<span className={pillLabelClass}>{m.issue_parent()}</span>
+									<span className="max-w-40 truncate">
+										#{selectedParent.number} {selectedParent.title}
+									</span>
+								</>
+							}
+						/>
+						<button
+							type="button"
+							className="rounded-full text-muted-foreground hover:text-foreground"
+							aria-label={m.issue_parent_clear()}
+							onClick={() => setParentId(null)}
+						>
+							<XIcon className="size-3" />
+						</button>
+					</span>
+				) : (
+					<IssuePicker
+						issues={issues}
+						value={null}
+						onSelect={chooseParent}
+						triggerLabel={m.issue_parent_add()}
+						triggerVariant="outline"
+						triggerClassName="h-7 gap-1 rounded-full px-2.5 text-xs font-normal shadow-xs"
+						triggerContent={
+							<span className={pillLabelClass}>{m.issue_parent()}</span>
+						}
+					/>
+				)}
 			</fieldset>
 
 			{(requiredFields.length > 0 || optionalFields.length > 0) && (

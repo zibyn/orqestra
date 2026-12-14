@@ -44,7 +44,7 @@ import {
 } from "#/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import { api, ok } from "#/lib/api";
-import type { TypeFields } from "#/lib/issues";
+import type { IssueListSummary, TypeFields } from "#/lib/issues";
 import {
 	conversationTitle,
 	emptyState,
@@ -153,11 +153,24 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const typeFields: TypeFields = Object.fromEntries(
 			types.map((type, index) => [type.id, typeFieldLists[index]]),
 		);
+		// list rows carry sub-issue progress counts; older API type declarations omit them
+		const issues: IssueListSummary[] = issuePage.issues.map((issue) => {
+			const counts = issue as typeof issue & {
+				subIssueTotal?: number;
+				subIssueDone?: number;
+			};
+			return {
+				...issue,
+				parentId: issue.parentId ?? null,
+				subIssueTotal: counts.subIssueTotal ?? 0,
+				subIssueDone: counts.subIssueDone ?? 0,
+			};
+		});
 		return {
 			project: project.data,
 			projectConversations,
 			members,
-			issues: issuePage.issues,
+			issues,
 			activity: activity.events,
 			statuses,
 			types,
@@ -619,6 +632,7 @@ function ProjectView() {
 				statuses={statuses}
 				typeFields={typeFields}
 				members={members}
+				issues={issues}
 				currentUserId={user.id}
 				onCreated={(issueId) => {
 					setNewIssue(false);

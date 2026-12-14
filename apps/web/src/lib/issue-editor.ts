@@ -19,6 +19,7 @@ export type IssueDraft = {
 	priority: IssuePriority;
 	typeId: string;
 	due: string;
+	parentId: string | null;
 	fields: Record<string, unknown>;
 };
 
@@ -30,6 +31,7 @@ export type IssuePatch = {
 	statusId?: string;
 	priority?: IssuePriority;
 	dueAt?: Date | null;
+	parentId?: string | null;
 	fields?: Record<string, unknown>;
 };
 
@@ -66,6 +68,7 @@ export function editorDraft(detail: IssueDetail): IssueDraft {
 		priority: detail.issue.priority,
 		typeId: detail.type.id,
 		due: dueInputValue(detail.issue.dueAt),
+		parentId: detail.issue.parentId ?? null,
 		fields: editorFieldValues(detail.fields),
 	};
 }
@@ -88,6 +91,7 @@ export function issueSavePlan(
 	if (draft.priority !== saved.priority) patch.priority = draft.priority;
 	if (draft.typeId !== saved.typeId) patch.typeId = draft.typeId;
 	if (draft.due !== saved.due) patch.dueAt = dueDateParam(draft.due);
+	if (draft.parentId !== saved.parentId) patch.parentId = draft.parentId;
 	const fieldPatch: Record<string, unknown> = {};
 	const missingFields: TypeField[] = [];
 	for (const field of fields) {

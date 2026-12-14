@@ -67,6 +67,7 @@ const issue = (
 	createdById: "user-1",
 	priority: "normal",
 	dueAt: null,
+	parentId: null,
 	createdAt: "2026-01-01T00:00:00.000Z",
 	updatedAt: "2026-01-02T00:00:00.000Z",
 	type: {
@@ -80,6 +81,8 @@ const issue = (
 	status: status("status-1", "Todo", 0),
 	participants: [],
 	linkCount: 0,
+	subIssueTotal: 0,
+	subIssueDone: 0,
 	...overrides,
 });
 

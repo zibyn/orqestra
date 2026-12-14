@@ -1,7 +1,13 @@
-import { createFileRoute, getRouteApi, notFound } from "@tanstack/react-router";
-import { useEffect } from "react";
+import {
+	createFileRoute,
+	getRouteApi,
+	notFound,
+	useRouter,
+} from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueDetailView } from "#/components/IssueDetail";
+import { NewIssueDialog } from "#/components/NewIssueDialog";
 import { api, ok } from "#/lib/api";
 import {
 	filterIssues,
@@ -44,6 +50,9 @@ function IssuePage() {
 		projectRoute.useLoaderData();
 	const search = projectRoute.useSearch();
 	const { user } = app.useRouteContext();
+	const router = useRouter();
+	const [addingSubIssue, setAddingSubIssue] = useState(false);
+	const canWrite = project.state === "active" && project.myRole !== "viewer";
 	// the command menu acts on the Issue the overlay shows
 	const { setOpenIssueId } = useCommandMenu();
 	useEffect(() => {
@@ -81,13 +90,37 @@ function IssuePage() {
 				project={project}
 				detail={detail}
 				members={members}
+				issues={issues}
 				comments={comments}
 				issueOrder={issueOrder}
 				currentUserId={user.id}
-				canWrite={project.state === "active" && project.myRole !== "viewer"}
+				canWrite={canWrite}
 				statuses={statuses}
 				types={types}
 				typeFields={typeFields}
+				onAddSubIssue={() => setAddingSubIssue(true)}
+			/>
+			<NewIssueDialog
+				open={canWrite && addingSubIssue}
+				onOpenChange={setAddingSubIssue}
+				projectId={project.id}
+				types={types}
+				statuses={statuses}
+				typeFields={typeFields}
+				members={members}
+				issues={issues}
+				currentUserId={user.id}
+				initialParent={{
+					id: detail.issue.id,
+					number: detail.issue.number,
+					title: detail.issue.title,
+					typeId: detail.issue.typeId,
+					priority: detail.issue.priority,
+				}}
+				stayOpenOnCreate
+				onCreated={() => {
+					void router.invalidate();
+				}}
 			/>
 		</div>
 	);

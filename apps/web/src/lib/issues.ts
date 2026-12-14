@@ -77,8 +77,18 @@ export type IssueRecord = {
 	createdById: string;
 	priority: IssuePriority;
 	dueAt: Date | string | null;
+	parentId: string | null;
 	createdAt: Date | string;
 	updatedAt: Date | string;
+};
+
+/** Another Issue as a parent or sub-issue row shows it. */
+export type IssueReference = {
+	id: string;
+	number: number;
+	title: string;
+	type: IssueType;
+	status: ProjectStatus;
 };
 
 export type IssueLink = {
@@ -116,6 +126,9 @@ export type IssueEvent = {
 
 export type IssueDetail = {
 	issue: IssueRecord;
+	parent: IssueReference | null;
+	subIssues: IssueReference[];
+	progress: { total: number; done: number };
 	type: IssueType;
 	status: ProjectStatus;
 	participants: IssueParticipant[];
@@ -130,6 +143,8 @@ export type IssueListSummary = IssueRecord & {
 	status: ProjectStatus;
 	participants: IssueParticipant[];
 	linkCount: number;
+	subIssueTotal: number;
+	subIssueDone: number;
 };
 
 /** The Field attachments of every Type of a Project, by Type id. */
@@ -279,6 +294,10 @@ const texts: Record<string, () => string> = {
 	status_in_use: m.status_error_in_use,
 	last_status: m.status_error_last,
 	invalid_link: m.issue_error_invalid_link,
+	invalid_parent: m.issue_error_invalid_parent,
+	parent_cycle: m.issue_error_parent_cycle,
+	parent_depth: m.issue_error_parent_depth,
+	parent_limit: m.issue_error_parent_limit,
 	reply_depth: m.comment_reply_depth,
 };
 

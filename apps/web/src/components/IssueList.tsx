@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { TypeMark } from "#/components/IssueCard";
+import { SubIssueProgressBadge, TypeMark } from "#/components/IssueCard";
 import { Badge } from "#/components/ui/badge";
 import {
 	Table,
@@ -94,18 +94,24 @@ export function IssueList({
 												{issue.type.name}
 											</span>
 										</TableCell>
-										<TableCell className="max-w-xs truncate font-medium">
-											<Link
-												to="/projects/$projectId/issues/$issueId"
-												params={{ projectId, issueId: issue.id }}
-												search
-												className="hover:underline"
-											>
-												<span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
-													#{issue.number}
-												</span>
-												{issue.title}
-											</Link>
+										<TableCell className="max-w-xs">
+											<div className="flex min-w-0 items-center gap-2">
+												<Link
+													to="/projects/$projectId/issues/$issueId"
+													params={{ projectId, issueId: issue.id }}
+													search
+													className="min-w-0 flex-1 truncate font-medium hover:underline"
+												>
+													<span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
+														#{issue.number}
+													</span>
+													{issue.title}
+												</Link>
+												<SubIssueProgressBadge
+													done={issue.subIssueDone}
+													total={issue.subIssueTotal}
+												/>
+											</div>
 										</TableCell>
 										{has("status") && (
 											<TableCell>

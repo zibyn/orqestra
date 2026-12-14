@@ -1,10 +1,17 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
 	ArrowLeftIcon,
+	BotIcon,
 	CheckIcon,
 	ChevronDownIcon,
 	ChevronUpIcon,
+	CircleCheckIcon,
+	CircleDotIcon,
+	CircleIcon,
+	CircleXIcon,
+	CornerDownRightIcon,
 	LinkIcon,
+	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,6 +20,7 @@ import { TypeMark } from "#/components/IssueCard";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { Links } from "#/components/Links";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
+import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import {
 	Breadcrumb,
 	BreadcrumbItem,
@@ -36,6 +44,7 @@ import {
 import {
 	dueDateParam,
 	type IssueDetail,
+	type IssueListSummary,
 	type IssueType,
 	issueErrorText,
 	type ProjectMember,
@@ -43,6 +52,7 @@ import {
 	type TypeField,
 	type TypeFields,
 } from "#/lib/issues";
+import { memberName } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
@@ -64,6 +74,14 @@ function errorTarget(patch: IssuePatch): ErrorTarget {
 	return "properties";
 }
 
+/** A Status's icon for sub-issue rows. */
+function StatusIcon({ status }: { status: ProjectStatus }) {
+	if (status.type === "done") return <CircleCheckIcon className="size-3.5" />;
+	if (status.type === "canceled") return <CircleXIcon className="size-3.5" />;
+	if (status.type === "active") return <CircleDotIcon className="size-3.5" />;
+	return <CircleIcon className="size-3.5" />;
+}
+
 /**
  * An Issue's overlay: the header with breadcrumbs and previous/next navigation, the main column with its
  * editable title, description, Links and comments, and the Properties rail.
@@ -72,6 +90,7 @@ export function IssueDetailView({
 	project,
 	detail,
 	members,
+	issues,
 	comments,
 	issueOrder,
 	currentUserId,
@@ -79,10 +98,12 @@ export function IssueDetailView({
 	statuses,
 	types,
 	typeFields,
+	onAddSubIssue,
 }: {
 	project: ProjectSummary;
 	detail: IssueDetail;
 	members: ProjectMember[];
+	issues: IssueListSummary[];
 	comments: CommentPage;
 	/** The Issue ids in the current filtered view, in the order the list or board shows them. */
 	issueOrder: string[];
@@ -91,6 +112,7 @@ export function IssueDetailView({
 	statuses: ProjectStatus[];
 	types: IssueType[];
 	typeFields: TypeFields;
+	onAddSubIssue: () => void;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
@@ -118,6 +140,8 @@ export function IssueDetailView({
 
 	const type = types.find((item) => item.id === draft.typeId) ?? detail.type;
 	const fields = typeFields[draft.typeId] ?? [];
+	const subIssues = [...detail.subIssues].sort((a, b) => a.number - b.number);
+	const issueById = new Map(issues.map((item) => [item.id, item]));
 
 	const updateDraft = useCallback((next: IssueDraft) => {
 		draftRef.current = next;
@@ -143,6 +167,8 @@ export function IssueDetailView({
 					(patch.dueAt?.getTime() ?? null)
 			)
 				revert.due = baseline.due;
+			if (patch.parentId !== undefined && current.parentId === patch.parentId)
+				revert.parentId = baseline.parentId;
 			if (Object.keys(revert).length) updateDraft({ ...current, ...revert });
 		},
 		[updateDraft],
@@ -570,6 +596,24 @@ export function IssueDetailView({
 
 				<div className="flex flex-col-reverse gap-6 lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
 					<main className="flex min-w-0 flex-col gap-6">
+						{detail.parent && (
+							<div className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+								<CornerDownRightIcon className="size-4 shrink-0" />
+								<span>{m.issue_parent()}:</span>
+								<Link
+									to="/projects/$projectId/issues/$issueId"
+									params={{
+										projectId: project.id,
+										issueId: detail.parent.id,
+									}}
+									search
+									className="min-w-0 truncate hover:text-foreground hover:underline"
+								>
+									<span className="tabular-nums">#{detail.parent.number}</span>{" "}
+									{detail.parent.title}
+								</Link>
+							</div>
+						)}
 						<div className="flex items-start gap-2">
 							<span className="pt-1.5">
 								<TypeMark type={type} />
@@ -642,6 +686,122 @@ export function IssueDetailView({
 							</p>
 						)}
 
+						{(subIssues.length > 0 || canWrite) && (
+							<section
+								aria-labelledby="issue-sub-issues-heading"
+								className="flex flex-col gap-2"
+							>
+								<div className="flex flex-wrap items-center gap-2">
+									<h2
+										id="issue-sub-issues-heading"
+										className="text-sm font-medium text-muted-foreground"
+									>
+										{m.issue_sub_issues()}
+									</h2>
+									<span className="text-xs text-muted-foreground tabular-nums">
+										{m.issue_sub_issues_progress({
+											done: detail.progress.done,
+											total: detail.progress.total,
+										})}
+									</span>
+								</div>
+								{subIssues.length === 0 ? (
+									<p className="text-sm text-muted-foreground">
+										{m.issue_sub_issues_empty()}
+									</p>
+								) : (
+									<ul className="flex flex-col gap-1">
+										{subIssues.map((subIssue) => {
+											const participants =
+												issueById.get(subIssue.id)?.participants ?? [];
+											const names = participants
+												.map((participant) =>
+													memberName(
+														members,
+														participant.actorKind,
+														participant.actorId,
+													),
+												)
+												.filter(Boolean);
+											return (
+												<li
+													key={subIssue.id}
+													className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+												>
+													<TypeMark type={subIssue.type} />
+													<span
+														className="flex items-center gap-1 text-xs text-muted-foreground"
+														title={subIssue.status.name}
+													>
+														<StatusIcon status={subIssue.status} />
+														{subIssue.status.name}
+													</span>
+													<Link
+														to="/projects/$projectId/issues/$issueId"
+														params={{
+															projectId: project.id,
+															issueId: subIssue.id,
+														}}
+														search
+														className="min-w-0 flex-1 truncate font-medium hover:underline"
+													>
+														<span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
+															#{subIssue.number}
+														</span>
+														{subIssue.title}
+													</Link>
+													{participants.length > 0 && (
+														<span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
+															{participants.slice(0, 3).map((participant) => {
+																const name = memberName(
+																	members,
+																	participant.actorKind,
+																	participant.actorId,
+																);
+																return (
+																	<Avatar
+																		key={`${participant.actorKind}:${participant.actorId}`}
+																		size="sm"
+																		title={name}
+																	>
+																		<AvatarFallback className="text-[10px] font-medium uppercase">
+																			{participant.actorKind === "agent" ? (
+																				<BotIcon className="size-3" />
+																			) : (
+																				name.charAt(0)
+																			)}
+																		</AvatarFallback>
+																	</Avatar>
+																);
+															})}
+															{names.length > 0 && (
+																<span className="max-w-40 truncate">
+																	{names.join(", ")}
+																</span>
+															)}
+														</span>
+													)}
+												</li>
+											);
+										})}
+									</ul>
+								)}
+								{canWrite && (
+									<div>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											onClick={onAddSubIssue}
+										>
+											<PlusIcon data-icon="inline-start" />
+											{m.issue_sub_issue_add()}
+										</Button>
+									</div>
+								)}
+							</section>
+						)}
+
 						<Links
 							projectId={project.id}
 							issueId={issue.id}
@@ -663,6 +823,7 @@ export function IssueDetailView({
 					<IssueProperties
 						detail={detail}
 						members={members}
+						issues={issues}
 						agent={comments.agent}
 						statuses={statuses}
 						types={types}

@@ -1,6 +1,7 @@
-import { BotIcon, PlusIcon, XIcon } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { BotIcon, ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
 import { Fragment, useState } from "react";
-import { IssueFieldInputs } from "#/components/IssueForm";
+import { IssueFieldInputs, IssuePicker } from "#/components/IssueForm";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -34,6 +35,7 @@ import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
 	type IssueFieldValue,
+	type IssueListSummary,
 	type IssuePriority,
 	type IssueType,
 	memberLabel,
@@ -144,6 +146,7 @@ function fieldText(
 export function IssueProperties({
 	detail,
 	members,
+	issues,
 	agent,
 	statuses,
 	types,
@@ -163,6 +166,7 @@ export function IssueProperties({
 }: {
 	detail: IssueDetail;
 	members: ProjectMember[];
+	issues: IssueListSummary[];
 	agent: AgentSummary;
 	statuses: ProjectStatus[];
 	types: IssueType[];
@@ -192,6 +196,11 @@ export function IssueProperties({
 	const createdBy =
 		memberName(members, issue.createdByKind, issue.createdById) ||
 		m.issue_unknown();
+	const parent =
+		draft.parentId === null
+			? null
+			: (issues.find((item) => item.id === draft.parentId) ??
+				(detail.parent?.id === draft.parentId ? detail.parent : null));
 	return (
 		<aside
 			aria-labelledby="issue-properties-heading"
@@ -332,6 +341,80 @@ export function IssueProperties({
 						/>
 					) : (
 						dueText(issue.dueAt, locale)
+					)}
+				</Field>
+				<Field orientation="horizontal" className="gap-2">
+					<FieldLabel
+						htmlFor={canWrite ? "issue-property-parent" : undefined}
+						className="w-16 shrink-0 flex-none! text-muted-foreground"
+					>
+						{m.issue_parent()}
+					</FieldLabel>
+					{canWrite ? (
+						parent ? (
+							<div className="flex min-w-0 flex-1 items-center gap-1">
+								<Link
+									to="/projects/$projectId/issues/$issueId"
+									params={{ projectId: issue.projectId, issueId: parent.id }}
+									search
+									className="min-w-0 flex-1 truncate text-sm hover:underline"
+								>
+									<span className="tabular-nums text-muted-foreground">
+										#{parent.number}
+									</span>{" "}
+									— {parent.title}
+								</Link>
+								<IssuePicker
+									issues={issues}
+									excludeId={issue.id}
+									value={draft.parentId}
+									onSelect={(parentId) => onChange({ parentId })}
+									triggerLabel={m.issue_parent_change()}
+									triggerVariant="ghost"
+									align="end"
+									className="shrink-0"
+									triggerClassName="size-7 px-0"
+									triggerContent={<ChevronDownIcon className="size-3.5" />}
+								/>
+								<Button
+									variant="ghost"
+									size="icon"
+									className="size-7 shrink-0"
+									aria-label={m.issue_parent_clear()}
+									onClick={() => onChange({ parentId: null })}
+								>
+									<XIcon className="size-3.5" />
+								</Button>
+							</div>
+						) : (
+							<IssuePicker
+								issues={issues}
+								excludeId={issue.id}
+								value={null}
+								onSelect={(parentId) => onChange({ parentId })}
+								triggerLabel={m.issue_parent_add()}
+								triggerVariant="outline"
+								className="min-w-0 flex-1"
+								triggerClassName="h-8 w-full min-w-0 justify-start font-normal text-muted-foreground"
+								triggerContent={<span>{m.issue_parent_add()}</span>}
+							/>
+						)
+					) : parent ? (
+						<Link
+							to="/projects/$projectId/issues/$issueId"
+							params={{ projectId: issue.projectId, issueId: parent.id }}
+							search
+							className="min-w-0 flex-1 truncate text-sm hover:underline"
+						>
+							<span className="tabular-nums text-muted-foreground">
+								#{parent.number}
+							</span>{" "}
+							— {parent.title}
+						</Link>
+					) : (
+						<span className="min-w-0 flex-1 text-muted-foreground">
+							{m.issue_field_none()}
+						</span>
 					)}
 				</Field>
 			</FieldGroup>

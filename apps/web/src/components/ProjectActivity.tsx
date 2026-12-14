@@ -27,6 +27,7 @@ const kindLabels: Record<string, () => string> = {
 	status_changed: m.activity_status_changed,
 	issue_participant_added: m.activity_issue_participant_added,
 	issue_participant_removed: m.activity_issue_participant_removed,
+	issue_parent_changed: m.activity_issue_parent_changed,
 	link_added: m.activity_link_added,
 	link_removed: m.activity_link_removed,
 	run_started: m.activity_run_started,
