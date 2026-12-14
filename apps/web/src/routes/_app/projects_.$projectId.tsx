@@ -606,6 +606,7 @@ function ProjectView() {
 										activity={activity}
 										issues={issues}
 										canWrite={canWrite}
+										currentUserId={user.id}
 										onNewIssue={openCreateIssue}
 									/>
 								)}

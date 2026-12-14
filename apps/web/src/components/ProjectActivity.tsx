@@ -39,6 +39,8 @@ const kindLabels: Record<string, () => string> = {
 	member_removed: m.activity_member_removed,
 	member_role_changed: m.activity_member_role_changed,
 	project_update_posted: m.activity_project_update_posted,
+	project_update_edited: m.activity_project_update_edited,
+	project_update_deleted: m.activity_project_update_deleted,
 	agent_config_changed: m.activity_agent_config_changed,
 };
 

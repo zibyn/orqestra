@@ -466,6 +466,8 @@ export type ProjectEventKind =
 	| "member_removed"
 	| "member_role_changed"
 	| "project_update_posted"
+	| "project_update_edited"
+	| "project_update_deleted"
 	| "agent_config_changed";
 
 /** How a Project Update says the Project is doing. */
@@ -914,7 +916,8 @@ export const projectEvent = pgTable(
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
 				'member_added', 'member_removed', 'member_role_changed',
-				'project_update_posted', 'agent_config_changed'
+				'project_update_posted', 'project_update_edited', 'project_update_deleted',
+				'agent_config_changed'
 			)`,
 		),
 		check(
@@ -934,7 +937,7 @@ export const projectEvent = pgTable(
 	],
 );
 
-// A Project's status update: health and Markdown, append-only; separate from an Issue's Status
+// A Project's status update: health and Markdown, editable and deletable by its creator; separate from an Issue's Status
 export const projectUpdate = pgTable(
 	"project_update",
 	{
@@ -946,6 +949,9 @@ export const projectUpdate = pgTable(
 		health: text("health").$type<ProjectUpdateHealth>().notNull(),
 		body: text("body").notNull(),
 		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
 			.defaultNow()
 			.notNull(),
 	},

@@ -28,6 +28,8 @@ const EVENT_KINDS = new Set<ProjectEventKind>([
 	"member_removed",
 	"member_role_changed",
 	"project_update_posted",
+	"project_update_edited",
+	"project_update_deleted",
 	"agent_config_changed",
 ]);
 

@@ -470,6 +470,13 @@
       "when": 1797273332911,
       "tag": "0066_elite_demogoblin",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797291388552,
+      "tag": "0067_wise_leopardon",
+      "breakpoints": true
     }
   ]
 }

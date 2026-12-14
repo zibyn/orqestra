@@ -3,8 +3,10 @@ import {
 	BotIcon,
 	FileTextIcon,
 	Loader2Icon,
+	MoreHorizontalIcon,
 	PencilLineIcon,
 	PlusIcon,
+	Trash2Icon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
@@ -15,6 +17,20 @@ import {
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "#/components/ui/dialog";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu";
 import {
 	Empty,
 	EmptyContent,
@@ -44,6 +60,7 @@ export type ProjectUpdate = {
 	health: ProjectUpdateHealth;
 	body: string;
 	createdAt: Date | string;
+	updatedAt: Date | string;
 };
 
 export type ProjectIssueStats = {
@@ -85,20 +102,60 @@ const updateErrorTexts: Record<string, () => string> = {
 };
 
 /** What to show for a failed update request: its first field error, translated, or a generic failure. */
-function updateErrorText(error: unknown) {
+function updateErrorText(error: unknown, fallback: () => string) {
 	const errors = (
 		error as { value?: { errors?: Record<string, { code?: string }> } } | null
 	)?.value?.errors;
 	const code = errors && Object.values(errors)[0]?.code;
 	if (code && code in updateErrorTexts) return updateErrorTexts[code]();
-	return m.project_update_error_failed();
+	return fallback();
 }
+
+/** Whether an Update has been edited after it was posted. */
+const wasEdited = (update: ProjectUpdate) =>
+	new Date(update.updatedAt).getTime() > new Date(update.createdAt).getTime();
 
 export function HealthBadge({ health }: { health: ProjectUpdateHealth }) {
 	return (
 		<Badge variant="outline" className={healthClasses[health]}>
 			{healthLabels[health]()}
 		</Badge>
+	);
+}
+
+/** The creator-only menu on a Project Update: edit it or delete it. */
+function UpdateActions({
+	onEdit,
+	onDelete,
+}: {
+	onEdit: () => void;
+	onDelete: () => void;
+}) {
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger
+				render={
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						aria-label={m.project_update_actions()}
+					/>
+				}
+			>
+				<MoreHorizontalIcon />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end">
+				<DropdownMenuItem onClick={onEdit}>
+					<PencilLineIcon />
+					{m.edit()}
+				</DropdownMenuItem>
+				<DropdownMenuItem variant="destructive" onClick={onDelete}>
+					<Trash2Icon />
+					{m.delete()}
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
 	);
 }
 
@@ -115,6 +172,7 @@ export function ProjectOverview({
 	activity,
 	issues,
 	canWrite,
+	currentUserId,
 	onNewIssue,
 }: {
 	project: { id: string; brief: string };
@@ -125,11 +183,18 @@ export function ProjectOverview({
 	activity: ActivityEvent[];
 	issues: IssueSummary[];
 	canWrite: boolean;
+	currentUserId: string;
 	onNewIssue: () => void;
 }) {
 	const router = useRouter();
 	const locale = getLocale();
-	const [writing, setWriting] = useState(false);
+	const [composer, setComposer] = useState<"new" | { updateId: string } | null>(
+		null,
+	);
+	const editingId =
+		composer !== null && typeof composer === "object"
+			? composer.updateId
+			: null;
 	const [health, setHealth] = useState<ProjectUpdateHealth>("on_track");
 	const [body, setBody] = useState("");
 	const [saving, setSaving] = useState(false);
@@ -138,6 +203,9 @@ export function ProjectOverview({
 	const [nextCursor, setNextCursor] = useState(updatesNext);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [moreError, setMoreError] = useState("");
+	const [deleting, setDeleting] = useState<ProjectUpdate | null>(null);
+	const [deleteBusy, setDeleteBusy] = useState(false);
+	const [deleteError, setDeleteError] = useState("");
 
 	// a reloaded first page, such as after posting an update, replaces the loaded history
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the new updates prop is what resets the history
@@ -176,25 +244,100 @@ export function ProjectOverview({
 		}
 	}
 
+	function openWrite() {
+		setComposer("new");
+		setHealth("on_track");
+		setBody("");
+		setError("");
+	}
+
+	function openEdit(update: ProjectUpdate) {
+		setComposer({ updateId: update.id });
+		setHealth(update.health);
+		setBody(update.body);
+		setError("");
+	}
+
+	function closeComposer() {
+		setComposer(null);
+		setError("");
+	}
+
+	function openDelete(update: ProjectUpdate) {
+		setDeleting(update);
+		setDeleteError("");
+	}
+
+	function closeDelete() {
+		if (deleteBusy) return;
+		setDeleting(null);
+		setDeleteError("");
+	}
+
 	async function postUpdate(event: React.FormEvent) {
 		event.preventDefault();
 		if (saving || !body.trim()) return;
 		setSaving(true);
 		setError("");
 		try {
-			await ok(
-				api().api.projects({ id: project.id }).updates.post({ health, body }),
-			);
+			if (editingId) {
+				await ok(
+					api()
+						.api.projects({ id: project.id })
+						.updates({ updateId: editingId })
+						.patch({ health, body }),
+				);
+			} else {
+				await ok(
+					api().api.projects({ id: project.id }).updates.post({ health, body }),
+				);
+			}
 			setBody("");
 			setHealth("on_track");
-			setWriting(false);
+			setComposer(null);
 			await router.invalidate();
 		} catch (e) {
-			setError(updateErrorText(e));
+			setError(
+				updateErrorText(
+					e,
+					editingId
+						? m.project_update_save_failed
+						: m.project_update_error_failed,
+				),
+			);
 		} finally {
 			setSaving(false);
 		}
 	}
+
+	async function confirmDelete() {
+		if (!deleting || deleteBusy) return;
+		setDeleteBusy(true);
+		setDeleteError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.updates({ updateId: deleting.id })
+					.delete(),
+			);
+			if (editingId === deleting.id) {
+				setComposer(null);
+				setBody("");
+				setHealth("on_track");
+				setError("");
+			}
+			setDeleting(null);
+			await router.invalidate();
+		} catch (e) {
+			setDeleteError(updateErrorText(e, m.project_update_delete_failed));
+		} finally {
+			setDeleteBusy(false);
+		}
+	}
+
+	const canEditUpdate = (update: ProjectUpdate) =>
+		canWrite && update.authorUserId === currentUserId;
 
 	return (
 		<div className="flex flex-col gap-6">
@@ -206,7 +349,7 @@ export function ProjectOverview({
 					</Button>
 				)}
 				{canWrite && (
-					<Button variant="outline" onClick={() => setWriting(true)}>
+					<Button variant="outline" onClick={openWrite}>
 						<PencilLineIcon data-icon="inline-start" />
 						{m.project_update_write()}
 					</Button>
@@ -231,8 +374,13 @@ export function ProjectOverview({
 				<div className="flex min-w-0 flex-col gap-6">
 					<section className="flex flex-col gap-3">
 						<h2 className="text-base font-medium">{m.project_updates()}</h2>
-						{writing && canWrite && (
+						{composer !== null && canWrite && (
 							<form onSubmit={postUpdate} className="flex flex-col gap-3">
+								{editingId && (
+									<h3 className="text-sm font-medium">
+										{m.project_update_edit()}
+									</h3>
+								)}
 								<div className="flex flex-wrap items-center gap-2">
 									<span className="text-sm text-muted-foreground">
 										{m.project_update_health()}
@@ -285,10 +433,7 @@ export function ProjectOverview({
 													variant="ghost"
 													size="sm"
 													disabled={saving}
-													onClick={() => {
-														setWriting(false);
-														setError("");
-													}}
+													onClick={closeComposer}
 												>
 													{m.cancel()}
 												</Button>
@@ -299,7 +444,9 @@ export function ProjectOverview({
 												>
 													{saving
 														? m.settings_saving()
-														: m.project_update_post()}
+														: editingId
+															? m.save()
+															: m.project_update_post()}
 												</Button>
 											</div>
 										</div>
@@ -321,7 +468,14 @@ export function ProjectOverview({
 										</span>
 										<span className="ml-auto text-xs text-muted-foreground">
 											{threadTime(latest.createdAt, locale)}
+											{wasEdited(latest) && ` · ${m.project_update_edited()}`}
 										</span>
+										{canEditUpdate(latest) && (
+											<UpdateActions
+												onEdit={() => openEdit(latest)}
+												onDelete={() => openDelete(latest)}
+											/>
+										)}
 									</header>
 									<MarkdownPreview value={latest.body} />
 								</article>
@@ -334,10 +488,10 @@ export function ProjectOverview({
 											{earlier.map((update) => (
 												<li
 													key={update.id}
-													className="rounded-lg border px-3 py-2"
+													className="relative rounded-lg border px-3 py-2"
 												>
 													<details>
-														<summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm">
+														<summary className="flex cursor-pointer flex-wrap items-center gap-2 pr-8 text-sm">
 															<HealthBadge health={update.health} />
 															<span className="font-medium">
 																{memberName(
@@ -348,12 +502,22 @@ export function ProjectOverview({
 															</span>
 															<span className="ml-auto text-xs text-muted-foreground">
 																{threadTime(update.createdAt, locale)}
+																{wasEdited(update) &&
+																	` · ${m.project_update_edited()}`}
 															</span>
 														</summary>
 														<div className="pt-3">
 															<MarkdownPreview value={update.body} />
 														</div>
 													</details>
+													{canEditUpdate(update) && (
+														<div className="absolute right-2 top-1.5">
+															<UpdateActions
+																onEdit={() => openEdit(update)}
+																onDelete={() => openDelete(update)}
+															/>
+														</div>
+													)}
 												</li>
 											))}
 										</ul>
@@ -383,7 +547,7 @@ export function ProjectOverview({
 								)}
 							</>
 						) : (
-							!writing && (
+							composer === null && (
 								<Empty className="border">
 									<EmptyHeader>
 										<EmptyTitle>{m.project_update_empty()}</EmptyTitle>
@@ -395,7 +559,7 @@ export function ProjectOverview({
 									</EmptyHeader>
 									{canWrite && (
 										<EmptyContent>
-											<Button size="sm" onClick={() => setWriting(true)}>
+											<Button size="sm" onClick={openWrite}>
 												<PencilLineIcon data-icon="inline-start" />
 												{m.project_update_first()}
 											</Button>
@@ -552,6 +716,43 @@ export function ProjectOverview({
 					</section>
 				</aside>
 			</div>
+
+			<Dialog
+				open={!!deleting}
+				onOpenChange={(open) => {
+					if (!open) closeDelete();
+				}}
+			>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>{m.project_update_delete_title()}</DialogTitle>
+						<DialogDescription>
+							{m.project_update_delete_confirm()}
+						</DialogDescription>
+					</DialogHeader>
+					{deleteError && (
+						<p className="text-sm text-destructive">{deleteError}</p>
+					)}
+					<DialogFooter>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={deleteBusy}
+							onClick={closeDelete}
+						>
+							{m.cancel()}
+						</Button>
+						<Button
+							type="button"
+							variant="destructive"
+							disabled={deleteBusy}
+							onClick={() => void confirmDelete()}
+						>
+							{deleteBusy ? m.settings_saving() : m.delete()}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
 		</div>
 	);
 }

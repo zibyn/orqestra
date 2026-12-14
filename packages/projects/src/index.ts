@@ -109,11 +109,14 @@ export type {
 	ProjectUpdate,
 	ProjectUpdateHealth,
 	ProjectUpdatePage,
+	UpdateProjectUpdateInput,
 } from "./updates.ts";
 export {
 	createProjectUpdate,
+	deleteProjectUpdate,
 	getProjectIssueStats,
 	listProjectUpdates,
+	updateProjectUpdate,
 } from "./updates.ts";
 export type {
 	CreateProjectViewInput,

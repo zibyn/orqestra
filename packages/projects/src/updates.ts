@@ -11,7 +11,7 @@ import { ProjectError, requireMember, requireWriter } from "./index.ts";
 
 export type { ProjectUpdateHealth } from "@orqestra/db/schema";
 
-/** A Project Update as stored: append-only health plus Markdown. */
+/** A Project Update as stored: health plus Markdown, editable and deletable by its creator. */
 export type ProjectUpdate = typeof projectUpdate.$inferSelect;
 
 export type ProjectUpdatePage = {
@@ -27,6 +27,11 @@ export type ListProjectUpdatesQuery = {
 export type CreateProjectUpdateInput = {
 	health: ProjectUpdateHealth;
 	body: string;
+};
+
+export type UpdateProjectUpdateInput = {
+	health?: ProjectUpdateHealth;
+	body?: string;
 };
 
 const HEALTHS = new Set<ProjectUpdateHealth>([
@@ -134,6 +139,119 @@ export async function createProjectUpdate(
 	});
 }
 
+/**
+ * Edits a Project Update's health or Markdown, only as its creator while they may write to the Project, and records
+ * `project_update_edited` Activity in the same transaction. An unchanged Update records nothing.
+ */
+export async function updateProjectUpdate(
+	userId: string,
+	projectId: string,
+	updateId: string,
+	input: UpdateProjectUpdateInput,
+): Promise<ProjectUpdate> {
+	await requireWriter("user", userId, projectId);
+	const health =
+		input.health === undefined ? undefined : updateHealth(input.health);
+	const body = input.body === undefined ? undefined : updateBody(input.body);
+	return db.transaction(async (tx) => {
+		const [current] = await tx
+			.select()
+			.from(projectUpdate)
+			.where(
+				and(
+					eq(projectUpdate.id, updateId),
+					eq(projectUpdate.projectId, projectId),
+				),
+			);
+		if (!current)
+			throw new ProjectError(
+				"Project Update not found",
+				"updateId",
+				"not_found",
+			);
+		if (current.authorUserId !== userId)
+			throw new ProjectError(
+				"Only the creator may edit this Project Update",
+				"updateId",
+				"forbidden",
+			);
+		const nextHealth = health ?? current.health;
+		const nextBody = body ?? current.body;
+		if (nextHealth === current.health && nextBody === current.body)
+			return current;
+		const changed = [
+			...(nextHealth !== current.health ? ["health"] : []),
+			...(nextBody !== current.body ? ["body"] : []),
+		];
+		const [saved] = await tx
+			.update(projectUpdate)
+			.set({
+				health: nextHealth,
+				body: nextBody,
+				updatedAt: sql`clock_timestamp()`,
+			})
+			.where(eq(projectUpdate.id, updateId))
+			.returning();
+		await tx.insert(projectEvent).values({
+			projectId,
+			actorKind: "user",
+			actorId: userId,
+			kind: "project_update_edited",
+			subjectKind: "project_update",
+			subjectId: updateId,
+			payload: { health: nextHealth, changed },
+			createdAt: sql`clock_timestamp()`,
+		});
+		return saved;
+	});
+}
+
+/**
+ * Deletes a Project Update only as its creator while they may write to the Project, recording
+ * `project_update_deleted` Activity in the same transaction; the Activity row stays after the Update is gone.
+ */
+export async function deleteProjectUpdate(
+	userId: string,
+	projectId: string,
+	updateId: string,
+): Promise<void> {
+	await requireWriter("user", userId, projectId);
+	await db.transaction(async (tx) => {
+		const [current] = await tx
+			.select()
+			.from(projectUpdate)
+			.where(
+				and(
+					eq(projectUpdate.id, updateId),
+					eq(projectUpdate.projectId, projectId),
+				),
+			);
+		if (!current)
+			throw new ProjectError(
+				"Project Update not found",
+				"updateId",
+				"not_found",
+			);
+		if (current.authorUserId !== userId)
+			throw new ProjectError(
+				"Only the creator may delete this Project Update",
+				"updateId",
+				"forbidden",
+			);
+		await tx.insert(projectEvent).values({
+			projectId,
+			actorKind: "user",
+			actorId: userId,
+			kind: "project_update_deleted",
+			subjectKind: "project_update",
+			subjectId: updateId,
+			payload: { health: current.health },
+			createdAt: sql`clock_timestamp()`,
+		});
+		await tx.delete(projectUpdate).where(eq(projectUpdate.id, updateId));
+	});
+}
+
 /** The Project's Updates, newest first, page by page with an opaque cursor; any Member may read them. */
 export async function listProjectUpdates(
 	userId: string,
@@ -151,6 +269,7 @@ export async function listProjectUpdates(
 			health: projectUpdate.health,
 			body: projectUpdate.body,
 			createdAt: projectUpdate.createdAt,
+			updatedAt: projectUpdate.updatedAt,
 			cursorAt: sql<string>`to_char(${projectUpdate.createdAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 		})
 		.from(projectUpdate)

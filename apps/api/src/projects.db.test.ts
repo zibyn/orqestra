@@ -1186,6 +1186,136 @@ describe.skipIf(!url)("Projects through the api", () => {
 		);
 	});
 
+	it("edits and deletes Project Updates only as their creator, recording Activity", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const owner = app(ada);
+		const editor = app(bob);
+		const viewer = app(cara);
+		const id = (await owner("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "viewer",
+		});
+		const created = await editor("POST", `/api/projects/${id}/updates`, {
+			health: "on_track",
+			body: "First",
+		});
+		const updateId = created.body.id as string;
+		const patched = await editor(
+			"PATCH",
+			`/api/projects/${id}/updates/${updateId}`,
+			{ health: "at_risk", body: "Second" },
+		);
+		expect(patched).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				id: updateId,
+				authorUserId: "bob",
+				health: "at_risk",
+				body: "Second",
+				createdAt: created.body.createdAt,
+				updatedAt: expect.any(String),
+			}),
+		});
+		expect(patched.body.updatedAt).not.toEqual(created.body.updatedAt);
+		const badHealth = await editor(
+			"PATCH",
+			`/api/projects/${id}/updates/${updateId}`,
+			{ health: "great", body: "Fine." },
+		);
+		expect(badHealth.status).toBe(422);
+		expect(badHealth.body.errors.health.code).toBe("invalid");
+		const blankBody = await editor(
+			"PATCH",
+			`/api/projects/${id}/updates/${updateId}`,
+			{ body: "   " },
+		);
+		expect(blankBody.status).toBe(422);
+		expect(blankBody.body.errors.body.code).toBe("invalid");
+		expect(
+			await owner("PATCH", `/api/projects/${id}/updates/${updateId}`, {
+				body: "Nope.",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { updateId: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("PATCH", `/api/projects/${id}/updates/${updateId}`, {
+				body: "Nope.",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await app({
+				id: "eve",
+				name: "Eve",
+				email: "eve@x.io",
+				admin: false,
+			})("PATCH", `/api/projects/${id}/updates/${updateId}`, {
+				body: "Nope.",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect(
+			await editor("DELETE", `/api/projects/${id}/updates/${updateId}`),
+		).toMatchObject({ status: 200 });
+		expect(await editor("GET", `/api/projects/${id}/updates`)).toEqual({
+			status: 200,
+			body: { updates: [] },
+		});
+		expect(await owner("GET", `/api/projects/${id}/activity`)).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				events: expect.arrayContaining([
+					expect.objectContaining({
+						kind: "project_update_edited",
+						subjectId: updateId,
+					}),
+					expect.objectContaining({
+						kind: "project_update_deleted",
+						subjectId: updateId,
+					}),
+				]),
+			}),
+		});
+
+		const kept = await editor("POST", `/api/projects/${id}/updates`, {
+			health: "on_track",
+			body: "Kept.",
+		});
+		await db.execute(
+			sql`update project set state = 'archived' where id = ${id}`,
+		);
+		expect(
+			await editor("PATCH", `/api/projects/${id}/updates/${kept.body.id}`, {
+				body: "Late.",
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await editor("DELETE", `/api/projects/${id}/updates/${kept.body.id}`),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+	});
+
 	it("paginates Project Updates and exposes exact Issue stats", async () => {
 		await addUser(ada);
 		const call = app(ada);

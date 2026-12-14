@@ -12,10 +12,12 @@ const {
 	createProject,
 	createProjectUpdate,
 	createStatus,
+	deleteProjectUpdate,
 	getProjectIssueStats,
 	listActivity,
 	listProjectUpdates,
 	listStatuses,
+	updateProjectUpdate,
 } = await import("./index.ts");
 
 /** A User who has signed in at least once, as the email lookup reads them. */
@@ -221,6 +223,165 @@ describe.skipIf(!url)("Project Updates (Postgres)", () => {
 		await db.execute(sql`delete from project where id = ${projectId}`);
 		expect(await db.select().from(schema.projectUpdate)).toEqual([]);
 		expect(await db.select().from(schema.projectEvent)).toEqual([]);
+	});
+
+	it("lets only the creator edit an Update, recording edited Activity", async () => {
+		await addUser("editor", "editor@x.io");
+		await addUser("viewer", "viewer@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "editor@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		const created = await createProjectUpdate("editor", projectId, {
+			health: "on_track",
+			body: "First",
+		});
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		const edited = await updateProjectUpdate("editor", projectId, created.id, {
+			health: "at_risk",
+			body: "Second",
+		});
+		expect(edited).toMatchObject({
+			id: created.id,
+			authorUserId: "editor",
+			health: "at_risk",
+			body: "Second",
+		});
+		expect(edited.createdAt).toEqual(created.createdAt);
+		expect(new Date(edited.updatedAt).getTime()).toBeGreaterThan(
+			new Date(created.createdAt).getTime(),
+		);
+		expect(await listProjectUpdates("viewer", projectId)).toEqual({
+			updates: [edited],
+		});
+		expect(
+			(await listActivity("user", "editor", projectId)).events[0],
+		).toMatchObject({
+			actorKind: "user",
+			actorId: "editor",
+			kind: "project_update_edited",
+			subjectKind: "project_update",
+			subjectId: created.id,
+			payload: { health: "at_risk", changed: ["health", "body"] },
+		});
+
+		// an unchanged edit records no Activity
+		const eventsBefore = (await listActivity("user", "editor", projectId))
+			.events.length;
+		expect(
+			await updateProjectUpdate("editor", projectId, created.id, {
+				health: "at_risk",
+				body: "Second",
+			}),
+		).toEqual(edited);
+		expect(
+			(await listActivity("user", "editor", projectId)).events,
+		).toHaveLength(eventsBefore);
+
+		await expect(
+			updateProjectUpdate("editor", projectId, created.id, {
+				health: "great" as never,
+				body: "Fine.",
+			}),
+		).rejects.toMatchObject({ field: "health", code: "invalid_health" });
+		await expect(
+			updateProjectUpdate("editor", projectId, created.id, { body: "   " }),
+		).rejects.toMatchObject({ field: "body", code: "required" });
+		await expect(
+			updateProjectUpdate("editor", projectId, created.id, {
+				body: "x".repeat(20_001),
+			}),
+		).rejects.toMatchObject({ field: "body", code: "too_long" });
+
+		await expect(
+			updateProjectUpdate("owner", projectId, created.id, { body: "Nope." }),
+		).rejects.toMatchObject({ field: "updateId", code: "forbidden" });
+		await expect(
+			updateProjectUpdate("viewer", projectId, created.id, { body: "Nope." }),
+		).rejects.toMatchObject({ field: "project", code: "forbidden" });
+		await expect(
+			updateProjectUpdate("eve", projectId, created.id, { body: "Nope." }),
+		).rejects.toMatchObject({ field: "project", code: "not_found" });
+		await expect(
+			updateProjectUpdate(
+				"editor",
+				projectId,
+				"00000000-0000-0000-0000-000000000000",
+				{ body: "Nope." },
+			),
+		).rejects.toMatchObject({ field: "updateId", code: "not_found" });
+
+		await db.execute(
+			sql`update project set state = 'archived' where id = ${projectId}`,
+		);
+		await expect(
+			updateProjectUpdate("editor", projectId, created.id, { body: "Late." }),
+		).rejects.toMatchObject({ field: "project", code: "archived" });
+	});
+
+	it("lets only the creator delete an Update, recording deleted Activity", async () => {
+		await addUser("editor", "editor@x.io");
+		await addUser("viewer", "viewer@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "editor@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		const update = await createProjectUpdate("editor", projectId, {
+			health: "off_track",
+			body: "Wrong.",
+		});
+		await expect(
+			deleteProjectUpdate("owner", projectId, update.id),
+		).rejects.toMatchObject({ field: "updateId", code: "forbidden" });
+		await expect(
+			deleteProjectUpdate("viewer", projectId, update.id),
+		).rejects.toMatchObject({ field: "project", code: "forbidden" });
+		await expect(
+			deleteProjectUpdate("eve", projectId, update.id),
+		).rejects.toMatchObject({ field: "project", code: "not_found" });
+		await expect(
+			deleteProjectUpdate(
+				"editor",
+				projectId,
+				"00000000-0000-0000-0000-000000000000",
+			),
+		).rejects.toMatchObject({ field: "updateId", code: "not_found" });
+
+		await deleteProjectUpdate("editor", projectId, update.id);
+		expect(await listProjectUpdates("editor", projectId)).toEqual({
+			updates: [],
+		});
+		expect(
+			(await listActivity("user", "editor", projectId)).events[0],
+		).toMatchObject({
+			actorKind: "user",
+			actorId: "editor",
+			kind: "project_update_deleted",
+			subjectKind: "project_update",
+			subjectId: update.id,
+			payload: { health: "off_track" },
+		});
+
+		const kept = await createProjectUpdate("editor", projectId, {
+			health: "on_track",
+			body: "Kept.",
+		});
+		await db.execute(
+			sql`update project set state = 'archived' where id = ${projectId}`,
+		);
+		await expect(
+			deleteProjectUpdate("editor", projectId, kept.id),
+		).rejects.toMatchObject({ field: "project", code: "archived" });
 	});
 
 	it("counts Issues accurately by Status type for the Overview", async () => {

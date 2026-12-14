@@ -10,6 +10,7 @@ import {
 	createProject,
 	createProjectUpdate,
 	createProjectView,
+	deleteProjectUpdate,
 	deleteProjectView,
 	getProject,
 	getProjectIssueStats,
@@ -25,6 +26,7 @@ import {
 	updateMemberRole,
 	updateProject,
 	updateProjectAgentConfig,
+	updateProjectUpdate,
 	updateProjectView,
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
@@ -66,6 +68,8 @@ const updateQuery = z.object({
 	cursor: z.string().optional(),
 });
 
+const updateParams = idParams.extend({ updateId: z.uuid() });
+
 const updateInput = z.object({
 	health: z.enum(["on_track", "at_risk", "off_track"]),
 	body: z
@@ -73,6 +77,16 @@ const updateInput = z.object({
 		.min(1)
 		.max(20_000)
 		.refine((value) => value.trim().length > 0),
+});
+
+const updatePatch = z.object({
+	health: z.enum(["on_track", "at_risk", "off_track"]).optional(),
+	body: z
+		.string()
+		.min(1)
+		.max(20_000)
+		.refine((value) => value.trim().length > 0)
+		.optional(),
 });
 
 /** A Project's Usage over a range: by the Member who ran each request, or by Model. */
@@ -191,6 +205,20 @@ export const projectRoutes = (
 			"/projects/:id/updates",
 			({ user, params, body }) => createProjectUpdate(user.id, params.id, body),
 			{ params: idParams, body: updateInput },
+		)
+		/** Edits a Project Update's health or body; only its creator, while they may write to an active Project. */
+		.patch(
+			"/projects/:id/updates/:updateId",
+			({ user, params, body }) =>
+				updateProjectUpdate(user.id, params.id, params.updateId, body),
+			{ params: updateParams, body: updatePatch },
+		)
+		/** Deletes a Project Update; only its creator, while they may write to an active Project. */
+		.delete(
+			"/projects/:id/updates/:updateId",
+			({ user, params }) =>
+				deleteProjectUpdate(user.id, params.id, params.updateId),
+			{ params: updateParams },
 		)
 		/** The Project's shared views and the caller's personal ones; any Member may read them. */
 		.get(
