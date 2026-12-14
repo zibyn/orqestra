@@ -302,6 +302,7 @@ function InboxRow({
 			<Link
 				to="/projects/$projectId/issues/$issueId"
 				params={{ projectId: item.projectId, issueId: item.issueId }}
+				hash={item.reason === "question" ? "issue-question" : undefined}
 				className={className}
 				onClick={markRead}
 			>

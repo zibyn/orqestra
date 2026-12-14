@@ -2,6 +2,7 @@ import { db } from "@orqestra/db";
 import {
 	agent,
 	attention,
+	conversation,
 	fieldDefinition,
 	type IssuePriority,
 	issue,
@@ -12,13 +13,24 @@ import {
 	issueTypeField,
 	limits,
 	link,
+	message,
 	type ProjectMemberKind,
 	project,
 	projectEvent,
 	projectMember,
+	type RunFailure,
 	user,
 } from "@orqestra/db/schema";
-import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	inArray,
+	isNull,
+	type SQL,
+	sql,
+} from "drizzle-orm";
 import { recordAssignedAttentionIn } from "./attention.ts";
 import { resolveFieldValues } from "./fields.ts";
 import { ProjectError, requireMember, requireWriter } from "./index.ts";
@@ -116,6 +128,52 @@ export type IssueLeadView = {
 	name: string | null;
 	email: string | null;
 };
+
+/** A Question an Issue's Agent is waiting to have answered, with its suggested answers. */
+export type IssueAgentQuestion = {
+	question: string;
+	suggestions: string[];
+};
+
+/** The read-only summary of an Issue's comment conversation Agent, as the Issue detail carries it. */
+export type IssueAgentSummary = {
+	agentId: string;
+	status: (typeof conversation.$inferSelect)["status"];
+	awaitingReply: boolean;
+	question: IssueAgentQuestion | null;
+	failure: RunFailure | null;
+};
+
+/** The `ask_user` Question an assistant message asked, if any. */
+function askedQuestion(value: unknown): IssueAgentQuestion | null {
+	const content = (value as { content?: unknown } | null)?.content;
+	if (!Array.isArray(content)) return null;
+	let asked: IssueAgentQuestion | null = null;
+	for (const part of content) {
+		if (!part || typeof part !== "object") continue;
+		const call = part as {
+			type?: unknown;
+			name?: unknown;
+			arguments?: unknown;
+		};
+		if (call.type !== "toolCall" || call.name !== "ask_user") continue;
+		const args = (call.arguments ?? {}) as {
+			question?: unknown;
+			suggestions?: unknown;
+		};
+		if (typeof args.question !== "string") continue;
+		asked = {
+			question: args.question,
+			suggestions: Array.isArray(args.suggestions)
+				? args.suggestions.filter(
+						(suggestion): suggestion is string =>
+							typeof suggestion === "string",
+					)
+				: [],
+		};
+	}
+	return asked;
+}
 
 export type IssuePage = {
 	issues: IssueWithTypeAndStatus[];
@@ -680,6 +738,23 @@ export async function addParticipant(
 	);
 }
 
+/** The Question the conversation's last assistant message asked, when it asked one. */
+async function lastAskedQuestion(conversationId: string) {
+	const [last] = await db
+		.select({ message: message.message })
+		.from(message)
+		.where(
+			and(
+				eq(message.conversationId, conversationId),
+				eq(message.authorKind, "agent"),
+				sql`${message.message}->>'role' = 'assistant'`,
+			),
+		)
+		.orderBy(desc(message.id))
+		.limit(1);
+	return last ? askedQuestion(last.message) : null;
+}
+
 /** The Issue with its Type, Status, Participants, Fields, Activity and Links. */
 export async function getIssue(
 	actorKind: ProjectMemberKind,
@@ -771,6 +846,32 @@ export async function getIssue(
 			}
 		: null;
 	const relations = await relationViewsForIssue(projectId, issueRecordId);
+	const [conv] = await db
+		.select({
+			id: conversation.id,
+			agentId: conversation.agentId,
+			status: conversation.status,
+			failure: conversation.failure,
+			awaitingReply: conversation.awaitingReply,
+		})
+		.from(conversation)
+		.where(
+			and(
+				eq(conversation.issueId, issueRecordId),
+				eq(conversation.projectId, projectId),
+				isNull(conversation.parentId),
+			),
+		)
+		.limit(1);
+	const agentSummary: IssueAgentSummary | null = conv?.agentId
+		? {
+				agentId: conv.agentId,
+				status: conv.status,
+				awaitingReply: conv.awaitingReply,
+				question: conv.awaitingReply ? await lastAskedQuestion(conv.id) : null,
+				failure: conv.status === "failed" ? (conv.failure ?? "error") : null,
+			}
+		: null;
 	return {
 		issue: found,
 		lead,
@@ -782,6 +883,7 @@ export async function getIssue(
 			done: subIssues.filter((subIssue) => subIssue.status.type === "done")
 				.length,
 		},
+		agentSummary,
 		type,
 		status,
 		participants,

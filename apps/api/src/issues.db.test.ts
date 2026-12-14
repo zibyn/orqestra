@@ -15,6 +15,7 @@ import {
 } from "@orqestra/conversations";
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
+import { message } from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
@@ -1330,6 +1331,95 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toEqual({
 			status: 404,
 			body: { errors: { issueId: { code: "not_found" } } },
+		});
+	});
+
+	it("returns the Issue's Agent conversation summary on the Issue detail API", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { projectId } = await project(call);
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Waiting",
+			})
+		).body.issue.id as string;
+		const detailUrl = `/api/projects/${projectId}/issues/${issueId}`;
+
+		expect((await call("GET", detailUrl)).body.agentSummary).toBeNull();
+
+		await call("POST", `${detailUrl}/assign`, { agentId: "faux" });
+		const detail = await call("GET", detailUrl);
+		expect(detail.body.agentSummary).toEqual({
+			agentId: "faux",
+			status: "idle",
+			awaitingReply: false,
+			question: null,
+			failure: null,
+		});
+		expect((await app(bob)("GET", detailUrl)).body.agentSummary).toEqual(
+			detail.body.agentSummary,
+		);
+		expect((await app(cara)("GET", detailUrl)).status).toBe(404);
+
+		const conversationId = (await call("GET", `${detailUrl}/comments`)).body
+			.conversationId as string;
+		await db.execute(
+			`update conversation set awaiting_reply = true where id = '${conversationId}'`,
+		);
+		await db.insert(message).values({
+			conversationId,
+			authorKind: "agent",
+			authorId: "faux",
+			message: {
+				role: "assistant",
+				content: [
+					{
+						type: "toolCall",
+						id: "call-1",
+						name: "ask_user",
+						arguments: {
+							question: "Which one?",
+							suggestions: ["Header", "Footer"],
+						},
+					},
+				],
+			},
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+		});
+		expect((await call("GET", detailUrl)).body.agentSummary).toEqual({
+			agentId: "faux",
+			status: "idle",
+			awaitingReply: true,
+			question: {
+				question: "Which one?",
+				suggestions: ["Header", "Footer"],
+			},
+			failure: null,
+		});
+
+		await db.execute(
+			`update conversation set status = 'failed', failure = 'spending_limit', awaiting_reply = false where id = '${conversationId}'`,
+		);
+		expect((await call("GET", detailUrl)).body.agentSummary).toEqual({
+			agentId: "faux",
+			status: "failed",
+			awaitingReply: false,
+			question: null,
+			failure: "spending_limit",
 		});
 	});
 

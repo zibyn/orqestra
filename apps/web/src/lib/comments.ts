@@ -75,6 +75,26 @@ export function commentStatus(
 	return "idle";
 }
 
+/** The id of the newest loaded Agent comment that asked a Question, if any. */
+export function latestQuestionId(comments: Comment[]): number | null {
+	let latest: number | null = null;
+	for (const comment of comments) {
+		if (!commentActivity(comment).question) continue;
+		if (latest === null || comment.id > latest) latest = comment.id;
+	}
+	return latest;
+}
+
+/** A Question comment's state: waiting while the Agent awaits a reply to the latest one, else answered. */
+export function questionState(
+	comment: Comment,
+	latestId: number | null,
+	awaitingReply: boolean,
+): "waiting" | "answered" | null {
+	if (!commentActivity(comment).question) return null;
+	return comment.id === latestId && awaitingReply ? "waiting" : "answered";
+}
+
 /**
  * What an Agent comment's raw pi message carries: the tools it ran and the Question it asked, if any. A User's
  * comment has none.

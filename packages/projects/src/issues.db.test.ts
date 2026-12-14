@@ -7,6 +7,7 @@ const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { eq, sql } = await import("drizzle-orm");
 const {
+	archiveProject,
 	createProject,
 	createStatus,
 	addAgentMember,
@@ -1792,5 +1793,174 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				actorId: "helper",
 			}),
 		).rejects.toMatchObject({ field: "project", code: "forbidden" });
+	});
+
+	it("summarizes the Issue's Agent conversation on the Issue detail", async () => {
+		await addUser("owner", "owner@x.io");
+		await addAgent("helper", "Helper");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Wait",
+		});
+
+		expect(
+			(await getIssue("user", "owner", projectId, issue.id)).agentSummary,
+		).toBeNull();
+
+		await db.insert(schema.conversation).values({
+			userId: "owner",
+			actorId: "owner",
+			projectId,
+			issueId: issue.id,
+			agentId: "helper",
+			status: "running",
+			awaitingReply: false,
+		});
+
+		expect(
+			(await getIssue("user", "owner", projectId, issue.id)).agentSummary,
+		).toEqual({
+			agentId: "helper",
+			status: "running",
+			awaitingReply: false,
+			question: null,
+			failure: null,
+		});
+	});
+
+	it("reads the awaited Question and suggestions from the last assistant message", async () => {
+		await addUser("owner", "owner@x.io");
+		await addAgent("helper", "Helper");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Ask",
+		});
+		const [conv] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "owner",
+				actorId: "owner",
+				projectId,
+				issueId: issue.id,
+				agentId: "helper",
+				awaitingReply: true,
+			})
+			.returning({ id: schema.conversation.id });
+		const assistant = (content: unknown[]) =>
+			db.insert(schema.message).values({
+				conversationId: conv.id,
+				authorKind: "agent",
+				authorId: "helper",
+				message: { role: "assistant", content },
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			});
+		const askUser = (args: Record<string, unknown>) => ({
+			type: "toolCall",
+			id: "call",
+			name: "ask_user",
+			arguments: args,
+		});
+		const summary = async () =>
+			(await getIssue("user", "owner", projectId, issue.id)).agentSummary;
+
+		await assistant([
+			askUser({
+				question: "Which route?",
+				suggestions: ["East", "West"],
+			}),
+		]);
+		// only the last assistant message's Question counts
+		await assistant([
+			{ type: "text", text: "Let me ask." },
+			askUser({ question: "Which pi?", suggestions: ["Header", "Footer"] }),
+		]);
+		expect((await summary())?.question).toEqual({
+			question: "Which pi?",
+			suggestions: ["Header", "Footer"],
+		});
+
+		await db
+			.update(schema.conversation)
+			.set({ awaitingReply: false })
+			.where(eq(schema.conversation.id, conv.id));
+		expect((await summary())?.question).toBeNull();
+
+		await db
+			.update(schema.conversation)
+			.set({ awaitingReply: true })
+			.where(eq(schema.conversation.id, conv.id));
+		await assistant([askUser({ question: "No suggestions?" })]);
+		expect((await summary())?.question).toEqual({
+			question: "No suggestions?",
+			suggestions: [],
+		});
+
+		await assistant([{ type: "text", text: "Never mind." }]);
+		expect((await summary())?.question).toBeNull();
+	});
+
+	it("reports a failed Run's reason to every Member, including on an archived Project", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "viewer",
+		});
+		await addAgentMember("owner", projectId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Fail",
+		});
+		const [conv] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "owner",
+				actorId: "owner",
+				projectId,
+				issueId: issue.id,
+				agentId: "helper",
+				status: "failed",
+				failure: "spending_limit",
+			})
+			.returning({ id: schema.conversation.id });
+
+		expect(
+			(await getIssue("user", "ada", projectId, issue.id)).agentSummary,
+		).toEqual({
+			agentId: "helper",
+			status: "failed",
+			awaitingReply: false,
+			question: null,
+			failure: "spending_limit",
+		});
+		await expect(
+			getIssue("user", "stranger", projectId, issue.id),
+		).rejects.toMatchObject({ code: "not_found" });
+
+		await db
+			.update(schema.conversation)
+			.set({ failure: null })
+			.where(eq(schema.conversation.id, conv.id));
+		expect(
+			(await getIssue("user", "owner", projectId, issue.id)).agentSummary,
+		).toMatchObject({ status: "failed", failure: "error" });
+
+		await archiveProject("owner", projectId);
+		expect(
+			(await getIssue("user", "ada", projectId, issue.id)).agentSummary,
+		).toMatchObject({ agentId: "helper", status: "failed" });
 	});
 });

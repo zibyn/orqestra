@@ -142,6 +142,20 @@ export type IssueEvent = {
 	createdAt: Date | string;
 };
 
+export type IssueAgentQuestion = {
+	question: string;
+	suggestions: string[];
+};
+
+/** The read-only summary of an Issue's comment conversation Agent, as the Issue detail API returns it. */
+export type IssueAgentSummary = {
+	agentId: string;
+	status: "idle" | "running" | "failed";
+	awaitingReply: boolean;
+	question: IssueAgentQuestion | null;
+	failure: "spending_limit" | "error" | null;
+};
+
 export type IssueDetail = {
 	issue: IssueRecord;
 	lead: IssueLead | null;
@@ -149,6 +163,7 @@ export type IssueDetail = {
 	subIssues: IssueReference[];
 	progress: { total: number; done: number };
 	relations: IssueRelation[];
+	agentSummary: IssueAgentSummary | null;
 	type: IssueType;
 	status: ProjectStatus;
 	participants: IssueParticipant[];

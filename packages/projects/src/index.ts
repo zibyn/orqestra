@@ -64,6 +64,10 @@ export {
 	listIssueTypes,
 	updateIssueType,
 } from "./issue-types.ts";
+export type {
+	IssueAgentQuestion,
+	IssueAgentSummary,
+} from "./issues.ts";
 export {
 	addParticipant,
 	changeStatus,

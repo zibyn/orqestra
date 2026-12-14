@@ -4,7 +4,9 @@ import {
 	commentActivity,
 	commentStatus,
 	groupComments,
+	latestQuestionId,
 	mentionTargets,
+	questionState,
 	replyTarget,
 } from "./comments";
 
@@ -112,6 +114,37 @@ describe("commentActivity", () => {
 
 	it("produces no activity for a User comment", () => {
 		expect(commentActivity(comment(3))).toEqual({ tools: [] });
+	});
+});
+
+describe("questionState", () => {
+	const asked = (id: number, question: string): Comment => ({
+		...comment(id),
+		authorKind: "agent",
+		authorId: "plain",
+		message: {
+			role: "assistant",
+			content: [
+				{
+					type: "toolCall",
+					name: "ask_user",
+					arguments: { question },
+				},
+			],
+		},
+	});
+
+	it("waits only for the latest Question while the Agent awaits a reply", () => {
+		const older = asked(1, "Older?");
+		const latest = asked(3, "Latest?");
+		const plain = comment(4);
+		expect(latestQuestionId([plain, latest, comment(2), older])).toBe(3);
+		expect(latestQuestionId([comment(1)])).toBeNull();
+		expect(questionState(latest, 3, true)).toBe("waiting");
+		expect(questionState(latest, 3, false)).toBe("answered");
+		expect(questionState(older, 3, true)).toBe("answered");
+		expect(questionState(plain, 3, true)).toBeNull();
+		expect(questionState(comment(5), 5, true)).toBeNull();
 	});
 });
 
