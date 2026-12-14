@@ -31,7 +31,7 @@ export type ActivityEvent = {
 	actorKind: ActorKind | "system";
 	actorId: string;
 	kind: string;
-	subjectKind: "thread" | "issue" | "link" | "member";
+	subjectKind: "thread" | "issue" | "link" | "member" | "project_update";
 	subjectId: string;
 	payload: unknown;
 	createdAt: Date | string;

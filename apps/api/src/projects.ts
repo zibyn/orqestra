@@ -8,9 +8,12 @@ import {
 	addUserMember,
 	archiveProject,
 	createProject,
+	createProjectUpdate,
 	getProject,
+	getProjectIssueStats,
 	listMembers,
 	listProjects,
+	listProjectUpdates,
 	markDeleting,
 	ProjectError,
 	removeMember,
@@ -31,6 +34,20 @@ const memberParams = idParams.extend({
 	actorId: z.string().min(1),
 });
 const role = z.enum(["editor", "viewer"]);
+
+const updateQuery = z.object({
+	limit: z.coerce.number().int().positive().max(100).optional(),
+	cursor: z.string().optional(),
+});
+
+const updateInput = z.object({
+	health: z.enum(["on_track", "at_risk", "off_track"]),
+	body: z
+		.string()
+		.min(1)
+		.max(20_000)
+		.refine((value) => value.trim().length > 0),
+});
 
 /** A Project's Usage over a range: by the Member who ran each request, or by Model. */
 const projectUsageQuery = z.object({
@@ -134,6 +151,27 @@ export const projectRoutes = (
 				await enqueueProjectPurge(params.id);
 				return status(202, { id: params.id, state: "deleting" });
 			},
+			{ params: idParams },
+		)
+		/** A Project's status updates, newest first, page by page; every Member may read them. */
+		.get(
+			"/projects/:id/updates",
+			({ user, params, query }) =>
+				listProjectUpdates(user.id, params.id, query),
+			{ params: idParams, query: updateQuery },
+		)
+		/** Posts a health + Markdown update as the signed-in User; an Owner or Editor of an active Project only. */
+		.post(
+			"/projects/:id/updates",
+			({ user, params, body }) => createProjectUpdate(user.id, params.id, body),
+			{ params: idParams, body: updateInput },
+		)
+		/** Exact Issue counts by Status type for the Overview; any Member may read them. */
+		.get(
+			"/projects/:id/stats",
+			async ({ user, params }) => ({
+				issues: await getProjectIssueStats(user.id, params.id),
+			}),
 			{ params: idParams },
 		)
 		/** Every Member may see who else is in the Project, with their role and, for an Agent, its Sponsor. */

@@ -78,6 +78,17 @@ export {
 	listStatuses,
 	updateStatus,
 } from "./statuses.ts";
+export type {
+	ProjectIssueStats,
+	ProjectUpdate,
+	ProjectUpdateHealth,
+	ProjectUpdatePage,
+} from "./updates.ts";
+export {
+	createProjectUpdate,
+	getProjectIssueStats,
+	listProjectUpdates,
+} from "./updates.ts";
 export type { ProjectMemberKind, ProjectRole };
 
 /** A request about a Project that may not be made as it stands; `field` and `code` say why, for the api's error body. */
@@ -195,7 +206,7 @@ type ProjectInput = {
 };
 
 /** What an Owner or Editor may change; absent fields stay as they are, the Brief replaced whole. */
-type ProjectUpdate = {
+type ProjectDetailsPatch = {
 	name?: string;
 	description?: string;
 	brief?: string;
@@ -413,7 +424,7 @@ export async function getProject(userId: string, id: string) {
 export async function updateProject(
 	userId: string,
 	id: string,
-	input: ProjectUpdate,
+	input: ProjectDetailsPatch,
 ) {
 	const [member] = await db
 		.select({ role: projectMember.role, state: project.state })

@@ -19,6 +19,7 @@ import { LibraryFiles } from "#/components/LibraryFiles";
 import { NewIssueDialog } from "#/components/NewIssueDialog";
 import { ProjectActivity } from "#/components/ProjectActivity";
 import { ProjectBriefPage } from "#/components/ProjectBriefPage";
+import { ProjectOverview } from "#/components/ProjectOverview";
 import {
 	ProjectSettings,
 	type SettingsSection,
@@ -73,7 +74,7 @@ const isSettingsSection = (value: unknown): value is SettingsSection =>
 	settingsSections.includes(value as SettingsSection);
 
 /**
- * The `tab` search contract. The five content tabs are Issues, Brief, Chats, Activity and Files;
+ * The `tab` search contract. The six content tabs are Overview, Issues, Brief, Chats, Activity and Files;
  * Settings is a separate view. Old links map onto it: conversations opens Chats, members/statuses/settings
  * open Settings, and the old Settings Brief section opens the Brief tab.
  */
@@ -93,6 +94,7 @@ function parseTab(search: Record<string, unknown>): {
 		};
 	}
 	if (
+		value === "overview" ||
 		value === "issues" ||
 		value === "brief" ||
 		value === "chats" ||
@@ -121,23 +123,37 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const projectConversations = await ok(
 			api().api.projects({ id: params.projectId }).conversations.get(),
 		);
-		const [members, issuePage, activity, statuses, types, fields] =
-			await Promise.all([
-				ok(api().api.projects({ id: params.projectId }).members.get()),
-				ok(
-					api()
-						.api.projects({ id: params.projectId })
-						.issues.get({ query: { limit: 100 } }),
-				),
-				ok(
-					api()
-						.api.projects({ id: params.projectId })
-						.activity.get({ query: { limit: 100 } }),
-				),
-				ok(api().api.projects({ id: params.projectId }).statuses.get()),
-				ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
-				ok(api().api.projects({ id: params.projectId }).fields.get()),
-			]);
+		const [
+			members,
+			issuePage,
+			activity,
+			statuses,
+			types,
+			fields,
+			updatePage,
+			stats,
+		] = await Promise.all([
+			ok(api().api.projects({ id: params.projectId }).members.get()),
+			ok(
+				api()
+					.api.projects({ id: params.projectId })
+					.issues.get({ query: { limit: 100 } }),
+			),
+			ok(
+				api()
+					.api.projects({ id: params.projectId })
+					.activity.get({ query: { limit: 100 } }),
+			),
+			ok(api().api.projects({ id: params.projectId }).statuses.get()),
+			ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
+			ok(api().api.projects({ id: params.projectId }).fields.get()),
+			ok(
+				api()
+					.api.projects({ id: params.projectId })
+					.updates.get({ query: { limit: 50 } }),
+			),
+			ok(api().api.projects({ id: params.projectId }).stats.get()),
+		]);
 		const typeFieldLists = await Promise.all(
 			types.map((type) =>
 				ok(
@@ -162,6 +178,8 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			types,
 			fields,
 			typeFields,
+			updates: updatePage.updates,
+			issueStats: stats.issues,
 		};
 	},
 	component: ProjectView,
@@ -186,6 +204,8 @@ function ProjectView() {
 		types,
 		fields,
 		typeFields,
+		updates,
+		issueStats,
 	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
 	const { agents } = app.useLoaderData();
@@ -449,6 +469,7 @@ function ProjectView() {
 									variant="outline"
 									size="icon"
 									aria-label={m.project_settings()}
+									nativeButton={false}
 									render={
 										<Link
 											to="/projects/$projectId"
@@ -508,9 +529,24 @@ function ProjectView() {
 								className={cn(
 									tab === "issues" || tab === "files"
 										? "w-full"
-										: "mx-auto w-full max-w-4xl",
+										: tab === "overview"
+											? "mx-auto w-full max-w-5xl"
+											: "mx-auto w-full max-w-4xl",
 								)}
 							>
+								{tab === "overview" && (
+									<ProjectOverview
+										project={project}
+										updates={updates}
+										issueStats={issueStats}
+										members={members}
+										activity={activity}
+										issues={issues}
+										canWrite={canWrite}
+										onNewIssue={openCreateIssue}
+									/>
+								)}
+
 								{tab === "brief" && (
 									<ProjectBriefPage
 										projectId={project.id}

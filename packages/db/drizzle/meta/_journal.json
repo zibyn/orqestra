@@ -428,6 +428,13 @@
       "when": 1797260496888,
       "tag": "0060_even_lifeguard",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797265072222,
+      "tag": "0061_moaning_betty_brant",
+      "breakpoints": true
     }
   ]
 }

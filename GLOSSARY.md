@@ -30,6 +30,10 @@ _Avoid_: Project memory (Phase C), knowledge base
 A Project's Markdown description of what it is: goals, scope, conventions, and where it stands. An Owner or Editor edits it, and the Agent of an Issue comment conversation may read or replace it whole with the `project_brief` tool; last writer wins. Every Project Run starts with the Brief as it stood then, in its system prompt; an edit applies from the next Run. It differs from an Agent Definition's `instructions`, which say how to work rather than what the Project is, and from an Issue's body, which says what one piece of work is.
 _Avoid_: Project memory, system prompt, description (the Project's short `description` is separate)
 
+**Project Update**:
+A Project's append-only status note: a health (`on_track`, `at_risk` or `off_track`) and a Markdown body saying how the Project is doing. An Owner or Editor posts one as themselves, every Member reads them newest first, and posting records `project_update_posted` Activity. It is never edited or deleted, and deleting the Project deletes its Updates. It differs from an Issue Status, which says where one Issue stands and can be changed at will, and from the Project Brief, which says what the Project is rather than how it is going; the Project Overview shows the latest Update and its history.
+_Avoid_: Issue Status, Project Brief, report
+
 **Project Member**:
 A User or an Agent in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, always a User and enforced by the database; Editor and Viewer may be a User or an Agent. The same role has the same permissions whether its holder is a User or an Agent: an Editor creates Issues, writes, adds Participants, changes Status and comments, and a Viewer reads without writing. The Owner adds and removes Members, changes roles and transfers ownership. Admins have no content access to a Project unless they are Members, and an Owner has no access to another User's private Project Conversation.
 _Avoid_: Collaborator (the v1 term), participant (a Participant is an Issue's)
@@ -98,7 +102,7 @@ A private conversation a User holds with an Agent about a Project: a title, mess
 _Avoid_: Thread, Project Chat, chat room, temporary chat
 
 **Activity**:
-An immutable Project event: an Issue created, deleted, its Status or Parent Issue changed, an Issue Relation added or removed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed. Comments are not Activities; they are messages in an Issue's comment conversation, and private Project Conversations write none. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Project event: an Issue created, deleted, its Status or Parent Issue changed, an Issue Relation added or removed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or a Project Update posted. Comments are not Activities; they are messages in an Issue's comment conversation, and private Project Conversations write none. The Project Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:

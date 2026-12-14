@@ -5,6 +5,7 @@ import { contentTabs } from "./project-tabs";
 describe("contentTabs", () => {
 	it("lists the Project content tabs in order with their labels", () => {
 		expect(contentTabs.map((tab) => tab.value)).toEqual([
+			"overview",
 			"issues",
 			"brief",
 			"chats",
@@ -12,6 +13,7 @@ describe("contentTabs", () => {
 			"files",
 		]);
 		expect(contentTabs.map((tab) => tab.label())).toEqual([
+			m.project_overview(),
 			m.project_tab_issues(),
 			m.project_tab_brief(),
 			m.project_tab_chats(),

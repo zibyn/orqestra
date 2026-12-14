@@ -460,7 +460,11 @@ export type ProjectEventKind =
 	| "run_ended"
 	| "member_added"
 	| "member_removed"
-	| "member_role_changed";
+	| "member_role_changed"
+	| "project_update_posted";
+
+/** How a Project Update says the Project is doing. */
+export type ProjectUpdateHealth = "on_track" | "at_risk" | "off_track";
 
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
@@ -869,7 +873,7 @@ export const projectEvent = pgTable(
 		actorId: text("actor_id").notNull(),
 		kind: text("kind").$type<ProjectEventKind>().notNull(),
 		subjectKind: text("subject_kind")
-			.$type<"issue" | "link" | "member">()
+			.$type<"issue" | "link" | "member" | "project_update">()
 			.notNull(),
 		subjectId: text("subject_id").notNull(),
 		payload: jsonb("payload").default({}).notNull(),
@@ -891,12 +895,13 @@ export const projectEvent = pgTable(
 				'issue_relation_added', 'issue_relation_removed',
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
-				'member_added', 'member_removed', 'member_role_changed'
+				'member_added', 'member_removed', 'member_role_changed',
+				'project_update_posted'
 			)`,
 		),
 		check(
 			"project_event_subject_kind",
-			sql`${table.subjectKind} in ('issue', 'link', 'member')`,
+			sql`${table.subjectKind} in ('issue', 'link', 'member', 'project_update')`,
 		),
 		index("project_event_project_idx").on(
 			table.projectId,
@@ -907,6 +912,38 @@ export const projectEvent = pgTable(
 			table.subjectKind,
 			table.subjectId,
 			table.createdAt,
+		),
+	],
+);
+
+// A Project's status update: health and Markdown, append-only; separate from an Issue's Status
+export const projectUpdate = pgTable(
+	"project_update",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		authorUserId: text("author_user_id").notNull(),
+		health: text("health").$type<ProjectUpdateHealth>().notNull(),
+		body: text("body").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"project_update_health",
+			sql`${table.health} in ('on_track', 'at_risk', 'off_track')`,
+		),
+		check(
+			"project_update_body_length",
+			sql`char_length(${table.body}) <= 20000`,
+		),
+		index("project_update_project_idx").on(
+			table.projectId,
+			table.createdAt.desc(),
+			table.id.desc(),
 		),
 	],
 );
