@@ -12,6 +12,7 @@ import { IssueTimeline } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { Links } from "#/components/Links";
+import { MarkdownEditor } from "#/components/MarkdownEditor";
 import {
 	Breadcrumb,
 	BreadcrumbItem,
@@ -23,7 +24,6 @@ import {
 import { Button } from "#/components/ui/button";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
-import { Textarea } from "#/components/ui/textarea";
 import { api, ok } from "#/lib/api";
 import type { CommentPage } from "#/lib/comments";
 import {
@@ -620,16 +620,14 @@ export function IssueDetailView({
 								<FieldLabel htmlFor="issue-detail-body" className="sr-only">
 									{m.issue_body()}
 								</FieldLabel>
-								<Textarea
+								<MarkdownEditor
 									id="issue-detail-body"
 									value={draft.body}
-									rows={3}
 									placeholder={m.issue_body_placeholder()}
-									aria-invalid={saveErrorTarget === "body" ? true : undefined}
-									className="min-h-20 resize-none border-transparent bg-transparent px-0 text-sm leading-relaxed shadow-none focus-visible:border-input"
-									onChange={(event) =>
-										commit({ body: event.currentTarget.value }, "debounced")
-									}
+									ariaLabel={m.issue_body()}
+									ariaInvalid={saveErrorTarget === "body"}
+									minHeight="5.5rem"
+									onChange={(body) => commit({ body }, "debounced")}
 									onBlur={() => void saveRef.current()}
 								/>
 								{saveErrorTarget === "body" && saveError && (
@@ -637,9 +635,7 @@ export function IssueDetailView({
 								)}
 							</Field>
 						) : issue.body ? (
-							<p className="whitespace-pre-wrap text-sm leading-relaxed">
-								{issue.body}
-							</p>
+							<MarkdownEditor value={issue.body} onChange={() => {}} readOnly />
 						) : (
 							<p className="text-sm text-muted-foreground">
 								{m.issue_body_empty()}
