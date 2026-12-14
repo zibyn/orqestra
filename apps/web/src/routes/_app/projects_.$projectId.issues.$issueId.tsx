@@ -38,7 +38,8 @@ const projectRoute = getRouteApi("/_app/projects_/$projectId");
 
 function IssuePage() {
 	const { detail, comments } = Route.useLoaderData();
-	const { project, issues, statuses, members } = projectRoute.useLoaderData();
+	const { project, issues, statuses, members, types, typeFields } =
+		projectRoute.useLoaderData();
 	const search = projectRoute.useSearch();
 	const { user } = app.useRouteContext();
 	const issueView = parseIssueView(search);
@@ -75,6 +76,9 @@ function IssuePage() {
 				issueOrder={issueOrder}
 				currentUserId={user.id}
 				canWrite={project.state === "active" && project.myRole !== "viewer"}
+				statuses={statuses}
+				types={types}
+				typeFields={typeFields}
 			/>
 		</div>
 	);

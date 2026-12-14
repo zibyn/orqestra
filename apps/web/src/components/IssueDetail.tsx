@@ -10,7 +10,8 @@ import {
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { CommentFeed } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
-import { IssueProperties } from "#/components/IssueProperties";
+import { IssueFieldInputs } from "#/components/IssueForm";
+import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { Links } from "#/components/Links";
 import {
 	Breadcrumb,
@@ -21,13 +22,26 @@ import {
 	BreadcrumbSeparator,
 } from "#/components/ui/breadcrumb";
 import { Button } from "#/components/ui/button";
+import { Input } from "#/components/ui/input";
+import { Textarea } from "#/components/ui/textarea";
 import { api, ok } from "#/lib/api";
 import type { CommentPage } from "#/lib/comments";
 import {
+	editorDraft,
+	fieldErrorKeys,
+	type IssueDraft,
+	type IssuePatch,
+	issueSavePlan,
+} from "#/lib/issue-editor";
+import {
 	type IssueDetail,
 	type IssueFieldValue,
+	type IssueType,
 	issueErrorText,
 	type ProjectMember,
+	type ProjectStatus,
+	type TypeField,
+	type TypeFields,
 } from "#/lib/issues";
 import { type ActorKind, memberName, threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
@@ -40,6 +54,9 @@ type ProjectSummary = {
 	state: "active" | "archived" | "deleting";
 	myRole: "owner" | "editor" | "viewer";
 };
+
+type SaveState = "idle" | "saving" | "saved" | "failed";
+type ErrorTarget = "" | "title" | "body" | "properties" | "fields";
 
 const eventLabels: Record<string, () => string> = {
 	issue_created: m.activity_issue_created,
@@ -93,9 +110,17 @@ function fieldText(
 	return String(value);
 }
 
+/** Which control a failed PATCH belongs beside. */
+function errorTarget(patch: IssuePatch): ErrorTarget {
+	if (patch.title !== undefined) return "title";
+	if (patch.body !== undefined) return "body";
+	if (patch.fields !== undefined) return "fields";
+	return "properties";
+}
+
 /**
- * An Issue's overlay: the header with breadcrumbs and previous/next navigation, the main column with its title,
- * description, Fields, Links and comments, and the read-only Properties rail.
+ * An Issue's overlay: the header with breadcrumbs and previous/next navigation, the main column with its
+ * editable title, description and custom Fields, Links and comments, and the Properties rail.
  */
 export function IssueDetailView({
 	project,
@@ -105,6 +130,9 @@ export function IssueDetailView({
 	issueOrder,
 	currentUserId,
 	canWrite,
+	statuses,
+	types,
+	typeFields,
 }: {
 	project: ProjectSummary;
 	detail: IssueDetail;
@@ -114,6 +142,9 @@ export function IssueDetailView({
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
+	statuses: ProjectStatus[];
+	types: IssueType[];
+	typeFields: TypeFields;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
@@ -123,6 +154,151 @@ export function IssueDetailView({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [copied, setCopied] = useState(false);
+
+	const [draft, setDraftState] = useState<IssueDraft>(() =>
+		editorDraft(detail),
+	);
+	const [saveState, setSaveState] = useState<SaveState>("idle");
+	const [saveError, setSaveError] = useState("");
+	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
+	const [missingFields, setMissingFields] = useState<TypeField[]>([]);
+	const [peopleBusy, setPeopleBusy] = useState(false);
+	const [peopleError, setPeopleError] = useState("");
+	const draftRef = useRef(draft);
+	const savedRef = useRef(draft);
+	const savingRef = useRef(false);
+	const queuedRef = useRef(false);
+	const timerRef = useRef<number | undefined>(undefined);
+	const saveRef = useRef<() => Promise<void>>(async () => {});
+
+	const type = types.find((item) => item.id === draft.typeId) ?? detail.type;
+	const fields = typeFields[draft.typeId] ?? [];
+
+	const updateDraft = useCallback((next: IssueDraft) => {
+		draftRef.current = next;
+		setDraftState(next);
+	}, []);
+
+	// a failed PATCH puts the properties it optimistically changed back to the saved values
+	const revertProperties = useCallback(
+		(patch: IssuePatch, baseline: IssueDraft) => {
+			const revert: Partial<IssueDraft> = {};
+			if (patch.statusId !== undefined) revert.statusId = baseline.statusId;
+			if (patch.priority !== undefined) revert.priority = baseline.priority;
+			if (patch.typeId !== undefined) revert.typeId = baseline.typeId;
+			if (patch.dueAt !== undefined) revert.due = baseline.due;
+			if (Object.keys(revert).length)
+				updateDraft({ ...draftRef.current, ...revert });
+		},
+		[updateDraft],
+	);
+
+	const save = useCallback(async () => {
+		if (!canWrite) return;
+		if (savingRef.current) {
+			queuedRef.current = true;
+			return;
+		}
+		if (timerRef.current) {
+			window.clearTimeout(timerRef.current);
+			timerRef.current = undefined;
+		}
+		const plan = issueSavePlan(
+			savedRef.current,
+			draftRef.current,
+			typeFields[draftRef.current.typeId] ?? [],
+		);
+		if (plan.kind === "noop") return;
+		if (plan.kind === "invalid") {
+			setSaveState("failed");
+			setSaveError(
+				plan.titleRequired
+					? m.issue_title_required()
+					: m.field_error_required(),
+			);
+			setSaveErrorTarget(plan.titleRequired ? "title" : "fields");
+			setMissingFields(plan.missingFields);
+			return;
+		}
+		const snapshot = draftRef.current;
+		const attemptedTypeId = snapshot.typeId;
+		savingRef.current = true;
+		setSaveState("saving");
+		setSaveError("");
+		setSaveErrorTarget("");
+		setMissingFields([]);
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.patch(plan.patch),
+			);
+			savedRef.current = snapshot;
+			setSaveState("saved");
+			await router.invalidate();
+		} catch (e) {
+			setSaveState("failed");
+			setSaveError(issueErrorText(e));
+			setSaveErrorTarget(errorTarget(plan.patch));
+			const keys = fieldErrorKeys(e);
+			setMissingFields(
+				(typeFields[attemptedTypeId] ?? []).filter((field) =>
+					keys.includes(field.key),
+				),
+			);
+			revertProperties(plan.patch, savedRef.current);
+		} finally {
+			savingRef.current = false;
+			if (queuedRef.current) {
+				queuedRef.current = false;
+				void saveRef.current();
+			}
+		}
+	}, [canWrite, issue.id, project.id, revertProperties, router, typeFields]);
+
+	useEffect(() => {
+		saveRef.current = save;
+	}, [save]);
+
+	const commit = useCallback(
+		(patch: Partial<IssueDraft>, mode: "immediate" | "debounced") => {
+			if (!canWrite) return;
+			updateDraft({ ...draftRef.current, ...patch });
+			setSaveError("");
+			setSaveErrorTarget("");
+			setMissingFields([]);
+			if (timerRef.current) window.clearTimeout(timerRef.current);
+			if (mode === "immediate") {
+				void saveRef.current();
+			} else {
+				timerRef.current = window.setTimeout(() => void saveRef.current(), 800);
+			}
+		},
+		[canWrite, updateDraft],
+	);
+
+	// the server's copy replaces the draft only while nothing local is unsaved
+	useEffect(() => {
+		if (savingRef.current) return;
+		const plan = issueSavePlan(
+			savedRef.current,
+			draftRef.current,
+			typeFields[draftRef.current.typeId] ?? [],
+		);
+		if (plan.kind !== "noop") return;
+		const next = editorDraft(detail);
+		savedRef.current = next;
+		draftRef.current = next;
+		setDraftState(next);
+	}, [detail, typeFields]);
+
+	useEffect(
+		() => () => {
+			if (timerRef.current) window.clearTimeout(timerRef.current);
+		},
+		[],
+	);
 
 	const position = issueOrder.indexOf(issue.id);
 	const total = issueOrder.length;
@@ -231,6 +407,66 @@ export function IssueDetailView({
 		}
 	}
 
+	async function addParticipant(member: ProjectMember) {
+		setPeopleBusy(true);
+		setPeopleError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.participants.post({
+						actorKind: member.actorKind,
+						actorId: member.actorId,
+					}),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setPeopleError(issueErrorText(e));
+		} finally {
+			setPeopleBusy(false);
+		}
+	}
+
+	async function removeParticipant(person: Person) {
+		setPeopleBusy(true);
+		setPeopleError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.participants({ actorKind: person.actorKind })({
+						actorId: person.actorId,
+					})
+					.delete(),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setPeopleError(issueErrorText(e));
+		} finally {
+			setPeopleBusy(false);
+		}
+	}
+
+	async function assignAgent(agentId: string, wake: boolean) {
+		setPeopleBusy(true);
+		setPeopleError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.assign.post({ agentId, wake }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setPeopleError(issueErrorText(e));
+		} finally {
+			setPeopleBusy(false);
+		}
+	}
+
 	return (
 		<div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-6 overflow-y-auto px-4 py-6">
 			<article
@@ -289,12 +525,39 @@ export function IssueDetailView({
 								<BreadcrumbSeparator />
 								<BreadcrumbItem className="min-w-0">
 									<BreadcrumbPage className="truncate">
-										{issue.title}
+										{draft.title || issue.title}
 									</BreadcrumbPage>
 								</BreadcrumbItem>
 							</BreadcrumbList>
 						</Breadcrumb>
 						<div className="flex items-center gap-1">
+							{saveState !== "idle" && (
+								<span
+									role="status"
+									aria-live="polite"
+									className={cn(
+										"px-1 text-xs",
+										saveState === "failed"
+											? "text-destructive"
+											: "text-muted-foreground",
+									)}
+								>
+									{saveState === "saving"
+										? m.issue_saving()
+										: saveState === "saved"
+											? m.issue_saved()
+											: m.issue_save_failed()}
+								</span>
+							)}
+							{saveState === "failed" && (
+								<Button
+									variant="ghost"
+									size="sm"
+									onClick={() => void saveRef.current()}
+								>
+									{m.issue_retry()}
+								</Button>
+							)}
 							<span className="px-1 text-xs tabular-nums text-muted-foreground">
 								{position >= 0 ? `${position + 1} / ${total}` : `– / ${total}`}
 							</span>
@@ -356,20 +619,61 @@ export function IssueDetailView({
 					<main className="flex min-w-0 flex-col gap-6">
 						<div className="flex items-start gap-2">
 							<span className="pt-1.5">
-								<TypeMark type={detail.type} />
+								<TypeMark type={type} />
 							</span>
-							<h1
-								id="issue-detail-title"
-								className={cn(
-									"-mx-2 min-w-0 flex-1 rounded-lg px-2 py-1 text-3xl font-semibold tracking-tight",
-									canWrite && "hover:bg-muted/40",
-								)}
-							>
-								{issue.title}
-							</h1>
+							{canWrite ? (
+								<div className="flex min-w-0 flex-1 flex-col gap-1">
+									<Input
+										id="issue-detail-title"
+										aria-label={m.issue_title()}
+										value={draft.title}
+										maxLength={200}
+										aria-invalid={
+											saveErrorTarget === "title" ? true : undefined
+										}
+										className="h-auto rounded-lg border-transparent bg-transparent px-2 py-1 text-3xl font-semibold tracking-tight shadow-none focus-visible:border-input"
+										onChange={(event) =>
+											commit({ title: event.currentTarget.value }, "debounced")
+										}
+										onBlur={() => void saveRef.current()}
+									/>
+									{saveErrorTarget === "title" && saveError && (
+										<p role="alert" className="px-2 text-sm text-destructive">
+											{saveError}
+										</p>
+									)}
+								</div>
+							) : (
+								<h1
+									id="issue-detail-title"
+									className="-mx-2 min-w-0 flex-1 px-2 py-1 text-3xl font-semibold tracking-tight"
+								>
+									{issue.title}
+								</h1>
+							)}
 						</div>
 
-						{issue.body ? (
+						{canWrite ? (
+							<div className="flex flex-col gap-1">
+								<Textarea
+									aria-label={m.issue_body()}
+									value={draft.body}
+									rows={3}
+									placeholder={m.issue_body_placeholder()}
+									aria-invalid={saveErrorTarget === "body" ? true : undefined}
+									className="min-h-20 resize-none border-transparent bg-transparent px-0 text-sm leading-relaxed shadow-none focus-visible:border-input"
+									onChange={(event) =>
+										commit({ body: event.currentTarget.value }, "debounced")
+									}
+									onBlur={() => void saveRef.current()}
+								/>
+								{saveErrorTarget === "body" && saveError && (
+									<p role="alert" className="text-sm text-destructive">
+										{saveError}
+									</p>
+								)}
+							</div>
+						) : issue.body ? (
 							<p className="whitespace-pre-wrap text-sm leading-relaxed">
 								{issue.body}
 							</p>
@@ -381,7 +685,24 @@ export function IssueDetailView({
 
 						<section className="flex flex-col gap-3 rounded-xl border p-4">
 							<h2 className="text-sm font-medium">{m.issue_custom_fields()}</h2>
-							{detail.fields.length === 0 ? (
+							{canWrite ? (
+								<IssueFieldInputs
+									fields={fields}
+									values={draft.fields}
+									members={members}
+									onChange={(key, value) =>
+										commit(
+											{
+												fields: {
+													...draftRef.current.fields,
+													[key]: value,
+												},
+											},
+											"immediate",
+										)
+									}
+								/>
+							) : detail.fields.length === 0 ? (
 								<p className="text-sm text-muted-foreground">
 									{m.issue_custom_fields_none()}
 								</p>
@@ -394,6 +715,24 @@ export function IssueDetailView({
 										</Fragment>
 									))}
 								</dl>
+							)}
+							{saveErrorTarget === "fields" && saveError && (
+								<p role="alert" className="text-sm text-destructive">
+									{saveError}
+								</p>
+							)}
+							{missingFields.length > 0 && (
+								<div
+									role="alert"
+									className="flex flex-col gap-1 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm text-destructive"
+								>
+									<p>{m.issue_change_type_required()}</p>
+									<ul className="list-inside list-disc">
+										{missingFields.map((field) => (
+											<li key={field.id}>{field.name}</li>
+										))}
+									</ul>
+								</div>
 							)}
 						</section>
 
@@ -447,6 +786,17 @@ export function IssueDetailView({
 						detail={detail}
 						members={members}
 						agent={comments.agent}
+						statuses={statuses}
+						types={types}
+						canWrite={canWrite}
+						draft={draft}
+						onChange={(patch) => commit(patch, "immediate")}
+						fieldError={saveErrorTarget === "properties" ? saveError : ""}
+						peopleBusy={peopleBusy}
+						peopleError={peopleError}
+						onAddParticipant={(member) => void addParticipant(member)}
+						onRemoveParticipant={(person) => void removeParticipant(person)}
+						onAssignAgent={(agentId, wake) => void assignAgent(agentId, wake)}
 					/>
 				</div>
 			</article>
