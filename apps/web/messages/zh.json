@@ -1164,6 +1164,7 @@
   "project_agents_skills_custom": "选择 Skill",
   "project_agents_skills_restore": "恢复继承",
   "project_agents_skills_none": "这个 Agent Definition 不允许任何 Skill。",
+  "project_agents_skills_unavailable": "暂时无法读取该 Agent Definition，保存时会保留已有的 Skill 选择。",
   "project_agents_preview": "生效上下文预览",
   "project_agents_preview_hint": "下一个 Run 的生效上下文（只读）。",
   "project_agents_preview_instructions": "Agent 指令",

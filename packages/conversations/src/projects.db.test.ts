@@ -51,7 +51,10 @@ const config = {
 	models: faux.models,
 	streamSimple: piModels.streamSimple.bind(piModels),
 	defaultAgent: plain,
-	skills: {},
+	skills: {
+		pdf: { versionId: 1, description: "PDFs", disableModelInvocation: false },
+		doc: { versionId: 2, description: "Docs", disableModelInvocation: false },
+	},
 	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 	tools: {},
 	mcpServers: {},
@@ -63,7 +66,17 @@ const conversations = createConversations({
 	capabilities: {
 		...noMcpServerDeletes,
 		current: async () => config,
-		skillFiles: async () => [],
+		skillFiles: async (versionId, path) =>
+			[
+				{
+					path: "SKILL.md",
+					content: new TextEncoder().encode(
+						versionId === 1
+							? "---\nname: pdf\n---\nPDF steps."
+							: "---\nname: doc\n---\nDoc steps.",
+					),
+				},
+			].filter((file) => path === undefined || file.path === path),
 	},
 	store: memoryStore().store,
 	memoryService: memories.service,
@@ -153,6 +166,70 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		await expect(
 			conversations.send("other", { conversationId: id, text: "hi" }),
 		).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("refuses a /skill the Project Agent Config excludes in an Issue comment before expanding it", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const definition = {
+			name: "plain",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: ["pdf", "doc"],
+		};
+		await db
+			.insert(schema.agent)
+			.values({ id: "plain", definition })
+			.onConflictDoUpdate({ target: schema.agent.id, set: { definition } });
+		await updateProjectAgentConfig("owner", projectId, "plain", {
+			allowedSkillIds: ["pdf"],
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Use a Skill",
+		});
+		await conversations.setIssueAgent("user", "owner", projectId, issue.id, {
+			agentId: "plain",
+		});
+		await expect(
+			conversations.sendIssueComment("user", "owner", projectId, issue.id, {
+				text: "/skill:doc do it",
+			}),
+		).rejects.toThrow("This Skill is unavailable");
+		expect(
+			(
+				await conversations.listIssueComments(
+					"user",
+					"owner",
+					projectId,
+					issue.id,
+				)
+			).comments,
+		).toEqual([]);
+
+		await conversations.sendIssueComment("user", "owner", projectId, issue.id, {
+			text: "/skill:pdf do it",
+		});
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+		);
+		expect(page.comments).toHaveLength(1);
+		const comment = page.comments[0] as { message: unknown };
+		const content = (comment.message as { content: unknown }).content;
+		expect(
+			typeof content === "string"
+				? content
+				: (content as { text?: string }[]).map((p) => p.text).join("\n"),
+		).toBe(
+			'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\nPDF steps.\n</skill>\n\ndo it',
+		);
 	});
 
 	it("stores a Project Conversation and hides it from a non-Collaborator", async () => {

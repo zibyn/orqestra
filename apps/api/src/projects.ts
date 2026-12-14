@@ -12,7 +12,6 @@ import {
 	createProjectView,
 	deleteProjectView,
 	getProject,
-	getProjectAgentConfig,
 	getProjectIssueStats,
 	listMembers,
 	listProjects,
@@ -296,7 +295,7 @@ export const projectRoutes = (
 		.get(
 			"/projects/:id/agents/:agentId/config",
 			({ user, params }) =>
-				getProjectAgentConfig(user.id, params.id, params.agentId),
+				conversations.projectAgentConfig(user.id, params.id, params.agentId),
 			{ params: agentConfigParams },
 		)
 		.put(
