@@ -59,12 +59,7 @@ export const Route = createFileRoute("/_app/inbox")({
 			if (item.conversationId && item.issueId)
 				issueByConversation[item.conversationId] = item.issueId;
 		return {
-			items: (inbox.items as unknown as AttentionItem[]).filter(
-				// old Threads have no page any more
-				(item) =>
-					item.subjectKind !== "thread" &&
-					String(item.reason) !== "thread_invite",
-			),
+			items: inbox.items as unknown as AttentionItem[],
 			projects: projects.map((project) => ({
 				id: project.id,
 				name: project.name,

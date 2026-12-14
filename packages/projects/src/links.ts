@@ -1,18 +1,16 @@
 import { db } from "@orqestra/db";
 import {
-	conversation,
 	issue,
 	type LinkKind,
 	link,
 	type ProjectMemberKind,
 	projectEvent,
-	threadParticipant,
 } from "@orqestra/db/schema";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { ProjectError, requireMember, requireWriter } from "./index.ts";
 
-/** What a Link points at: one Issue or one Thread. */
-export type LinkSubjectKind = "thread" | "issue";
+/** What a Link points at: one Issue. */
+export type LinkSubjectKind = "issue";
 
 /** A Link as stored. */
 export type ProjectLink = typeof link.$inferSelect;
@@ -49,55 +47,21 @@ function linkUrl(raw: string): string {
 	return url;
 }
 
-/**
- * Refuses a subject outside the Project, or a private Thread the Actor does not take part in: a private Thread
- * reads as missing to everyone else, Links included. Visibility is checked here against `thread_participant`
- * rather than through `@orqestra/conversations`, which this package must not import.
- */
+/** Refuses a subject outside the Project, as missing. */
 async function requireSubject(
 	tx: Pick<typeof db, "select">,
-	actorKind: ProjectMemberKind,
-	actorId: string,
 	projectId: string,
 	subjectKind: LinkSubjectKind,
 	subjectId: string,
-): Promise<"project" | "private" | null> {
-	if (subjectKind === "issue") {
-		const [row] = await tx
-			.select({ id: issue.id })
-			.from(issue)
-			.where(and(eq(issue.id, subjectId), eq(issue.projectId, projectId)));
-		if (!row)
-			throw new ProjectError("Subject not found", "subjectId", "not_found");
-		return null;
-	}
-	const [thread] = await tx
-		.select({ id: conversation.id, visibility: conversation.visibility })
-		.from(conversation)
-		.where(
-			and(
-				eq(conversation.id, subjectId),
-				eq(conversation.projectId, projectId),
-				isNull(conversation.parentId),
-			),
-		);
-	if (!thread)
+): Promise<void> {
+	if (subjectKind !== "issue")
 		throw new ProjectError("Subject not found", "subjectId", "not_found");
-	if (thread.visibility === "private") {
-		const [participant] = await tx
-			.select({ actorId: threadParticipant.actorId })
-			.from(threadParticipant)
-			.where(
-				and(
-					eq(threadParticipant.conversationId, subjectId),
-					eq(threadParticipant.actorKind, actorKind),
-					eq(threadParticipant.actorId, actorId),
-				),
-			);
-		if (!participant)
-			throw new ProjectError("Subject not found", "subjectId", "not_found");
-	}
-	return thread.visibility;
+	const [row] = await tx
+		.select({ id: issue.id })
+		.from(issue)
+		.where(and(eq(issue.id, subjectId), eq(issue.projectId, projectId)));
+	if (!row)
+		throw new ProjectError("Subject not found", "subjectId", "not_found");
 }
 
 /** Adds one Link row to one subject; the same URL on another object is a second, independent row. */
@@ -111,14 +75,7 @@ export async function addLink(
 	const kind = linkKind(input.kind ?? "url");
 	const url = linkUrl(input.url);
 	return db.transaction(async (tx) => {
-		const visibility = await requireSubject(
-			tx,
-			actorKind,
-			actorId,
-			projectId,
-			input.subjectKind,
-			input.subjectId,
-		);
+		await requireSubject(tx, projectId, input.subjectKind, input.subjectId);
 		const [created] = await tx
 			.insert(link)
 			.values({
@@ -142,7 +99,6 @@ export async function addLink(
 			payload: {
 				subjectKind: input.subjectKind,
 				subjectId: input.subjectId,
-				...(visibility ? { visibility } : {}),
 			},
 			createdAt: sql`clock_timestamp()`,
 		});
@@ -165,10 +121,8 @@ export async function removeLink(
 			.where(and(eq(link.id, linkId), eq(link.projectId, projectId)));
 		if (!current)
 			throw new ProjectError("Link not found", "linkId", "not_found");
-		const visibility = await requireSubject(
+		await requireSubject(
 			tx,
-			actorKind,
-			actorId,
 			projectId,
 			current.subjectKind as LinkSubjectKind,
 			current.subjectId,
@@ -184,7 +138,6 @@ export async function removeLink(
 			payload: {
 				subjectKind: current.subjectKind,
 				subjectId: current.subjectId,
-				...(visibility ? { visibility } : {}),
 			},
 			createdAt: sql`clock_timestamp()`,
 		});
@@ -199,14 +152,7 @@ export async function listLinks(
 	query: ListLinksQuery,
 ): Promise<ProjectLink[]> {
 	await requireMember(actorKind, actorId, projectId);
-	await requireSubject(
-		db,
-		actorKind,
-		actorId,
-		projectId,
-		query.subjectKind,
-		query.subjectId,
-	);
+	await requireSubject(db, projectId, query.subjectKind, query.subjectId);
 	return db
 		.select()
 		.from(link)

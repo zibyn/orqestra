@@ -1,12 +1,12 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { RunHandle } from "@orqestra/conversations";
 import { messageText } from "@orqestra/conversations/shared";
-import { getIssue, listActivity, listMembers } from "@orqestra/projects";
+import { getIssue, listMembers } from "@orqestra/projects";
 
 /** `s` unable to close a block of the Issue prompt early. */
 const inside = (s: string) =>
 	s
-		.replace(/<\/thread/gi, "<\\/thread")
+		.replace(/<\/conversation/gi, "<\\/conversation")
 		.replace(/<\/issue/gi, "<\\/issue")
 		.replace(/<\/agent/gi, "<\\/agent");
 
@@ -35,13 +35,13 @@ const valueText = (value: unknown): string => {
 };
 
 /**
- * The Thread block of a top-level Project Agent's system prompt: the Thread it works in, its Participants and
- * linked Issue, the Issue's own context when linked, the recent messages and Activity, and the Agent's own place
- * in the Project. Empty for a Subagent. The Brief arrives separately, as the Run started.
+ * The Issue comment block of a top-level Project Agent's system prompt: the Issue its comment conversation belongs
+ * to, the recent messages and Activity, and the Agent's own place in the Project. Empty for a Subagent. The Brief
+ * arrives separately, as the Run started.
  */
 export async function projectThreadPrompt(run: RunHandle): Promise<string> {
 	const { project, thread, agentMember } = run;
-	// only the Thread's own top-level Agent: a Subagent's transcript is its own, not the Thread's
+	// only the comment conversation's own top-level Agent: a Subagent's transcript is its own, not the Issue's
 	if (!project || !thread || !agentMember || run.isSubagent) return "";
 	const projectId = project.id;
 	const members = await listMembers(projectId);
@@ -51,18 +51,6 @@ export async function projectThreadPrompt(run: RunHandle): Promise<string> {
 				() => undefined,
 			)
 		: undefined;
-	const activity = await listActivity("agent", agentMember.id, projectId, {
-		subjectKind: "thread",
-		subjectId: thread.id,
-		limit: 20,
-	}).catch(() => ({ events: [] }));
-	const participants = thread.participants.length
-		? thread.participants
-				.map(
-					(p) => `${nameOf(members, p.actorKind, p.actorId)} (${p.actorKind})`,
-				)
-				.join(", ")
-		: "every Project Member";
 	// the last few things said here, oldest first; the input this Run replies to is the last of them
 	const messages = run.transcript.messages
 		.filter(
@@ -117,29 +105,15 @@ ${
 		: "- none"
 }
 </issue>`
-		: "\n\nThis Thread is not linked to an Issue.";
+		: "\n\nThis comment conversation is not linked to an Issue.";
 	const sponsorName =
 		nameOf(members, "user", agentMember.sponsorUserId) ??
 		agentMember.sponsorUserId;
-	return `\n\n<thread title="${attribute(thread.title ?? "")}" visibility="${thread.visibility}">
-You are working in the Project Thread "${inside(thread.title ?? "untitled")}". Its visibility is ${thread.visibility}${
-		thread.visibility === "private"
-			? ", so only its Participants can read it"
-			: ", so every Project Member can read it"
-	}.
-Participants: ${participants}.${issueBlock}${
+	return `\n\n<conversation>
+You are working in the Issue's comment conversation. Every Project Member can read it, and each message records its User or Agent author.${issueBlock}${
 		messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""
-	}${
-		activity.events.length
-			? `\n\nRecent activity:\n${activity.events
-					.slice(-20)
-					.map(
-						(event) => `- ${event.kind} by ${event.actorKind}:${event.actorId}`,
-					)
-					.join("\n")}`
-			: ""
 	}
-</thread>
+</conversation>
 
 <agent name="${attribute(agentMember.name)}" role="${agentMember.role}" sponsor="${attribute(sponsorName)}">
 You are a Project Member of "${inside(project.name)}", not a delegate of any User. Your role in this Project is ${agentMember.role}: it decides what you may do. Your Sponsor is ${inside(sponsorName)}, whose Connections and Spending Limit this Run uses. Do not use your Sponsor's personal Memory.

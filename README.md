@@ -13,23 +13,23 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 - **Tool**：Search / Scrape（Tavily、Firecrawl、DeepSeek）、MCP Server。
 - **Integration**：Admin 把 Orqestra 作为应用安装到 Linear、GitHub、飞书、企微或邮箱；在那里指派 issue、在文档评论里 @、在群里 @ 或写信给它，就会开一个 Conversation，Run 的回复、提问或失败回到原处。共享位置只发固定状态和私有链接，不发 Agent 正文。
 - **Skill**：遵循 Agent Skills 标准，脚本在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行。
-- **Project**：User 与 Agent 的协作空间，Thread 优先、Issue 可选，见 [Project 与协作](#project-与协作)。
+- **Project**：User 与 Agent 的协作空间：Issue 带评论，User 还可以有私有的项目对话，见 [Project 与协作](#project-与协作)。
 - **配置热加载**：控制台保存后 api 与 worker 自动重新加载，无需重启。
 
 ## Project 与协作
 
-Project 是一个协作空间：成员、Brief、Files、Threads、Issues、Activity 和 Attention 都属于它。**先开 Thread，Issue 是可选的契约**——Project Chat 本身就是一条 Thread，聊清楚之后再立 Issue。
+Project 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条隐藏的评论对话；User 还可以围绕 Project 开多条私有对话，聊清楚之后再从对话创建议题。
 
 - **Member**：Project 的成员，是 User 或 Agent，角色为 Owner、Editor 或 Viewer。Owner 恰好一个且必须是 User；Agent Member 有一个 Sponsor（同 Project 的 Owner 或 Editor），用 Sponsor 的 Spending Limit 与 Connections 运行，但身份、消息作者和 Activity actor 都是 Agent 自己。同角色同权。
-- **Thread**：Project 里的一段多方对话或执行，可以没有 Issue。可见性为 `project`（所有 Member 可读）或 `private`（只有访问名单里的参与者可读，非参与者一律 404，Owner 也不越权）。A2 一条 Thread 最多一个 Agent。Composer 的 `Comment` 只发消息、不唤醒 Agent；`Ask agent` / `@agent` 才唤醒。private Thread 创建时把创建者和 Agent 写入参与者，被 @ 的 User 随之加入；被 @ 的 Agent 则进入它的 Thread。
-- **Issue**：带 Issue Type、Status、Participants、优先级、截止时间和自定义字段的工作对象；可以从 Thread 创建并保持链接，也可以独立存在。一个 Issue 可以关联多条 Thread；删除 Issue 只解除链接，Thread 保留。
+- **评论**：Issue 的评论流，顶层评论加一层回复；所有 Member 可读，Owner / Editor 可写，Viewer 只读。`Comment` 只发评论、不唤醒 Agent；`Ask agent` / `@agent` 才唤醒。评论记录作者（User 或 Agent），删除父评论后回复留在顶层。
+- **Issue**：带 Issue Type、Status、Participants、优先级、截止时间和自定义字段的工作对象；可以从项目对话创建，也可以独立存在。删除 Issue 会删除它的评论对话，但保留来源对话。
 - **Issue Type**：Project 定义的表单类型，默认 Task / Bug / Feature，可自定义；它决定这个 Issue 显示哪些自定义字段、哪些必填。Field Definition 是 Project 级的受控字段（text / number / select / multi_select / date / person / url / checkbox），通过 Issue Type 挂载并设置必填与顺序；Field Value 按字段类型校验。
-- **Participant**：挂在 Issue 上的 User 或 Agent，表示参与这份契约，不是权限边界，也不同于 private Thread 的访问名单。**Assign to Agent** 只是把 Agent 加为 Issue Participant 并确保它有 Agent Thread，不产生新对象。
+- **Participant**：挂在 Issue 上的 User 或 Agent，表示参与这份契约，不是权限边界。**Assign to Agent** 只是把 Agent 加为 Issue Participant 并确保它在 Issue 的评论对话里作答，不产生新对象。
 - **Status**：Project 默认 Todo / Doing / Done，可增删改自定义 Status；类型只有 `todo` / `active` / `done` / `canceled`，没有固定流转，任意两个 Status 之间都可以移动。Review 是普通 Status（例如自定义一个 `Review`）加一条签核评论，不是策略或对象。
-- **共享上下文**：Project Brief、Files、链接的 Issue 和 Thread 本身。决策也不是独立对象：用一个 Project 自定义的 `Decision` Issue Type 建 Issue 记录（选项、结论、决定者），或把结论写在 Thread 里。
-- **Attention / Inbox**：每个 User 自己的注意力条目（mention、reply、assigned、question、run_failed、thread_invite）；My Work 汇总参与的 Issue、参与的 Thread 和 Sponsor 的 Agent 的 Thread。Agent 没有 Inbox。
-- **Run 隔离**：Project Thread 的 Run 不读写个人 Memory / Recall；个人 Conversation 的行为不变。
-- **Limits**：Admin 在 `/console/limits` 设置实例级上限。`maxProjectsPerUser`（默认 20）、`maxCollaboratorsPerProject`（默认 20，计 User + Agent Member，界面称 Members）、`maxIssuesPerProject`（默认 500，含 done / canceled）。Admin 在 `/console/projects` 只看到元数据与计数（Members、Agents、Threads、Issues、未完成 Issues），看不到 Brief、Thread 或消息内容、Issue 标题或正文、File 或 Agent 内容；private Thread 对 Admin 也不可见。
+- **共享上下文**：Project Brief、Files、Issue 评论和 Issue 本身。决策也不是独立对象：用一个 Project 自定义的 `Decision` Issue Type 建 Issue 记录（选项、结论、决定者），或把结论写在 Issue 评论里。
+- **Attention / Inbox**：每个 User 自己的注意力条目（mention、reply、assigned、question、run_failed）；My Work 汇总参与的 Issue 和 Sponsor 的 Agent 的 Issue 评论。Agent 没有 Inbox。
+- **Run 隔离**：Issue 评论对话里的 Run 不读写个人 Memory / Recall；私有项目对话也一样；个人 Conversation 的行为不变。
+- **Limits**：Admin 在 `/console/limits` 设置实例级上限。`maxProjectsPerUser`（默认 20）、`maxCollaboratorsPerProject`（默认 20，计 User + Agent Member，界面称 Members）、`maxIssuesPerProject`（默认 500，含 done / canceled）。Admin 在 `/console/projects` 只看到元数据与计数（Members、Agents、评论、Issues、未完成 Issues），看不到 Brief、评论或消息内容、Issue 标题或正文、File 或 Agent 内容；私有项目对话对 Admin 也不可见。
 
 ## 架构
 

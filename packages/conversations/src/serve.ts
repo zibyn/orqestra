@@ -10,7 +10,6 @@ import {
 	message,
 	projectMember,
 	subagent,
-	threadParticipant,
 	type UsagePurpose,
 	usage,
 } from "@orqestra/db/schema";
@@ -157,22 +156,20 @@ export type RunHandle = {
 	rootConversationId: string;
 	/** The Project the root Conversation belongs to; none for a personal Conversation. */
 	project?: RunProject;
-	/** The Project Thread this Run works in: its audience, Agent and private participants; none for a personal Conversation. */
+	/** The Project Conversation this Run works in: its Agent; none for a personal Conversation. */
 	thread?: {
 		id: string;
 		title: string | null;
-		visibility: "project" | "private";
 		agentId: string | null;
-		participants: (typeof threadParticipant.$inferSelect)[];
 	};
-	/** The Thread's Agent as a Project Member, whose role the Run acts with; none for a Thread without one. */
+	/** The Conversation's Agent as a Project Member, whose role the Run acts with; none for a Conversation without one. */
 	agentMember?: {
 		id: string;
 		name: string;
 		role: ProjectRole;
 		sponsorUserId: string;
 	};
-	/** The Issue the Thread is linked to, when it has one. */
+	/** The Issue the Conversation comments on, when it has one. */
 	issue?: {
 		id: string;
 		title: string;
@@ -354,7 +351,7 @@ export type RunDeps = {
 	purgeProject: (projectId: string) => Promise<void>;
 };
 
-/** A Project Thread's Run recalls no personal Conversation: Project knowledge stays in its Brief, Threads and Issues. */
+/** A Project Conversation's Run recalls no personal Conversation: Project knowledge stays in its Brief, Conversations and Issues. */
 const noRecall: Recall = {
 	search: async () => [],
 	list: async () => [],
@@ -606,10 +603,10 @@ async function open(
 	});
 	const saved = () => emit({ type: "saved" });
 	const { incognito, unattended, projectId, contextProjectId } = root;
-	// a private Project Conversation is about its Project; only a Project Thread is a Thread
+	// a private Project Conversation is about its Project; only a Project Conversation has a thread
 	const projectScopeId = projectId ?? contextProjectId;
 	const isThread = !!projectId;
-	// the Project Run acts for the Thread's Sponsor (its `user_id`), while `actor_id` is the User whose message started it
+	// the Project Run acts for the Conversation's Sponsor (its `user_id`), while `actor_id` is the User whose message started it
 	const rootThread =
 		isThread && sub
 			? await db.query.conversation.findFirst({
@@ -617,7 +614,7 @@ async function open(
 				})
 			: conv;
 	// the Agent Member's Sponsor as it stands now: re-sponsoring changes billing and Connections, and removing an old
-	// Sponsor leaves the Thread runnable
+	// Sponsor leaves the Conversation runnable
 	const agentMemberRow =
 		isThread && rootThread?.agentId
 			? (
@@ -639,18 +636,6 @@ async function open(
 	const sponsorId = isThread
 		? (agentMemberRow?.sponsorUserId ?? rootThread?.userId ?? conv.userId)
 		: actorId;
-	const threadParticipants =
-		rootThread?.visibility === "private"
-			? await db
-					.select()
-					.from(threadParticipant)
-					.where(eq(threadParticipant.conversationId, rootThread.id))
-					.orderBy(
-						asc(threadParticipant.createdAt),
-						asc(threadParticipant.actorKind),
-						asc(threadParticipant.actorId),
-					)
-			: [];
 	const issueView =
 		isThread && rootThread?.issueId
 			? await getIssue(
@@ -689,9 +674,7 @@ async function open(
 				? {
 						id: rootThread.id,
 						title: rootThread.title,
-						visibility: rootThread.visibility,
 						agentId: rootThread.agentId,
-						participants: threadParticipants,
 					}
 				: undefined,
 		agentMember:
@@ -899,7 +882,7 @@ async function open(
 						readOnly: !!sub,
 					})
 				: undefined,
-		// a Subagent works within its parent's Conversation, so that is not a past one either; a Project Thread
+		// a Subagent works within its parent's Conversation, so that is not a past one either; a Project Conversation
 		// recalls nothing personal
 		recall: projectScopeId ? noRecall : recallOf(sponsorId, conv.rootId),
 		timer: sub

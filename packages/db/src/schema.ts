@@ -326,7 +326,7 @@ export const issue = pgTable(
 	],
 );
 
-// Who takes part in an Issue's contract, apart from its Thread's participants
+// Who takes part in an Issue's contract, apart from the authors of its comment Conversation
 export const issueParticipant = pgTable(
 	"issue_participant",
 	{
@@ -374,9 +374,6 @@ export const issueFieldValue = pgTable(
 	(table) => [primaryKey({ columns: [table.issueId, table.fieldId] })],
 );
 
-/** A Project Thread's audience: every Member, or only its participants. */
-export type ProjectVisibility = "project" | "private";
-
 /** What a Link points at. */
 export type LinkKind = "url" | "pull_request" | "document";
 
@@ -386,18 +383,10 @@ export type AttentionReason =
 	| "reply"
 	| "assigned"
 	| "question"
-	| "run_failed"
-	| "thread_invite";
+	| "run_failed";
 
 /** What a Project Event records. */
 export type ProjectEventKind =
-	| "thread_created"
-	| "thread_updated"
-	| "thread_linked"
-	| "thread_unlinked"
-	| "thread_deleted"
-	| "thread_participant_added"
-	| "thread_participant_removed"
 	| "issue_created"
 	| "issue_deleted"
 	| "status_changed"
@@ -424,16 +413,11 @@ export const conversation = pgTable(
 		projectId: uuid("project_id").references(() => project.id, {
 			onDelete: "cascade",
 		}),
-		// the Project a private Conversation is about; null for personal Conversations and Project Threads. Kept when the
+		// the Project a private Conversation is about; null for personal Conversations. Kept when the
 		// Project or the User's membership goes, so the transcript stays readable
 		contextProjectId: uuid("context_project_id").references(() => project.id, {
 			onDelete: "set null",
 		}),
-		// a Project Thread's audience: every Member, or only its participants; personal Conversations are unaffected
-		visibility: text("visibility")
-			.$type<ProjectVisibility>()
-			.default("project")
-			.notNull(),
 		// the Issue whose hidden comment feed this top-level Conversation is; deleted with the Issue
 		issueId: uuid("issue_id").references(() => issue.id, {
 			onDelete: "cascade",
@@ -502,21 +486,17 @@ export const conversation = pgTable(
 			.where(
 				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
 			),
-		check(
-			"conversation_visibility",
-			sql`${table.visibility} in ('project', 'private')`,
-		),
-		// a private Project Conversation is about its Project, never a Project Thread in it
+		// a private Project Conversation is about its Project
 		check(
 			"conversation_project_scope",
 			sql`not (${table.projectId} is not null and ${table.contextProjectId} is not null)`,
 		),
-		// an Issue's hidden Conversation is a Project Thread
+		// an Issue's hidden Conversation is a Project Conversation
 		check(
 			"conversation_issue_needs_project",
 			sql`${table.issueId} is null or ${table.projectId} is not null`,
 		),
-		// an Issue's Threads, newest first
+		// an Issue's comment Conversation, newest first
 		index("conversation_issue_idx")
 			.on(table.issueId, table.createdAt.desc())
 			.where(sql`${table.issueId} is not null`),
@@ -533,46 +513,9 @@ export const conversation = pgTable(
 	],
 );
 
-// A private Thread's access list: a project Thread is readable by every Member and stores no participants
-export const threadParticipant = pgTable(
-	"thread_participant",
-	{
-		conversationId: uuid("conversation_id")
-			.notNull()
-			.references(() => conversation.id, { onDelete: "cascade" }),
-		actorKind: text("actor_kind").$type<ProjectMemberKind>().notNull(),
-		actorId: text("actor_id").notNull(),
-		addedByKind: text("added_by_kind")
-			.$type<ProjectMemberKind | "system">()
-			.notNull(),
-		addedById: text("added_by_id").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		primaryKey({
-			columns: [table.conversationId, table.actorKind, table.actorId],
-		}),
-		check(
-			"thread_participant_actor_kind",
-			sql`${table.actorKind} in ('user', 'agent')`,
-		),
-		check(
-			"thread_participant_added_by_kind",
-			sql`${table.addedByKind} in ('user', 'agent', 'system')`,
-		),
-		index("thread_participant_actor_idx").on(
-			table.actorKind,
-			table.actorId,
-			table.conversationId,
-		),
-	],
-);
-
-// How far a User has read a Thread; its unread count is the messages after lastReadMessageId
-export const threadRead = pgTable(
-	"thread_read",
+// How far a User has read a Conversation; its unread count is the messages after lastReadMessageId
+export const conversationRead = pgTable(
+	"conversation_read",
 	{
 		conversationId: uuid("conversation_id")
 			.notNull()
@@ -753,7 +696,7 @@ export const messageReference = pgTable(
 	],
 );
 
-// A titled URL, pull request or document attached to one Thread or Issue; files are a message's Attachments
+// A titled URL, pull request or document attached to one Issue; files are a message's Attachments
 export const link = pgTable(
 	"link",
 	{
@@ -761,8 +704,8 @@ export const link = pgTable(
 		projectId: uuid("project_id")
 			.notNull()
 			.references(() => project.id, { onDelete: "cascade" }),
-		subjectKind: text("subject_kind").$type<"thread" | "issue">().notNull(),
-		// the Thread's or Issue's id; no foreign key, since it points at one of two tables
+		subjectKind: text("subject_kind").$type<"issue">().notNull(),
+		// the Issue's id; no foreign key, since it is the service that checks it
 		subjectId: uuid("subject_id").notNull(),
 		kind: text("kind").$type<LinkKind>().default("url").notNull(),
 		url: text("url").notNull(),
@@ -774,10 +717,7 @@ export const link = pgTable(
 			.notNull(),
 	},
 	(table) => [
-		check(
-			"link_subject_kind",
-			sql`${table.subjectKind} in ('thread', 'issue')`,
-		),
+		check("link_subject_kind", sql`${table.subjectKind} in ('issue')`),
 		check(
 			"link_kind",
 			sql`${table.kind} in ('url', 'pull_request', 'document')`,
@@ -807,11 +747,9 @@ export const attention = pgTable(
 			onDelete: "cascade",
 		}),
 		reason: text("reason").$type<AttentionReason>().notNull(),
-		subjectKind: text("subject_kind")
-			.$type<"thread" | "issue" | "message">()
-			.notNull(),
+		subjectKind: text("subject_kind").$type<"issue" | "message">().notNull(),
 		subjectId: text("subject_id").notNull(),
-		// the Thread and message to navigate to; not what the Attention is about
+		// the Conversation and message to navigate to; not what the Attention is about
 		conversationId: uuid("conversation_id").references(() => conversation.id, {
 			onDelete: "cascade",
 		}),
@@ -831,11 +769,11 @@ export const attention = pgTable(
 	(table) => [
 		check(
 			"attention_reason",
-			sql`${table.reason} in ('mention', 'reply', 'assigned', 'question', 'run_failed', 'thread_invite')`,
+			sql`${table.reason} in ('mention', 'reply', 'assigned', 'question', 'run_failed')`,
 		),
 		check(
 			"attention_subject_kind",
-			sql`${table.subjectKind} in ('thread', 'issue', 'message')`,
+			sql`${table.subjectKind} in ('issue', 'message')`,
 		),
 		check(
 			"attention_actor_kind",
@@ -869,7 +807,7 @@ export const projectEvent = pgTable(
 		actorId: text("actor_id").notNull(),
 		kind: text("kind").$type<ProjectEventKind>().notNull(),
 		subjectKind: text("subject_kind")
-			.$type<"thread" | "issue" | "link" | "member">()
+			.$type<"issue" | "link" | "member">()
 			.notNull(),
 		subjectId: text("subject_id").notNull(),
 		payload: jsonb("payload").default({}).notNull(),
@@ -885,8 +823,6 @@ export const projectEvent = pgTable(
 		check(
 			"project_event_kind",
 			sql`${table.kind} in (
-				'thread_created', 'thread_updated', 'thread_linked', 'thread_unlinked', 'thread_deleted',
-				'thread_participant_added', 'thread_participant_removed',
 				'issue_created', 'issue_deleted', 'status_changed',
 				'issue_participant_added', 'issue_participant_removed',
 				'link_added', 'link_removed',
@@ -896,7 +832,7 @@ export const projectEvent = pgTable(
 		),
 		check(
 			"project_event_subject_kind",
-			sql`${table.subjectKind} in ('thread', 'issue', 'link', 'member')`,
+			sql`${table.subjectKind} in ('issue', 'link', 'member')`,
 		),
 		index("project_event_project_idx").on(
 			table.projectId,

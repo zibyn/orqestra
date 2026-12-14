@@ -15,7 +15,7 @@ export type AttentionItem = {
 	id: string;
 	projectId: string | null;
 	reason: AttentionReason;
-	subjectKind: "thread" | "issue" | "message";
+	subjectKind: "issue" | "message";
 	subjectId: string;
 	conversationId: string | null;
 	messageId: number | null;

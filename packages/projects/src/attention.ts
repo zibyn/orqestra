@@ -8,7 +8,6 @@ import {
 	message,
 	type ProjectMemberKind,
 	projectMember,
-	threadParticipant,
 } from "@orqestra/db/schema";
 import {
 	and,
@@ -27,8 +26,8 @@ export type { AttentionReason };
 /** One Inbox row as stored. */
 export type Attention = typeof attention.$inferSelect;
 
-/** What an Attention is about; the Thread and message are only navigation context. */
-export type AttentionSubjectKind = "thread" | "issue" | "message";
+/** What an Attention is about; the Conversation and message are only navigation context. */
+export type AttentionSubjectKind = "issue" | "message";
 
 export type RecordAttentionInput = {
 	projectId: string;
@@ -68,14 +67,9 @@ const REASONS = new Set<AttentionReason>([
 	"assigned",
 	"question",
 	"run_failed",
-	"thread_invite",
 ]);
 
-const SUBJECT_KINDS = new Set<AttentionSubjectKind>([
-	"thread",
-	"issue",
-	"message",
-]);
+const SUBJECT_KINDS = new Set<AttentionSubjectKind>(["issue", "message"]);
 
 const ACTOR_KINDS = new Set<ProjectMemberKind | "system">([
 	"user",
@@ -126,28 +120,8 @@ function decodeCursor(cursor: string | undefined) {
 	}
 }
 
-/** Whether the User is on a private Thread's participant list. */
-async function requireParticipant(
-	userId: string,
-	conversationId: string,
-): Promise<void> {
-	const [participant] = await db
-		.select({ actorId: threadParticipant.actorId })
-		.from(threadParticipant)
-		.where(
-			and(
-				eq(threadParticipant.conversationId, conversationId),
-				eq(threadParticipant.actorKind, "user"),
-				eq(threadParticipant.actorId, userId),
-			),
-		);
-	if (!participant)
-		throw new ProjectError("Subject not found", "subjectId", "not_found");
-}
-
 /** Refuses a subject outside the target User's Project, as missing. */
 async function requireVisibleSubject(
-	userId: string,
 	projectId: string,
 	subjectKind: AttentionSubjectKind,
 	subjectId: string,
@@ -161,30 +135,10 @@ async function requireVisibleSubject(
 			throw new ProjectError("Subject not found", "subjectId", "not_found");
 		return;
 	}
-	if (subjectKind === "thread") {
-		const [thread] = await db
-			.select({ visibility: conversation.visibility })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.id, subjectId),
-					eq(conversation.projectId, projectId),
-					isNull(conversation.parentId),
-				),
-			);
-		if (!thread)
-			throw new ProjectError("Subject not found", "subjectId", "not_found");
-		if (thread.visibility === "private")
-			await requireParticipant(userId, subjectId);
-		return;
-	}
 	if (!/^\d+$/.test(subjectId))
 		throw new ProjectError("Subject not found", "subjectId", "not_found");
 	const [found] = await db
-		.select({
-			conversationId: conversation.id,
-			visibility: conversation.visibility,
-		})
+		.select({ conversationId: conversation.id })
 		.from(message)
 		.innerJoin(conversation, eq(conversation.id, message.conversationId))
 		.where(
@@ -196,8 +150,6 @@ async function requireVisibleSubject(
 		);
 	if (!found)
 		throw new ProjectError("Subject not found", "subjectId", "not_found");
-	if (found.visibility === "private")
-		await requireParticipant(userId, found.conversationId);
 }
 
 /**
@@ -225,7 +177,6 @@ export async function recordAttention(
 		);
 	await requireMember("user", userId, input.projectId);
 	await requireVisibleSubject(
-		userId,
 		input.projectId,
 		input.subjectKind,
 		input.subjectId,
@@ -256,7 +207,7 @@ export async function recordAttention(
 	return created;
 }
 
-/** The message an Attention points at, and the Thread to navigate to. */
+/** The message an Attention points at, and the Conversation to navigate to. */
 export type MessageAttentionContext = {
 	projectId: string;
 	conversationId: string;
@@ -288,15 +239,15 @@ export async function recordMentionAttention(
 }
 
 /**
- * Notifies the people a reply addresses: a private Thread's User participants, or a project Thread's User authors.
+ * Notifies the people a reply addresses: the Conversation's User message authors.
  * The sender is skipped, and an Agent author gets no Inbox row.
  */
 export async function recordReplyAttention(
 	context: MessageAttentionContext,
 	sender: AttentionActor,
 ): Promise<void> {
-	const [thread] = await db
-		.select({ visibility: conversation.visibility })
+	const [root] = await db
+		.select({ id: conversation.id })
 		.from(conversation)
 		.where(
 			and(
@@ -305,50 +256,33 @@ export async function recordReplyAttention(
 				isNull(conversation.parentId),
 			),
 		);
-	if (!thread)
-		throw new ProjectError("Thread not found", "conversationId", "not_found");
+	if (!root)
+		throw new ProjectError(
+			"Conversation not found",
+			"conversationId",
+			"not_found",
+		);
 
+	const rows = await db
+		.selectDistinct({ authorId: message.authorId })
+		.from(message)
+		.innerJoin(
+			projectMember,
+			and(
+				eq(projectMember.projectId, context.projectId),
+				eq(projectMember.actorKind, "user"),
+				eq(projectMember.actorId, message.authorId),
+			),
+		)
+		.where(
+			and(
+				eq(message.conversationId, context.conversationId),
+				eq(message.authorKind, "user"),
+				isNotNull(message.authorId),
+			),
+		);
 	const recipients = new Set<string>();
-	if (thread.visibility === "private") {
-		const rows = await db
-			.select({ actorId: threadParticipant.actorId })
-			.from(threadParticipant)
-			.innerJoin(
-				projectMember,
-				and(
-					eq(projectMember.projectId, context.projectId),
-					eq(projectMember.actorKind, "user"),
-					eq(projectMember.actorId, threadParticipant.actorId),
-				),
-			)
-			.where(
-				and(
-					eq(threadParticipant.conversationId, context.conversationId),
-					eq(threadParticipant.actorKind, "user"),
-				),
-			);
-		for (const row of rows) recipients.add(row.actorId);
-	} else {
-		const rows = await db
-			.selectDistinct({ authorId: message.authorId })
-			.from(message)
-			.innerJoin(
-				projectMember,
-				and(
-					eq(projectMember.projectId, context.projectId),
-					eq(projectMember.actorKind, "user"),
-					eq(projectMember.actorId, message.authorId),
-				),
-			)
-			.where(
-				and(
-					eq(message.conversationId, context.conversationId),
-					eq(message.authorKind, "user"),
-					isNotNull(message.authorId),
-				),
-			);
-		for (const row of rows) if (row.authorId) recipients.add(row.authorId);
-	}
+	for (const row of rows) if (row.authorId) recipients.add(row.authorId);
 
 	for (const userId of recipients) {
 		if (sender.actorKind === "user" && sender.actorId === userId) continue;
@@ -392,7 +326,7 @@ export async function recordAssignedAttention(
 export type AgentAttentionInput = {
 	projectId: string;
 	reason: "question" | "run_failed";
-	subjectKind: "thread" | "issue";
+	subjectKind: "issue";
 	subjectId: string;
 	conversationId: string;
 	messageId?: number;
@@ -400,26 +334,24 @@ export type AgentAttentionInput = {
 };
 
 /**
- * Notifies the Sponsor, the Run's User starter, the linked Issue's User Participants and a private Thread's User
- * participants that an Agent asked a Question or failed. The Agent is the actor; Agents have no Inbox.
+ * Notifies the Sponsor, the Run's User starter and the Issue's User Participants that an Agent asked a Question
+ * or failed. The Agent is the actor; Agents have no Inbox.
  */
 export async function recordAgentAttention(
 	input: AgentAttentionInput,
 ): Promise<void> {
 	if (input.reason !== "question" && input.reason !== "run_failed")
 		throw new ProjectError("Unknown Attention reason", "reason", "invalid");
-	if (input.subjectKind !== "thread" && input.subjectKind !== "issue")
+	if (input.subjectKind !== "issue")
 		throw new ProjectError(
-			"An Agent Attention is about a Thread or an Issue",
+			"An Agent Attention is about an Issue",
 			"subjectKind",
 			"invalid",
 		);
-	const [thread] = await db
+	const [root] = await db
 		.select({
 			id: conversation.id,
-			visibility: conversation.visibility,
 			actorId: conversation.actorId,
-			issueId: conversation.issueId,
 		})
 		.from(conversation)
 		.where(
@@ -429,28 +361,22 @@ export async function recordAgentAttention(
 				isNull(conversation.parentId),
 			),
 		);
-	if (!thread)
-		throw new ProjectError("Thread not found", "conversationId", "not_found");
-	if (input.subjectKind === "thread" && input.subjectId !== thread.id)
-		throw new ProjectError("Subject not found", "subjectId", "not_found");
+	if (!root)
+		throw new ProjectError(
+			"Conversation not found",
+			"conversationId",
+			"not_found",
+		);
 
-	let linkedIssueId: string | null = null;
-	if (input.subjectKind === "issue") {
-		const [found] = await db
-			.select({ id: issue.id })
-			.from(issue)
-			.where(
-				and(
-					eq(issue.id, input.subjectId),
-					eq(issue.projectId, input.projectId),
-				),
-			);
-		if (!found)
-			throw new ProjectError("Subject not found", "subjectId", "not_found");
-		linkedIssueId = found.id;
-	} else {
-		linkedIssueId = thread.issueId;
-	}
+	const [found] = await db
+		.select({ id: issue.id })
+		.from(issue)
+		.where(
+			and(eq(issue.id, input.subjectId), eq(issue.projectId, input.projectId)),
+		);
+	if (!found)
+		throw new ProjectError("Subject not found", "subjectId", "not_found");
+	const linkedIssueId = found.id;
 
 	const recipients = new Set<string>();
 	const [sponsor] = await db
@@ -464,31 +390,17 @@ export async function recordAgentAttention(
 			),
 		);
 	if (sponsor?.sponsorUserId) recipients.add(sponsor.sponsorUserId);
-	if (thread.actorId) recipients.add(thread.actorId);
-	if (linkedIssueId) {
-		const rows = await db
-			.select({ actorId: issueParticipant.actorId })
-			.from(issueParticipant)
-			.where(
-				and(
-					eq(issueParticipant.issueId, linkedIssueId),
-					eq(issueParticipant.actorKind, "user"),
-				),
-			);
-		for (const row of rows) recipients.add(row.actorId);
-	}
-	if (thread.visibility === "private") {
-		const rows = await db
-			.select({ actorId: threadParticipant.actorId })
-			.from(threadParticipant)
-			.where(
-				and(
-					eq(threadParticipant.conversationId, thread.id),
-					eq(threadParticipant.actorKind, "user"),
-				),
-			);
-		for (const row of rows) recipients.add(row.actorId);
-	}
+	if (root.actorId) recipients.add(root.actorId);
+	const rows = await db
+		.select({ actorId: issueParticipant.actorId })
+		.from(issueParticipant)
+		.where(
+			and(
+				eq(issueParticipant.issueId, linkedIssueId),
+				eq(issueParticipant.actorKind, "user"),
+			),
+		);
+	for (const row of rows) recipients.add(row.actorId);
 
 	// only current User Members receive an Inbox row
 	const members = recipients.size
@@ -516,34 +428,11 @@ export async function recordAgentAttention(
 				actorId: input.agentId,
 			});
 		} catch (error) {
-			// a recipient who cannot see a private subject is not told it exists
+			// a recipient who cannot see the subject is not told it exists
 			if (error instanceof ProjectError && error.code === "not_found") continue;
 			throw error;
 		}
 	}
-}
-
-/** The Thread an Attention is about, and where to open it. */
-export type ThreadAttentionContext = {
-	projectId: string;
-	conversationId: string;
-};
-
-/** Notifies a User invited into a private Thread. */
-export async function recordThreadInviteAttention(
-	userId: string,
-	context: ThreadAttentionContext,
-	actor: AttentionActor,
-): Promise<void> {
-	await recordAttention(userId, {
-		projectId: context.projectId,
-		reason: "thread_invite",
-		subjectKind: "thread",
-		subjectId: context.conversationId,
-		conversationId: context.conversationId,
-		actorKind: actor.actorKind,
-		actorId: actor.actorId,
-	});
 }
 
 /** One User's Inbox, newest first, page by page with an opaque cursor; filters never reach another User's rows. */

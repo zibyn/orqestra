@@ -45,8 +45,6 @@ export {
 	recordAttention,
 	recordMentionAttention,
 	recordReplyAttention,
-	recordThreadInviteAttention,
-	type ThreadAttentionContext,
 } from "./attention.ts";
 export {
 	type ActivityPage,
@@ -768,7 +766,7 @@ export type RemoveMemberInput = {
 /**
  * Removes a Member; the Owner must transfer first, so may not remove themselves, and a User who still sponsors an
  * Agent is refused. Only the Member row goes: the api calls `conversations.detachAgent` afterwards for an Agent, so
- * its Threads stop and become Discussion Threads.
+ * its comment conversations stop.
  */
 export async function removeMember(
 	ownerId: string,

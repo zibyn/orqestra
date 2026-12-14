@@ -53,75 +53,51 @@ export function projectBriefTool(
 	});
 }
 
-/** The Thread a Run's Activity belongs to, when it is a top-level Agent's on that Thread. */
-const runThread = (run: RunHandle) => {
-	const { project, thread, agentMember } = run;
-	if (!project || !thread || !agentMember || run.isSubagent) return undefined;
+/** The Issue and Conversation a Run's Activity belongs to, when it is a top-level Agent's on an Issue comment. */
+const runContext = (run: RunHandle) => {
+	const { project, thread, issue, agentMember } = run;
+	if (!project || !thread || !issue || !agentMember || run.isSubagent)
+		return undefined;
 	if (thread.agentId !== agentMember.id) return undefined;
-	return { projectId: project.id, thread, agentMember };
+	return { projectId: project.id, thread, issue, agentMember };
 };
 
 /**
- * Appends `run_started` to the Project Activity of the Thread and its linked Issue. The Agent is the actor;
- * nothing of the Thread's title or messages goes into the payload, only ids and the Thread's visibility.
+ * Appends `run_started` to the Project Activity of the Issue the Conversation comments on. The Agent is the actor;
+ * nothing of the Conversation's title or messages goes into the payload, only ids.
  */
 export async function recordRunStarted(run: RunHandle): Promise<void> {
-	const context = runThread(run);
+	const context = runContext(run);
 	if (!context) return;
-	const actor = {
-		actorKind: "agent" as const,
-		actorId: context.agentMember.id,
-	};
-	const payload = { agentId: context.agentMember.id };
-	// a private Thread's Issue-subject row would show its existence to non-participants; the Thread-subject one stays hidden instead
-	if (run.issue && context.thread.visibility !== "private")
-		await recordEvent(context.projectId, {
-			...actor,
-			kind: "run_started",
-			subjectKind: "issue",
-			subjectId: run.issue.id,
-			payload,
-		});
 	await recordEvent(context.projectId, {
-		...actor,
+		actorKind: "agent",
+		actorId: context.agentMember.id,
 		kind: "run_started",
-		subjectKind: "thread",
-		subjectId: context.thread.id,
-		payload: { ...payload, visibility: context.thread.visibility },
+		subjectKind: "issue",
+		subjectId: context.issue.id,
+		payload: { agentId: context.agentMember.id },
 	});
 }
 
 /**
- * Appends `run_ended` with its `outcome` to the Project Activity of the Thread and its linked Issue. It changes
- * no Status: a Run ending, a failure included, never moves one. A Question or a Run that did not complete also
- * notifies the Sponsor, the starter and the Issue's Participants in their Inbox.
+ * Appends `run_ended` with its `outcome` to the Project Activity of the Issue the Conversation comments on. It
+ * changes no Status: a Run ending, a failure included, never moves one. A Question or a Run that did not complete
+ * also notifies the Sponsor, the starter and the Issue's Participants in their Inbox.
  */
 export async function recordRunEnded(
 	run: RunHandle,
 	outcome: Ended["outcome"],
 	{ question = false }: { question?: boolean } = {},
 ): Promise<void> {
-	const context = runThread(run);
+	const context = runContext(run);
 	if (!context) return;
-	const actor = {
-		actorKind: "agent" as const,
-		actorId: context.agentMember.id,
-	};
-	const payload = { agentId: context.agentMember.id, outcome };
-	if (run.issue && context.thread.visibility !== "private")
-		await recordEvent(context.projectId, {
-			...actor,
-			kind: "run_ended",
-			subjectKind: "issue",
-			subjectId: run.issue.id,
-			payload,
-		});
 	await recordEvent(context.projectId, {
-		...actor,
+		actorKind: "agent",
+		actorId: context.agentMember.id,
 		kind: "run_ended",
-		subjectKind: "thread",
-		subjectId: context.thread.id,
-		payload: { ...payload, visibility: context.thread.visibility },
+		subjectKind: "issue",
+		subjectId: context.issue.id,
+		payload: { agentId: context.agentMember.id, outcome },
 	});
 	const reason = question
 		? "question"
@@ -133,8 +109,8 @@ export async function recordRunEnded(
 		await recordAgentAttention({
 			projectId: context.projectId,
 			reason,
-			subjectKind: run.issue ? "issue" : "thread",
-			subjectId: run.issue ? run.issue.id : context.thread.id,
+			subjectKind: "issue",
+			subjectId: context.issue.id,
 			conversationId: context.thread.id,
 			agentId: context.agentMember.id,
 		});

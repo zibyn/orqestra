@@ -12,6 +12,7 @@ import {
 	backgroundCall,
 	compaction,
 	conversation,
+	conversationRead,
 	type InputOrigin,
 	type IntegrationKind,
 	inbox,
@@ -25,7 +26,6 @@ import {
 	project,
 	projectMember,
 	subagent,
-	threadRead,
 	timer,
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
@@ -1187,7 +1187,7 @@ export function createConversations({
 	async function listProjectConversations(userId: string, projectId: string) {
 		await requireMember("user", userId, projectId);
 		const unreadAfter = sql`coalesce((
-			select tr.last_read_message_id from thread_read tr
+			select tr.last_read_message_id from conversation_read tr
 			where tr.conversation_id = "conversation"."id" and tr.user_id = ${userId}
 		), 0)`;
 		const unreadCount = sql<number>`(
@@ -1350,10 +1350,10 @@ export function createConversations({
 		}
 		const read =
 			actorKind === "user"
-				? await db.query.threadRead.findFirst({
+				? await db.query.conversationRead.findFirst({
 						where: and(
-							eq(threadRead.conversationId, conv.id),
-							eq(threadRead.userId, actorId),
+							eq(conversationRead.conversationId, conv.id),
+							eq(conversationRead.userId, actorId),
 						),
 					})
 				: undefined;
@@ -1530,7 +1530,7 @@ export function createConversations({
 				"agentId",
 				"agent_not_pickable",
 			);
-		// an Agent Thread's user_id is its Agent Member's current Sponsor; comments are the acting User's
+		// an Agent comment conversation's user_id is its Agent Member's current Sponsor; comments are the acting User's
 		const userId =
 			actorKind === "user"
 				? actorId
@@ -1766,7 +1766,7 @@ export function createConversations({
 				contextProjectId,
 				...conv
 			} = read;
-			// a private Project Conversation is about its Project, while never a Thread in it
+			// a private Project Conversation is about its Project, never a Project-scoped conversation
 			const scopeProjectId = projectId ?? contextProjectId;
 			const owner = scopeProjectId
 				? await getProject(userId, scopeProjectId)
@@ -2337,7 +2337,7 @@ export function createConversations({
 						} catch {} // already closed
 					};
 					client.on("notification", (n) => {
-						// the Thread may have turned private or dropped this reader: re-check it, not only the Project
+						// the Conversation may have lost this reader: re-check it, not only the Project
 						if (projectId && n.channel === projectAccessChannel(projectId)) {
 							void owned(userId, id).then(
 								(conv) => {

@@ -2411,7 +2411,7 @@ describe("runAgent in a Project", () => {
 		}
 	});
 
-	it("gives a Subagent of a Thread no Thread or Issue Tools", async () => {
+	it("gives a Subagent of an Issue comment Conversation no Issue Tools", async () => {
 		const project = projectOf("Goal.");
 		let context: Context | undefined;
 		script([
@@ -2426,14 +2426,12 @@ describe("runAgent in a Project", () => {
 			isSubagent: true,
 			project: project.handle,
 		});
-		// what serve.ts hands a Subagent of an Agent Thread too
+		// what serve.ts hands a Subagent of an Issue comment Conversation too
 		Object.assign(m.run, {
 			thread: {
 				id: "t1",
 				title: "Plan",
-				visibility: "project" as const,
 				agentId: "faux",
-				participants: [],
 			},
 			agentMember: {
 				id: "faux",

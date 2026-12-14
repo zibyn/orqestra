@@ -427,7 +427,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{
 				params: idParams,
 				query: z.object({
-					subjectKind: z.enum(["thread", "issue"]),
+					subjectKind: z.enum(["issue"]),
 					subjectId: z.string().min(1),
 				}),
 			},
@@ -443,7 +443,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{
 				params: idParams,
 				query: z.object({
-					subjectKind: z.enum(["thread", "issue"]),
+					subjectKind: z.enum(["issue"]),
 					subjectId: z.string().min(1),
 				}),
 				body: linkInput,

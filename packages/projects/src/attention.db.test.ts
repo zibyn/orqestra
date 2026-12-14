@@ -19,7 +19,6 @@ const {
 	recordAssignedAttention,
 	recordMentionAttention,
 	recordReplyAttention,
-	recordThreadInviteAttention,
 } = await import("./index.ts");
 
 /** A row the test knows was inserted, rather than a deduplicated `undefined`. */
@@ -49,32 +48,17 @@ const addAgent = (id: string, name: string) =>
 		},
 	});
 
-const newThread = async (
+const newConversation = async (
 	userId: string,
 	projectId: string,
-	visibility: "project" | "private" = "project",
 	actorId: string | null = null,
 ) =>
 	(
 		await db
 			.insert(schema.conversation)
-			.values({ userId, projectId, visibility, actorId })
+			.values({ userId, projectId, actorId })
 			.returning({ id: schema.conversation.id })
 	)[0].id;
-
-const invite = (
-	conversationId: string,
-	actorKind: "user" | "agent",
-	actorId: string,
-	addedById = "owner",
-) =>
-	db.insert(schema.threadParticipant).values({
-		conversationId,
-		actorKind,
-		actorId,
-		addedByKind: "user",
-		addedById,
-	});
 
 const say = async (
 	conversationId: string,
@@ -161,15 +145,14 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		const elsewhere = await createIssue("user", "owner", other, {
 			title: "There",
 		});
-		const privateThread = await newThread("owner", projectId, "private");
-		await invite(privateThread, "user", "ada");
-		const openThread = await newThread("owner", projectId);
-		const privateMessage = await say(privateThread, "user", "ada");
-		const openMessage = await say(openThread, "user", "owner");
+		const openConversation = await newConversation("owner", projectId);
+		const otherConversation = await newConversation("owner", other);
+		const openMessage = await say(openConversation, "user", "owner");
+		const otherMessage = await say(otherConversation, "user", "owner");
 
 		const record = (
 			userId: string,
-			subjectKind: "thread" | "issue" | "message",
+			subjectKind: "issue" | "message",
 			subjectId: string,
 		) =>
 			recordAttention(userId, {
@@ -186,28 +169,19 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 			field: "project",
 			code: "not_found",
 		});
-		// a subject from another Project, or a private Thread and its messages, read as missing
+		// a subject from another Project, or a message in another Project's Conversation, reads as missing
 		await expect(record("ada", "issue", elsewhere.id)).rejects.toMatchObject({
 			field: "subjectId",
 			code: "not_found",
 		});
 		await expect(
-			record("owner", "thread", privateThread),
+			record("bob", "message", String(otherMessage)),
 		).rejects.toMatchObject({
 			field: "subjectId",
 			code: "not_found",
 		});
-		await expect(
-			record("bob", "message", String(privateMessage)),
-		).rejects.toMatchObject({
-			field: "subjectId",
-			code: "not_found",
-		});
-		// the same subject is visible to a participant and to a project Thread's Members
-		expect(await record("ada", "thread", privateThread)).toBeDefined();
-		expect(
-			await record("ada", "message", String(privateMessage)),
-		).toBeDefined();
+		// the same subject is visible to the Project's Members
+		expect(await record("ada", "issue", issue.id)).toBeDefined();
 		expect(await record("bob", "message", String(openMessage))).toBeDefined();
 	});
 
@@ -398,7 +372,7 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		await addUser("bob", "bob@x.io");
 		for (const email of ["ada@x.io", "bob@x.io"])
 			await addUserMember("owner", projectId, { email, role: "editor" });
-		const thread = await newThread("owner", projectId);
+		const thread = await newConversation("owner", projectId);
 		const messageId = await say(thread, "user", "owner");
 
 		await recordMentionAttention(
@@ -428,7 +402,7 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		expect((await listAttention("ada")).items).toHaveLength(1);
 	});
 
-	it("notifies a private Thread's User participants and a project Thread's User authors, never the sender or an Agent", async () => {
+	it("notifies the Conversation's User authors, never the sender or an Agent", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		for (const id of ["ada", "bob", "carol"]) await addUser(id, `${id}@x.io`);
 		await addAgent("helper", "Helper");
@@ -439,15 +413,11 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 			role: "viewer",
 		});
 
-		const privateThread = await newThread("owner", projectId, "private");
-		for (const actorId of ["owner", "ada", "bob"]) {
-			await invite(privateThread, "user", actorId);
-		}
-		await invite(privateThread, "agent", "helper");
-		await say(privateThread, "user", "owner");
-		const adaReply = await say(privateThread, "user", "ada");
+		const conversation = await newConversation("owner", projectId);
+		await say(conversation, "user", "owner");
+		const adaReply = await say(conversation, "user", "ada");
 		await recordReplyAttention(
-			{ projectId, conversationId: privateThread, messageId: adaReply },
+			{ projectId, conversationId: conversation, messageId: adaReply },
 			{ actorKind: "user", actorId: "ada" },
 		);
 		const repliesTo = async (userId: string) =>
@@ -455,42 +425,41 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 				(row) => row.subjectId,
 			);
 		expect(await repliesTo("owner")).toEqual([String(adaReply)]);
-		expect(await repliesTo("bob")).toEqual([String(adaReply)]);
 		expect(await repliesTo("ada")).toEqual([]);
+		expect(await repliesTo("bob")).toEqual([]);
 		expect(await repliesTo("carol")).toEqual([]);
 		expect(await repliesTo("helper")).toEqual([]);
 
-		const openThread = await newThread("owner", projectId);
-		await say(openThread, "user", "owner");
-		const adaMessage = await say(openThread, "user", "ada");
-		const helperMessage = await say(openThread, "agent", "helper");
+		// an Agent reply notifies the User authors, not the Agent itself
+		const helperMessage = await say(conversation, "agent", "helper");
 		await recordReplyAttention(
-			{ projectId, conversationId: openThread, messageId: helperMessage },
+			{ projectId, conversationId: conversation, messageId: helperMessage },
 			{ actorKind: "agent", actorId: "helper" },
 		);
-		// private Thread rows come first; each new subject is a new row
 		expect(await repliesTo("owner")).toEqual([
 			String(helperMessage),
 			String(adaReply),
 		]);
 		expect(await repliesTo("ada")).toEqual([String(helperMessage)]);
-		expect(await repliesTo("bob")).toEqual([String(adaReply)]);
-		expect(await repliesTo("carol")).toEqual([]);
+		expect(await repliesTo("bob")).toEqual([]);
 
+		// a User reply notifies the other authors, never the sender
+		const bobMessage = await say(conversation, "user", "bob");
 		await recordReplyAttention(
-			{ projectId, conversationId: openThread, messageId: adaMessage },
-			{ actorKind: "user", actorId: "ada" },
+			{ projectId, conversationId: conversation, messageId: bobMessage },
+			{ actorKind: "user", actorId: "bob" },
 		);
 		expect(await repliesTo("owner")).toEqual([
-			String(adaMessage),
+			String(bobMessage),
 			String(helperMessage),
 			String(adaReply),
 		]);
-		expect(await repliesTo("ada")).not.toContain(String(adaMessage));
-		// an author who has not spoken is not a recipient
-		expect(await repliesTo("bob")).toEqual([String(adaReply)]);
-		// ownerMessage only marks the owner as a User author
-		expect(await repliesTo("owner")).toContain(String(helperMessage));
+		expect(await repliesTo("ada")).toEqual([
+			String(bobMessage),
+			String(helperMessage),
+		]);
+		// the sender is skipped, even when they are an author
+		expect(await repliesTo("bob")).toEqual([]);
 	});
 
 	it("notifies a User added as an Issue Participant, but never an Agent", async () => {
@@ -533,7 +502,7 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		expect((await listAttention("helper")).items).toEqual([]);
 	});
 
-	it("notifies a Question or failed Run's Sponsor, starter, Issue Participants and private Thread participants", async () => {
+	it("notifies a Question or failed Run's Sponsor, starter and Issue Participants", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		for (const id of ["ada", "bob", "carol"]) await addUser(id, `${id}@x.io`);
 		await addAgent("helper", "Helper");
@@ -550,11 +519,7 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 				{ actorKind: "agent", actorId: "helper" },
 			],
 		});
-		const thread = await newThread("owner", projectId, "project", "ada");
-		await db
-			.update(schema.conversation)
-			.set({ issueId: issue.id })
-			.where(sql`${schema.conversation.id} = ${thread}`);
+		const conversation = await newConversation("owner", projectId, "ada");
 
 		const inbox = async (userId: string, reason: "question" | "run_failed") =>
 			(await listAttention(userId, { reason })).items.map(
@@ -564,92 +529,36 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		await recordAgentAttention({
 			projectId,
 			reason: "question",
-			subjectKind: "thread",
-			subjectId: thread,
-			conversationId: thread,
+			subjectKind: "issue",
+			subjectId: issue.id,
+			conversationId: conversation,
 			agentId: "helper",
 		});
 		for (const userId of ["owner", "ada", "bob"])
-			expect(await inbox(userId, "question")).toEqual([thread]);
+			expect(await inbox(userId, "question")).toEqual([issue.id]);
 		expect(await inbox("carol", "question")).toEqual([]);
 		// one unread row per recipient and subject
 		await recordAgentAttention({
 			projectId,
 			reason: "question",
-			subjectKind: "thread",
-			subjectId: thread,
-			conversationId: thread,
+			subjectKind: "issue",
+			subjectId: issue.id,
+			conversationId: conversation,
 			agentId: "helper",
 		});
-		expect(await inbox("owner", "question")).toEqual([thread]);
+		expect(await inbox("owner", "question")).toEqual([issue.id]);
 
-		// a private Thread has no Issue participants: only its participants and the sponsor
-		const privateThread = await newThread("owner", projectId, "private", "ada");
-		for (const actorId of ["ada", "owner"])
-			await invite(privateThread, "user", actorId);
-		await invite(privateThread, "agent", "helper");
-		await recordAgentAttention({
-			projectId,
-			reason: "run_failed",
-			subjectKind: "thread",
-			subjectId: privateThread,
-			conversationId: privateThread,
-			agentId: "helper",
-		});
-		expect(await inbox("owner", "run_failed")).toEqual([privateThread]);
-		expect(await inbox("ada", "run_failed")).toEqual([privateThread]);
-		expect(await inbox("bob", "run_failed")).toEqual([]);
-
-		// an Issue subject reaches the Issue's User Participants
+		// a failed Run notifies the same people, under its own reason
 		await recordAgentAttention({
 			projectId,
 			reason: "run_failed",
 			subjectKind: "issue",
 			subjectId: issue.id,
-			conversationId: thread,
+			conversationId: conversation,
 			agentId: "helper",
 		});
-		for (const userId of ["owner", "ada"])
-			expect(await inbox(userId, "run_failed")).toEqual([
-				issue.id,
-				privateThread,
-			]);
-		expect(await inbox("bob", "run_failed")).toEqual([issue.id]);
+		for (const userId of ["owner", "ada", "bob"])
+			expect(await inbox(userId, "run_failed")).toEqual([issue.id]);
 		expect(await inbox("carol", "run_failed")).toEqual([]);
-	});
-
-	it("notifies a User invited to a private Thread, and hides the Thread from a non-participant", async () => {
-		const projectId = await createProject("owner", { name: "Paper" });
-		await addUser("ada", "ada@x.io");
-		await addUser("bob", "bob@x.io");
-		for (const email of ["ada@x.io", "bob@x.io"])
-			await addUserMember("owner", projectId, { email, role: "editor" });
-		const thread = await newThread("owner", projectId, "private");
-		await invite(thread, "user", "ada");
-		const actor = { actorKind: "user" as const, actorId: "owner" };
-
-		await recordThreadInviteAttention(
-			"ada",
-			{ projectId, conversationId: thread },
-			actor,
-		);
-		expect((await listAttention("ada")).items).toEqual([
-			expect.objectContaining({
-				reason: "thread_invite",
-				subjectKind: "thread",
-				subjectId: thread,
-				conversationId: thread,
-				actorKind: "user",
-				actorId: "owner",
-			}),
-		]);
-		await expect(
-			recordThreadInviteAttention(
-				"bob",
-				{ projectId, conversationId: thread },
-				actor,
-			),
-		).rejects.toMatchObject({ field: "subjectId", code: "not_found" });
-		expect((await listAttention("bob")).items).toEqual([]);
 	});
 });

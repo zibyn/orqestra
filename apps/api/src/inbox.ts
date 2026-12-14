@@ -19,7 +19,6 @@ const reason = z.enum([
 	"assigned",
 	"question",
 	"run_failed",
-	"thread_invite",
 ]);
 const unread = z.enum(["true", "false"]).transform((value) => value === "true");
 const limit = z.coerce.number().int().positive().max(100).optional();

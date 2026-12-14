@@ -456,7 +456,7 @@ describe.skipIf(!url)(
 			await start();
 		});
 
-		describe("a Project Thread's Agent", () => {
+		describe("an Issue comment Conversation's Agent", () => {
 			/** The Sponsor, with the name the prompt and the Members list show. */
 			const sponsor = () =>
 				db
@@ -885,7 +885,7 @@ describe.skipIf(!url)(
 					.where(
 						and(
 							eq(projectEvent.projectId, projectId),
-							eq(projectEvent.subjectKind, subjectKind as "thread"),
+							eq(projectEvent.subjectKind, subjectKind as "issue"),
 							eq(projectEvent.subjectId, subjectId),
 						),
 					)
@@ -919,13 +919,7 @@ describe.skipIf(!url)(
 				const ended = issueEvents.find((event) => event.kind === "run_ended");
 				expect(ended?.payload).toMatchObject({ outcome: "completed" });
 
-				const threadEvents = await runEnded(projectId, "thread", threadId);
-				expect(threadEvents.map((event) => event.kind)).toEqual(
-					expect.arrayContaining(["run_started", "run_ended"]),
-				);
-				for (const event of threadEvents)
-					expect(event.payload).toMatchObject({ visibility: "project" });
-				for (const event of [...issueEvents, ...threadEvents].filter((event) =>
+				for (const event of issueEvents.filter((event) =>
 					event.kind.startsWith("run_"),
 				)) {
 					expect(JSON.stringify(event.payload)).not.toContain("Secret plan");
@@ -956,12 +950,11 @@ describe.skipIf(!url)(
 
 				await ask(threadId);
 
-				const ended = (await runEnded(projectId, "thread", threadId)).find(
+				const ended = (await runEnded(projectId, "issue", issueId)).find(
 					(event) => event.kind === "run_ended",
 				);
 				expect(ended?.payload).toMatchObject({
 					outcome: "failed",
-					visibility: "project",
 				});
 				const view = await projects.getIssue(
 					"user",

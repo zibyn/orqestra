@@ -217,7 +217,7 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 			"state",
 			"updatedAt",
 		]);
-		// metadata only: no Brief, description, Thread title or Issue title travels to the console
+		// metadata only: no Brief, description, comment text or Issue title travels to the console
 		const serialized = JSON.stringify(listed.body);
 		for (const content of [
 			"a private Brief",

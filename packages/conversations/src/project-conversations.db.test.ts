@@ -257,7 +257,7 @@ describe.skipIf(!url)("Private project conversations (Postgres)", () => {
 		});
 		expect(seen[0].memory).toBeUndefined();
 		expect(await seen[0].recall.search("hi")).toEqual([]);
-		// no Thread tools or Activity
+		// no Issue comment Conversation or Project Activity
 		expect(seen[0].thread).toBeUndefined();
 		// personal Unread/Alert: the Conversation's actor is the User who wrote
 		expect(seen[0].userId).toBe("ada");
@@ -268,7 +268,7 @@ describe.skipIf(!url)("Private project conversations (Postgres)", () => {
 			.where(
 				and(
 					eq(schema.projectEvent.projectId, projectId),
-					eq(schema.projectEvent.kind, "thread_created"),
+					eq(schema.projectEvent.kind, "run_started"),
 				),
 			);
 		expect(events).toEqual([]);

@@ -421,7 +421,7 @@ export function issueTools(
 		description:
 			"Attach a Link to an Issue of this Project. Files go through the message `attach` Tool instead.",
 		parameters: obj({
-			subjectKind: union([lit("thread"), lit("issue")]),
+			subjectKind: lit("issue"),
 			subjectId: str(),
 			url: str({ description: "The Link's URL" }),
 			kind: opt(
