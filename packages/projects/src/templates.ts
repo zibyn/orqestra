@@ -138,13 +138,15 @@ async function templateStatusId(
 
 /**
  * Validates Field default keys: a JSON object whose keys are Fields of the Project, so at most as
- * many keys as the Project has Fields. Values are validated when an Issue is created from the
- * template, through the normal createIssue path.
+ * many keys as the Project has Fields. On update, keys stored before their Field was deleted are
+ * ignored and dropped; any other unknown key is refused. Values are validated when an Issue is
+ * created from the template, through the normal createIssue path.
  */
 async function templateFieldValues(
 	tx: Pick<typeof db, "select">,
 	projectId: string,
 	raw: unknown,
+	previous?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw))
 		throw new ProjectError(
@@ -154,26 +156,30 @@ async function templateFieldValues(
 		);
 	const input = raw as Record<string, unknown>;
 	const keys = Object.keys(input);
-	if (keys.length) {
-		const known = await tx
-			.select({ key: fieldDefinition.key })
-			.from(fieldDefinition)
-			.where(
-				and(
-					eq(fieldDefinition.projectId, projectId),
-					inArray(fieldDefinition.key, keys),
-				),
-			);
-		const knownKeys = new Set(known.map((row) => row.key));
-		const unknownKey = keys.find((key) => !knownKeys.has(key));
-		if (unknownKey !== undefined)
-			throw new ProjectError(
-				"The Field does not belong to this Project",
-				"fieldValues",
-				"invalid_field_values",
-			);
-	}
-	return input;
+	if (!keys.length) return input;
+	const known = await tx
+		.select({ key: fieldDefinition.key })
+		.from(fieldDefinition)
+		.where(
+			and(
+				eq(fieldDefinition.projectId, projectId),
+				inArray(fieldDefinition.key, keys),
+			),
+		);
+	const knownKeys = new Set(known.map((row) => row.key));
+	const previousKeys = new Set(previous ? Object.keys(previous) : []);
+	const unknownKey = keys.find(
+		(key) => !knownKeys.has(key) && !previousKeys.has(key),
+	);
+	if (unknownKey !== undefined)
+		throw new ProjectError(
+			"The Field does not belong to this Project",
+			"fieldValues",
+			"invalid_field_values",
+		);
+	const values: Record<string, unknown> = {};
+	for (const key of keys) if (knownKeys.has(key)) values[key] = input[key];
+	return values;
 }
 
 /** The Project's Issue Templates in display order; any Member may read them. */
@@ -277,6 +283,7 @@ export async function updateIssueTemplate(
 				tx,
 				projectId,
 				input.fieldValues,
+				current.fieldValues,
 			);
 		if (!Object.keys(changes).length) return current;
 		const [saved] = await tx

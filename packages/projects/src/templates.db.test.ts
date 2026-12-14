@@ -508,6 +508,66 @@ describe.skipIf(!url)("Issue Templates (Postgres)", () => {
 		);
 	});
 
+	it("ignores and drops Field keys deleted after the template was created when updating", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		await createField("user", "owner", projectId, {
+			key: "impact",
+			name: "Impact",
+			type: "text",
+		});
+		const notes = await createField("user", "owner", projectId, {
+			key: "notes",
+			name: "Notes",
+			type: "text",
+		});
+		const template = await createIssueTemplate("user", "owner", projectId, {
+			name: "Crash",
+			fieldValues: { impact: "High", notes: "Keep" },
+		});
+		const onlyStale = await createIssueTemplate("user", "owner", projectId, {
+			name: "Notes only",
+			fieldValues: { notes: "Keep" },
+		});
+		await deleteField("user", "owner", projectId, notes.id);
+
+		const fetched = (await listIssueTemplates("user", "owner", projectId)).find(
+			(item) => item.id === template.id,
+		);
+		expect(fetched?.fieldValues).toEqual({ impact: "High", notes: "Keep" });
+
+		const updated = await updateIssueTemplate(
+			"user",
+			"owner",
+			projectId,
+			template.id,
+			{ name: "Crash report", fieldValues: fetched?.fieldValues },
+		);
+		expect(updated).toEqual(
+			expect.objectContaining({
+				name: "Crash report",
+				fieldValues: { impact: "High" },
+			}),
+		);
+
+		const changed = await updateIssueTemplate(
+			"user",
+			"owner",
+			projectId,
+			onlyStale.id,
+			{ fieldValues: { notes: "Keep" } },
+		);
+		expect(changed.fieldValues).toEqual({});
+
+		await expect(
+			updateIssueTemplate("user", "owner", projectId, template.id, {
+				fieldValues: { missing: "x" },
+			}),
+		).rejects.toMatchObject({
+			field: "fieldValues",
+			code: "invalid_field_values",
+		});
+	});
+
 	it("enforces table CHECKs and cascades with the Project", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		const insert = (
