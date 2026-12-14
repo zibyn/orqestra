@@ -465,10 +465,17 @@ export type ProjectEventKind =
 	| "member_added"
 	| "member_removed"
 	| "member_role_changed"
-	| "project_update_posted";
+	| "project_update_posted"
+	| "agent_config_changed";
 
 /** How a Project Update says the Project is doing. */
 export type ProjectUpdateHealth = "on_track" | "at_risk" | "off_track";
+
+/** How a Project Agent Member should approach actions in Runs within this Project; guidance only. */
+export type ProjectAgentRunMode =
+	| "plan_first"
+	| "ask_sensitive"
+	| "auto_until_review";
 
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
@@ -900,7 +907,7 @@ export const projectEvent = pgTable(
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
 				'member_added', 'member_removed', 'member_role_changed',
-				'project_update_posted'
+				'project_update_posted', 'agent_config_changed'
 			)`,
 		),
 		check(
@@ -948,6 +955,43 @@ export const projectUpdate = pgTable(
 			table.projectId,
 			table.createdAt.desc(),
 			table.id.desc(),
+		),
+	],
+);
+
+// One Agent Member's configuration inside a Project: guidance, runMode and an optional Skill subset
+export const projectAgentConfig = pgTable(
+	"project_agent_config",
+	{
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		agentId: text("agent_id").notNull(),
+		guidance: text("guidance").default("").notNull(),
+		runMode: text("run_mode")
+			.$type<ProjectAgentRunMode>()
+			.default("ask_sensitive")
+			.notNull(),
+		// null: inherit every Skill the Agent Definition allows
+		allowedSkillIds: jsonb("allowed_skill_ids").$type<string[] | null>(),
+		updatedByUserId: text("updated_by_user_id").notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.projectId, table.agentId] }),
+		check(
+			"project_agent_config_guidance_length",
+			sql`char_length(${table.guidance}) <= 20000`,
+		),
+		check(
+			"project_agent_config_run_mode",
+			sql`${table.runMode} in ('plan_first', 'ask_sensitive', 'auto_until_review')`,
+		),
+		check(
+			"project_agent_config_allowed_skill_ids",
+			sql`${table.allowedSkillIds} is null or jsonb_typeof(${table.allowedSkillIds}) = 'array'`,
 		),
 	],
 );

@@ -77,7 +77,12 @@ const addUser = (user: User) =>
 		on conflict (id) do update set email = excluded.email`);
 
 /** An Agent Definition as the console stores it, for the Member list's display fields. */
-const addAgentRow = (id: string, name: string, description: string) =>
+const addAgentRow = (
+	id: string,
+	name: string,
+	description: string,
+	skills: string[] = [],
+) =>
 	db.execute(sql`insert into agent (id, definition)
 		values (${id}, ${JSON.stringify({
 			name,
@@ -85,7 +90,7 @@ const addAgentRow = (id: string, name: string, description: string) =>
 			instructions: "",
 			pickable: true,
 			default: false,
-			skills: [],
+			skills,
 		})}::jsonb)`);
 
 /** A Usage row: one request, ten input and twenty output tokens, at a cost. */
@@ -1239,6 +1244,167 @@ describe.skipIf(!url)("Projects through the api", () => {
 		).toEqual({
 			status: 404,
 			body: { errors: { project: { code: "not_found" } } },
+		});
+	});
+
+	it("reads and saves an Agent Member's config through the api and records Activity", async () => {
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		await addAgentRow("faux", "Faux", "test Agent", ["pdf", "doc"]);
+
+		expect(await call("GET", `/api/projects/${id}/agents/faux/config`)).toEqual(
+			{
+				status: 200,
+				body: {
+					projectId: id,
+					agentId: "faux",
+					guidance: "",
+					runMode: "ask_sensitive",
+					allowedSkillIds: null,
+					configured: false,
+					updatedByUserId: null,
+					updatedAt: null,
+				},
+			},
+		);
+		const saved = await call("PUT", `/api/projects/${id}/agents/faux/config`, {
+			guidance: "Cite primary sources.",
+			runMode: "plan_first",
+			allowedSkillIds: ["pdf"],
+		});
+		expect(saved).toEqual({
+			status: 200,
+			body: {
+				projectId: id,
+				agentId: "faux",
+				guidance: "Cite primary sources.",
+				runMode: "plan_first",
+				allowedSkillIds: ["pdf"],
+				configured: true,
+				updatedByUserId: "ada",
+				updatedAt: expect.any(String),
+			},
+		});
+		expect(await call("GET", `/api/projects/${id}/agents/faux/config`)).toEqual(
+			{ status: 200, body: saved.body },
+		);
+		expect(await call("GET", `/api/projects/${id}/activity`)).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				events: expect.arrayContaining([
+					expect.objectContaining({
+						actorKind: "user",
+						actorId: "ada",
+						kind: "agent_config_changed",
+						subjectKind: "member",
+						subjectId: "faux",
+						payload: {
+							agentId: "faux",
+							changed: ["guidance", "runMode", "allowedSkillIds"],
+						},
+					}),
+				]),
+			}),
+		});
+	});
+
+	it("enforces config permissions, archival, Agent Member target and input validation", async () => {
+		await addUser(bob);
+		await addUser(cara);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await addAgentRow("faux", "Faux", "test Agent", ["pdf", "doc"]);
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "editor",
+		});
+		const path = `/api/projects/${id}/agents/faux/config`;
+
+		expect((await app(bob)("GET", path)).status).toBe(200);
+		expect(
+			await app(cara)("PUT", path, { guidance: "Editor guidance." }),
+		).toMatchObject({ status: 200, body: { guidance: "Editor guidance." } });
+		expect(await app(bob)("PUT", path, { guidance: "Nope." })).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await app({
+				id: "eve",
+				name: "Eve",
+				email: "eve@x.io",
+				admin: false,
+			})("GET", path),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect(await call("GET", `/api/projects/${id}/agents/ada/config`)).toEqual({
+			status: 404,
+			body: { errors: { agentId: { code: "not_found" } } },
+		});
+		expect(
+			await call(
+				"GET",
+				`/api/projects/${crypto.randomUUID()}/agents/faux/config`,
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+
+		expect(await call("PUT", path, { runMode: "always" })).toEqual({
+			status: 422,
+			body: {
+				errors: { runMode: { code: "invalid", detail: expect.any(String) } },
+			},
+		});
+		expect(await call("PUT", path, { guidance: "x".repeat(20_001) })).toEqual({
+			status: 422,
+			body: {
+				errors: { guidance: { code: "invalid", detail: expect.any(String) } },
+			},
+		});
+		expect(await call("PUT", path, { allowedSkillIds: ["nope"] })).toEqual({
+			status: 422,
+			body: { errors: { allowedSkillIds: { code: "invalid_skills" } } },
+		});
+		expect(await call("PUT", path, { allowedSkillIds: "pdf" })).toEqual({
+			status: 422,
+			body: {
+				errors: {
+					allowedSkillIds: { code: "invalid", detail: expect.any(String) },
+				},
+			},
+		});
+		expect(await call("PUT", path, { allowedSkillIds: null })).toEqual({
+			status: 200,
+			body: expect.objectContaining({ allowedSkillIds: null }),
+		});
+
+		await call("POST", `/api/projects/${id}/archive`);
+		expect((await app(bob)("GET", path)).status).toBe(200);
+		expect(await call("PUT", path, { guidance: "Too late." })).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
 		});
 	});
 });

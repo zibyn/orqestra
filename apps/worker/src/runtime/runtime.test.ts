@@ -2244,13 +2244,20 @@ describe("runAgent traces", () => {
 });
 
 describe("runAgent in a Project", () => {
-	const projectOf = (brief = "", canWrite = true) => {
+	const projectOf = (
+		brief = "",
+		canWrite = true,
+		guidance = "",
+		runMode: NonNullable<RunHandle["project"]>["runMode"] = "ask_sensitive",
+	) => {
 		let stored = brief;
 		return {
 			handle: {
 				id: "p1",
 				name: "Paper",
 				brief,
+				guidance,
+				runMode,
 				canWrite,
 				readBrief: async () => stored,
 				updateBrief: async (text) => (stored = text),
@@ -2294,6 +2301,33 @@ describe("runAgent in a Project", () => {
 		await runAgent(subRun.run, deps());
 		expect(subPrompt).toContain("Paper");
 		expect(subPrompt).toContain("Goal: reproduce the result.");
+	});
+
+	it("puts the Project guidance and runMode instruction in the prompt", async () => {
+		const project = projectOf(
+			"Goal: reproduce the result.",
+			true,
+			"Cite primary sources.",
+			"plan_first",
+		);
+		let prompt = "";
+		script([
+			(c) => {
+				prompt = JSON.stringify(c.messages[0]);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		await runAgent(
+			memoryRun({
+				transcript: transcript(user("hi")),
+				turn: turn(),
+				project: project.handle,
+			}).run,
+			deps(),
+		);
+		expect(prompt).toContain("Cite primary sources.");
+		expect(prompt).toContain("plan_first");
+		expect(prompt).toContain("ask_user");
 	});
 
 	it("offers a top-level writer the project_brief Tool, which reads and replaces the Brief whole", async () => {

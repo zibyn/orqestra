@@ -25,6 +25,7 @@ const {
 	createProject,
 	removeMember,
 	updateProject,
+	updateProjectAgentConfig,
 } = await import("@orqestra/projects");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -40,11 +41,12 @@ const agent = (id: string, pickable = true): AgentDefinition => ({
 	tools: [],
 	skills: [],
 });
+const plain = { ...agent("plain"), skills: ["pdf", "doc"] };
 const config = {
-	agents: [agent("plain"), agent("other"), agent("retired", false)],
+	agents: [plain, agent("other"), agent("retired", false)],
 	models: faux.models,
 	streamSimple: piModels.streamSimple.bind(piModels),
-	defaultAgent: agent("plain"),
+	defaultAgent: plain,
 	skills: {},
 	tools: {},
 	mcpServers: {},
@@ -276,6 +278,56 @@ describe.skipIf(!url)("Private project conversations (Postgres)", () => {
 		expect(usage).toHaveLength(1);
 		expect(usage[0].projectId).toBeNull();
 	}, 15_000);
+
+	it("puts the Agent Member's Project config on a private Project Conversation's Run", async () => {
+		const projectId = await project();
+		const definition = {
+			name: "plain",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: ["pdf", "doc"],
+		};
+		await db
+			.insert(schema.agent)
+			.values({ id: "plain", definition })
+			.onConflictDoUpdate({ target: schema.agent.id, set: { definition } });
+		await updateProjectAgentConfig("owner", projectId, "plain", {
+			guidance: "Private guidance.",
+			runMode: "auto_until_review",
+			allowedSkillIds: ["doc"],
+		});
+		const seen: {
+			guidance?: string;
+			runMode?: string;
+			skills: string[];
+		}[] = [];
+		stopWorker = await conversations.serveRuns(async (run) => {
+			seen.push({
+				guidance: run.project?.guidance,
+				runMode: run.project?.runMode,
+				skills: run.turn.agent.skills,
+			});
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const { id } = await conversations.createProjectConversation(
+			"ada",
+			projectId,
+			{ agentId: "plain" },
+		);
+		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await waitFor(() => conversations.get("ada", id), idle(2));
+
+		expect(seen).toEqual([
+			{
+				guidance: "Private guidance.",
+				runMode: "auto_until_review",
+				skills: ["doc"],
+			},
+		]);
+	});
 
 	it("injects referenced Issues and Files and records the reference rows", async () => {
 		const projectId = await project();

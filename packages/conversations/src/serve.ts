@@ -30,6 +30,9 @@ import {
 	deletingProjects,
 	getIssue,
 	getProject,
+	getProjectAgentConfig,
+	type ProjectAgentRunMode,
+	ProjectError,
 	type ProjectRole,
 	updateProject,
 } from "@orqestra/projects";
@@ -107,6 +110,10 @@ export type RunProject = {
 	name: string;
 	/** The Brief as it stood when the Run started; a later edit applies from the next Run. */
 	brief: string;
+	/** The Agent Member's Project guidance as it stood when the Run started; empty when none. */
+	guidance: string;
+	/** The Agent Member's runMode as it stood when the Run started; guidance only, never a tool gate. */
+	runMode: ProjectAgentRunMode;
 	/** The Run's User may write the Project: an Owner or Editor of an active Project. */
 	canWrite: boolean;
 	/** The Brief stored now, rather than the Run-start snapshot. */
@@ -649,6 +656,39 @@ async function open(
 	const viewed = projectScopeId
 		? await getProject(actorId, projectScopeId)
 		: undefined;
+	// a Subagent receives the Project context of its root Conversation; a private Project Conversation has no thread,
+	// so its root is read here too
+	const configThread =
+		projectScopeId && sub && !isThread
+			? await db.query.conversation.findFirst({
+					where: eq(conversation.id, conv.rootId),
+				})
+			: rootThread;
+	const agentConfig =
+		projectScopeId && viewed && configThread?.agentId
+			? await getProjectAgentConfig(
+					actorId,
+					projectScopeId,
+					configThread.agentId,
+				).catch((error) => {
+					// the Agent Member was removed since: the Run falls back to defaults
+					if (
+						error instanceof ProjectError &&
+						error.field === "agentId" &&
+						error.code === "not_found"
+					)
+						return undefined;
+					throw error;
+				})
+			: undefined;
+	// the Project's Skill subset narrows the Agent Member's own Run; Subagents keep their own template's Skills
+	if (!sub && agentConfig && agentConfig.allowedSkillIds !== null) {
+		const allowed = new Set(agentConfig.allowedSkillIds);
+		turn.agent = {
+			...turn.agent,
+			skills: turn.agent.skills.filter((name) => allowed.has(name)),
+		};
+	}
 	let runProject: RunProject | undefined;
 	if (projectScopeId && viewed) {
 		const id = projectScopeId;
@@ -656,6 +696,8 @@ async function open(
 			id,
 			name: viewed.name,
 			brief: viewed.brief,
+			guidance: agentConfig?.guidance ?? "",
+			runMode: agentConfig?.runMode ?? "ask_sensitive",
 			canWrite: viewed.state === "active" && viewed.role !== "viewer",
 			readBrief: async () => (await getProject(actorId, id))?.brief ?? "",
 			updateBrief: async (text) =>

@@ -11,6 +11,7 @@ import {
 	type ProjectMemberKind,
 	type ProjectRole,
 	project,
+	projectAgentConfig,
 	projectEvent,
 	projectMember,
 	user,
@@ -28,6 +29,15 @@ import {
 } from "drizzle-orm";
 import { recordIssueEvent, type Tx } from "./issue-refs.ts";
 
+export type {
+	ProjectAgentConfig,
+	ProjectAgentRunMode,
+	UpdateProjectAgentConfigInput,
+} from "./agent-config.ts";
+export {
+	getProjectAgentConfig,
+	updateProjectAgentConfig,
+} from "./agent-config.ts";
 export {
 	listAttention,
 	markAllAttentionRead,
@@ -782,6 +792,15 @@ export async function removeMember(
 				"actorId",
 				"not_found",
 			);
+		if (input.actorKind === "agent")
+			await tx
+				.delete(projectAgentConfig)
+				.where(
+					and(
+						eq(projectAgentConfig.projectId, projectId),
+						eq(projectAgentConfig.agentId, input.actorId),
+					),
+				);
 		// a User's private Project Conversations lose their Project context; the transcript stays theirs
 		if (input.actorKind === "user") {
 			await tx

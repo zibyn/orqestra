@@ -1717,23 +1717,40 @@ export function createConversations({
 			const cfg = await config();
 			if (!cfg.models.length) return [];
 			const available = availableTools(cfg);
-			return cfg.agents.map((a) => ({
-				id: a.id,
-				name: a.name,
-				description: a.description,
-				default: a.default,
-				pickable: a.pickable,
-				// the User may invoke those the Agent may not
-				skills: turnSkills(cfg, a).map(({ name, description }) => ({
-					name,
-					description,
-				})),
-				// omitted `tools` means every Tool available now; an MCP Server shows by name
-				tools: effectiveTools(a, available).map((tool) => {
-					const server = mcpServerOf(tool);
-					return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
-				}),
-			}));
+			return cfg.agents.map((a) => {
+				const tools = effectiveTools(a, available);
+				return {
+					id: a.id,
+					name: a.name,
+					description: a.description,
+					instructions: a.instructions,
+					default: a.default,
+					pickable: a.pickable,
+					// the User may invoke those the Agent may not
+					skills: turnSkills(cfg, a).map(({ name, description }) => ({
+						name,
+						description,
+					})),
+					// every Skill the Agent Definition allows, even when unavailable now, for Project config parents
+					allowedSkills: [...a.skills],
+					// omitted `tools` means every Tool available now; an MCP Server shows by name
+					tools: tools.map((tool) => {
+						const server = mcpServerOf(tool);
+						return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
+					}),
+					// the MCP Servers among those Tools, for the read-only Connections summary
+					mcpServers: [
+						...new Set(
+							tools.flatMap((tool) => {
+								const server = mcpServerOf(tool);
+								return server
+									? [cfg.allMcpServers[server]?.name ?? server]
+									: [];
+							}),
+						),
+					],
+				};
+			});
 		},
 
 		/** The enabled Models, with the thinking levels each offers, and the default one ("" while none is enabled). */

@@ -10,6 +10,7 @@ import {
 	createProject,
 	createProjectUpdate,
 	getProject,
+	getProjectAgentConfig,
 	getProjectIssueStats,
 	listMembers,
 	listProjects,
@@ -21,6 +22,7 @@ import {
 	unarchiveProject,
 	updateMemberRole,
 	updateProject,
+	updateProjectAgentConfig,
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
@@ -32,6 +34,14 @@ const idParams = z.object({ id: z.uuid() });
 const memberParams = idParams.extend({
 	kind: z.enum(["user", "agent"]),
 	actorId: z.string().min(1),
+});
+const agentConfigParams = idParams.extend({ agentId: z.string().min(1) });
+const agentConfigInput = z.object({
+	guidance: z.string().max(20_000).optional(),
+	runMode: z
+		.enum(["plan_first", "ask_sensitive", "auto_until_review"])
+		.optional(),
+	allowedSkillIds: z.array(z.string()).nullable().optional(),
 });
 const role = z.enum(["editor", "viewer"]);
 
@@ -240,6 +250,19 @@ export const projectRoutes = (
 					}),
 				]),
 			},
+		)
+		/** The Agent Member's Project config; any Member may read it, Owner/Editor saves it. */
+		.get(
+			"/projects/:id/agents/:agentId/config",
+			({ user, params }) =>
+				getProjectAgentConfig(user.id, params.id, params.agentId),
+			{ params: agentConfigParams },
+		)
+		.put(
+			"/projects/:id/agents/:agentId/config",
+			({ user, params, body }) =>
+				updateProjectAgentConfig(user.id, params.id, params.agentId, body),
+			{ params: agentConfigParams, body: agentConfigInput },
 		)
 		.patch(
 			"/projects/:id/members/:kind/:actorId",

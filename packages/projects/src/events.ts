@@ -28,6 +28,7 @@ const EVENT_KINDS = new Set<ProjectEventKind>([
 	"member_removed",
 	"member_role_changed",
 	"project_update_posted",
+	"agent_config_changed",
 ]);
 
 export type ProjectEventSubjectKind =

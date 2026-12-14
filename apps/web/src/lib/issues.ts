@@ -322,6 +322,8 @@ const texts: Record<string, () => string> = {
 	parent_limit: m.issue_error_parent_limit,
 	relation_duplicate: m.issue_error_relation_duplicate,
 	invalid_relation: m.issue_error_invalid_relation,
+	invalid_run_mode: m.project_agents_error_run_mode,
+	invalid_skills: m.project_agents_error_skills,
 	reply_depth: m.comment_reply_depth,
 };
 

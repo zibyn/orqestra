@@ -1,7 +1,11 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, opt, type Schema, str } from "@earendil-works/pi-schema";
 import type { Ended, RunHandle } from "@orqestra/conversations";
-import { recordAgentAttention, recordEvent } from "@orqestra/projects";
+import {
+	type ProjectAgentRunMode,
+	recordAgentAttention,
+	recordEvent,
+} from "@orqestra/projects";
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
@@ -10,14 +14,39 @@ const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 /** `s` unable to close the Project block, or a tag inside it, early. */
 const inside = (s: string) => s.replace(/<\/project/gi, "<\\/project");
 
+const runModePrompt: Record<ProjectAgentRunMode, string> = {
+	plan_first:
+		"Run mode: plan_first. Before changing files, Issues or external systems, present a short plan and wait for the User's confirmation using the ask_user Question tool. Only proceed after they approve.",
+	ask_sensitive:
+		"Run mode: ask_sensitive. Proceed with ordinary work, but before any sensitive action — deleting or overwriting data, publishing or sharing, spending, or external side effects — ask the User with the ask_user Question tool and wait for their answer.",
+	auto_until_review:
+		"Run mode: auto_until_review. Carry out the task autonomously without routine confirmation; use the ask_user Question tool only when truly blocked or an action is clearly risky, and present the result for the User's review when done.",
+};
+
 /**
- * The Project block of a Project Run's system prompt: the Project's name and the Brief as the Run started.
+ * The Project block of a Project Run's system prompt: the Project's name, the Brief as the Run started, then the
+ * Agent Member's guidance and runMode instruction (guidance only, using the existing Question tool).
  * An empty Brief names the Project alone; nothing is invented to fill it.
  */
-export const projectPrompt = (name: string, brief: string) =>
-	`\n\n<project name="${inside(name)}">\nThis Run belongs to the shared Project "${inside(name)}".${
+export const projectPrompt = (
+	name: string,
+	brief: string,
+	agent?: { guidance?: string; runMode?: ProjectAgentRunMode },
+) => {
+	const guidance = agent?.guidance ?? "";
+	const runMode = agent?.runMode;
+	return `\n\n<project name="${inside(name)}">\nThis Run belongs to the shared Project "${inside(name)}".${
 		brief ? `\n\n<project_brief>\n${inside(brief)}\n</project_brief>` : ""
+	}${
+		guidance
+			? `\n\n<project_guidance>\n${inside(guidance)}\n</project_guidance>`
+			: ""
+	}${
+		runMode
+			? `\n\n<project_run_mode mode="${runMode}">\n${runModePrompt[runMode]}\n</project_run_mode>`
+			: ""
 	}\n</project>`;
+};
 
 /** The top-level Project Agent's `project_brief`: read the current Brief, or replace the whole text. */
 export function projectBriefTool(

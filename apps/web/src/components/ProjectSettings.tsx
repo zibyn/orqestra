@@ -3,8 +3,10 @@ import { ChevronLeftIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { FieldsSettings } from "#/components/FieldsSettings";
 import { IssueTypesSettings } from "#/components/IssueTypesSettings";
+import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { ProjectMembers } from "#/components/ProjectMembers";
 import { ProjectStatuses } from "#/components/ProjectStatuses";
+import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	Card,
@@ -13,6 +15,7 @@ import {
 	CardHeader,
 	CardTitle,
 } from "#/components/ui/card";
+import { Checkbox } from "#/components/ui/checkbox";
 import {
 	Dialog,
 	DialogContent,
@@ -21,7 +24,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "#/components/ui/dialog";
-import { Field, FieldLabel } from "#/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -42,13 +45,20 @@ import {
 } from "#/components/ui/table";
 import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
+import {
+	agentRunModes,
+	type ProjectAgentConfig,
+	type ProjectAgentRunMode,
+} from "#/lib/agent-config";
 import { api, ok } from "#/lib/api";
-import type {
-	FieldDefinition,
-	IssueType,
-	ProjectMember,
-	ProjectStatus,
-	TypeFields,
+import {
+	type FieldDefinition,
+	type IssueType,
+	issueErrorText,
+	memberLabel,
+	type ProjectMember,
+	type ProjectStatus,
+	type TypeFields,
 } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import { type UsagePreset, usageRange } from "#/lib/usage";
@@ -60,6 +70,7 @@ import { getLocale } from "#/paraglide/runtime";
 export const settingsSections = [
 	"general",
 	"members",
+	"agents",
 	"statuses",
 	"types",
 	"fields",
@@ -78,9 +89,23 @@ type SettingsProject = {
 	state: "active" | "archived" | "deleting";
 };
 
+/** The Agent options the app layout loads, narrowed to what the Agents settings reads. */
+type AgentOption = {
+	id: string;
+	name: string;
+	description: string;
+	instructions: string;
+	pickable: boolean;
+	skills: { name: string; description: string }[];
+	allowedSkills: string[];
+	tools: string[];
+	mcpServers: string[];
+};
+
 const sectionLabels: Record<SettingsSection, () => string> = {
 	general: m.project_settings_general,
 	members: m.project_settings_members,
+	agents: m.project_settings_agents,
 	statuses: m.project_settings_statuses,
 	types: m.project_settings_types,
 	fields: m.project_settings_fields,
@@ -96,7 +121,15 @@ const navGroups: {
 	{
 		id: "project",
 		label: m.settings_group_project,
-		sections: ["general", "members", "statuses", "types", "fields", "usage"],
+		sections: [
+			"general",
+			"members",
+			"agents",
+			"statuses",
+			"types",
+			"fields",
+			"usage",
+		],
 	},
 	{
 		id: "danger",
@@ -115,6 +148,7 @@ export function ProjectSettings({
 	section,
 	canWrite,
 	agents,
+	agentConfigs,
 	currentUserId,
 	members,
 	statuses,
@@ -125,7 +159,8 @@ export function ProjectSettings({
 	project: SettingsProject;
 	section?: SettingsSection;
 	canWrite: boolean;
-	agents: { id: string; name: string; pickable: boolean }[];
+	agents: AgentOption[];
+	agentConfigs: Record<string, ProjectAgentConfig>;
 	currentUserId: string;
 	members: ProjectMember[];
 	statuses: ProjectStatus[];
@@ -279,6 +314,28 @@ export function ProjectSettings({
 						</Card>
 					)}
 
+					{activeSection === "agents" && (
+						<Card>
+							<CardContent>
+								<ProjectAgentsSettings
+									projectId={project.id}
+									brief={project.brief}
+									members={members}
+									agents={agents}
+									configs={agentConfigs}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.project_agents_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
+
 					{activeSection === "statuses" && (
 						<Card>
 							<CardContent>
@@ -345,6 +402,460 @@ export function ProjectSettings({
 					)}
 				</main>
 			</div>
+		</div>
+	);
+}
+
+const agentRoleLabels: Record<ProjectMember["role"], () => string> = {
+	owner: m.project_role_owner,
+	editor: m.project_role_editor,
+	viewer: m.project_role_viewer,
+};
+
+const runModeLabels: Record<ProjectAgentRunMode, () => string> = {
+	plan_first: m.project_agents_run_mode_plan_first,
+	ask_sensitive: m.project_agents_run_mode_ask_sensitive,
+	auto_until_review: m.project_agents_run_mode_auto_until_review,
+};
+
+const runModeDescriptions: Record<ProjectAgentRunMode, () => string> = {
+	plan_first: m.project_agents_run_mode_plan_first_desc,
+	ask_sensitive: m.project_agents_run_mode_ask_sensitive_desc,
+	auto_until_review: m.project_agents_run_mode_auto_until_review_desc,
+};
+
+/** Settings → Agents: the Project's Agent Members, their config editor and an effective-context preview. */
+function ProjectAgentsSettings({
+	projectId,
+	brief,
+	members,
+	agents,
+	configs,
+	canWrite,
+	readOnlyNotice,
+}: {
+	projectId: string;
+	brief: string;
+	members: ProjectMember[];
+	agents: AgentOption[];
+	configs: Record<string, ProjectAgentConfig>;
+	canWrite: boolean;
+	readOnlyNotice?: string;
+}) {
+	const agentMembers = members.filter((member) => member.actorKind === "agent");
+	const users = members.filter((member) => member.actorKind === "user");
+	const [selectedId, setSelectedId] = useState<string | null>(null);
+	const selected =
+		agentMembers.find((member) => member.actorId === selectedId) ??
+		agentMembers[0];
+	const sponsorName = (id: string | null) => {
+		if (!id) return "";
+		const sponsor = users.find((member) => member.actorId === id);
+		return sponsor ? memberLabel(sponsor) : id;
+	};
+	return (
+		<section className="flex flex-col gap-4">
+			<div className="min-w-0">
+				<h2 className="text-base font-medium">{m.project_settings_agents()}</h2>
+				<p className="pt-1 text-sm text-muted-foreground">
+					{m.project_agents_hint()}
+				</p>
+			</div>
+			{readOnlyNotice && (
+				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
+					{readOnlyNotice}
+				</p>
+			)}
+			{agentMembers.length === 0 ? (
+				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+					{m.project_agents_empty()}
+				</p>
+			) : (
+				<div className="grid gap-4 md:grid-cols-[13rem_minmax(0,1fr)]">
+					<ul
+						aria-label={m.project_agents_list_label()}
+						className="flex flex-col divide-y rounded-xl border md:self-start"
+					>
+						{agentMembers.map((member) => {
+							const active = selected?.actorId === member.actorId;
+							const config = configs[member.actorId];
+							return (
+								<li key={member.actorId}>
+									<button
+										type="button"
+										aria-pressed={active}
+										onClick={() => setSelectedId(member.actorId)}
+										className={cn(
+											"flex w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors",
+											active ? "bg-muted" : "hover:bg-accent",
+										)}
+									>
+										<span className="flex items-center justify-between gap-2">
+											<span className="truncate font-medium">
+												{memberLabel(member)}
+											</span>
+											<Badge variant="outline">
+												{agentRoleLabels[member.role]()}
+											</Badge>
+										</span>
+										{member.sponsorUserId && (
+											<span className="truncate text-xs text-muted-foreground">
+												{m.project_agents_sponsor({
+													name: sponsorName(member.sponsorUserId),
+												})}
+											</span>
+										)}
+										<Badge
+											variant={config?.configured ? "secondary" : "outline"}
+											className="w-fit"
+										>
+											{config?.configured
+												? m.project_agents_configured()
+												: m.project_agents_not_configured()}
+										</Badge>
+									</button>
+								</li>
+							);
+						})}
+					</ul>
+					{selected && (
+						<AgentConfigEditor
+							key={selected.actorId}
+							projectId={projectId}
+							member={selected}
+							config={configs[selected.actorId]}
+							agent={agents.find((option) => option.id === selected.actorId)}
+							brief={brief}
+							canWrite={canWrite}
+						/>
+					)}
+				</div>
+			)}
+		</section>
+	);
+}
+
+/** One Agent Member's config form plus the read-only preview of the context its next Run receives. */
+function AgentConfigEditor({
+	projectId,
+	member,
+	config,
+	agent,
+	brief,
+	canWrite,
+}: {
+	projectId: string;
+	member: ProjectMember;
+	config?: ProjectAgentConfig;
+	agent?: AgentOption;
+	brief: string;
+	canWrite: boolean;
+}) {
+	const router = useRouter();
+	const initial = config ?? {
+		projectId,
+		agentId: member.actorId,
+		guidance: "",
+		runMode: "ask_sensitive" as ProjectAgentRunMode,
+		allowedSkillIds: null,
+		configured: false,
+		updatedByUserId: null,
+		updatedAt: null,
+	};
+	const [guidance, setGuidance] = useState(initial.guidance);
+	const [runMode, setRunMode] = useState<ProjectAgentRunMode>(initial.runMode);
+	const [inherit, setInherit] = useState(initial.allowedSkillIds === null);
+	const [selectedSkills, setSelectedSkills] = useState<string[]>(
+		initial.allowedSkillIds ?? [],
+	);
+	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">(
+		"idle",
+	);
+	const [error, setError] = useState("");
+	const parentSkills = agent?.allowedSkills ?? [];
+	const skillDescriptions = new Map(
+		(agent?.skills ?? []).map((skill) => [skill.name, skill.description]),
+	);
+	const toolNames = agent?.tools ?? [];
+	const connectionNames = agent?.mcpServers ?? [];
+
+	function touch() {
+		setStatus("idle");
+		setError("");
+	}
+
+	function chooseSkills() {
+		setInherit(false);
+		setSelectedSkills((current) =>
+			current.length ? current : [...parentSkills],
+		);
+		touch();
+	}
+
+	function toggleSkill(name: string, checked: boolean) {
+		setSelectedSkills((current) =>
+			checked
+				? [...new Set([...current, name])]
+				: current.filter((skill) => skill !== name),
+		);
+		touch();
+	}
+
+	async function save() {
+		if (!canWrite || status === "saving") return;
+		setStatus("saving");
+		setError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.agents({ agentId: member.actorId })
+					.config.put({
+						guidance,
+						runMode,
+						allowedSkillIds: inherit
+							? null
+							: parentSkills.filter((name) => selectedSkills.includes(name)),
+					}),
+			);
+			setStatus("saved");
+			await router.invalidate();
+		} catch (e) {
+			setStatus("failed");
+			setError(issueErrorText(e));
+		}
+	}
+
+	return (
+		<div className="flex min-w-0 flex-col gap-5">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex min-w-0 flex-col gap-1">
+					<h3 className="truncate text-base font-medium">
+						{memberLabel(member)}
+					</h3>
+					<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+						<Badge variant="outline">{agentRoleLabels[member.role]()}</Badge>
+						{member.description && <span>{member.description}</span>}
+					</div>
+				</div>
+			</div>
+
+			<Field>
+				<FieldLabel htmlFor={`agent-guidance-${member.actorId}`}>
+					{m.project_agents_guidance()}
+				</FieldLabel>
+				<MarkdownEditor
+					id={`agent-guidance-${member.actorId}`}
+					ariaLabel={m.project_agents_guidance()}
+					value={guidance}
+					onChange={(value) => {
+						setGuidance(value);
+						touch();
+					}}
+					placeholder={m.project_agents_guidance_placeholder()}
+					maxLength={20_000}
+					rows={8}
+					readOnly={!canWrite}
+					disabled={!canWrite || status === "saving"}
+				/>
+				<FieldDescription>{m.project_agents_guidance_hint()}</FieldDescription>
+			</Field>
+
+			<Field>
+				<FieldLabel htmlFor={`agent-run-mode-${member.actorId}`}>
+					{m.project_agents_run_mode()}
+				</FieldLabel>
+				<Select
+					items={agentRunModes.map((value) => ({
+						value,
+						label: runModeLabels[value](),
+					}))}
+					value={runMode}
+					disabled={!canWrite || status === "saving"}
+					onValueChange={(value) => {
+						if (!value) return;
+						setRunMode(value as ProjectAgentRunMode);
+						touch();
+					}}
+				>
+					<SelectTrigger
+						id={`agent-run-mode-${member.actorId}`}
+						className="w-full max-w-md"
+						aria-label={m.project_agents_run_mode()}
+					>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectGroup>
+							{agentRunModes.map((value) => (
+								<SelectItem key={value} value={value}>
+									{runModeLabels[value]()}
+								</SelectItem>
+							))}
+						</SelectGroup>
+					</SelectContent>
+				</Select>
+				<FieldDescription>{m.project_agents_run_mode_hint()}</FieldDescription>
+				<p className="text-xs text-muted-foreground">
+					{runModeDescriptions[runMode]()}
+				</p>
+			</Field>
+
+			<Field>
+				<FieldLabel>{m.project_agents_skills()}</FieldLabel>
+				<FieldDescription>{m.project_agents_skills_hint()}</FieldDescription>
+				{parentSkills.length === 0 ? (
+					<p className="text-sm text-muted-foreground">
+						{m.project_agents_skills_none()}
+					</p>
+				) : inherit ? (
+					<div className="flex flex-wrap items-center gap-2">
+						<span className="text-sm">{m.project_agents_skills_inherit()}</span>
+						<span className="text-xs text-muted-foreground">
+							{m.project_agents_skills_inherit_detail({
+								count: parentSkills.length,
+							})}
+						</span>
+						{canWrite && (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={chooseSkills}
+							>
+								{m.project_agents_skills_custom()}
+							</Button>
+						)}
+					</div>
+				) : (
+					<div className="flex flex-col gap-3">
+						<div className="flex flex-wrap gap-3">
+							{parentSkills.map((name) => (
+								<div key={name} className="flex items-start gap-2 text-sm">
+									<Checkbox
+										checked={selectedSkills.includes(name)}
+										disabled={!canWrite || status === "saving"}
+										aria-label={name}
+										onCheckedChange={(checked) => toggleSkill(name, checked)}
+									/>
+									<span className="flex flex-col">
+										<span>{name}</span>
+										{skillDescriptions.get(name) && (
+											<span className="text-xs text-muted-foreground">
+												{skillDescriptions.get(name)}
+											</span>
+										)}
+									</span>
+								</div>
+							))}
+						</div>
+						{canWrite && (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								className="w-fit"
+								onClick={() => {
+									setInherit(true);
+									touch();
+								}}
+							>
+								{m.project_agents_skills_restore()}
+							</Button>
+						)}
+					</div>
+				)}
+			</Field>
+
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
+			{canWrite && (
+				<div className="flex flex-wrap items-center gap-3">
+					<Button
+						type="button"
+						disabled={status === "saving"}
+						onClick={() => void save()}
+					>
+						{m.project_agents_save()}
+					</Button>
+					<span
+						role="status"
+						aria-live="polite"
+						className="text-xs text-muted-foreground"
+					>
+						{status === "saving"
+							? m.settings_saving()
+							: status === "saved"
+								? m.project_agents_saved()
+								: m.project_agents_save_hint()}
+					</span>
+				</div>
+			)}
+
+			<div className="flex flex-col gap-3 rounded-xl border bg-muted/30 p-4">
+				<div>
+					<h3 className="text-sm font-medium">{m.project_agents_preview()}</h3>
+					<p className="text-xs text-muted-foreground">
+						{m.project_agents_preview_hint()}
+					</p>
+				</div>
+				<dl className="flex flex-col gap-3">
+					<PreviewBlock
+						label={m.project_agents_preview_instructions()}
+						text={agent?.instructions ?? ""}
+					/>
+					<PreviewBlock label={m.project_agents_preview_brief()} text={brief} />
+					<PreviewBlock
+						label={m.project_agents_preview_guidance()}
+						text={guidance}
+					/>
+					<PreviewList
+						label={m.project_agents_preview_tools()}
+						names={toolNames}
+					/>
+					<PreviewList
+						label={m.project_agents_preview_connections()}
+						names={connectionNames}
+					/>
+				</dl>
+			</div>
+		</div>
+	);
+}
+
+function PreviewBlock({ label, text }: { label: string; text: string }) {
+	return (
+		<div className="flex flex-col gap-1">
+			<dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+				{label}
+			</dt>
+			<dd className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-background px-2.5 py-2 text-xs text-muted-foreground">
+				{text.trim() ? text : "—"}
+			</dd>
+		</div>
+	);
+}
+
+function PreviewList({ label, names }: { label: string; names: string[] }) {
+	return (
+		<div className="flex flex-col gap-1">
+			<dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+				{label}
+			</dt>
+			<dd className="flex flex-wrap gap-1.5">
+				{names.length ? (
+					names.map((name) => (
+						<Badge key={name} variant="outline">
+							{name}
+						</Badge>
+					))
+				) : (
+					<span className="text-xs text-muted-foreground">—</span>
+				)}
+			</dd>
 		</div>
 	);
 }

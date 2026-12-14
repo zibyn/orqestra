@@ -39,6 +39,7 @@ const kindLabels: Record<string, () => string> = {
 	member_removed: m.activity_member_removed,
 	member_role_changed: m.activity_member_role_changed,
 	project_update_posted: m.activity_project_update_posted,
+	agent_config_changed: m.activity_agent_config_changed,
 };
 
 const healthLabels: Record<string, () => string> = {
@@ -67,7 +68,11 @@ export function activitySubjectTitle(
 			(payload.name as string | undefined) ??
 			memberName(
 				members,
-				event.actorKind === "system" ? null : event.actorKind,
+				event.kind === "agent_config_changed"
+					? "agent"
+					: event.actorKind === "system"
+						? null
+						: event.actorKind,
 				event.subjectId,
 			) ??
 			event.subjectId

@@ -167,11 +167,26 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const typeFields: TypeFields = Object.fromEntries(
 			types.map((type, index) => [type.id, typeFieldLists[index]]),
 		);
+		const agentConfigEntries = await Promise.all(
+			members
+				.filter((member) => member.actorKind === "agent")
+				.map(async (member) => {
+					const config = await ok(
+						api()
+							.api.projects({ id: params.projectId })
+							.agents({ agentId: member.actorId })
+							.config.get(),
+					);
+					return [member.actorId, config] as const;
+				}),
+		);
+		const agentConfigs = Object.fromEntries(agentConfigEntries);
 		const issues: IssueListSummary[] = issuePage.issues;
 		return {
 			project: project.data,
 			projectConversations,
 			members,
+			agentConfigs,
 			issues,
 			activity: activity.events,
 			statuses,
@@ -198,6 +213,7 @@ function ProjectView() {
 		project,
 		projectConversations,
 		members,
+		agentConfigs,
 		issues,
 		activity,
 		statuses,
@@ -490,6 +506,7 @@ function ProjectView() {
 							section={section}
 							canWrite={canWrite}
 							agents={agents}
+							agentConfigs={agentConfigs}
 							currentUserId={user.id}
 							members={members}
 							statuses={statuses}
