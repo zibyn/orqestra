@@ -51,8 +51,12 @@ The User behind an Agent Member: the Agent's Runs use this User's Spending Limit
 _Avoid_: Owner (the Project's), delegate, parent
 
 **Issue**:
-An optional contract in a Project: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, Participants, a priority, an optional due time, custom Field Values, an optional Parent Issue with its own Sub-issues, display-only Issue Relations to other Issues in the same Project, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: Project Conversations exist without it, and an Issue is created from a Project Conversation or on its own. Any Project Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Project for life and never moves; its Parent Issue is in the same Project and the tree nests at most eight levels deep. Its creator or the Project Owner may delete it; deleting it leaves its direct Sub-issues alive and unparented, and deletes its comment conversation, while any Project Conversation it was copied from stays. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
+An optional contract in a Project: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, an optional Issue Lead, Participants, a priority, an optional due time, custom Field Values, an optional Parent Issue with its own Sub-issues, display-only Issue Relations to other Issues in the same Project, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: Project Conversations exist without it, and an Issue is created from a Project Conversation or on its own. Any Project Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Project for life and never moves; its Parent Issue is in the same Project and the tree nests at most eight levels deep. Its creator or the Project Owner may delete it; deleting it leaves its direct Sub-issues alive and unparented, and deletes its comment conversation, while any Project Conversation it was copied from stays. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
 _Avoid_: Task (unless it is an Issue Type's name), ticket, card
+
+**Issue Lead**:
+The one optional User Member responsible for an Issue's outcome and acceptance. A Lead must be a User Member of the Issue's Project, never an Agent, and being Lead is not a permission: their Project role still decides what they may do. An Owner or Editor sets or clears it, recording `issue_lead_changed` Activity with the previous and next Lead; setting it writes the User an `assigned` Attention, reusing an unread one already on the Issue. Removing the User from the Project clears their Leads on its Issues. A Lead need not be a Participant, and being a Participant does not make someone the Lead.
+_Avoid_: Assignee, owner (the Project's), Assign to Agent
 
 **Issue Number**:
 The immutable integer a Project assigns to each Issue when it is created, unique within that Project and shown as `#N`. Numbers start at 1 per Project; a Project keeps a counter incremented in the same transaction as the Issue, so a failed or rolled-back creation consumes none, and deleting an Issue never reuses its number. Issues created before numbers existed were numbered in creation order. Routes and copied links stay UUID-based, with no project key prefix.
@@ -83,7 +87,7 @@ One Issue's value for one Field Definition, validated by the field's type: text,
 _Avoid_: metadata, custom data
 
 **Participant**:
-A Project Member attached to an Issue, either a User or an Agent. An Issue may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Project role still decides what its holder may do. Any Owner or Editor may add or remove one.
+A Project Member attached to an Issue, either a User or an Agent. An Issue may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Project role still decides what its holder may do. Any Owner or Editor may add or remove one. An Agent Participant acts as itself and shows its Sponsor; a Participant is not the Issue's Lead, and the Lead need not be a Participant.
 
 **Assign to Agent**:
 An action on an Issue that makes an Agent Member a Participant, ensures that Agent answers in the Issue's comment conversation, and optionally wakes it. It is a composite of existing objects, not a separate domain object. Removing the Agent Member later sets the comment conversation's `agent_id` to null, so it stops running until assigned again.
@@ -102,7 +106,7 @@ A private conversation a User holds with an Agent about a Project: a title, mess
 _Avoid_: Thread, Project Chat, chat room, temporary chat
 
 **Activity**:
-An immutable Project event: an Issue created, deleted, its Status or Parent Issue changed, an Issue Relation added or removed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or a Project Update posted. Comments are not Activities; they are messages in an Issue's comment conversation, and private Project Conversations write none. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Project event: an Issue created, deleted, its Status, Lead or Parent Issue changed, an Issue Relation added or removed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or a Project Update posted. Comments are not Activities; they are messages in an Issue's comment conversation, and private Project Conversations write none. The Project Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:
@@ -110,7 +114,7 @@ A titled URL, pull request or document attached to exactly one Issue. It carries
 _Avoid_: Artifact, evidence store, versioned link
 
 **Attention**:
-A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue, a Question or a failed Run. It records the Project, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue or set as its Lead, a Question or a failed Run. It records the Project, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Identity Provider**:

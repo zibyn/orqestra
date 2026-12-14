@@ -19,6 +19,7 @@ import {
 	user,
 } from "@orqestra/db/schema";
 import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { recordAssignedAttentionIn } from "./attention.ts";
 import { resolveFieldValues } from "./fields.ts";
 import { ProjectError, requireMember, requireWriter } from "./index.ts";
 import {
@@ -46,6 +47,7 @@ export type CreateIssueInput = {
 	parentId?: string;
 	statusId?: string;
 	participantIds?: IssueParticipantInput[];
+	leadUserId?: string | null;
 	priority?: IssuePriority;
 	dueAt?: Date | null;
 	fields?: Record<string, unknown>;
@@ -56,6 +58,7 @@ export type UpdateIssueInput = {
 	title?: string;
 	body?: string;
 	parentId?: string | null;
+	leadUserId?: string | null;
 	priority?: IssuePriority;
 	dueAt?: Date | null;
 	statusId?: string;
@@ -99,10 +102,19 @@ export type IssueWithTypeAndStatus = ProjectIssue & {
 		type: (typeof issueStatus.$inferSelect)["type"];
 		position: number;
 	};
+	/** The Lead as the Issue shows it: a User Member or null. */
+	lead: IssueLeadView | null;
 	participants: IssueParticipantView[];
 	linkCount: number;
 	subIssueTotal: number;
 	subIssueDone: number;
+};
+
+/** The optional human Lead of an Issue, as list and detail responses carry it. */
+export type IssueLeadView = {
+	id: string;
+	name: string | null;
+	email: string | null;
 };
 
 export type IssuePage = {
@@ -263,6 +275,30 @@ async function resolveStatus(
 			"invalid_status",
 		);
 	return id;
+}
+
+/** Refuses a Lead who is not a User Member of the Project; an Agent may never be the Lead. */
+async function requireLeadUser(
+	tx: Executor,
+	projectId: string,
+	leadUserId: string,
+): Promise<void> {
+	const [row] = await tx
+		.select({ actorId: projectMember.actorId })
+		.from(projectMember)
+		.where(
+			and(
+				eq(projectMember.projectId, projectId),
+				eq(projectMember.actorKind, "user"),
+				eq(projectMember.actorId, leadUserId),
+			),
+		);
+	if (!row)
+		throw new ProjectError(
+			"The Lead must be a User Member of this Project",
+			"leadUserId",
+			"lead_invalid",
+		);
 }
 
 /** Refuses a Participant who is not a Member of the Project. */
@@ -510,6 +546,8 @@ export async function createIssueIn(
 	const type = await resolveType(tx, projectId, input.typeId ?? parent?.typeId);
 	const statusId = await resolveStatus(tx, projectId, input.statusId);
 	const resolvedFields = await resolveFieldValues(type.id, input.fields ?? {});
+	const leadUserId = input.leadUserId ?? null;
+	if (leadUserId !== null) await requireLeadUser(tx, projectId, leadUserId);
 
 	const [stored] = await tx
 		.select({ max: limits.maxIssuesPerProject })
@@ -561,6 +599,7 @@ export async function createIssueIn(
 			statusId,
 			createdByKind: actorKind,
 			createdById: actorId,
+			leadUserId,
 			priority,
 			dueAt: dueAt ?? null,
 		})
@@ -579,6 +618,23 @@ export async function createIssueIn(
 			...(parent ? { parentId: parent.id } : {}),
 		},
 	);
+	if (leadUserId !== null) {
+		await recordIssueEvent(
+			tx,
+			projectId,
+			actorKind,
+			actorId,
+			"issue_lead_changed",
+			created.id,
+			{ previous: null, next: leadUserId },
+		);
+		await recordAssignedAttentionIn(
+			tx,
+			{ actorKind: "user", actorId: leadUserId },
+			{ projectId, issueId: created.id },
+			{ actorKind, actorId },
+		);
+	}
 	for (const participant of participants)
 		await addParticipantIn(
 			tx,
@@ -701,9 +757,23 @@ export async function getIssue(
 	const parent = found.parentId
 		? await issueReference(db, projectId, found.parentId)
 		: null;
+	const [leadUser] = found.leadUserId
+		? await db
+				.select({ id: user.id, name: user.name, email: user.email })
+				.from(user)
+				.where(eq(user.id, found.leadUserId))
+		: [];
+	const lead: IssueLeadView | null = found.leadUserId
+		? {
+				id: found.leadUserId,
+				name: leadUser?.name ?? null,
+				email: leadUser?.email ?? null,
+			}
+		: null;
 	const relations = await relationViewsForIssue(projectId, issueRecordId);
 	return {
 		issue: found,
+		lead,
 		parent,
 		subIssues,
 		relations,
@@ -755,6 +825,7 @@ export async function listIssues(
 			projectId: issue.projectId,
 			number: issue.number,
 			parentId: issue.parentId,
+			leadUserId: issue.leadUserId,
 			typeId: issue.typeId,
 			title: issue.title,
 			body: issue.body,
@@ -779,11 +850,14 @@ export async function listIssues(
 				type: issueStatus.type,
 				position: issueStatus.position,
 			},
+			leadName: user.name,
+			leadEmail: user.email,
 			cursorAt: sql<string>`to_char(${issue.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 		})
 		.from(issue)
 		.innerJoin(issueType, eq(issueType.id, issue.typeId))
 		.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+		.leftJoin(user, eq(user.id, issue.leadUserId))
 		.where(and(...conditions))
 		.orderBy(desc(issue.updatedAt), desc(issue.id))
 		.limit(limit + 1);
@@ -830,10 +904,17 @@ export async function listIssues(
 			if (parentId) subIssueCountsByParent.set(parentId, { total, done });
 	}
 	const issues: IssueWithTypeAndStatus[] = page.map(
-		({ cursorAt: _cursorAt, ...row }) => {
+		({ cursorAt: _cursorAt, leadName, leadEmail, ...row }) => {
 			const subIssueCounts = subIssueCountsByParent.get(row.id);
 			return {
 				...row,
+				lead: row.leadUserId
+					? {
+							id: row.leadUserId,
+							name: leadName ?? null,
+							email: leadEmail ?? null,
+						}
+					: null,
 				participants: participantsByIssue.get(row.id) ?? [],
 				linkCount: linkCountByIssue.get(row.id) ?? 0,
 				subIssueTotal: subIssueCounts?.total ?? 0,
@@ -872,6 +953,17 @@ export async function updateIssue(
 		if (input.dueAt !== undefined) changes.dueAt = issueDueAt(input.dueAt);
 		let parentChanged = false;
 		let nextParentId: string | null = null;
+		let leadChanged = false;
+		let nextLeadUserId: string | null = null;
+		if (input.leadUserId !== undefined) {
+			const requested = input.leadUserId;
+			if (requested !== current.leadUserId) {
+				if (requested !== null) await requireLeadUser(tx, projectId, requested);
+				changes.leadUserId = requested;
+				nextLeadUserId = requested;
+				leadChanged = true;
+			}
+		}
 		if (input.parentId !== undefined) {
 			const requested = input.parentId;
 			const requestedChange =
@@ -999,6 +1091,24 @@ export async function updateIssue(
 				current.id,
 				{ from: current.parentId, to: nextParentId },
 			);
+		if (leadChanged) {
+			await recordIssueEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"issue_lead_changed",
+				current.id,
+				{ previous: current.leadUserId, next: nextLeadUserId },
+			);
+			if (nextLeadUserId !== null)
+				await recordAssignedAttentionIn(
+					tx,
+					{ actorKind: "user", actorId: nextLeadUserId },
+					{ projectId, issueId: current.id },
+					{ actorKind, actorId },
+				);
+		}
 		return saved;
 	});
 }

@@ -81,6 +81,7 @@ const issueInput = z.object({
 	body: z.string().max(20_000).optional(),
 	statusId: z.uuid().optional(),
 	participantIds: z.array(participant).max(100).optional(),
+	leadUserId: z.string().min(1).nullable().optional(),
 	priority: priority.optional(),
 	dueAt: z.iso
 		.datetime({ offset: true })
@@ -98,6 +99,7 @@ const issuePatch = z.object({
 	title: z.string().trim().min(1).max(200).optional(),
 	body: z.string().max(20_000).optional(),
 	statusId: z.uuid().optional(),
+	leadUserId: z.string().min(1).nullable().optional(),
 	priority: priority.optional(),
 	dueAt: z.iso
 		.datetime({ offset: true })

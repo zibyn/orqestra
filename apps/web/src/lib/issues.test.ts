@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type FieldType, issueFieldParams, type TypeField } from "./issues";
+import {
+	type FieldType,
+	issueAgentStatus,
+	issueFieldParams,
+	type TypeField,
+} from "./issues";
 
 /** One Type Field with only what the params helpers read. */
 const field = (
@@ -30,5 +35,28 @@ describe("issueFieldParams", () => {
 				{ notes: "", points: "", tags: [], done: false },
 			),
 		).toEqual({ done: false });
+	});
+});
+
+describe("issueAgentStatus", () => {
+	it("summarizes the conversation as running, waiting, failed or idle", () => {
+		expect(issueAgentStatus({ status: "running", awaitingReply: false })).toBe(
+			"running",
+		);
+		expect(issueAgentStatus({ status: "running", awaitingReply: true })).toBe(
+			"running",
+		);
+		expect(issueAgentStatus({ status: "idle", awaitingReply: true })).toBe(
+			"waiting",
+		);
+		expect(issueAgentStatus({ status: "idle", awaitingReply: false })).toBe(
+			"idle",
+		);
+		expect(issueAgentStatus({ status: "failed", awaitingReply: false })).toBe(
+			"failed",
+		);
+		expect(issueAgentStatus({ status: "failed", awaitingReply: true })).toBe(
+			"failed",
+		);
 	});
 });

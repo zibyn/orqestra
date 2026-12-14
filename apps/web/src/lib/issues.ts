@@ -75,11 +75,19 @@ export type IssueRecord = {
 	statusId: string;
 	createdByKind: ActorKind;
 	createdById: string;
+	leadUserId: string | null;
 	priority: IssuePriority;
 	dueAt: Date | string | null;
 	parentId: string | null;
 	createdAt: Date | string;
 	updatedAt: Date | string;
+};
+
+/** The optional human Lead as list and detail responses carry it. */
+export type IssueLead = {
+	id: string;
+	name: string | null;
+	email: string | null;
 };
 
 /** Another Issue as a parent or sub-issue row shows it. */
@@ -136,6 +144,7 @@ export type IssueEvent = {
 
 export type IssueDetail = {
 	issue: IssueRecord;
+	lead: IssueLead | null;
 	parent: IssueReference | null;
 	subIssues: IssueReference[];
 	progress: { total: number; done: number };
@@ -152,6 +161,7 @@ export type IssueDetail = {
 export type IssueListSummary = IssueRecord & {
 	type: IssueType;
 	status: ProjectStatus;
+	lead: IssueLead | null;
 	participants: IssueParticipant[];
 	linkCount: number;
 	subIssueTotal: number;
@@ -190,6 +200,29 @@ export const linkKindLabels: Record<LinkKind, () => string> = {
 	url: m.link_kind_url,
 	pull_request: m.link_kind_pull_request,
 	document: m.link_kind_document,
+};
+
+/** What the sentinel Select value means for a cleared Lead. */
+export const NO_LEAD = "__none__";
+
+/** How the Issue's Agent conversation currently stands, for the Issue header's status entry. */
+export type IssueAgentStatus = "idle" | "running" | "waiting" | "failed";
+
+export function issueAgentStatus(page: {
+	status: string;
+	awaitingReply: boolean;
+}): IssueAgentStatus {
+	if (page.status === "failed") return "failed";
+	if (page.status === "running") return "running";
+	if (page.awaitingReply) return "waiting";
+	return "idle";
+}
+
+export const agentStatusLabels: Record<IssueAgentStatus, () => string> = {
+	idle: m.issue_agent_status_idle,
+	running: m.issue_agent_status_running,
+	waiting: m.issue_agent_status_waiting,
+	failed: m.issue_agent_status_failed,
 };
 
 /** A Type's display name, with its icon when one is set. */
@@ -267,6 +300,7 @@ const texts: Record<string, () => string> = {
 	invalid_priority: m.issue_error_invalid_priority,
 	invalid_due_at: m.issue_error_invalid_due_at,
 	participant_invalid: m.issue_error_participant_invalid,
+	lead_invalid: m.issue_error_lead_invalid,
 	invalid_status: m.issue_error_invalid_status,
 	agent_not_pickable: m.issue_error_agent_not_pickable,
 	issue_type_in_use: m.issue_type_error_in_use,

@@ -549,6 +549,165 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toMatchObject({ issues: [expect.objectContaining({ number: 1 })] });
 	});
 
+	it("sets, clears and returns an Issue's Lead through the api", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		await addUser({
+			id: "dave",
+			name: "Dave",
+			email: "dave@x.io",
+			admin: false,
+		});
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { projectId } = await project(call);
+		for (const [email, role] of [
+			["bob@x.io", "editor"],
+			["cara@x.io", "viewer"],
+		] as const)
+			expect(
+				(
+					await call("POST", `/api/projects/${projectId}/members`, {
+						kind: "user",
+						email,
+						role,
+					})
+				).status,
+			).toBe(200);
+		expect(
+			(
+				await call("POST", `/api/projects/${projectId}/members`, {
+					kind: "agent",
+					agentId: "faux",
+					role: "editor",
+				})
+			).status,
+		).toBe(200);
+
+		const created = await call("POST", `/api/projects/${projectId}/issues`, {
+			title: "Led from the start",
+			leadUserId: "bob",
+		});
+		expect(created).toMatchObject({
+			status: 200,
+			body: {
+				issue: { leadUserId: "bob" },
+				lead: { id: "bob", name: "Bob", email: "bob@x.io" },
+			},
+		});
+		const issueId = created.body.issue.id as string;
+		expect(created.body.activity).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "issue_lead_changed",
+					subjectKind: "issue",
+					subjectId: issueId,
+					payload: { previous: null, next: "bob" },
+				}),
+			]),
+		);
+		expect((await app(bob)("GET", "/api/inbox")).body.items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					reason: "assigned",
+					subjectKind: "issue",
+					subjectId: issueId,
+				}),
+			]),
+		);
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues`)).body.issues,
+		).toEqual([
+			expect.objectContaining({
+				id: issueId,
+				leadUserId: "bob",
+				lead: { id: "bob", name: "Bob", email: "bob@x.io" },
+			}),
+		]);
+
+		const cleared = await call(
+			"PATCH",
+			`/api/projects/${projectId}/issues/${issueId}`,
+			{ leadUserId: null },
+		);
+		expect(cleared).toMatchObject({
+			status: 200,
+			body: {
+				issue: { leadUserId: null },
+				lead: null,
+			},
+		});
+		expect(
+			cleared.body.activity
+				.filter(
+					(event: { kind: string }) => event.kind === "issue_lead_changed",
+				)
+				.map((event: { payload: unknown }) => event.payload),
+		).toEqual([
+			{ previous: null, next: "bob" },
+			{ previous: "bob", next: null },
+		]);
+
+		// only User Members may be the Lead
+		for (const leadUserId of ["faux", "dave"]) {
+			const refused = await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Bad lead",
+				leadUserId,
+			});
+			expect(refused).toEqual({
+				status: 422,
+				body: { errors: { leadUserId: { code: "lead_invalid" } } },
+			});
+			expect(
+				await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+					leadUserId,
+				}),
+			).toEqual({
+				status: 422,
+				body: { errors: { leadUserId: { code: "lead_invalid" } } },
+			});
+		}
+
+		// a Viewer writes no Lead; an archived Project is read-only
+		const viewer = app(cara);
+		expect(
+			await viewer("POST", `/api/projects/${projectId}/issues`, {
+				title: "No",
+				leadUserId: "bob",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+				leadUserId: "bob",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		await call("POST", `/api/projects/${projectId}/archive`);
+		expect(
+			await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+				leadUserId: "bob",
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Late",
+				leadUserId: "bob",
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+	});
+
 	it("creates an Issue with its Type, Status and custom Fields, and reads it back", async () => {
 		await addUser(ada);
 		const call = app(ada);

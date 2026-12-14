@@ -4,6 +4,7 @@ import {
 	conversation,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
+	issue,
 	issueStatus,
 	issueType,
 	limits,
@@ -25,7 +26,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import type { Tx } from "./issue-refs.ts";
+import { recordIssueEvent, type Tx } from "./issue-refs.ts";
 
 export {
 	listAttention,
@@ -782,7 +783,7 @@ export async function removeMember(
 				"not_found",
 			);
 		// a User's private Project Conversations lose their Project context; the transcript stays theirs
-		if (input.actorKind === "user")
+		if (input.actorKind === "user") {
 			await tx
 				.update(conversation)
 				.set({ contextProjectId: null })
@@ -792,6 +793,28 @@ export async function removeMember(
 						eq(conversation.userId, input.actorId),
 					),
 				);
+			// this User can no longer be the Lead of any Issue in the Project
+			const cleared = await tx
+				.update(issue)
+				.set({ leadUserId: null, updatedAt: new Date() })
+				.where(
+					and(
+						eq(issue.projectId, projectId),
+						eq(issue.leadUserId, input.actorId),
+					),
+				)
+				.returning({ id: issue.id });
+			for (const row of cleared)
+				await recordIssueEvent(
+					tx,
+					projectId,
+					"user",
+					ownerId,
+					"issue_lead_changed",
+					row.id,
+					{ previous: input.actorId, next: null },
+				);
+		}
 		await recordMemberEvent(
 			tx,
 			projectId,

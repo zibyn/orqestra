@@ -41,6 +41,7 @@ import {
 	type IssueRelationKind,
 	type IssueType,
 	memberLabel,
+	NO_LEAD,
 	type ProjectMember,
 	type ProjectStatus,
 	priorityLabels,
@@ -58,6 +59,7 @@ export type Person = {
 	actorKind: "user" | "agent";
 	actorId: string;
 	name: string;
+	sponsor: string | null;
 	replies: boolean;
 };
 
@@ -67,6 +69,13 @@ function people(
 	members: ProjectMember[],
 	agent: AgentSummary,
 ): Person[] {
+	const sponsorOf = (agentId: string): string | null => {
+		const agentMember = members.find(
+			(member) => member.actorKind === "agent" && member.actorId === agentId,
+		);
+		if (!agentMember?.sponsorUserId) return null;
+		return memberName(members, "user", agentMember.sponsorUserId) || null;
+	};
 	const list = detail.participants.map((participant) => ({
 		key: `${participant.actorKind}:${participant.actorId}`,
 		actorKind: participant.actorKind,
@@ -76,6 +85,8 @@ function people(
 			participant.name ||
 			participant.email ||
 			participant.actorId,
+		sponsor:
+			participant.actorKind === "agent" ? sponsorOf(participant.actorId) : null,
 		replies:
 			participant.actorKind === "agent" && agent?.id === participant.actorId,
 	}));
@@ -90,6 +101,7 @@ function people(
 			actorKind: "agent",
 			actorId: agent.id,
 			name: agent.name,
+			sponsor: sponsorOf(agent.id),
 			replies: true,
 		});
 	return list;
@@ -160,6 +172,9 @@ export function IssueProperties({
 	fieldError,
 	fieldsError,
 	missingFields,
+	leadBusy,
+	leadError,
+	onLeadChange,
 	peopleBusy,
 	peopleError,
 	onAddParticipant,
@@ -184,6 +199,9 @@ export function IssueProperties({
 	fieldError: string;
 	fieldsError: string;
 	missingFields: TypeField[];
+	leadBusy: boolean;
+	leadError: string;
+	onLeadChange: (leadUserId: string | null) => void;
 	peopleBusy: boolean;
 	peopleError: string;
 	onAddParticipant: (member: ProjectMember) => void;
@@ -205,6 +223,12 @@ export function IssueProperties({
 		(member) => !personKeys.has(`${member.actorKind}:${member.actorId}`),
 	);
 	const agentMembers = members.filter((member) => member.actorKind === "agent");
+	const userMembers = members.filter((member) => member.actorKind === "user");
+	const leadName = issue.leadUserId
+		? (detail.lead?.name ??
+			detail.lead?.email ??
+			memberName(members, "user", issue.leadUserId))
+		: null;
 	const [wake, setWake] = useState(false);
 	const createdBy =
 		memberName(members, issue.createdByKind, issue.createdById) ||
@@ -430,8 +454,56 @@ export function IssueProperties({
 						</span>
 					)}
 				</Field>
+				<Field orientation="horizontal" className="gap-2">
+					<FieldLabel
+						htmlFor={canWrite ? "issue-property-lead" : undefined}
+						className="w-16 shrink-0 flex-none! text-muted-foreground"
+					>
+						{m.issue_lead()}
+					</FieldLabel>
+					{canWrite ? (
+						<Select
+							items={[
+								{ value: NO_LEAD, label: m.issue_lead_none() },
+								...userMembers.map((member) => ({
+									value: member.actorId,
+									label: memberLabel(member),
+								})),
+							]}
+							value={issue.leadUserId ?? NO_LEAD}
+							onValueChange={(value) => {
+								if (!value) return;
+								onLeadChange(value === NO_LEAD ? null : value);
+							}}
+						>
+							<SelectTrigger
+								id="issue-property-lead"
+								size="sm"
+								disabled={leadBusy}
+								className="min-w-0 flex-1"
+							>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectGroup>
+									<SelectItem value={NO_LEAD}>{m.issue_lead_none()}</SelectItem>
+									{userMembers.map((member) => (
+										<SelectItem key={member.actorId} value={member.actorId}>
+											{memberLabel(member)}
+										</SelectItem>
+									))}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+					) : (
+						<span className="min-w-0 flex-1 truncate text-sm">
+							{leadName ?? m.issue_lead_none()}
+						</span>
+					)}
+				</Field>
 			</FieldGroup>
 			{fieldError && <FieldError>{fieldError}</FieldError>}
+			{leadError && <FieldError>{leadError}</FieldError>}
 			<FieldSet className="flex flex-col gap-2 border-t pt-3">
 				<FieldLegend
 					variant="label"
@@ -526,9 +598,30 @@ export function IssueProperties({
 					<ul className="flex flex-wrap gap-2">
 						{persons.map((person) => (
 							<li key={person.key}>
-								<Badge variant="outline" className="gap-1">
+								<Badge
+									variant="outline"
+									className="gap-1"
+									title={
+										person.sponsor
+											? m.issue_agent_sponsor({ name: person.sponsor })
+											: undefined
+									}
+								>
 									{person.actorKind === "agent" && <BotIcon />}
+									{person.actorKind === "agent" && (
+										<span className="text-[10px] font-normal text-muted-foreground">
+											{m.issue_agent_badge()}
+										</span>
+									)}
 									<span>{person.name}</span>
+									{person.sponsor && (
+										<span
+											className="text-[10px] font-normal text-muted-foreground"
+											title={m.issue_agent_sponsor({ name: person.sponsor })}
+										>
+											{m.issue_agent_sponsor({ name: person.sponsor })}
+										</span>
+									)}
 									{person.replies && (
 										<span className="text-[10px] font-normal text-muted-foreground">
 											{m.issue_agent_replies()}

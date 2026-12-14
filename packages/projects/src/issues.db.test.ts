@@ -14,9 +14,12 @@ const {
 	attachField,
 	createField,
 	listActivity,
+	listAttention,
 	listIssueTypes,
 	listIssues,
 	listStatuses,
+	recordAssignedAttention,
+	removeMember,
 	removeParticipant,
 	addParticipant,
 	updateIssue,
@@ -227,6 +230,266 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				parentId: "00000000-0000-0000-0000-000000000000",
 			}),
 		).rejects.toMatchObject({ field: "parentId", code: "not_found" });
+	});
+
+	it("sets and clears an Issue's Lead, validating that it is a User Member and recording Activity", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addUser("eve", "eve@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		await addAgent("helper", "Helper");
+		await addAgentMember("owner", projectId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Lead me",
+		});
+
+		const saved = await updateIssue("user", "owner", projectId, issue.id, {
+			leadUserId: "ada",
+		});
+		expect(saved.leadUserId).toBe("ada");
+		const detail = await getIssue("user", "owner", projectId, issue.id);
+		expect(detail.issue.leadUserId).toBe("ada");
+		expect(detail.lead).toEqual({
+			id: "ada",
+			name: "ada",
+			email: "ada@x.io",
+		});
+		expect(
+			(await listIssues("user", "owner", projectId)).issues.find(
+				(row) => row.id === issue.id,
+			),
+		).toEqual(
+			expect.objectContaining({
+				leadUserId: "ada",
+				lead: { id: "ada", name: "ada", email: "ada@x.io" },
+			}),
+		);
+		expect(
+			detail.activity.filter((event) => event.kind === "issue_lead_changed"),
+		).toEqual([
+			expect.objectContaining({
+				subjectKind: "issue",
+				subjectId: issue.id,
+				payload: { previous: null, next: "ada" },
+			}),
+		]);
+
+		// an Agent or a non-Member cannot be the Lead
+		await expect(
+			updateIssue("user", "owner", projectId, issue.id, {
+				leadUserId: "helper",
+			}),
+		).rejects.toMatchObject({ field: "leadUserId", code: "lead_invalid" });
+		await expect(
+			updateIssue("user", "owner", projectId, issue.id, {
+				leadUserId: "eve",
+			}),
+		).rejects.toMatchObject({ field: "leadUserId", code: "lead_invalid" });
+
+		// the same Lead again is not a change
+		await updateIssue("user", "owner", projectId, issue.id, {
+			leadUserId: "ada",
+		});
+		expect(
+			(await getIssue("user", "owner", projectId, issue.id)).activity.filter(
+				(event) => event.kind === "issue_lead_changed",
+			),
+		).toHaveLength(1);
+
+		await updateIssue("user", "owner", projectId, issue.id, {
+			leadUserId: null,
+		});
+		const cleared = await getIssue("user", "owner", projectId, issue.id);
+		expect(cleared.issue.leadUserId).toBeNull();
+		expect(cleared.lead).toBeNull();
+		expect(
+			cleared.activity
+				.filter((event) => event.kind === "issue_lead_changed")
+				.map((event) => event.payload),
+		).toEqual([
+			{ previous: null, next: "ada" },
+			{ previous: "ada", next: null },
+		]);
+	});
+
+	it("sets a Lead when creating an Issue, with Activity and assigned Attention", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addUser("eve", "eve@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		await addAgent("helper", "Helper");
+		await addAgentMember("owner", projectId, {
+			agentId: "helper",
+			role: "editor",
+		});
+
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Lead from the start",
+			leadUserId: "ada",
+		});
+		expect(issue.leadUserId).toBe("ada");
+		const ownerView = await getIssue("user", "owner", projectId, issue.id);
+		expect(ownerView.lead).toEqual({
+			id: "ada",
+			name: "ada",
+			email: "ada@x.io",
+		});
+		expect(
+			ownerView.activity.find((event) => event.kind === "issue_lead_changed")
+				?.payload,
+		).toEqual({ previous: null, next: "ada" });
+		expect(
+			(await listAttention("ada")).items.map((row) => ({
+				reason: row.reason,
+				subjectId: row.subjectId,
+			})),
+		).toEqual([{ reason: "assigned", subjectId: issue.id }]);
+
+		await expect(
+			createIssue("user", "owner", projectId, {
+				title: "Bad lead",
+				leadUserId: "helper",
+			}),
+		).rejects.toMatchObject({ field: "leadUserId", code: "lead_invalid" });
+		await expect(
+			createIssue("user", "owner", projectId, {
+				title: "Bad lead",
+				leadUserId: "eve",
+			}),
+		).rejects.toMatchObject({ field: "leadUserId", code: "lead_invalid" });
+	});
+
+	it("clears a removed User Member's Lead on the Project's Issues and records Activity", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		const otherProjectId = await createProject("owner", { name: "Other" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", projectId, {
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", otherProjectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const ledByAda = await createIssue("user", "owner", projectId, {
+			title: "Ada leads",
+			leadUserId: "ada",
+		});
+		const ledByBob = await createIssue("user", "owner", projectId, {
+			title: "Bob leads",
+			leadUserId: "bob",
+		});
+		const elsewhere = await createIssue("user", "owner", otherProjectId, {
+			title: "Elsewhere",
+			leadUserId: "ada",
+		});
+
+		await removeMember("owner", projectId, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+
+		const cleared = await getIssue("user", "owner", projectId, ledByAda.id);
+		expect(cleared.issue.leadUserId).toBeNull();
+		expect(cleared.lead).toBeNull();
+		expect(
+			cleared.activity
+				.filter((event) => event.kind === "issue_lead_changed")
+				.map((event) => ({
+					actorKind: event.actorKind,
+					actorId: event.actorId,
+					payload: event.payload,
+				})),
+		).toEqual([
+			{
+				actorKind: "user",
+				actorId: "owner",
+				payload: { previous: null, next: "ada" },
+			},
+			{
+				actorKind: "user",
+				actorId: "owner",
+				payload: { previous: "ada", next: null },
+			},
+		]);
+		expect(
+			(await getIssue("user", "owner", projectId, ledByBob.id)).issue
+				.leadUserId,
+		).toBe("bob");
+		expect(
+			(await getIssue("user", "owner", otherProjectId, elsewhere.id)).issue
+				.leadUserId,
+		).toBe("ada");
+	});
+
+	it("writes the Lead an assigned Attention, reusing an unread one already on the Issue", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Lead me",
+		});
+
+		await updateIssue("user", "owner", projectId, issue.id, {
+			leadUserId: "ada",
+		});
+		expect((await listAttention("ada")).items).toEqual([
+			expect.objectContaining({
+				reason: "assigned",
+				subjectKind: "issue",
+				subjectId: issue.id,
+				actorKind: "user",
+				actorId: "owner",
+			}),
+		]);
+
+		// clearing and setting it again while the assigned Attention is unread keeps the one row
+		await updateIssue("user", "owner", projectId, issue.id, {
+			leadUserId: null,
+		});
+		await updateIssue("user", "owner", projectId, issue.id, {
+			leadUserId: "ada",
+		});
+		expect((await listAttention("ada")).items).toHaveLength(1);
+		// a Participant's own assigned Attention uses the same existing semantics
+		const second = await createIssue("user", "owner", projectId, {
+			title: "Already a participant",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		await recordAssignedAttention(
+			{ actorKind: "user", actorId: "ada" },
+			{ projectId, issueId: second.id },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		await updateIssue("user", "owner", projectId, second.id, {
+			leadUserId: "ada",
+		});
+		expect(
+			(await listAttention("ada")).items.filter(
+				(row) => row.subjectId === second.id,
+			),
+		).toHaveLength(1);
 	});
 
 	it("keeps the number immutable when an Issue is updated", async () => {

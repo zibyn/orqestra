@@ -21,6 +21,7 @@ import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { Links } from "#/components/Links";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
+import { Badge } from "#/components/ui/badge";
 import {
 	Breadcrumb,
 	BreadcrumbItem,
@@ -30,6 +31,14 @@ import {
 	BreadcrumbSeparator,
 } from "#/components/ui/breadcrumb";
 import { Button } from "#/components/ui/button";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuGroup,
+	DropdownMenuItem,
+	DropdownMenuLabel,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { api, ok } from "#/lib/api";
@@ -42,12 +51,15 @@ import {
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
+	agentStatusLabels,
 	dueDateParam,
 	type IssueDetail,
 	type IssueListSummary,
 	type IssueRelationKind,
 	type IssueType,
+	issueAgentStatus,
 	issueErrorText,
+	memberLabel,
 	type ProjectMember,
 	type ProjectStatus,
 	type TypeField,
@@ -130,6 +142,8 @@ export function IssueDetailView({
 	const [saveError, setSaveError] = useState("");
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
 	const [missingFields, setMissingFields] = useState<TypeField[]>([]);
+	const [leadBusy, setLeadBusy] = useState(false);
+	const [leadError, setLeadError] = useState("");
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
 	const [relationsBusy, setRelationsBusy] = useState(false);
@@ -145,6 +159,26 @@ export function IssueDetailView({
 	const fields = typeFields[draft.typeId] ?? [];
 	const subIssues = [...detail.subIssues].sort((a, b) => a.number - b.number);
 	const issueById = new Map(issues.map((item) => [item.id, item]));
+	const agentParticipants = detail.participants.filter(
+		(participant) => participant.actorKind === "agent",
+	);
+	const agentMembers = members.filter((member) => member.actorKind === "agent");
+	const primaryAgent =
+		comments.agent &&
+		agentParticipants.some(
+			(participant) => participant.actorId === comments.agent?.id,
+		)
+			? comments.agent
+			: agentParticipants[0]
+				? {
+						id: agentParticipants[0].actorId,
+						name:
+							memberName(members, "agent", agentParticipants[0].actorId) ||
+							agentParticipants[0].name ||
+							agentParticipants[0].actorId,
+					}
+				: null;
+	const agentStatus = issueAgentStatus(comments);
 
 	const updateDraft = useCallback((next: IssueDraft) => {
 		draftRef.current = next;
@@ -405,6 +439,33 @@ export function IssueDetailView({
 		}
 	}
 
+	async function changeLead(leadUserId: string | null) {
+		if ((issue.leadUserId ?? null) === leadUserId) return;
+		setLeadBusy(true);
+		setLeadError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.patch({ leadUserId }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setLeadError(issueErrorText(e));
+		} finally {
+			setLeadBusy(false);
+		}
+	}
+
+	function openDiscussion() {
+		const section = document.getElementById("issue-discussion");
+		section?.scrollIntoView({ behavior: "smooth", block: "start" });
+		section
+			?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
+			?.focus({ preventScroll: true });
+	}
+
 	async function addParticipant(member: ProjectMember) {
 		setPeopleBusy(true);
 		setPeopleError("");
@@ -644,6 +705,76 @@ export function IssueDetailView({
 					</div>
 					{error && <FieldError>{error}</FieldError>}
 				</header>
+
+				{primaryAgent && (
+					<div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-sm">
+						<BotIcon className="size-4 shrink-0" />
+						<span className="font-medium">{primaryAgent.name}</span>
+						<Badge
+							variant="outline"
+							title={m.issue_agent_status_title()}
+							className="gap-1.5"
+						>
+							<span
+								className={cn(
+									"size-1.5 rounded-full",
+									agentStatus === "running"
+										? "animate-pulse bg-signal"
+										: agentStatus === "failed"
+											? "bg-destructive"
+											: agentStatus === "waiting"
+												? "bg-amber-500"
+												: "bg-muted-foreground/50",
+								)}
+							/>
+							{agentStatusLabels[agentStatus]()}
+						</Badge>
+						<div className="ml-auto flex items-center gap-1">
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={openDiscussion}
+							>
+								{m.issue_agent_open_discussion()}
+							</Button>
+							{canWrite && (
+								<DropdownMenu>
+									<DropdownMenuTrigger
+										render={
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={peopleBusy || agentMembers.length === 0}
+											/>
+										}
+									>
+										<BotIcon data-icon="inline-start" />
+										{m.issue_assign()}
+									</DropdownMenuTrigger>
+									<DropdownMenuContent align="end">
+										<DropdownMenuGroup>
+											<DropdownMenuLabel>
+												{m.issue_assign_agent()}
+											</DropdownMenuLabel>
+											{agentMembers.map((member) => (
+												<DropdownMenuItem
+													key={member.actorId}
+													onClick={() =>
+														void assignAgent(member.actorId, false)
+													}
+												>
+													{memberLabel(member)}
+												</DropdownMenuItem>
+											))}
+										</DropdownMenuGroup>
+									</DropdownMenuContent>
+								</DropdownMenu>
+							)}
+						</div>
+					</div>
+				)}
 
 				{!canWrite && (
 					<p className="rounded-lg border border-dashed px-4 py-3 text-sm text-muted-foreground">
@@ -904,6 +1035,9 @@ export function IssueDetailView({
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
 						fieldsError={saveErrorTarget === "fields" ? saveError : ""}
 						missingFields={missingFields}
+						leadBusy={leadBusy}
+						leadError={leadError}
+						onLeadChange={(leadUserId) => void changeLead(leadUserId)}
 						peopleBusy={peopleBusy}
 						peopleError={peopleError}
 						onAddParticipant={(member) => void addParticipant(member)}

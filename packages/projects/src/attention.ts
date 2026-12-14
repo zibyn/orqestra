@@ -20,6 +20,7 @@ import {
 	sql,
 } from "drizzle-orm";
 import { ProjectError, requireMember } from "./index.ts";
+import type { Tx } from "./issue-refs.ts";
 
 export type { AttentionReason };
 
@@ -320,6 +321,35 @@ export async function recordAssignedAttention(
 		actorKind: actor.actorKind,
 		actorId: actor.actorId,
 	});
+}
+
+/**
+ * Writes the same `assigned` Attention row inside the caller's transaction, so an Issue change and its Inbox row
+ * commit together. The caller has already checked that the target is a User Member and the Issue belongs to the
+ * Project; an unread row for the same Issue already present is reused.
+ */
+export async function recordAssignedAttentionIn(
+	tx: Tx,
+	participant: { actorKind: ProjectMemberKind; actorId: string },
+	context: IssueAttentionContext,
+	actor: AttentionActor,
+): Promise<void> {
+	if (participant.actorKind !== "user") return;
+	await tx.execute(sql`
+		insert into attention
+			(user_id, project_id, reason, subject_kind, subject_id, actor_kind, actor_id, created_at)
+		select
+			${participant.actorId}, ${context.projectId}::uuid, 'assigned', 'issue', ${context.issueId},
+			${actor.actorKind}, ${actor.actorId}, clock_timestamp()
+		where not exists (
+			select 1 from attention
+			where user_id = ${participant.actorId}
+				and reason = 'assigned'
+				and subject_kind = 'issue'
+				and subject_id = ${context.issueId}
+				and read_at is null
+		)
+	`);
 }
 
 /** What a Question or a failed Run needs to find everyone who should hear about it. */

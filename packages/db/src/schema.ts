@@ -277,6 +277,8 @@ export const issue = pgTable(
 		parentId: uuid("parent_id").references((): AnyPgColumn => issue.id, {
 			onDelete: "set null",
 		}),
+		// the optional human Lead: a User Member of the Project, not a permission; null when none
+		leadUserId: text("lead_user_id"),
 		// no cascade: a Type in use cannot be deleted
 		typeId: uuid("type_id")
 			.notNull()
@@ -318,6 +320,7 @@ export const issue = pgTable(
 		check("issue_body_length", sql`char_length(${table.body}) <= 20000`),
 		check("issue_parent_not_self", sql`${table.parentId} <> ${table.id}`),
 		index("issue_parent_idx").on(table.projectId, table.parentId),
+		index("issue_lead_idx").on(table.projectId, table.leadUserId),
 		index("issue_project_idx").on(
 			table.projectId,
 			table.statusId,
@@ -449,6 +452,7 @@ export type ProjectEventKind =
 	| "issue_created"
 	| "issue_deleted"
 	| "status_changed"
+	| "issue_lead_changed"
 	| "issue_participant_added"
 	| "issue_participant_removed"
 	| "issue_parent_changed"
@@ -889,7 +893,7 @@ export const projectEvent = pgTable(
 		check(
 			"project_event_kind",
 			sql`${table.kind} in (
-				'issue_created', 'issue_deleted', 'status_changed',
+				'issue_created', 'issue_deleted', 'status_changed', 'issue_lead_changed',
 				'issue_participant_added', 'issue_participant_removed',
 				'issue_parent_changed',
 				'issue_relation_added', 'issue_relation_removed',

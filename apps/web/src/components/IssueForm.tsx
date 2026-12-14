@@ -50,6 +50,7 @@ import {
 	issueErrorText,
 	issueFieldParams,
 	memberLabel,
+	NO_LEAD,
 	type ProjectMember,
 	type ProjectStatus,
 	priorityLabels,
@@ -502,6 +503,7 @@ export function IssueForm({
 	const [parentId, setParentId] = useState<string | null>(
 		initialParent?.id ?? null,
 	);
+	const [leadUserId, setLeadUserId] = useState<string | null>(null);
 	const [typeTouched, setTypeTouched] = useState(false);
 	const [priorityTouched, setPriorityTouched] = useState(false);
 	const [participantKeys, setParticipantKeys] = useState<string[]>([]);
@@ -522,6 +524,7 @@ export function IssueForm({
 		(member) =>
 			!(member.actorKind === "user" && member.actorId === currentUserId),
 	);
+	const userMembers = members.filter((member) => member.actorKind === "user");
 
 	function changeField(key: string, value: unknown) {
 		setValues((current) => ({ ...current, [key]: value }));
@@ -547,6 +550,7 @@ export function IssueForm({
 		setPriority(initialParent?.priority ?? "normal");
 		setDue("");
 		setParentId(initialParent?.id ?? null);
+		setLeadUserId(null);
 		setTypeTouched(false);
 		setPriorityTouched(false);
 		setParticipantKeys([]);
@@ -612,6 +616,7 @@ export function IssueForm({
 								actorId: id.join(":"),
 							};
 						}),
+						leadUserId: leadUserId ?? undefined,
 						fields: fields.length
 							? issueFieldParams(fields, values)
 							: undefined,
@@ -767,6 +772,40 @@ export function IssueForm({
 							{(Object.keys(priorityLabels) as IssuePriority[]).map((value) => (
 								<SelectItem key={value} value={value}>
 									{priorityLabels[value]()}
+								</SelectItem>
+							))}
+						</SelectGroup>
+					</SelectContent>
+				</Select>
+
+				<Select
+					items={[
+						{ value: NO_LEAD, label: m.issue_lead_none() },
+						...userMembers.map((member) => ({
+							value: member.actorId,
+							label: memberLabel(member),
+						})),
+					]}
+					value={leadUserId ?? NO_LEAD}
+					onValueChange={(value) => {
+						if (!value) return;
+						setLeadUserId(value === NO_LEAD ? null : value);
+					}}
+				>
+					<SelectTrigger
+						aria-label={m.issue_lead()}
+						size="sm"
+						className={pillTriggerClass}
+					>
+						<span className={pillLabelClass}>{m.issue_lead()}</span>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectGroup>
+							<SelectItem value={NO_LEAD}>{m.issue_lead_none()}</SelectItem>
+							{userMembers.map((member) => (
+								<SelectItem key={member.actorId} value={member.actorId}>
+									{memberLabel(member)}
 								</SelectItem>
 							))}
 						</SelectGroup>
