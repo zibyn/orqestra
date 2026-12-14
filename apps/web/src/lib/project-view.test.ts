@@ -19,6 +19,7 @@ import {
 	orderIssues,
 	type ProjectViewConfig,
 	parseIssueView,
+	patchIssueView,
 	resolveIssueView,
 	viewConfigFromIssueView,
 } from "./project-view";
@@ -467,6 +468,101 @@ describe("saved views", () => {
 				savedViewId: "all",
 			}),
 		).toEqual({ viewId: "all" });
+	});
+});
+
+describe("patchIssueView", () => {
+	const defaultConfig: ProjectViewConfig = {
+		view: "board",
+		group: "status",
+		order: "updated",
+		typeId: null,
+		statusId: null,
+		priority: null,
+		person: "all",
+		q: "",
+		display: ["status", "priority", "participants", "links", "updated"],
+	};
+	const savedView = {
+		id: "saved-1",
+		scope: "shared" as const,
+		ownerUserId: null,
+		isDefault: true,
+		config: {
+			...defaultConfig,
+			view: "list" as const,
+			priority: "high" as const,
+		},
+	};
+
+	it("leaves a built-in or saved view when a filter, search or display setting changes", () => {
+		const active = resolveIssueView({ viewId: "active" }, [], "user-1");
+		const filtered = patchIssueView(active, { priority: "urgent" });
+		expect(filtered.savedViewId).toBeUndefined();
+		expect(filtered.statusTypes).toEqual(["todo", "active"]);
+		expect(issueViewSearch(filtered)).toEqual({
+			statusTypes: "todo,active",
+			priority: "urgent",
+		});
+		expect(
+			resolveIssueView(issueViewSearch(filtered), [], "user-1"),
+		).toMatchObject({
+			statusTypes: ["todo", "active"],
+			priority: "urgent",
+		});
+
+		const saved = resolveIssueView({}, [savedView], "user-1");
+		const searched = patchIssueView(saved, { q: "crash" });
+		expect(searched.savedViewId).toBeUndefined();
+		expect(issueViewSearch(searched)).toEqual({
+			view: "list",
+			priority: "high",
+			q: "crash",
+		});
+		const displayed = patchIssueView(saved, { display: ["status"] });
+		expect(displayed.savedViewId).toBeUndefined();
+		expect(issueViewSearch(displayed)).toEqual({
+			view: "list",
+			priority: "high",
+			display: "status",
+		});
+	});
+
+	it("clears all filters from a saved view and serializes the reset URL", () => {
+		const saved = resolveIssueView(
+			{},
+			[
+				{
+					...savedView,
+					config: {
+						...defaultConfig,
+						typeId: "type-1",
+						statusId: "status-1",
+						statusTypes: ["todo", "active"],
+						person: "me",
+						q: "crash",
+					},
+				},
+			],
+			"user-1",
+		);
+		const cleared = patchIssueView(saved, {
+			type: null,
+			status: null,
+			statusTypes: undefined,
+			priority: null,
+			person: "all",
+			q: "",
+		});
+		expect(cleared.savedViewId).toBeUndefined();
+		expect(issueViewSearch(cleared)).toEqual({});
+	});
+
+	it("keeps a view id when the change explicitly selects one", () => {
+		const active = resolveIssueView({ viewId: "active" }, [], "user-1");
+		expect(patchIssueView(active, { savedViewId: "all" }).savedViewId).toBe(
+			"all",
+		);
 	});
 });
 

@@ -63,6 +63,7 @@ import {
 	moveHighlight,
 	orderIssues,
 	parseIssueView,
+	patchIssueView,
 	resolveIssueView,
 } from "#/lib/project-view";
 import { errorText } from "#/lib/save-errors";
@@ -200,6 +201,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			fields,
 			typeFields,
 			updates: updatePage.updates,
+			updatesNext: updatePage.next,
 			issueStats: stats.issues,
 			views,
 			templates,
@@ -229,6 +231,7 @@ function ProjectView() {
 		fields,
 		typeFields,
 		updates,
+		updatesNext,
 		issueStats,
 		views,
 		templates,
@@ -256,10 +259,7 @@ function ProjectView() {
 	const setIssueView = useCallback(
 		(patch: Partial<IssueView>) => {
 			setHighlightedIssueId(null);
-			const next = { ...issueView, ...patch };
-			if (!("savedViewId" in patch) || !next.savedViewId)
-				delete next.savedViewId;
-			if (next.statusTypes === undefined) delete next.statusTypes;
+			const next = patchIssueView(issueView, patch);
 			void routeNavigate({
 				search: (prev) => ({
 					tab: prev.tab,
@@ -600,6 +600,7 @@ function ProjectView() {
 									<ProjectOverview
 										project={project}
 										updates={updates}
+										updatesNext={updatesNext}
 										issueStats={issueStats}
 										members={members}
 										activity={activity}
