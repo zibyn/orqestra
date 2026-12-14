@@ -156,6 +156,7 @@ type MarkdownEditorProps = {
 	value: string;
 	onChange: (value: string, selectionStart: number) => void;
 	placeholder?: string;
+	maxLength?: number;
 	rows?: number;
 	minHeight?: string;
 	disabled?: boolean;
@@ -181,6 +182,7 @@ export function MarkdownEditor({
 	value,
 	onChange,
 	placeholder,
+	maxLength,
 	rows = 3,
 	minHeight,
 	disabled = false,
@@ -319,6 +321,7 @@ export function MarkdownEditor({
 					aria-invalid={ariaInvalid ? true : undefined}
 					value={value}
 					rows={rows}
+					maxLength={maxLength}
 					placeholder={placeholder}
 					disabled={disabled}
 					style={style}

@@ -130,6 +130,7 @@ export function ProjectStatuses({
 			await router.invalidate();
 		} catch (e) {
 			setError(statusErrorText(e));
+			await router.invalidate();
 		} finally {
 			setBusy(false);
 		}

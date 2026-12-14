@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ChevronLeftIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FieldsSettings } from "#/components/FieldsSettings";
 import { IssueTypesSettings } from "#/components/IssueTypesSettings";
 import { ProjectMembers } from "#/components/ProjectMembers";
@@ -52,6 +52,7 @@ import type {
 } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import { type UsagePreset, usageRange } from "#/lib/usage";
+import { useDebouncedSave } from "#/lib/use-debounced-save";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
@@ -350,9 +351,12 @@ export function ProjectSettings({
 
 type GeneralDraft = { name: string; description: string };
 
-const generalDraft = (project: SettingsProject): GeneralDraft => ({
-	name: project.name,
-	description: project.description ?? "",
+const sameGeneralDraft = (a: GeneralDraft, b: GeneralDraft) =>
+	a.name === b.name && a.description === b.description;
+
+const generalDraftPatch = (draft: GeneralDraft): GeneralDraft => ({
+	name: draft.name.trim(),
+	description: draft.description,
 });
 
 /** The Project's name and description, display-first inline fields that autosave. */
@@ -364,113 +368,29 @@ function ProjectGeneral({
 	canWrite: boolean;
 }) {
 	const router = useRouter();
-	const [name, setName] = useState(project.name);
-	const [description, setDescription] = useState(project.description ?? "");
-	const [status, setStatus] = useState<"saving" | "saved" | "failed">();
-	const draftRef = useRef<GeneralDraft>(generalDraft(project));
-	const savedRef = useRef<GeneralDraft>(generalDraft(project));
-	const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const savingRef = useRef(false);
-
-	function clearTimer() {
-		if (timerRef.current) {
-			clearTimeout(timerRef.current);
-			timerRef.current = null;
-		}
-	}
-
-	function scheduleSave() {
-		clearTimer();
-		timerRef.current = setTimeout(() => {
-			timerRef.current = null;
-			void save();
-		}, 800);
-	}
-
-	// adopt server changes while there is no unsaved draft
-	useEffect(() => {
-		const next = { name: project.name, description: project.description ?? "" };
-		if (
-			draftRef.current.name === savedRef.current.name &&
-			draftRef.current.description === savedRef.current.description
-		) {
-			savedRef.current = next;
-			draftRef.current = next;
-			setName(next.name);
-			setDescription(next.description);
-		}
-	}, [project.name, project.description]);
-
-	useEffect(
-		() => () => {
-			if (timerRef.current) clearTimeout(timerRef.current);
-		},
-		[],
+	const server = useMemo(
+		() => ({ name: project.name, description: project.description ?? "" }),
+		[project.name, project.description],
 	);
-
-	async function save() {
-		if (!canWrite || savingRef.current) return;
-		const draft = draftRef.current;
-		const patch = { name: draft.name.trim(), description: draft.description };
-		if (
-			patch.name === savedRef.current.name &&
-			patch.description === savedRef.current.description
-		)
-			return;
-		clearTimer();
-		savingRef.current = true;
-		setStatus("saving");
-		let saved = false;
-		try {
+	const {
+		value: draft,
+		change,
+		status,
+		flush,
+	} = useDebouncedSave({
+		server,
+		canWrite,
+		normalize: generalDraftPatch,
+		equal: sameGeneralDraft,
+		save: async (patch) => {
 			const { error } = await api()
 				.api.projects({ id: project.id })
 				.patch(patch);
-			if (error) {
-				setStatus("failed");
-			} else {
-				savedRef.current = patch;
-				saved = true;
-				if (
-					draftRef.current.name.trim() === patch.name &&
-					draftRef.current.description === patch.description
-				) {
-					draftRef.current = patch;
-					setName(patch.name);
-					setDescription(patch.description);
-				}
-				setStatus("saved");
-				await router.invalidate();
-			}
-		} catch {
-			setStatus("failed");
-		} finally {
-			savingRef.current = false;
-			if (
-				saved &&
-				(draftRef.current.name.trim() !== savedRef.current.name ||
-					draftRef.current.description !== savedRef.current.description)
-			)
-				scheduleSave();
-		}
-	}
-
-	function edit(next: GeneralDraft) {
-		draftRef.current = next;
-		setName(next.name);
-		setDescription(next.description);
-		setStatus((current) => (current === "saving" ? current : undefined));
-		scheduleSave();
-	}
-
-	function blur() {
-		clearTimer();
-		void save();
-	}
-
-	function retry() {
-		clearTimer();
-		void save();
-	}
+			if (error) return false;
+			await router.invalidate();
+			return true;
+		},
+	});
 
 	return (
 		<Card>
@@ -487,13 +407,16 @@ function ProjectGeneral({
 							</FieldLabel>
 							<Input
 								id="settings-project-name"
-								value={name}
+								value={draft.name}
 								maxLength={100}
 								className="h-auto border-transparent px-2 py-1.5 text-base font-medium shadow-none hover:border-input focus-visible:border-ring"
 								onChange={(event) =>
-									edit({ ...draftRef.current, name: event.currentTarget.value })
+									change((current) => ({
+										...current,
+										name: event.currentTarget.value,
+									}))
 								}
-								onBlur={blur}
+								onBlur={flush}
 							/>
 						</Field>
 						<Field>
@@ -502,17 +425,17 @@ function ProjectGeneral({
 							</FieldLabel>
 							<Textarea
 								id="settings-project-description"
-								value={description}
+								value={draft.description}
 								maxLength={500}
 								rows={3}
 								className="border-transparent px-2 py-1.5 shadow-none hover:border-input focus-visible:border-ring"
 								onChange={(event) =>
-									edit({
-										...draftRef.current,
+									change((current) => ({
+										...current,
 										description: event.currentTarget.value,
-									})
+									}))
 								}
-								onBlur={blur}
+								onBlur={flush}
 							/>
 						</Field>
 						<div
@@ -539,7 +462,7 @@ function ProjectGeneral({
 										type="button"
 										variant="outline"
 										size="sm"
-										onClick={retry}
+										onClick={flush}
 									>
 										{m.settings_retry()}
 									</Button>

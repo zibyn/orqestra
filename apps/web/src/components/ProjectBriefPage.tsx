@@ -1,8 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Button } from "#/components/ui/button";
 import { api } from "#/lib/api";
+import { useDebouncedSave } from "#/lib/use-debounced-save";
 import { m } from "#/paraglide/messages";
 
 /**
@@ -19,87 +19,18 @@ export function ProjectBriefPage({
 	canWrite: boolean;
 }) {
 	const router = useRouter();
-	const [value, setValue] = useState(brief);
-	const [status, setStatus] = useState<"saving" | "saved" | "failed">();
-	const valueRef = useRef(brief);
-	const savedRef = useRef(brief);
-	const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const savingRef = useRef(false);
-
-	function clearTimer() {
-		if (timerRef.current) {
-			clearTimeout(timerRef.current);
-			timerRef.current = null;
-		}
-	}
-
-	function scheduleSave() {
-		clearTimer();
-		timerRef.current = setTimeout(() => {
-			timerRef.current = null;
-			void save();
-		}, 800);
-	}
-
-	// adopt a reloaded/invalidated Brief while there is no unsaved draft
-	useEffect(() => {
-		if (valueRef.current !== savedRef.current) return;
-		valueRef.current = brief;
-		savedRef.current = brief;
-		setValue(brief);
-	}, [brief]);
-
-	useEffect(
-		() => () => {
-			if (timerRef.current) clearTimeout(timerRef.current);
-		},
-		[],
-	);
-
-	async function save() {
-		if (!canWrite || savingRef.current) return;
-		const target = valueRef.current;
-		if (target === savedRef.current) return;
-		clearTimer();
-		savingRef.current = true;
-		setStatus("saving");
-		let saved = false;
-		try {
+	const { value, change, status, flush } = useDebouncedSave({
+		server: brief,
+		canWrite,
+		save: async (next) => {
 			const { error } = await api()
 				.api.projects({ id: projectId })
-				.patch({ brief: target });
-			if (error) {
-				setStatus("failed");
-			} else {
-				savedRef.current = target;
-				saved = true;
-				setStatus(valueRef.current === target ? "saved" : undefined);
-				await router.invalidate();
-			}
-		} catch {
-			setStatus("failed");
-		} finally {
-			savingRef.current = false;
-			if (saved && valueRef.current !== savedRef.current) scheduleSave();
-		}
-	}
-
-	function change(next: string) {
-		valueRef.current = next;
-		setValue(next);
-		setStatus((current) => (current === "saving" ? current : undefined));
-		scheduleSave();
-	}
-
-	function blur() {
-		clearTimer();
-		void save();
-	}
-
-	function retry() {
-		clearTimer();
-		void save();
-	}
+				.patch({ brief: next });
+			if (error) return false;
+			await router.invalidate();
+			return true;
+		},
+	});
 
 	return (
 		<div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
@@ -117,7 +48,8 @@ export function ProjectBriefPage({
 					ariaLabel={m.project_brief()}
 					value={value}
 					onChange={(next) => change(next)}
-					onBlur={blur}
+					onBlur={flush}
+					maxLength={20000}
 					rows={14}
 					minHeight="22rem"
 					placeholder={m.project_brief_placeholder()}
@@ -146,7 +78,7 @@ export function ProjectBriefPage({
 										type="button"
 										variant="outline"
 										size="sm"
-										onClick={retry}
+										onClick={flush}
 									>
 										{m.settings_retry()}
 									</Button>

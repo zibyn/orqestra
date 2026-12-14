@@ -92,6 +92,7 @@ export function IssueTypesSettings({
 			await router.invalidate();
 		} catch (e) {
 			setError(issueErrorText(e));
+			await router.invalidate();
 		} finally {
 			setBusy(false);
 		}
