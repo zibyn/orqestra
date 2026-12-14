@@ -8,7 +8,7 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { CommentFeed } from "#/components/CommentFeed";
+import { IssueTimeline } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
 import { IssueFieldInputs } from "#/components/IssueForm";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
@@ -43,7 +43,7 @@ import {
 	type TypeField,
 	type TypeFields,
 } from "#/lib/issues";
-import { type ActorKind, memberName, threadTime } from "#/lib/threads";
+import { type ActorKind, memberName } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
@@ -57,14 +57,6 @@ type ProjectSummary = {
 
 type SaveState = "idle" | "saving" | "saved" | "failed";
 type ErrorTarget = "" | "title" | "body" | "properties" | "fields";
-
-const eventLabels: Record<string, () => string> = {
-	issue_created: m.activity_issue_created,
-	issue_deleted: m.activity_issue_deleted,
-	status_changed: m.activity_status_changed,
-	issue_participant_added: m.activity_issue_participant_added,
-	issue_participant_removed: m.activity_issue_participant_removed,
-};
 
 /** A custom Field's stored value as the reader sees it, with select and person values shown by name. */
 function fieldText(
@@ -736,14 +728,6 @@ export function IssueDetailView({
 							)}
 						</section>
 
-						<CommentFeed
-							projectId={project.id}
-							issueId={issue.id}
-							page={comments}
-							members={members}
-							canWrite={canWrite}
-						/>
-
 						<Links
 							projectId={project.id}
 							issueId={issue.id}
@@ -751,35 +735,15 @@ export function IssueDetailView({
 							canWrite={canWrite}
 						/>
 
-						<section className="flex flex-col gap-3">
-							<h2 className="text-sm font-medium text-muted-foreground">
-								{m.issue_activity()}
-							</h2>
-							{detail.activity.length === 0 ? (
-								<p className="text-sm text-muted-foreground">
-									{m.issue_activity_none()}
-								</p>
-							) : (
-								<ul className="flex flex-col divide-y rounded-xl border">
-									{detail.activity.map((event) => (
-										<li
-											key={event.id}
-											className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm"
-										>
-											<span className="font-medium">
-												{event.actorKind === "system"
-													? m.activity_system()
-													: memberName(members, event.actorKind, event.actorId)}
-											</span>
-											{(eventLabels[event.kind] ?? (() => event.kind))()}
-											<span className="ml-auto text-xs text-muted-foreground">
-												{threadTime(event.createdAt, locale)}
-											</span>
-										</li>
-									))}
-								</ul>
-							)}
-						</section>
+						<IssueTimeline
+							key={issue.id}
+							projectId={project.id}
+							issueId={issue.id}
+							page={comments}
+							activity={detail.activity}
+							members={members}
+							canWrite={canWrite}
+						/>
 					</main>
 
 					<IssueProperties
