@@ -590,6 +590,10 @@ export const conversation = pgTable(
 			.where(
 				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
 			),
+		// the global Agents page's top-level Agent sessions, newest first
+		index("conversation_agent_idx")
+			.on(table.updatedAt.desc(), table.id.desc())
+			.where(sql`${table.parentId} is null and ${table.agentId} is not null`),
 	],
 );
 
