@@ -49,6 +49,9 @@ export const filterInbox = (items: AttentionItem[], group: InboxGroup) =>
 /** The tabs My Work splits its Issues into. */
 export type MyWorkTab = "leading" | "participating" | "created" | "sponsored";
 
+/** How many Issues the User has in each My Work tab, across every page. */
+export type MyWorkCounts = Record<MyWorkTab, number>;
+
 export const myWorkTabs = [
 	{ value: "leading", label: m.my_work_tab_leading },
 	{ value: "participating", label: m.my_work_tab_participating },

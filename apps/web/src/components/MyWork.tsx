@@ -1,8 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { InboxIcon, UsersIcon } from "lucide-react";
+import { InboxIcon, Loader2Icon, UsersIcon } from "lucide-react";
 import { Badge } from "#/components/ui/badge";
+import { Button } from "#/components/ui/button";
 import {
 	groupMyWork,
+	type MyWorkCounts,
 	type MyWorkItem,
 	type MyWorkParticipant,
 	type MyWorkTab,
@@ -23,12 +25,22 @@ const emptyHints: Record<MyWorkTab, () => string> = {
 /** The Issues the User leads, takes part in, created or a sponsored Agent works on, newest activity first. */
 export function MyWorkView({
 	items,
+	counts,
 	tab,
 	onTab,
+	hasMore,
+	loadingMore,
+	loadError,
+	onLoadMore,
 }: {
 	items: MyWorkItem[];
+	counts: MyWorkCounts;
 	tab: MyWorkTab;
 	onTab: (tab: MyWorkTab) => void;
+	hasMore: boolean;
+	loadingMore: boolean;
+	loadError: string;
+	onLoadMore: () => void;
 }) {
 	const locale = getLocale();
 	const groups = groupMyWork(items);
@@ -67,7 +79,7 @@ export function MyWorkView({
 							>
 								{item.label()}
 								<span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">
-									{groups[item.value].length}
+									{counts[item.value]}
 								</span>
 							</button>
 						);
@@ -82,13 +94,34 @@ export function MyWorkView({
 							</li>
 						))}
 					</ul>
-				) : (
+				) : counts[tab] === 0 ? (
 					<div className="flex flex-col items-center gap-2 rounded-xl border border-dashed py-12 text-center">
 						<InboxIcon className="size-8 text-muted-foreground" />
 						<p className="text-lg font-medium">{m.my_work_empty_title()}</p>
 						<p className="max-w-md text-sm text-muted-foreground">
 							{emptyHints[tab]()}
 						</p>
+					</div>
+				) : null}
+
+				{hasMore && (
+					<div className="flex flex-col items-center gap-2">
+						<Button
+							variant="outline"
+							disabled={loadingMore}
+							onClick={onLoadMore}
+						>
+							{loadingMore && (
+								<Loader2Icon
+									data-icon="inline-start"
+									className="animate-spin"
+								/>
+							)}
+							{m.my_work_load_more()}
+						</Button>
+						{loadError && (
+							<p className="text-sm text-destructive">{loadError}</p>
+						)}
 					</div>
 				)}
 			</div>
