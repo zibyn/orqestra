@@ -17,6 +17,7 @@ import {
 	getRouteApi,
 	notFound,
 	redirect,
+	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
 import {
@@ -31,6 +32,7 @@ import {
 	FileIcon,
 	FolderKanbanIcon,
 	Loader2Icon,
+	PlusIcon,
 	RotateCcwIcon,
 	SquareIcon,
 	Undo2Icon,
@@ -49,6 +51,7 @@ import { MessageResponse } from "#/components/ai-elements/message";
 import { Reasoning } from "#/components/ai-elements/reasoning";
 import { type Choice, Composer } from "#/components/Composer";
 import { FormSheet, useSheet } from "#/components/ConsolePage";
+import { IssueForm } from "#/components/IssueForm";
 import { TaskForm } from "#/components/TaskForm";
 import {
 	Attachment,
@@ -108,10 +111,12 @@ import {
 } from "#/components/ui/trace";
 import { api, ok } from "#/lib/api";
 import { fileSize } from "#/lib/format";
+import type { TypeFields } from "#/lib/issues";
 import { nextFirings } from "#/lib/next-firing";
 import {
 	messageReferences,
 	projectBanner,
+	projectConversationIssueDraft,
 	referenceLabel,
 } from "#/lib/project-conversations";
 import { groupSteps } from "#/lib/steps";
@@ -139,7 +144,32 @@ export const Route = createFileRoute("/_app/c/$conversationId")({
 				to: "/projects/$projectId/threads/$threadId",
 				params: { projectId: view.project.id, threadId: view.id },
 			});
-		return data;
+		// a private Project Conversation can create an Issue from its Chat: the form needs the Project's Types,
+		// their Fields, its Statuses and its Members
+		const projectId = view.private ? view.contextProjectId : undefined;
+		if (!projectId) return { ...data, issueForm: undefined };
+		const [members, statuses, types] = await Promise.all([
+			ok(api().api.projects({ id: projectId }).members.get()),
+			ok(api().api.projects({ id: projectId }).statuses.get()),
+			ok(api().api.projects({ id: projectId })["issue-types"].get()),
+		]);
+		const typeFieldLists = await Promise.all(
+			types.map((type) =>
+				ok(
+					api()
+						.api.projects({ id: projectId })
+						["issue-types"]({ typeId: type.id })
+						.fields.get(),
+				),
+			),
+		);
+		const typeFields: TypeFields = Object.fromEntries(
+			types.map((type, index) => [type.id, typeFieldLists[index]]),
+		);
+		return {
+			...data,
+			issueForm: { members, statuses, types, typeFields },
+		};
 	},
 	component: ConversationView,
 });
@@ -254,6 +284,8 @@ function ConversationView() {
 	const { agents } = app.useLoaderData();
 	const { user } = app.useRouteContext();
 	const router = useRouter();
+	const navigate = useNavigate();
+	const [creatingIssue, setCreatingIssue] = useState(false);
 	const replies = useLiveReplies(conversation.id);
 	// a crashed Run never sends `end`: its reply stops showing with the status
 	const live = conversation.status === "running" ? replies[""] : undefined;
@@ -273,6 +305,16 @@ function ConversationView() {
 		: !conversation.project ||
 			(conversation.project.state === "active" &&
 				conversation.project.role !== "viewer");
+	// only a private Chat in an active Project offers to create an Issue, and a Viewer may not
+	const issueForm = conversation.issueForm;
+	const canCreateIssue =
+		conversation.private &&
+		conversation.project?.state === "active" &&
+		conversation.project.role !== "viewer" &&
+		!!issueForm;
+	const issueDraft = canCreateIssue
+		? projectConversationIssueDraft(conversation)
+		: undefined;
 	// the Issues and Project Files a private Project Conversation may reference
 	const referenceOptions = useQuery({
 		queryKey: ["project-references", conversation.contextProjectId],
@@ -359,6 +401,42 @@ function ConversationView() {
 			value={{ replies, open: (run) => setPanel({ run, open: true }) }}
 		>
 			<div className="flex min-h-0 flex-1 flex-col">
+				{canCreateIssue && conversation.project && issueForm && issueDraft && (
+					<div className="mx-auto w-full max-w-3xl px-4 pt-4">
+						{creatingIssue ? (
+							<IssueForm
+								projectId={conversation.project.id}
+								initialTitle={issueDraft.title}
+								initialBody={issueDraft.body}
+								types={issueForm.types}
+								statuses={issueForm.statuses}
+								typeFields={issueForm.typeFields}
+								members={issueForm.members}
+								currentUserId={user.id}
+								onCreated={(issueId) => {
+									setCreatingIssue(false);
+									void navigate({
+										to: "/projects/$projectId/issues/$issueId",
+										params: {
+											projectId: conversation.project?.id ?? "",
+											issueId,
+										},
+									});
+								}}
+								onCancel={() => setCreatingIssue(false)}
+							/>
+						) : (
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => setCreatingIssue(true)}
+							>
+								<PlusIcon data-icon="inline-start" />
+								{m.issue_thread_create()}
+							</Button>
+						)}
+					</div>
+				)}
 				<Thread
 					busy={running}
 					className="mx-auto w-full max-w-3xl gap-6 px-4 py-6"

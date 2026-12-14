@@ -220,6 +220,7 @@ export function IssueForm({
 	projectId,
 	threadId,
 	initialTitle,
+	initialBody,
 	types,
 	statuses,
 	typeFields,
@@ -231,6 +232,7 @@ export function IssueForm({
 	projectId: string;
 	threadId?: string;
 	initialTitle?: string;
+	initialBody?: string;
 	types: IssueType[];
 	statuses: ProjectStatus[];
 	typeFields: TypeFields;
@@ -243,7 +245,7 @@ export function IssueForm({
 		types.find((type) => type.isDefault) ?? types[0] ?? undefined;
 	const [typeId, setTypeId] = useState(initialType?.id ?? "");
 	const [title, setTitle] = useState(initialTitle ?? "");
-	const [body, setBody] = useState("");
+	const [body, setBody] = useState(initialBody ?? "");
 	const [statusId, setStatusId] = useState(defaultStatusId(statuses));
 	const [priority, setPriority] = useState<IssuePriority>("normal");
 	const [due, setDue] = useState("");

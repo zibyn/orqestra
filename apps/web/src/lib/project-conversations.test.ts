@@ -6,6 +6,7 @@ import {
 	messageReferences,
 	type ProjectConversation,
 	projectBanner,
+	projectConversationIssueDraft,
 	referenceLabel,
 } from "./project-conversations";
 
@@ -101,5 +102,29 @@ describe("projectBanner", () => {
 		).toContain("仅你可见");
 		expect(projectBanner({ project: { name: "Paper" } })).toContain("共享");
 		expect(projectBanner({ project: null })).toBeUndefined();
+	});
+});
+
+describe("projectConversationIssueDraft", () => {
+	it("falls back to the first User message for the title and joins the text messages", () => {
+		const draft = projectConversationIssueDraft({
+			title: null,
+			messages: [
+				{ message: { role: "user", content: "  Plan the launch  " } },
+				{ message: { role: "toolResult", content: "ignored" } },
+				{ message: { role: "assistant", content: "Sure, here is a plan" } },
+			],
+		});
+		expect(draft.title).toBe("Plan the launch");
+		expect(draft.body).toBe("Plan the launch\n\nSure, here is a plan");
+	});
+
+	it("uses the Conversation's title and truncates both to the form's limits", () => {
+		const draft = projectConversationIssueDraft({
+			title: `  ${"t".repeat(300)}  `,
+			messages: [{ message: { role: "user", content: "u".repeat(25_000) } }],
+		});
+		expect(draft.title).toHaveLength(200);
+		expect(draft.body).toHaveLength(20_000);
 	});
 });

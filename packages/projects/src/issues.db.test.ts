@@ -22,6 +22,7 @@ const {
 	addParticipant,
 	updateIssue,
 	deleteIssue,
+	createIssueFromConversation,
 } = await import("./index.ts");
 const { createIssueIn, changeStatus } = await import("./index.ts");
 
@@ -926,5 +927,100 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				actorId: "helper",
 			}),
 		).rejects.toMatchObject({ field: "project", code: "forbidden" });
+	});
+
+	it("creates an Issue from the caller's private Project conversation, with no link or comments", async () => {
+		await addUser("owner", "owner@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		const [chat] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "owner",
+				actorId: "owner",
+				contextProjectId: projectId,
+				title: "Chat",
+			})
+			.returning({ id: schema.conversation.id });
+
+		const issue = await createIssueFromConversation(
+			"user",
+			"owner",
+			projectId,
+			chat.id,
+			{ title: " Ship it ", body: "The body" },
+		);
+
+		expect(issue).toEqual(
+			expect.objectContaining({
+				projectId,
+				title: "Ship it",
+				body: "The body",
+				createdByKind: "user",
+				createdById: "owner",
+			}),
+		);
+		// the conversation stays independent: it links to no Issue and the Issue owns no hidden conversation
+		const [unchanged] = await db
+			.select({ issueId: schema.conversation.issueId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, chat.id));
+		expect(unchanged.issueId).toBeNull();
+		expect(
+			await db
+				.select()
+				.from(schema.conversation)
+				.where(eq(schema.conversation.issueId, issue.id)),
+		).toEqual([]);
+	});
+
+	it("refuses a Viewer and reads another User's conversation as missing", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("viewer", "viewer@x.io");
+		await addUser("other", "other@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		await addUserMember("owner", projectId, {
+			email: "other@x.io",
+			role: "editor",
+		});
+		const chatOf = async (userId: string) => {
+			const [chat] = await db
+				.insert(schema.conversation)
+				.values({
+					userId,
+					actorId: userId,
+					contextProjectId: projectId,
+				})
+				.returning({ id: schema.conversation.id });
+			return chat.id;
+		};
+
+		await expect(
+			createIssueFromConversation(
+				"user",
+				"viewer",
+				projectId,
+				await chatOf("viewer"),
+				{ title: "Nope" },
+			),
+		).rejects.toMatchObject({ field: "project", code: "forbidden" });
+		await expect(
+			createIssueFromConversation(
+				"user",
+				"owner",
+				projectId,
+				await chatOf("other"),
+				{ title: "Peek" },
+			),
+		).rejects.toMatchObject({ field: "conversationId", code: "not_found" });
+		expect(
+			await db
+				.select()
+				.from(schema.issue)
+				.where(eq(schema.issue.projectId, projectId)),
+		).toEqual([]);
 	});
 });

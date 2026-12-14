@@ -1,3 +1,5 @@
+import type { Message } from "@earendil-works/pi-ai";
+import { messageText } from "@orqestra/conversations/shared";
 import { m } from "#/paraglide/messages";
 
 /** The kind of thing a private Project Conversation's message references. */
@@ -87,3 +89,32 @@ export const projectBanner = (conversation: {
 			? m.project_private({ name: conversation.project.name })
 			: m.project_shared({ name: conversation.project.name })
 		: undefined;
+
+const MAX_ISSUE_TITLE = 200;
+const MAX_ISSUE_BODY = 20_000;
+
+/**
+ * The title and body an Issue created from a private Project Conversation starts with: the Conversation's title, or
+ * its first User message, and every text message joined with blank lines. Both are truncated to the form's limits and
+ * stay editable before the User submits.
+ */
+export function projectConversationIssueDraft(conversation: {
+	title: string | null;
+	messages: { message: unknown }[];
+}): { title: string; body: string } {
+	const messages = conversation.messages.map((row) => row.message as Message);
+	const text = messages
+		.filter(
+			(message) => message.role === "user" || message.role === "assistant",
+		)
+		.map((message) => messageText(message).trim())
+		.filter(Boolean);
+	const firstUser = messages.find((message) => message.role === "user");
+	const title =
+		conversation.title?.trim() ||
+		(firstUser ? messageText(firstUser).trim() : "");
+	return {
+		title: title.slice(0, MAX_ISSUE_TITLE),
+		body: text.join("\n\n").slice(0, MAX_ISSUE_BODY),
+	};
+}

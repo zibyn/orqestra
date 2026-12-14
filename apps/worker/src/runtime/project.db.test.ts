@@ -135,6 +135,33 @@ function runOf(
 
 const describeDb = url ? describe : describe.skip;
 
+/** A private Project Conversation's RunHandle, as `serve.ts` fills it in: a Project but no Thread. */
+async function chatRunOf(projectId: string, userId: string, canWrite = true) {
+	const [chat] = await db
+		.insert(schema.conversation)
+		.values({ userId, actorId: userId, contextProjectId: projectId })
+		.returning({ id: schema.conversation.id });
+	const m = memoryRun({
+		transcript: transcript("hi"),
+		turn,
+		titled: true,
+		streamSimple: models.streamSimple.bind(models),
+	});
+	Object.assign(m.run, {
+		conversationId: chat.id,
+		userId,
+		project: {
+			id: projectId,
+			name: "Paper",
+			brief: "",
+			canWrite,
+			readBrief: async () => "",
+			updateBrief: async (text: string) => text,
+		},
+	});
+	return { run: m.run, chatId: chat.id };
+}
+
 /** The Run's outside dependencies: no toolbox, whose Tools none of these Runs need. */
 const deps = {
 	config: config as never,
@@ -302,5 +329,71 @@ describeDb("Project Runs (Postgres)", () => {
 			(await listAttention("viewer", { reason: "assigned", unread: true }))
 				.items,
 		).toHaveLength(1);
+	});
+
+	it("creates an Issue from a private Project Conversation with no Thread or comment feed", async () => {
+		await addUser("owner");
+		const projectId = await createProject("owner", { name: "Paper" });
+		const { run, chatId } = await chatRunOf(projectId, "owner");
+		faux.setResponses([
+			fauxAssistantMessage(
+				fauxToolCall("issue_create", {
+					title: "From chat",
+					body: "The body",
+				}),
+			),
+			fauxAssistantMessage("Done"),
+		]);
+
+		await runAgent(run, deps);
+		await titlesSettled();
+
+		const [issue] = await db
+			.select()
+			.from(schema.issue)
+			.where(eq(schema.issue.projectId, projectId));
+		expect(issue).toMatchObject({
+			title: "From chat",
+			body: "The body",
+			createdByKind: "user",
+			createdById: "owner",
+		});
+		// the Conversation stays independent: it links to no Issue and owns no comment feed
+		const [chat] = await db
+			.select({ issueId: schema.conversation.issueId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, chatId));
+		expect(chat.issueId).toBeNull();
+		expect(
+			await db
+				.select()
+				.from(schema.conversation)
+				.where(eq(schema.conversation.issueId, issue.id)),
+		).toEqual([]);
+	});
+
+	it("refuses a Viewer's Issue creation from a private Project Conversation", async () => {
+		await addUser("owner");
+		await addUser("viewer");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		const { run } = await chatRunOf(projectId, "viewer", false);
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("issue_create", { title: "Nope" })),
+			fauxAssistantMessage("Done"),
+		]);
+
+		await runAgent(run, deps);
+		await titlesSettled();
+
+		expect(
+			await db
+				.select()
+				.from(schema.issue)
+				.where(eq(schema.issue.projectId, projectId)),
+		).toEqual([]);
 	});
 });

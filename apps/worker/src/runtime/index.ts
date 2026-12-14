@@ -23,7 +23,7 @@ import type { ToolGovernor } from "@orqestra/integrations/governor";
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
-import { issueTools } from "./issue.ts";
+import { issueTools, projectConversationIssueTools } from "./issue.ts";
 import {
 	convertToLlm,
 	lastMemory,
@@ -428,6 +428,9 @@ async function reply(
 		const threadBlock = await projectThreadPrompt(run);
 		// its Thread Tools go only to that top-level Agent, and only as far as its Member role allows
 		const context = agentContext(run, threads);
+		// a private Project Conversation is no Thread, but its Agent may still create an Issue from it as the User
+		const projectConversation =
+			!!run.project && !run.thread && !run.agentMember && !sub;
 		const agentTools = context
 			? [
 					...threadTools(context, threads as ThreadsAccess),
@@ -442,7 +445,9 @@ async function reply(
 						run.issue?.id,
 					),
 				]
-			: [];
+			: projectConversation
+				? projectConversationIssueTools(run)
+				: [];
 		// the Brief is the Agent's to change only as far as its own role allows; a Viewer gets no Brief Tool
 		const brief =
 			project &&

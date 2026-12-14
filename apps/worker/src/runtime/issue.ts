@@ -12,11 +12,13 @@ import {
 	union,
 	unknown,
 } from "@earendil-works/pi-schema";
-import type { ProjectRole } from "@orqestra/projects";
+import type { RunHandle } from "@orqestra/conversations";
+import type { ProjectMemberKind, ProjectRole } from "@orqestra/projects";
 import {
 	addLink,
 	addParticipant,
 	createIssue,
+	createIssueFromConversation,
 	deleteIssue,
 	getIssue,
 	listIssueTypes,
@@ -78,6 +80,122 @@ const due = (dueAt: string | null | undefined): Date | null | undefined => {
 
 const readOnly = (role: ProjectRole) => role === "viewer";
 
+/** The Project's Issue Types, their Fields and its Statuses, read as the given Actor: what the form accepts. */
+function issueSchemaTool(
+	actorKind: ProjectMemberKind,
+	actorId: string,
+	projectId: string,
+): AgentTool {
+	return tool({
+		name: "issue_schema",
+		label: "Issue schema",
+		description:
+			"The Project's Issue Types with the custom Fields each shows, whether they are required and their options, and its Statuses: what the form for creating or updating an Issue accepts.",
+		parameters: obj({}),
+		execute: async () => {
+			const types = await listIssueTypes(actorKind, actorId, projectId);
+			const fields = await Promise.all(
+				types.map((type) =>
+					listTypeFields(actorKind, actorId, projectId, type.id),
+				),
+			);
+			const statuses = await listStatuses(actorKind, actorId, projectId);
+			return {
+				content: text(
+					JSON.stringify(
+						{
+							types: types.map((type, i) => ({
+								id: type.id,
+								name: type.name,
+								icon: type.icon,
+								color: type.color,
+								isDefault: type.isDefault,
+								fields: fields[i].map((field) => ({
+									key: field.key,
+									name: field.name,
+									type: field.type,
+									required: field.required,
+									options: field.options,
+								})),
+							})),
+							statuses: statuses.map((status) => ({
+								id: status.id,
+								name: status.name,
+								type: status.type,
+							})),
+						},
+						null,
+						2,
+					),
+				),
+				details: undefined,
+			};
+		},
+	});
+}
+
+/**
+ * The Issue Tools of the Agent in a private Project Conversation: the form's schema and creating an Issue from the
+ * Chat. Both act as the Conversation's User, so a Viewer is refused and another User's Chat reads as missing. There
+ * is no Thread Tool and no linked Issue: the Chat and the Issue stay independent.
+ */
+export function projectConversationIssueTools(run: RunHandle): AgentTool[] {
+	const projectId = run.project?.id;
+	if (!projectId) return [];
+	const schema = issueSchemaTool("user", run.userId, projectId);
+	const create = tool({
+		name: "issue_create",
+		label: "Create an Issue",
+		description:
+			"Create an Issue in this Project from this conversation, but only when the User explicitly asks for it in this conversation. Read `issue_schema` first for the Types, Fields and Statuses the form accepts. Only the title and body you pass are copied; no Thread is linked and no comments are copied.",
+		parameters: obj({
+			...issueFields(),
+			title: str({ minLength: 1, maxLength: 200 }),
+			participantIds: opt(
+				arr(actor, { description: "Project Members to add as Participants" }),
+			),
+		}),
+		execute: async (_id, input) => {
+			const created = await createIssueFromConversation(
+				"user",
+				run.userId,
+				projectId,
+				run.conversationId,
+				{
+					typeId: input.typeId,
+					title: input.title,
+					body: input.body,
+					statusId: input.statusId,
+					participantIds: input.participantIds,
+					priority: input.priority,
+					dueAt: due(input.dueAt),
+					fields: input.fields,
+				},
+			);
+			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
+			for (const participant of input.participantIds ?? [])
+				if (
+					!(
+						participant.actorKind === "user" &&
+						participant.actorId === run.userId
+					)
+				)
+					await recordAssignedAttention(
+						participant,
+						{ projectId, issueId: created.id },
+						{ actorKind: "user", actorId: run.userId },
+					);
+			return {
+				content: text(
+					`Created the Issue "${created.title}" (${created.id}) with Type ${created.typeId} and Status ${created.statusId}.`,
+				),
+				details: { issueId: created.id },
+			};
+		},
+	});
+	return [schema, create];
+}
+
 /**
  * The Issue and Link Tools of a Project Thread's Agent: reads for every Member, writes for an Owner or Editor.
  * Every write goes through `@orqestra/projects` as the Agent Member, so the domain's own permission and field
@@ -112,50 +230,7 @@ export function issueTools(
 			};
 		},
 	});
-	const schema = tool({
-		name: "issue_schema",
-		label: "Issue schema",
-		description:
-			"The Project's Issue Types with the custom Fields each shows, whether they are required and their options, and its Statuses: what the form for creating or updating an Issue accepts.",
-		parameters: obj({}),
-		execute: async () => {
-			const types = await listIssueTypes(...as);
-			const fields = await Promise.all(
-				types.map((type) => listTypeFields(...as, type.id)),
-			);
-			const statuses = await listStatuses(...as);
-			return {
-				content: text(
-					JSON.stringify(
-						{
-							types: types.map((type, i) => ({
-								id: type.id,
-								name: type.name,
-								icon: type.icon,
-								color: type.color,
-								isDefault: type.isDefault,
-								fields: fields[i].map((field) => ({
-									key: field.key,
-									name: field.name,
-									type: field.type,
-									required: field.required,
-									options: field.options,
-								})),
-							})),
-							statuses: statuses.map((status) => ({
-								id: status.id,
-								name: status.name,
-								type: status.type,
-							})),
-						},
-						null,
-						2,
-					),
-				),
-				details: undefined,
-			};
-		},
-	});
+	const schema = issueSchemaTool("agent", agentId, projectId);
 	if (readOnly(role)) return [read, schema];
 
 	const create = tool({
