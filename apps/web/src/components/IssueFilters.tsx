@@ -1,0 +1,202 @@
+import { ListFilterIcon, SearchIcon, XIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Badge } from "#/components/ui/badge";
+import { Button } from "#/components/ui/button";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuSub,
+	DropdownMenuSubContent,
+	DropdownMenuSubTrigger,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu";
+import { Input } from "#/components/ui/input";
+import {
+	type IssuePriority,
+	type IssueType,
+	type ProjectStatus,
+	priorityLabels,
+	typeLabel,
+} from "#/lib/issues";
+import type { IssueView } from "#/lib/project-view";
+import { m } from "#/paraglide/messages";
+
+const priorities: IssuePriority[] = ["low", "normal", "high", "urgent"];
+
+/**
+ * The List/Board toolbar's filters: a visible, debounced search plus Add filter for Type, Status, Priority and
+ * person. The active filters show as removable chips, and every change goes to the URL through `onChange`.
+ */
+export function IssueFilters({
+	view,
+	types,
+	statuses,
+	onChange,
+}: {
+	view: IssueView;
+	types: IssueType[];
+	statuses: ProjectStatus[];
+	onChange: (patch: Partial<IssueView>) => void;
+}) {
+	const [text, setText] = useState(view.q);
+	const emitted = useRef(view.q);
+
+	// a URL change such as Back updates the box; our own debounced write does not clobber typing
+	useEffect(() => {
+		if (view.q === emitted.current) return;
+		emitted.current = view.q;
+		setText(view.q);
+	}, [view.q]);
+
+	useEffect(() => {
+		if (text === view.q) return;
+		const timer = setTimeout(() => {
+			emitted.current = text;
+			onChange({ q: text });
+		}, 300);
+		return () => clearTimeout(timer);
+	}, [text, view.q, onChange]);
+
+	const typeName = types.find((type) => type.id === view.type)?.name;
+	const statusName = statuses.find((status) => status.id === view.status)?.name;
+	const personLabel =
+		view.person === "me"
+			? m.issue_filter_mine()
+			: view.person === "my-agents"
+				? m.issue_filter_my_agents()
+				: "";
+
+	const chips: { key: string; label: string; clear: () => void }[] = [];
+	if (view.type)
+		chips.push({
+			key: "type",
+			label: typeName ?? view.type,
+			clear: () => onChange({ type: null }),
+		});
+	if (view.status)
+		chips.push({
+			key: "status",
+			label: statusName ?? view.status,
+			clear: () => onChange({ status: null }),
+		});
+	if (view.priority)
+		chips.push({
+			key: "priority",
+			label: priorityLabels[view.priority](),
+			clear: () => onChange({ priority: null }),
+		});
+	if (view.person !== "all")
+		chips.push({
+			key: "person",
+			label: personLabel,
+			clear: () => onChange({ person: "all" }),
+		});
+
+	return (
+		<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+			<div className="flex min-w-48 flex-1 items-center gap-2 rounded-md border px-2 sm:max-w-sm">
+				<SearchIcon className="size-4 text-muted-foreground" />
+				<Input
+					type="search"
+					className="border-0 px-0 shadow-none focus-visible:ring-0"
+					aria-label={m.issue_search()}
+					placeholder={m.issue_search()}
+					value={text}
+					onChange={(event) => setText(event.currentTarget.value)}
+				/>
+			</div>
+			<DropdownMenu>
+				<DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
+					<ListFilterIcon data-icon="inline-start" />
+					{m.issue_add_filter()}
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="start">
+					<DropdownMenuSub>
+						<DropdownMenuSubTrigger>
+							{m.issue_filter_type()}
+						</DropdownMenuSubTrigger>
+						<DropdownMenuSubContent>
+							<DropdownMenuItem onClick={() => onChange({ type: null })}>
+								{m.issue_filter_all_types()}
+							</DropdownMenuItem>
+							{types.map((type) => (
+								<DropdownMenuItem
+									key={type.id}
+									onClick={() => onChange({ type: type.id })}
+								>
+									{typeLabel(type)}
+								</DropdownMenuItem>
+							))}
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+					<DropdownMenuSub>
+						<DropdownMenuSubTrigger>{m.issue_status()}</DropdownMenuSubTrigger>
+						<DropdownMenuSubContent>
+							<DropdownMenuItem onClick={() => onChange({ status: null })}>
+								{m.issue_filter_all_statuses()}
+							</DropdownMenuItem>
+							{statuses.map((status) => (
+								<DropdownMenuItem
+									key={status.id}
+									onClick={() => onChange({ status: status.id })}
+								>
+									{status.name}
+								</DropdownMenuItem>
+							))}
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+					<DropdownMenuSub>
+						<DropdownMenuSubTrigger>
+							{m.issue_priority()}
+						</DropdownMenuSubTrigger>
+						<DropdownMenuSubContent>
+							<DropdownMenuItem onClick={() => onChange({ priority: null })}>
+								{m.issue_filter_all_priorities()}
+							</DropdownMenuItem>
+							{priorities.map((priority) => (
+								<DropdownMenuItem
+									key={priority}
+									onClick={() => onChange({ priority })}
+								>
+									{priorityLabels[priority]()}
+								</DropdownMenuItem>
+							))}
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+					<DropdownMenuSub>
+						<DropdownMenuSubTrigger>
+							{m.issue_filter_person()}
+						</DropdownMenuSubTrigger>
+						<DropdownMenuSubContent>
+							<DropdownMenuItem onClick={() => onChange({ person: "all" })}>
+								{m.issue_filter_all_people()}
+							</DropdownMenuItem>
+							<DropdownMenuItem onClick={() => onChange({ person: "me" })}>
+								{m.issue_filter_mine()}
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								onClick={() => onChange({ person: "my-agents" })}
+							>
+								{m.issue_filter_my_agents()}
+							</DropdownMenuItem>
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+				</DropdownMenuContent>
+			</DropdownMenu>
+			{chips.map((chip) => (
+				<Badge key={chip.key} variant="outline" className="gap-1 pr-1">
+					{chip.label}
+					<button
+						type="button"
+						className="rounded-full p-0.5 hover:bg-muted"
+						aria-label={m.issue_filter_remove({ name: chip.label })}
+						onClick={chip.clear}
+					>
+						<XIcon className="size-3" />
+					</button>
+				</Badge>
+			))}
+		</div>
+	);
+}

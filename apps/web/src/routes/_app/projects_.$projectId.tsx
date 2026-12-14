@@ -6,14 +6,11 @@ import {
 	Outlet,
 	useNavigate,
 } from "@tanstack/react-router";
-import {
-	ClipboardListIcon,
-	PlusIcon,
-	SearchIcon,
-	SettingsIcon,
-} from "lucide-react";
-import { useMemo, useState } from "react";
+import { ClipboardListIcon, PlusIcon, SettingsIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { IssueBoard } from "#/components/IssueBoard";
+import { IssueDisplayOptions } from "#/components/IssueDisplayOptions";
+import { IssueFilters } from "#/components/IssueFilters";
 import { IssueForm } from "#/components/IssueForm";
 import { IssueList } from "#/components/IssueList";
 import { LibraryFiles } from "#/components/LibraryFiles";
@@ -41,16 +38,6 @@ import {
 	DropdownMenuLabel,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
-import { Input } from "#/components/ui/input";
-import {
-	Select,
-	SelectContent,
-	SelectGroup,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "#/components/ui/select";
-import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
 import type { TypeFields } from "#/lib/issues";
 import {
@@ -59,6 +46,15 @@ import {
 	groupConversations,
 	type ProjectConversation,
 } from "#/lib/project-conversations";
+import {
+	filterIssues,
+	groupIssues,
+	type IssueView,
+	issueViewSearch,
+	moveHighlight,
+	orderIssues,
+	parseIssueView,
+} from "#/lib/project-view";
 import { errorText } from "#/lib/save-errors";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
@@ -106,7 +102,11 @@ function parseTab(search: Record<string, unknown>): {
 
 export const Route = createFileRoute("/_app/projects_/$projectId")({
 	// the sidebar links to the Project; the default is Issues
-	validateSearch: parseTab,
+	validateSearch: (search: Record<string, unknown>) => ({
+		...parseTab(search),
+		// keep only valid, non-default Issue view params so the URL and Back stay clean
+		...issueViewSearch(parseIssueView(search)),
+	}),
 	loader: async ({ params }) => {
 		const project = await api().api.projects({ id: params.projectId }).get();
 		// not a Member, or no such Project
@@ -187,7 +187,8 @@ function ProjectView() {
 	const { agents } = app.useLoaderData();
 	const navigate = useNavigate();
 	const routeNavigate = Route.useNavigate();
-	const { tab: tabParam, section } = Route.useSearch();
+	const search = Route.useSearch();
+	const { tab: tabParam, section } = search;
 	const tab = tabParam ?? "issues";
 	const setTab = (value: Tab) =>
 		void routeNavigate({
@@ -195,20 +196,37 @@ function ProjectView() {
 			replace: true,
 		});
 	const [newIssue, setNewIssue] = useState(false);
-	const [issueView, setIssueView] = useState<"board" | "list">("board");
-	const [issueFilter, setIssueFilter] = useState<"all" | "mine" | "agents">(
-		"all",
+	const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(
+		null,
 	);
-	const [issueType, setIssueType] = useState("all");
-	const [issueSearch, setIssueSearch] = useState("");
+	const issueView = parseIssueView(search);
+
+	// every filter or display change starts with no highlight and leaves a history entry, so Back restores it
+	const setIssueView = useCallback(
+		(patch: Partial<IssueView>) => {
+			setHighlightedIssueId(null);
+			void routeNavigate({
+				search: (prev) => ({
+					tab: prev.tab,
+					section: prev.section,
+					...issueViewSearch({ ...parseIssueView(prev), ...patch }),
+				}),
+			});
+		},
+		[routeNavigate],
+	);
 
 	const canWrite = project.state === "active" && project.myRole !== "viewer";
-	const myAgentIds = members
-		.filter(
-			(member) =>
-				member.actorKind === "agent" && member.sponsorUserId === user.id,
-		)
-		.map((member) => member.actorId);
+	const myAgentIds = useMemo(
+		() =>
+			members
+				.filter(
+					(member) =>
+						member.actorKind === "agent" && member.sponsorUserId === user.id,
+				)
+				.map((member) => member.actorId),
+		[members, user.id],
+	);
 	// the Project's pickable Agent Members, the private chats' Agents
 	const chatAgents = agents.filter(
 		(agent) =>
@@ -218,32 +236,85 @@ function ProjectView() {
 			),
 	);
 
-	const visibleIssues = useMemo(() => {
-		const q = issueSearch.trim().toLowerCase();
-		return issues.filter((issue) => {
-			if (issueType !== "all" && issue.type.id !== issueType) return false;
+	const filteredIssues = useMemo(
+		() =>
+			filterIssues(issues, issueView, {
+				currentUserId: user.id,
+				myAgentIds,
+			}),
+		[issues, issueView, user.id, myAgentIds],
+	);
+	const orderedIssues = useMemo(
+		() => orderIssues(filteredIssues, issueView.order),
+		[filteredIssues, issueView.order],
+	);
+	const issueGroups = useMemo(
+		() => groupIssues(orderedIssues, issueView.group, { statuses, members }),
+		[orderedIssues, issueView.group, statuses, members],
+	);
+	const statusColumns = useMemo(
+		() => [...statuses].sort((a, b) => a.position - b.position),
+		[statuses],
+	);
+	// j/k and the arrows walk the list rows or the board columns in the order the reader sees them
+	const highlightOrder = useMemo(() => {
+		if (issueView.view === "board")
+			return statusColumns.flatMap((status) =>
+				orderedIssues
+					.filter((issue) => issue.statusId === status.id)
+					.map((issue) => issue.id),
+			);
+		return issueGroups.flatMap((group) =>
+			group.issues.map((issue) => issue.id),
+		);
+	}, [issueView.view, statusColumns, orderedIssues, issueGroups]);
+
+	useEffect(() => {
+		if (highlightedIssueId && !highlightOrder.includes(highlightedIssueId))
+			setHighlightedIssueId(null);
+	}, [highlightedIssueId, highlightOrder]);
+
+	useEffect(() => {
+		if (tab !== "issues") return;
+		function onKeyDown(event: KeyboardEvent) {
 			if (
-				q &&
-				!(
-					issue.title.toLowerCase().includes(q) ||
-					issue.body.toLowerCase().includes(q)
+				event.defaultPrevented ||
+				event.metaKey ||
+				event.ctrlKey ||
+				event.altKey
+			)
+				return;
+			const target = event.target as HTMLElement | null;
+			if (
+				target?.closest(
+					'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
 				)
 			)
-				return false;
-			if (issueFilter === "mine")
-				return issue.participants.some(
-					(participant) =>
-						participant.actorKind === "user" && participant.actorId === user.id,
+				return;
+			if (event.key === "j" || event.key === "ArrowDown") {
+				event.preventDefault();
+				setHighlightedIssueId((current) =>
+					moveHighlight(highlightOrder, current, 1),
 				);
-			if (issueFilter === "agents")
-				return issue.participants.some(
-					(participant) =>
-						participant.actorKind === "agent" &&
-						myAgentIds.includes(participant.actorId),
+			} else if (event.key === "k" || event.key === "ArrowUp") {
+				event.preventDefault();
+				setHighlightedIssueId((current) =>
+					moveHighlight(highlightOrder, current, -1),
 				);
-			return true;
-		});
-	}, [issues, issueType, issueSearch, issueFilter, user.id, myAgentIds]);
+			} else if (event.key === "Enter" && highlightedIssueId) {
+				event.preventDefault();
+				void navigate({
+					to: "/projects/$projectId/issues/$issueId",
+					params: { projectId: project.id, issueId: highlightedIssueId },
+					search: true,
+				});
+			} else if (event.key === "Escape") {
+				setHighlightedIssueId(null);
+			}
+		}
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [tab, highlightOrder, highlightedIssueId, navigate, project.id]);
 
 	return (
 		<div className="relative flex min-h-0 w-full flex-1 flex-col">
@@ -391,107 +462,45 @@ function ProjectView() {
 												onCancel={() => setNewIssue(false)}
 											/>
 										)}
-										<div className="flex flex-wrap items-center gap-2">
-											<ToggleGroup
-												variant="outline"
-												size="sm"
-												spacing={0}
-												value={[issueFilter]}
-												onValueChange={([value]) =>
-													value && setIssueFilter(value as typeof issueFilter)
-												}
-											>
-												<ToggleGroupItem value="all">
-													{m.issue_filter_all()}
-												</ToggleGroupItem>
-												<ToggleGroupItem value="mine">
-													{m.issue_filter_mine()}
-												</ToggleGroupItem>
-												<ToggleGroupItem value="agents">
-													{m.issue_filter_my_agents()}
-												</ToggleGroupItem>
-											</ToggleGroup>
-											<Select
-												items={[
-													{ value: "all", label: m.issue_filter_all_types() },
-													...types.map((type) => ({
-														value: type.id,
-														label: type.name,
-													})),
-												]}
-												value={issueType}
-												onValueChange={(value) => value && setIssueType(value)}
-											>
-												<SelectTrigger
-													className="w-44"
-													aria-label={m.issue_filter_type()}
-												>
-													<SelectValue />
-												</SelectTrigger>
-												<SelectContent>
-													<SelectGroup>
-														<SelectItem value="all">
-															{m.issue_filter_all_types()}
-														</SelectItem>
-														{types.map((type) => (
-															<SelectItem key={type.id} value={type.id}>
-																{type.name}
-															</SelectItem>
-														))}
-													</SelectGroup>
-												</SelectContent>
-											</Select>
-											<div className="flex min-w-48 items-center gap-2 rounded-md border px-2">
-												<SearchIcon className="size-4 text-muted-foreground" />
-												<Input
-													type="search"
-													className="border-0 px-0 shadow-none focus-visible:ring-0"
-													aria-label={m.issue_search()}
-													placeholder={m.issue_search()}
-													value={issueSearch}
-													onChange={(event) =>
-														setIssueSearch(event.currentTarget.value)
-													}
-												/>
-											</div>
-											<ToggleGroup
-												variant="outline"
-												size="sm"
-												spacing={0}
-												value={[issueView]}
-												onValueChange={([value]) =>
-													value && setIssueView(value as typeof issueView)
-												}
-											>
-												<ToggleGroupItem value="board">
-													{m.board_board()}
-												</ToggleGroupItem>
-												<ToggleGroupItem value="list">
-													{m.board_list()}
-												</ToggleGroupItem>
-											</ToggleGroup>
+										<div className="flex flex-wrap items-start gap-2">
+											<IssueFilters
+												view={issueView}
+												types={types}
+												statuses={statuses}
+												onChange={setIssueView}
+											/>
+											<IssueDisplayOptions
+												view={issueView}
+												onChange={setIssueView}
+											/>
 										</div>
 										{issues.length === 0 ? (
 											<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
 												{m.issue_none()}
 											</p>
-										) : visibleIssues.length === 0 ? (
+										) : orderedIssues.length === 0 ? (
 											<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
 												{m.issue_no_match()}
 											</p>
-										) : issueView === "board" ? (
+										) : issueView.view === "board" ? (
 											<IssueBoard
 												projectId={project.id}
-												statuses={statuses}
-												issues={visibleIssues}
+												statuses={statusColumns}
+												issues={orderedIssues}
 												members={members}
+												display={issueView.display}
+												highlightedId={highlightedIssueId}
+												onHighlight={setHighlightedIssueId}
 												canWrite={canWrite}
 											/>
 										) : (
 											<IssueList
 												projectId={project.id}
-												issues={visibleIssues}
+												groups={issueGroups}
 												members={members}
+												display={issueView.display}
+												highlightedId={highlightedIssueId}
+												onHighlight={setHighlightedIssueId}
 											/>
 										)}
 									</section>
