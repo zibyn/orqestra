@@ -1,4 +1,3 @@
-import { Dialog } from "@base-ui/react/dialog";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
 import {
@@ -12,6 +11,12 @@ import {
 	useState,
 } from "react";
 import { Button } from "#/components/ui/button";
+import {
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogTitle,
+} from "#/components/ui/dialog";
 import { Input } from "#/components/ui/input";
 import { useGlobalShortcuts } from "#/hooks/use-global-shortcuts";
 import { api, ok } from "#/lib/api";
@@ -420,97 +425,95 @@ function CommandMenu({
 	}
 
 	return (
-		<Dialog.Root open={open} onOpenChange={onOpenChange}>
-			<Dialog.Portal>
-				<Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 backdrop-blur-xs" />
-				<Dialog.Popup
-					initialFocus={() => document.getElementById("command-menu-input")}
-					className="fixed top-[18%] left-1/2 z-50 flex max-h-[min(32rem,calc(100dvh-4rem))] w-[min(38rem,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-2 rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg"
-				>
-					<Dialog.Title className="sr-only">{title}</Dialog.Title>
-					<div className="flex items-center gap-2">
-						{picker && (
-							<Button
-								variant="ghost"
-								size="icon-sm"
-								aria-label={m.command_back()}
-								onClick={() => setPicker(null)}
-							>
-								<ArrowLeftIcon />
-							</Button>
-						)}
-						<Input
-							id="command-menu-input"
-							role="combobox"
-							aria-label={picker ? title : m.command_filter()}
-							aria-expanded={true}
-							aria-controls="command-menu-listbox"
-							aria-activedescendant={
-								active >= 0 ? `command-option-${active}` : undefined
-							}
-							aria-autocomplete="list"
-							autoComplete="off"
-							placeholder={m.command_placeholder()}
-							value={query}
-							onChange={(event) => {
-								setQuery(event.currentTarget.value);
-								setActiveIndex(0);
-							}}
-							onKeyDown={onKeyDown}
-						/>
-					</div>
-					<div
-						id="command-menu-listbox"
-						role="listbox"
-						aria-label={title}
-						className="flex min-h-0 flex-col gap-0.5 overflow-y-auto"
-					>
-						{filtered.map((option, index) => (
-							<button
-								key={option.id}
-								id={`command-option-${index}`}
-								type="button"
-								role="option"
-								aria-selected={index === active}
-								aria-disabled={option.disabled || undefined}
-								tabIndex={-1}
-								className={cn(
-									"w-full rounded-md px-2.5 py-1.5 text-left text-sm",
-									index === active && "bg-accent text-accent-foreground",
-									option.disabled && "text-muted-foreground opacity-60",
-								)}
-								onMouseDown={(event) => event.preventDefault()}
-								onMouseEnter={() => setActiveIndex(index)}
-								onClick={() => {
-									if (!option.disabled) void option.run();
-								}}
-							>
-								{option.label}
-							</button>
-						))}
-					</div>
-					{filtered.length === 0 && (
-						<p
-							role="status"
-							className="px-2.5 py-6 text-center text-sm text-muted-foreground"
+		<Dialog open={open} onOpenChange={onOpenChange}>
+			<DialogContent
+				initialFocus={() => document.getElementById("command-menu-input")}
+				showCloseButton={false}
+				className="top-[18%] flex max-h-[min(32rem,calc(100dvh-4rem))] translate-y-0 flex-col gap-2 p-2 sm:max-w-[38rem]"
+			>
+				<DialogTitle className="sr-only">{title}</DialogTitle>
+				<div className="flex items-center gap-2">
+					{picker && (
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							aria-label={m.command_back()}
+							onClick={() => setPicker(null)}
 						>
-							{m.command_no_results()}
-						</p>
+							<ArrowLeftIcon />
+						</Button>
 					)}
-					{error && (
-						<p role="alert" className="px-2.5 text-sm text-destructive">
-							{error}
-						</p>
-					)}
+					<Input
+						id="command-menu-input"
+						role="combobox"
+						aria-label={picker ? title : m.command_filter()}
+						aria-expanded={true}
+						aria-controls="command-menu-listbox"
+						aria-activedescendant={
+							active >= 0 ? `command-option-${active}` : undefined
+						}
+						aria-autocomplete="list"
+						autoComplete="off"
+						placeholder={m.command_placeholder()}
+						value={query}
+						onChange={(event) => {
+							setQuery(event.currentTarget.value);
+							setActiveIndex(0);
+						}}
+						onKeyDown={onKeyDown}
+					/>
+				</div>
+				<div
+					id="command-menu-listbox"
+					role="listbox"
+					aria-label={title}
+					className="flex min-h-0 flex-col gap-0.5 overflow-y-auto"
+				>
+					{filtered.map((option, index) => (
+						<button
+							key={option.id}
+							id={`command-option-${index}`}
+							type="button"
+							role="option"
+							aria-selected={index === active}
+							aria-disabled={option.disabled || undefined}
+							tabIndex={-1}
+							className={cn(
+								"w-full rounded-md px-2.5 py-1.5 text-left text-sm",
+								index === active && "bg-accent text-accent-foreground",
+								option.disabled && "text-muted-foreground opacity-60",
+							)}
+							onMouseDown={(event) => event.preventDefault()}
+							onMouseEnter={() => setActiveIndex(index)}
+							onClick={() => {
+								if (!option.disabled) void option.run();
+							}}
+						>
+							{option.label}
+						</button>
+					))}
+				</div>
+				{filtered.length === 0 && (
 					<p
-						aria-hidden="true"
-						className="border-t px-2.5 pt-2 text-xs text-muted-foreground"
+						role="status"
+						className="px-2.5 py-6 text-center text-sm text-muted-foreground"
 					>
-						{m.command_hint()}
+						{m.command_no_results()}
 					</p>
-				</Dialog.Popup>
-			</Dialog.Portal>
-		</Dialog.Root>
+				)}
+				{error && (
+					<p role="alert" className="px-2.5 text-sm text-destructive">
+						{error}
+					</p>
+				)}
+				<p
+					aria-hidden="true"
+					className="border-t px-2.5 pt-2 text-xs text-muted-foreground"
+				>
+					{m.command_hint()}
+				</p>
+			</DialogContent>
+		</Dialog>
 	);
 }
 
@@ -532,37 +535,33 @@ function ShortcutsDialog({
 	onOpenChange: (open: boolean) => void;
 }) {
 	return (
-		<Dialog.Root open={open} onOpenChange={onOpenChange}>
-			<Dialog.Portal>
-				<Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 backdrop-blur-xs" />
-				<Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg">
-					<Dialog.Title className="font-medium">
-						{m.shortcuts_title()}
-					</Dialog.Title>
-					<dl className="flex flex-col gap-2 text-sm">
-						{shortcuts.map((shortcut) => (
-							<div
-								key={shortcut.keys}
-								className="flex items-center justify-between gap-4"
-							>
-								<dt className="text-muted-foreground">{shortcut.label()}</dt>
-								<dd>
-									<kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-xs">
-										{shortcut.keys}
-									</kbd>
-								</dd>
-							</div>
-						))}
-					</dl>
-					<Dialog.Close
-						render={
-							<Button variant="outline" size="sm" aria-label={m.close()} />
-						}
-					>
-						{m.close()}
-					</Dialog.Close>
-				</Dialog.Popup>
-			</Dialog.Portal>
-		</Dialog.Root>
+		<Dialog open={open} onOpenChange={onOpenChange}>
+			<DialogContent
+				showCloseButton={false}
+				className="flex flex-col gap-4 p-4 sm:max-w-[28rem]"
+			>
+				<DialogTitle>{m.shortcuts_title()}</DialogTitle>
+				<dl className="flex flex-col gap-2 text-sm">
+					{shortcuts.map((shortcut) => (
+						<div
+							key={shortcut.keys}
+							className="flex items-center justify-between gap-4"
+						>
+							<dt className="text-muted-foreground">{shortcut.label()}</dt>
+							<dd>
+								<kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-xs">
+									{shortcut.keys}
+								</kbd>
+							</dd>
+						</div>
+					))}
+				</dl>
+				<DialogClose
+					render={<Button variant="outline" size="sm" aria-label={m.close()} />}
+				>
+					{m.close()}
+				</DialogClose>
+			</DialogContent>
+		</Dialog>
 	);
 }

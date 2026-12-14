@@ -1,6 +1,22 @@
-import { Dialog } from "@base-ui/react/dialog";
 import { SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { Button } from "#/components/ui/button";
+import { Checkbox } from "#/components/ui/checkbox";
+import {
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogHeader,
+	DialogTitle,
+	DialogTrigger,
+} from "#/components/ui/dialog";
+import {
+	Field,
+	FieldGroup,
+	FieldLabel,
+	FieldLegend,
+	FieldSet,
+	FieldTitle,
+} from "#/components/ui/field";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import {
 	type IssueDisplayProperty,
@@ -54,109 +70,109 @@ export function IssueDisplayOptions({
 	};
 
 	return (
-		<Dialog.Root>
-			<Dialog.Trigger render={<Button variant="outline" size="sm" />}>
+		<Dialog>
+			<DialogTrigger render={<Button variant="outline" size="sm" />}>
 				<SlidersHorizontalIcon data-icon="inline-start" />
 				{m.issue_display_options()}
-			</Dialog.Trigger>
-			<Dialog.Portal>
-				<Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 backdrop-blur-xs" />
-				<Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg">
-					<div className="flex items-center justify-between gap-2">
-						<Dialog.Title className="font-medium">
-							{m.issue_display_options()}
-						</Dialog.Title>
-						<Dialog.Close
-							render={
-								<Button variant="ghost" size="icon-sm" aria-label={m.close()} />
-							}
-						>
-							<XIcon />
-						</Dialog.Close>
-					</div>
-					<section className="flex flex-col gap-2">
-						<h3 className="text-sm font-medium">{m.issue_display_view()}</h3>
-						<ToggleGroup
-							variant="outline"
-							size="sm"
-							spacing={0}
-							value={[view.view]}
-							onValueChange={([value]) =>
-								value && onChange({ view: value as IssueViewMode })
-							}
-						>
-							{views.map((item) => (
-								<ToggleGroupItem key={item.value} value={item.value}>
-									{item.label()}
-								</ToggleGroupItem>
-							))}
-						</ToggleGroup>
-					</section>
-					<section className="flex flex-col gap-2">
-						<h3 className="text-sm font-medium">
-							{m.issue_display_grouping()}
-						</h3>
-						<ToggleGroup
-							variant="outline"
-							size="sm"
-							spacing={0}
-							value={[view.group]}
-							onValueChange={([value]) =>
-								value && onChange({ group: value as IssueGrouping })
-							}
-						>
-							{groupings.map((item) => (
-								<ToggleGroupItem key={item.value} value={item.value}>
-									{item.label()}
-								</ToggleGroupItem>
-							))}
-						</ToggleGroup>
-					</section>
-					<section className="flex flex-col gap-2">
-						<h3 className="text-sm font-medium">
-							{m.issue_display_ordering()}
-						</h3>
-						<ToggleGroup
-							variant="outline"
-							size="sm"
-							spacing={0}
-							value={[view.order]}
-							onValueChange={([value]) =>
-								value && onChange({ order: value as IssueOrdering })
-							}
-						>
-							{orderings.map((item) => (
-								<ToggleGroupItem key={item.value} value={item.value}>
-									{item.label()}
-								</ToggleGroupItem>
-							))}
-						</ToggleGroup>
-					</section>
-					<section className="flex flex-col gap-2">
-						<h3 className="text-sm font-medium">
-							{m.issue_display_properties()}
-						</h3>
-						<div className="flex flex-col gap-2">
-							{issueDisplayProperties.map((property) => (
-								<label
-									key={property}
-									className="flex items-center gap-2 text-sm"
+			</DialogTrigger>
+			<DialogContent
+				showCloseButton={false}
+				className="flex flex-col gap-4 p-4 sm:max-w-[28rem]"
+			>
+				<DialogHeader className="flex-row items-center justify-between gap-2">
+					<DialogTitle>{m.issue_display_options()}</DialogTitle>
+					<DialogClose
+						render={
+							<Button variant="ghost" size="icon-sm" aria-label={m.close()} />
+						}
+					>
+						<XIcon />
+					</DialogClose>
+				</DialogHeader>
+				<Field className="gap-2">
+					<FieldTitle id="display-view">{m.issue_display_view()}</FieldTitle>
+					<ToggleGroup
+						aria-labelledby="display-view"
+						variant="outline"
+						size="sm"
+						spacing={0}
+						value={[view.view]}
+						onValueChange={([value]) =>
+							value && onChange({ view: value as IssueViewMode })
+						}
+					>
+						{views.map((item) => (
+							<ToggleGroupItem key={item.value} value={item.value}>
+								{item.label()}
+							</ToggleGroupItem>
+						))}
+					</ToggleGroup>
+				</Field>
+				<Field className="gap-2">
+					<FieldTitle id="display-grouping">
+						{m.issue_display_grouping()}
+					</FieldTitle>
+					<ToggleGroup
+						aria-labelledby="display-grouping"
+						variant="outline"
+						size="sm"
+						spacing={0}
+						value={[view.group]}
+						onValueChange={([value]) =>
+							value && onChange({ group: value as IssueGrouping })
+						}
+					>
+						{groupings.map((item) => (
+							<ToggleGroupItem key={item.value} value={item.value}>
+								{item.label()}
+							</ToggleGroupItem>
+						))}
+					</ToggleGroup>
+				</Field>
+				<Field className="gap-2">
+					<FieldTitle id="display-ordering">
+						{m.issue_display_ordering()}
+					</FieldTitle>
+					<ToggleGroup
+						aria-labelledby="display-ordering"
+						variant="outline"
+						size="sm"
+						spacing={0}
+						value={[view.order]}
+						onValueChange={([value]) =>
+							value && onChange({ order: value as IssueOrdering })
+						}
+					>
+						{orderings.map((item) => (
+							<ToggleGroupItem key={item.value} value={item.value}>
+								{item.label()}
+							</ToggleGroupItem>
+						))}
+					</ToggleGroup>
+				</Field>
+				<FieldSet className="gap-2">
+					<FieldLegend variant="label">
+						{m.issue_display_properties()}
+					</FieldLegend>
+					<FieldGroup className="gap-2">
+						{issueDisplayProperties.map((property) => (
+							<Field key={property} orientation="horizontal">
+								<Checkbox
+									id={`display-property-${property}`}
+									checked={view.display.includes(property)}
+									onCheckedChange={(checked) => setDisplay(property, checked)}
+								/>
+								<FieldLabel
+									htmlFor={`display-property-${property}`}
+									className="font-normal"
 								>
-									<input
-										type="checkbox"
-										className="size-4 accent-foreground"
-										checked={view.display.includes(property)}
-										onChange={(event) =>
-											setDisplay(property, event.currentTarget.checked)
-										}
-									/>
 									{propertyLabels[property]()}
-								</label>
-							))}
-						</div>
-					</section>
-				</Dialog.Popup>
-			</Dialog.Portal>
-		</Dialog.Root>
+								</FieldLabel>
+							</Field>
+						))}
+					</FieldGroup>
+				</FieldSet>
+			</DialogContent>
+		</Dialog>
 	);
 }
