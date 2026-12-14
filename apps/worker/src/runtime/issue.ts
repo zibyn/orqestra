@@ -12,7 +12,7 @@ import {
 	union,
 	unknown,
 } from "@earendil-works/pi-schema";
-import type { RunHandle } from "@orqestra/conversations";
+import type { Conversations, RunHandle } from "@orqestra/conversations";
 import type { ProjectMemberKind, ProjectRole } from "@orqestra/projects";
 import {
 	addLink,
@@ -29,16 +29,17 @@ import {
 	removeParticipant,
 	updateIssue,
 } from "@orqestra/projects";
-import type { ThreadsAccess } from "./thread.ts";
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
-/** Which Agent acts, in which Project and Thread, with what role. */
+/** The Issue assignment an Agent's Tools reach, as the Conversations service has it. */
+export type IssueAssignments = Pick<Conversations, "setIssueAgent">;
+
+/** Which Agent acts, in which Project, with what role. */
 export type AgentContext = {
 	projectId: string;
-	threadId: string;
 	agentId: string;
 	role: ProjectRole;
 };
@@ -137,7 +138,7 @@ function issueSchemaTool(
 /**
  * The Issue Tools of the Agent in a private Project Conversation: the form's schema and creating an Issue from the
  * Chat. Both act as the Conversation's User, so a Viewer is refused and another User's Chat reads as missing. There
- * is no Thread Tool and no linked Issue: the Chat and the Issue stay independent.
+ * is no Issue Tool and no linked Issue: the Chat and the Issue stay independent.
  */
 export function projectConversationIssueTools(run: RunHandle): AgentTool[] {
 	const projectId = run.project?.id;
@@ -147,7 +148,7 @@ export function projectConversationIssueTools(run: RunHandle): AgentTool[] {
 		name: "issue_create",
 		label: "Create an Issue",
 		description:
-			"Create an Issue in this Project from this conversation, but only when the User explicitly asks for it in this conversation. Read `issue_schema` first for the Types, Fields and Statuses the form accepts. Only the title and body you pass are copied; no Thread is linked and no comments are copied.",
+			"Create an Issue in this Project from this conversation, but only when the User explicitly asks for it in this conversation. Read `issue_schema` first for the Types, Fields and Statuses the form accepts. Only the title and body you pass are copied; no comments are copied.",
 		parameters: obj({
 			...issueFields(),
 			title: str({ minLength: 1, maxLength: 200 }),
@@ -197,13 +198,13 @@ export function projectConversationIssueTools(run: RunHandle): AgentTool[] {
 }
 
 /**
- * The Issue and Link Tools of a Project Thread's Agent: reads for every Member, writes for an Owner or Editor.
+ * The Issue and Link Tools of an Issue's Agent: reads for every Member, writes for an Owner or Editor.
  * Every write goes through `@orqestra/projects` as the Agent Member, so the domain's own permission and field
  * checks decide, and custom Issue Types and Fields validate as a User's form would.
  */
 export function issueTools(
 	context: AgentContext,
-	threads: ThreadsAccess,
+	assignments: IssueAssignments,
 	runIssueId: string | undefined,
 ): AgentTool[] {
 	const { projectId, agentId, role } = context;
@@ -212,17 +213,17 @@ export function issueTools(
 		name: "issue_read",
 		label: "Read an Issue",
 		description:
-			"Read one Issue of this Project with its Type, Status, Participants, custom Field values, Links, linked Threads and Activity.",
+			"Read one Issue of this Project with its Type, Status, Participants, custom Field values, Links and Activity.",
 		parameters: obj({
 			issueId: opt(
 				str({
-					description: "The Issue's id; this Thread's linked Issue otherwise",
+					description: "The Issue's id; this conversation's Issue otherwise",
 				}),
 			),
 		}),
 		execute: async (_id, { issueId }) => {
 			const id = issueId || runIssueId;
-			if (!id) throw new Error("This Thread has no linked Issue.");
+			if (!id) throw new Error("This conversation has no Issue.");
 			const view = await getIssue(...as, id);
 			return {
 				content: text(JSON.stringify(view, null, 2)),
@@ -237,15 +238,12 @@ export function issueTools(
 		name: "issue_create",
 		label: "Create an Issue",
 		description:
-			"Create an Issue in this Project; it is not assigned to any Thread unless `threadId` says so. Read `issue_schema` first for the Types, Fields and Statuses the form accepts. The creator becomes a Participant.",
+			"Create an Issue in this Project. Read `issue_schema` first for the Types, Fields and Statuses the form accepts. The creator becomes a Participant.",
 		parameters: obj({
 			...issueFields(),
 			title: str({ minLength: 1, maxLength: 200 }),
 			participantIds: opt(
 				arr(actor, { description: "Project Members to add as Participants" }),
-			),
-			threadId: opt(
-				str({ description: "A Thread of this Project to link the Issue to" }),
 			),
 		}),
 		execute: async (_id, input) => {
@@ -258,7 +256,6 @@ export function issueTools(
 				priority: input.priority,
 				dueAt: due(input.dueAt),
 				fields: input.fields,
-				threadId: input.threadId,
 			});
 			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
 			for (const participant of input.participantIds ?? [])
@@ -283,12 +280,14 @@ export function issueTools(
 		parameters: obj({
 			...issueFields(),
 			issueId: opt(
-				str({ description: "This Thread's linked Issue otherwise" }),
+				str({
+					description: "The Issue's id; this conversation's Issue otherwise",
+				}),
 			),
 		}),
 		execute: async (_id, input) => {
 			const id = input.issueId || runIssueId;
-			if (!id) throw new Error("This Thread has no linked Issue.");
+			if (!id) throw new Error("This conversation has no Issue.");
 			const saved = await updateIssue(...as, id, {
 				typeId: input.typeId,
 				title: input.title,
@@ -313,14 +312,16 @@ export function issueTools(
 			"Add a Project Member to an Issue as a Participant; idempotent.",
 		parameters: obj({
 			issueId: opt(
-				str({ description: "This Thread's linked Issue otherwise" }),
+				str({
+					description: "The Issue's id; this conversation's Issue otherwise",
+				}),
 			),
 			actorKind: union([lit("user"), lit("agent")]),
 			actorId: str({ description: "The User's id or the Agent's id" }),
 		}),
 		execute: async (_id, input) => {
 			const id = input.issueId || runIssueId;
-			if (!id) throw new Error("This Thread has no linked Issue.");
+			if (!id) throw new Error("This conversation has no Issue.");
 			await addParticipant(...as, id, {
 				actorKind: input.actorKind,
 				actorId: input.actorId,
@@ -341,14 +342,16 @@ export function issueTools(
 			"Remove a Participant from an Issue; idempotent, and it changes no Status.",
 		parameters: obj({
 			issueId: opt(
-				str({ description: "This Thread's linked Issue otherwise" }),
+				str({
+					description: "The Issue's id; this conversation's Issue otherwise",
+				}),
 			),
 			actorKind: union([lit("user"), lit("agent")]),
 			actorId: str({ description: "The User's id or the Agent's id" }),
 		}),
 		execute: async (_id, input) => {
 			const id = input.issueId || runIssueId;
-			if (!id) throw new Error("This Thread has no linked Issue.");
+			if (!id) throw new Error("This conversation has no Issue.");
 			await removeParticipant(...as, id, {
 				actorKind: input.actorKind,
 				actorId: input.actorId,
@@ -360,24 +363,26 @@ export function issueTools(
 		name: "issue_assign_agent",
 		label: "Assign an Issue to an Agent",
 		description:
-			"Make a Project Agent a Participant of this Issue and ensure its Thread on the Issue; `wake` posts the Issue's title there and starts a Run.",
+			"Make a Project Agent the Issue's Agent; `wake` posts the Issue's title as a comment and starts a Run.",
 		parameters: obj({
 			issueId: opt(
-				str({ description: "This Thread's linked Issue otherwise" }),
+				str({
+					description: "The Issue's id; this conversation's Issue otherwise",
+				}),
 			),
 			agentId: str({ description: "A pickable Agent Member of this Project" }),
 			wake: opt(bool({ description: "Start the assigned Agent's Run now" })),
 		}),
 		execute: async (_id, input) => {
 			const id = input.issueId || runIssueId;
-			if (!id) throw new Error("This Thread has no linked Issue.");
-			const assigned = await threads.assignAgent(...as, id, {
+			if (!id) throw new Error("This conversation has no Issue.");
+			const assigned = await assignments.setIssueAgent(...as, id, {
 				agentId: input.agentId,
 				wake: input.wake,
 			});
 			return {
 				content: text(
-					`Assigned the Issue to the Agent in its Thread ${assigned.threadId}.`,
+					`Assigned the Issue to the Agent in its conversation ${assigned.conversationId}.`,
 				),
 				details: undefined,
 			};
@@ -387,22 +392,24 @@ export function issueTools(
 		name: "issue_delete",
 		label: "Delete an Issue",
 		description:
-			"Delete an Issue of this Project. Destructive and irreversible: call this only after the User has explicitly confirmed in this Thread, such as by answering an `ask_user`, and then pass `confirm: true`. Never set `confirm` on your own. Linked Threads stay, unlinked; Activity and Usage stay.",
+			"Delete an Issue of this Project. Destructive and irreversible: call this only after the User has explicitly confirmed in this conversation, such as by answering an `ask_user`, and then pass `confirm: true`. Never set `confirm` on your own. Its comments cascade; Activity and Usage stay.",
 		parameters: obj({
 			issueId: opt(
-				str({ description: "This Thread's linked Issue otherwise" }),
+				str({
+					description: "The Issue's id; this conversation's Issue otherwise",
+				}),
 			),
 			confirm: bool({
 				description:
-					"Set true only after the User explicitly confirmed in this Thread",
+					"Set true only after the User explicitly confirmed in this conversation",
 			}),
 		}),
 		execute: async (_id, input) => {
 			const id = input.issueId || runIssueId;
-			if (!id) throw new Error("This Thread has no linked Issue.");
+			if (!id) throw new Error("This conversation has no Issue.");
 			if (input.confirm !== true)
 				throw new Error(
-					"Not deleted: ask the User in this Thread whether to delete the Issue, and call again with confirm: true only after they say yes.",
+					"Not deleted: ask the User in this conversation whether to delete the Issue, and call again with confirm: true only after they say yes.",
 				);
 			await deleteIssue(...as, id);
 			return { content: text("Deleted the Issue."), details: undefined };
@@ -412,7 +419,7 @@ export function issueTools(
 		name: "link_add",
 		label: "Add a Link",
 		description:
-			"Attach a Link to an Issue or Thread of this Project. Files go through the message `attach` Tool instead.",
+			"Attach a Link to an Issue of this Project. Files go through the message `attach` Tool instead.",
 		parameters: obj({
 			subjectKind: union([lit("thread"), lit("issue")]),
 			subjectId: str(),

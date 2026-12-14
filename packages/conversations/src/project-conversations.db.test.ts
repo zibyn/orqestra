@@ -505,8 +505,6 @@ describe.skipIf(!url)("Private project conversations (Postgres)", () => {
 		expect(rows).toEqual([
 			expect.objectContaining({
 				id,
-				projectId: null,
-				projectName: null,
 				contextProjectName: "Paper",
 			}),
 		]);

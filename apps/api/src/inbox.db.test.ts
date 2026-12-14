@@ -66,18 +66,6 @@ const addUser = (user: User) =>
 		values ('${user.id}', '${user.name}', '${user.email}', now())
 		on conflict (id) do update set email = excluded.email`);
 
-const addAgentRow = (id: string, name: string) =>
-	db.execute(
-		`insert into agent (id, definition) values ('${id}', '${JSON.stringify({
-			name,
-			description: "test Agent",
-			instructions: "",
-			pickable: true,
-			default: false,
-			skills: [],
-		})}'::jsonb)`,
-	);
-
 /** A JSON body, or the raw text when the API answered with something else. */
 function parse(text: string) {
 	try {
@@ -138,37 +126,30 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 				email,
 				role: "editor",
 			});
-		const threadId = (
-			await call("POST", `/api/projects/${projectId}/threads`, {
-				visibility: "project",
-				title: "Plan",
-			})
-		).body.id as string;
-
-		await conversations.send("ada", {
-			threadId,
-			text: "hey @bob",
-			mentions: [{ actorKind: "user", actorId: "bob" }],
-		});
-		await conversations.send("bob", { threadId, text: "on it" });
-		await conversations.send("ada", { threadId, text: "thanks" });
-
-		const privateId = (
-			await call("POST", `/api/projects/${projectId}/threads`, {
-				visibility: "private",
-				title: "Secret",
-			})
-		).body.id as string;
-		await call(
-			"POST",
-			`/api/projects/${projectId}/threads/${privateId}/participants`,
-			{ actorKind: "user", actorId: "bob" },
-		);
 		const issueId = (
 			await call("POST", `/api/projects/${projectId}/issues`, {
-				title: "Assigned",
+				title: "Discuss",
 			})
 		).body.issue.id as string;
+		const first = await call(
+			"POST",
+			`/api/projects/${projectId}/issues/${issueId}/comments`,
+			{
+				text: "hey @bob",
+				mentions: [{ actorKind: "user", actorId: "bob" }],
+			},
+		);
+		expect(first.status).toBe(200);
+		await app(bob)(
+			"POST",
+			`/api/projects/${projectId}/issues/${issueId}/comments`,
+			{ text: "on it" },
+		);
+		await call(
+			"POST",
+			`/api/projects/${projectId}/issues/${issueId}/comments`,
+			{ text: "thanks" },
+		);
 		await call(
 			"POST",
 			`/api/projects/${projectId}/issues/${issueId}/participants`,
@@ -181,24 +162,21 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			(item) => item.reason,
 		);
 		expect(reasons).toEqual(
-			expect.arrayContaining(["mention", "reply", "thread_invite", "assigned"]),
+			expect.arrayContaining(["mention", "reply", "assigned"]),
 		);
 		expect(
 			(inbox.body.items as { userId: string }[]).every(
 				(item) => item.userId === "bob",
 			),
 		).toBe(true);
-		// a Mention names the Thread and the message to open
+		// a Mention names the hidden Conversation, the message to open and its Issue
 		expect(inbox.body.items).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
 					reason: "mention",
-					conversationId: threadId,
+					conversationId: first.body.conversationId,
 					messageId: expect.any(Number),
-				}),
-				expect.objectContaining({
-					reason: "thread_invite",
-					conversationId: privateId,
+					issueId,
 				}),
 				expect.objectContaining({ reason: "assigned", subjectId: issueId }),
 			]),
@@ -208,21 +186,21 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			(await app(bob)("GET", "/api/inbox?reason=mention")).body.items,
 		).toHaveLength(1);
 		const unread = await app(bob)("GET", "/api/inbox?unread=true");
-		expect(unread.body.items.length).toBeGreaterThanOrEqual(4);
-		const first = unread.body.items[0] as { id: string };
-		expect((await app(bob)("POST", `/api/inbox/${first.id}/read`)).status).toBe(
-			200,
-		);
+		expect(unread.body.items.length).toBeGreaterThanOrEqual(3);
+		const firstItem = unread.body.items[0] as { id: string };
+		expect(
+			(await app(bob)("POST", `/api/inbox/${firstItem.id}/read`)).status,
+		).toBe(200);
 		expect(
 			(await app(bob)("GET", "/api/inbox?unread=true")).body.items.map(
 				(item: { id: string }) => item.id,
 			),
-		).not.toContain(first.id);
+		).not.toContain(firstItem.id);
 		expect(
 			(await app(bob)("GET", "/api/inbox?unread=false")).body.items.map(
 				(item: { id: string }) => item.id,
 			),
-		).toContain(first.id);
+		).toContain(firstItem.id);
 		// read-all leaves nothing unread in the Project
 		expect(
 			await app(bob)("POST", `/api/inbox/read-all?projectId=${projectId}`),
@@ -233,26 +211,19 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		// another User's Inbox is not theirs to read
 		expect((await app(cara)("GET", "/api/inbox")).body.items).toEqual([]);
 		expect(
-			(await app(cara)("POST", `/api/inbox/${first.id}/read`)).status,
+			(await app(cara)("POST", `/api/inbox/${firstItem.id}/read`)).status,
 		).toBe(404);
 	});
 
 	it("aggregates My Work across Projects with filters and a cursor", async () => {
 		await addUser(ada);
 		await addUser(bob);
-		await addAgentRow("faux", "Faux");
 		const call = app(ada);
 		const first = await createProject(call, "Paper");
 		await call("POST", `/api/projects/${first}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
-		});
-		await call("POST", `/api/projects/${first}/members`, {
-			kind: "agent",
-			agentId: "faux",
-			role: "editor",
-			sponsorUserId: "bob",
 		});
 		const issueId = (
 			await call("POST", `/api/projects/${first}/issues`, {
@@ -264,34 +235,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			`/api/projects/${first}/issues/${issueId}/participants`,
 			{ actorKind: "user", actorId: "bob" },
 		);
-		const privateId = (
-			await call("POST", `/api/projects/${first}/threads`, {
-				visibility: "private",
-				title: "Mine too",
-				participantIds: ["bob"],
-			})
-		).body.id as string;
-		const agentThreadId = (
-			await call("POST", `/api/projects/${first}/threads`, {
-				visibility: "project",
-				title: "My Agent's",
-				agentId: "faux",
-			})
-		).body.id as string;
-		// a project Thread has no participant rows: mine means created, or written in
-		const mineId = (
-			await app(bob)("POST", `/api/projects/${first}/threads`, {
-				visibility: "project",
-				title: "Mine",
-			})
-		).body.id as string;
-		const sharedId = (
-			await call("POST", `/api/projects/${first}/threads`, {
-				visibility: "project",
-				title: "Shared",
-			})
-		).body.id as string;
-		await conversations.send("bob", { threadId: sharedId, text: "in it" });
 
 		const second = await createProject(call, "Other");
 		await call("POST", `/api/projects/${second}/members`, {
@@ -321,27 +264,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 					projectName: "Paper",
 				}),
 				expect.objectContaining({
-					kind: "thread",
-					id: privateId,
-					projectId: first,
-				}),
-				expect.objectContaining({
-					kind: "thread",
-					id: mineId,
-					projectId: first,
-				}),
-				expect.objectContaining({
-					kind: "thread",
-					id: sharedId,
-					projectId: first,
-				}),
-				expect.objectContaining({
-					kind: "agent_thread",
-					id: agentThreadId,
-					agentId: "faux",
-					projectId: first,
-				}),
-				expect.objectContaining({
 					kind: "issue",
 					id: otherIssue,
 					projectId: second,
@@ -349,7 +271,7 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 				}),
 			]),
 		);
-		expect(work.body.items).toHaveLength(6);
+		expect(work.body.items).toHaveLength(2);
 
 		// one page at a time, the cursor keeping the order
 		const one = await app(bob)("GET", "/api/my-work?limit=1");
@@ -364,7 +286,7 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			(one.body.items[0] as { id: string }).id,
 		);
 
-		// a Project filter narrows every part
+		// a Project filter narrows the list
 		const filtered = await app(bob)("GET", `/api/my-work?projectId=${second}`);
 		expect(filtered.body.items).toEqual([
 			expect.objectContaining({ id: otherIssue, projectId: second }),

@@ -11,6 +11,7 @@ import { memoryOrrery } from "@orqestra/integrations/testing";
 import {
 	addAgentMember,
 	addUserMember,
+	createIssue,
 	createProject,
 } from "@orqestra/projects";
 import { eq, sql } from "drizzle-orm";
@@ -428,7 +429,16 @@ describe.skipIf(skip)("the Library's api", () => {
 	it("refuses a message whose Attachment crosses the Project boundary with 422", async () => {
 		const projectId = await createProject("u1", { name: "Paper" });
 		await addAgentMember("u1", projectId, { agentId: "a", role: "editor" });
-		const conversationId = await conversations.start("u1", "a", { projectId });
+		const issue = await createIssue("user", "u1", projectId, {
+			title: "Files",
+		});
+		const { conversationId } = await conversations.setIssueAgent(
+			"user",
+			"u1",
+			projectId,
+			issue.id,
+			{ agentId: "a" },
+		);
 		const personal = await makeFile({ name: "personal.txt" });
 		await db.insert(schema.attachment).values({
 			conversationId,

@@ -136,7 +136,7 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		);
 
 		const inbox = await listAttention("ada");
-		expect(inbox.items).toEqual([created]);
+		expect(inbox.items).toEqual([{ ...created, issueId: null }]);
 		expect(inbox.next).toBeUndefined();
 		expect((await listAttention("owner")).items).toEqual([]);
 	});

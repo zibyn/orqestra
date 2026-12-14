@@ -30,9 +30,9 @@ import {
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
+import { projectErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
-import { projectErrorStatus } from "./threads.ts";
 
 const idParams = z.object({ id: z.uuid() });
 const typeParams = idParams.extend({ typeId: z.uuid() });
@@ -81,7 +81,6 @@ const issueInput = z.object({
 		.nullable()
 		.optional(),
 	fields: z.record(z.string(), z.unknown()).optional(),
-	threadId: z.uuid().optional(),
 });
 
 const issuePatch = z.object({
@@ -110,7 +109,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		.use(signedIn)
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
-			// assigning a Run (assignAgent) speaks in Conversations' errors too
+			// assigning a Run (setIssueAgent) speaks in Conversations' errors too
 			if (error instanceof ConversationError)
 				return status(
 					error.code === "not_found"

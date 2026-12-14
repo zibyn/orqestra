@@ -20,9 +20,8 @@ const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
-const { addAgentMember, addUserMember, createProject } = await import(
-	"@orqestra/projects"
-);
+const { addAgentMember, addUserMember, createIssue, createProject } =
+	await import("@orqestra/projects");
 const { storeAttachment } = await import("./uploads.ts");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -60,6 +59,21 @@ const conversations = createConversations({
 	store: s.store,
 });
 const userId = "u1";
+
+/** A Project-scoped Conversation with the `plain` Agent: an Issue's hidden comment feed. */
+async function projectConversationWith(projectId: string) {
+	const issue = await createIssue("user", userId, projectId, {
+		title: crypto.randomUUID(),
+	});
+	const { conversationId } = await conversations.setIssueAgent(
+		"user",
+		userId,
+		projectId,
+		issue.id,
+		{ agentId: "plain" },
+	);
+	return conversationId;
+}
 
 /** A Library listing that must exist; undefined is a non-Collaborator's, which the API answers 404. */
 const library = async (
@@ -199,7 +213,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await conversations.start(userId, "plain", { projectId });
+		const id = await projectConversationWith(projectId);
 		await upload(id, "by-user.txt", stream("user"));
 		await storeAttachment(
 			s.store,
@@ -232,9 +246,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const projectConversation = await conversations.start(userId, "plain", {
-			projectId,
-		});
+		const projectConversation = await projectConversationWith(projectId);
 		const personalConversation = await newConversation();
 
 		// a personal File put in a Project Conversation
@@ -395,9 +407,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const conversation = await conversations.start(userId, "plain", {
-			projectId,
-		});
+		const conversation = await projectConversationWith(projectId);
 		await db.insert(schema.attachment).values({
 			conversationId: conversation,
 			fileId: file.id,

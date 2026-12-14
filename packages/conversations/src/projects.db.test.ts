@@ -12,7 +12,7 @@ const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
-const { eq, sql } = await import("drizzle-orm");
+const { and, desc, eq, isNull, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS, summarizeUsage } = await import(
 	"./index.ts"
 );
@@ -25,6 +25,7 @@ const {
 	addUserMember,
 	archiveProject,
 	createProject,
+	createIssue,
 	markDeleting,
 	removeMember,
 	updateProject,
@@ -87,6 +88,45 @@ const addUser = (id: string, email: string) =>
 		.insert(schema.user)
 		.values({ id, name: id, email, lastActiveAt: new Date() });
 
+/** An Issue's hidden comment Conversation, project-scoped, with the `plain` Agent assigned. */
+async function projectConversation(actor: string, projectId: string) {
+	const issue = await createIssue("user", actor, projectId, {
+		title: crypto.randomUUID(),
+	});
+	const { conversationId } = await conversations.setIssueAgent(
+		"user",
+		actor,
+		projectId,
+		issue.id,
+		{ agentId: "plain" },
+	);
+	return conversationId;
+}
+
+/** A Project Conversation's first message, waking its Agent, and its id. */
+async function sendProject(actor: string, projectId: string, text: string) {
+	const id = await projectConversation(actor, projectId);
+	await conversations.send(actor, {
+		conversationId: id,
+		text,
+		wakeAgent: true,
+	});
+	return id;
+}
+
+/** A Project's top-level Conversations, for assertions where the sidebar leaves them out. */
+const topLevel = (projectId: string) =>
+	db
+		.select({ id: schema.conversation.id })
+		.from(schema.conversation)
+		.where(
+			and(
+				eq(schema.conversation.projectId, projectId),
+				isNull(schema.conversation.parentId),
+			),
+		)
+		.orderBy(desc(schema.conversation.createdAt));
+
 describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 	beforeEach(async () => {
 		await db.execute(
@@ -105,7 +145,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		await expect(
 			conversations.send("viewer", { conversationId: id, text: "hi" }),
 		).rejects.toMatchObject({ code: "forbidden" });
@@ -120,7 +160,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		expect(await conversations.get("owner", id)).toEqual(
 			expect.objectContaining({
 				project: {
@@ -135,11 +175,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		expect(await conversations.list("other")).toEqual([]);
 		// personal listings stay personal; the Project's Threads list on its own page
 		expect(await conversations.list("owner")).toEqual([]);
-		expect(
-			(await conversations.listProject("user", "owner", projectId))?.map(
-				(c) => c.id,
-			),
-		).toEqual([id]);
+		expect((await topLevel(projectId)).map((c) => c.id)).toEqual([id]);
 	});
 
 	it("refuses Incognito in a Project, and starts one from its first message", async () => {
@@ -148,14 +184,8 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		await expect(
-			conversations.start("owner", "plain", { projectId, incognito: true }),
-		).rejects.toMatchObject({ code: "incognito_project" });
-		const id = await conversations.send("owner", {
-			agentId: "plain",
-			text: "hi",
-			projectId,
-		});
+		const id = await projectConversation("owner", projectId);
+		await conversations.send("owner", { conversationId: id, text: "hi" });
 		expect(await conversations.get("owner", id)).toEqual(
 			expect.objectContaining({
 				project: {
@@ -166,9 +196,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 				},
 			}),
 		);
-		// a non-Collaborator cannot start one either
+		// a non-Collaborator cannot read or write it either
+		expect(await conversations.get("other", id)).toBeUndefined();
 		await expect(
-			conversations.send("other", { agentId: "plain", text: "hi", projectId }),
+			conversations.send("other", { conversationId: id, text: "hi" }),
 		).rejects.toMatchObject({ code: "not_found" });
 	});
 
@@ -183,7 +214,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		expect(await conversations.get("viewer", id)).toBeTruthy();
 		const body = () =>
 			new ReadableStream<Uint8Array>({
@@ -213,7 +244,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		await expect(
 			conversations.send("other", { conversationId: id, text: "hi" }),
 		).rejects.toMatchObject({ code: "not_found" });
@@ -246,7 +277,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		await db
 			.update(schema.project)
 			.set({ state: "archived" })
@@ -274,23 +305,21 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			email: "ed2@x.io",
 			role: "editor",
 		});
-		const byEd1 = await conversations.start("ed1", "plain", { projectId });
-		// the legacy route renames through the Thread's rules: any Editor may
-		expect(await conversations.rename("ed2", byEd1, "edited")).toBe(true);
+		const byOwner = await projectConversation("owner", projectId);
+		// an Editor may read it, but only its creator or the Owner may rename, stop, retry or delete it
 		for (const action of [
-			() => conversations.stop("ed2", byEd1),
-			() => conversations.retry("ed2", byEd1),
-			() => conversations.delete("ed2", byEd1),
+			() => conversations.rename("ed1", byOwner, "edited"),
+			() => conversations.stop("ed1", byOwner),
+			() => conversations.retry("ed1", byOwner),
+			() => conversations.delete("ed1", byOwner),
 		])
 			await expect(action()).rejects.toMatchObject({ code: "forbidden" });
-		// its creator and the Owner may
-		expect(await conversations.rename("ed1", byEd1, "mine")).toBe(true);
-		expect(await conversations.rename("owner", byEd1, "theirs")).toBe(true);
-		expect(await conversations.stop("owner", byEd1)).toBeDefined();
-		await expect(conversations.retry("owner", byEd1)).rejects.toMatchObject({
+		expect(await conversations.rename("owner", byOwner, "theirs")).toBe(true);
+		expect(await conversations.stop("owner", byOwner)).toBeDefined();
+		await expect(conversations.retry("owner", byOwner)).rejects.toMatchObject({
 			code: "nothing_to_retry",
 		});
-		expect(await conversations.delete("owner", byEd1)).toBe(true);
+		expect(await conversations.delete("owner", byOwner)).toBe(true);
 	});
 
 	it("removes a Collaborator's access while the Project's Conversations stay", async () => {
@@ -304,7 +333,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			email: "ada@x.io",
 			role: "editor",
 		});
-		const id = await conversations.start("ada", "plain", { projectId });
+		const id = await projectConversation("ada", projectId);
 		expect(await conversations.get("ada", id)).toBeTruthy();
 		await removeMember("owner", projectId, {
 			actorKind: "user",
@@ -313,9 +342,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		expect(await conversations.get("ada", id)).toBeUndefined();
 		// the Conversation is still there for the Owner
 		expect(await conversations.get("owner", id)).toBeTruthy();
-		expect(
-			(await conversations.listProject("owner", projectId))?.map((c) => c.id),
-		).toEqual([id]);
+		expect((await topLevel(projectId)).map((c) => c.id)).toEqual([id]);
 	});
 
 	it("makes a Project's content unreadable the moment its deletion is asked for", async () => {
@@ -324,7 +351,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		await db.insert(schema.libraryFile).values({
 			userId: "owner",
 			projectId,
@@ -342,13 +369,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		await archiveProject("owner", projectId);
 		// archived stays readable, on its own page
 		expect(await conversations.get("owner", id)).toBeTruthy();
-		expect(
-			(await conversations.listProject("owner", projectId))?.map((c) => c.id),
-		).toEqual([id]);
+		expect((await topLevel(projectId)).map((c) => c.id)).toEqual([id]);
 
 		await markDeleting("owner", projectId);
 		expect(await conversations.get("owner", id)).toBeUndefined();
-		expect(await conversations.listProject("owner", projectId)).toBeUndefined();
 		expect(
 			await conversations.listFiles("owner", { projectId }),
 		).toBeUndefined();
@@ -361,7 +385,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		const personal = await conversations.start("owner", "plain");
 		await archiveProject("owner", projectId);
 
@@ -369,9 +393,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			personal,
 		]);
 		expect(await conversations.get("owner", id)).toBeTruthy();
-		expect(
-			(await conversations.listProject("owner", projectId))?.map((c) => c.id),
-		).toEqual([id]);
+		expect((await topLevel(projectId)).map((c) => c.id)).toEqual([id]);
 	});
 
 	it("returns no stream to a non-member and closes a removed Collaborator's", async () => {
@@ -385,7 +407,7 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			email: "ada@x.io",
 			role: "editor",
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		const aborted = new AbortController();
 		expect(
 			await conversations.subscribe("other", id, aborted.signal),
@@ -454,12 +476,10 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const included = await conversations.start("owner", "plain", { projectId });
+		const included = await projectConversation("owner", projectId);
 		await conversations.start("owner", "plain");
-		expect(
-			(await conversations.listProject("owner", projectId))?.map((c) => c.id),
-		).toEqual([included]);
-		expect(await conversations.listProject("other", projectId)).toBeUndefined();
+		expect((await topLevel(projectId)).map((c) => c.id)).toEqual([included]);
+		expect(await conversations.get("other", included)).toBeUndefined();
 	});
 });
 
@@ -498,15 +518,15 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await purging.send("owner", {
-			agentId: "plain",
+		const id = await projectConversation("owner", projectId);
+		await purging.send("owner", {
+			conversationId: id,
 			text: "hi",
-			projectId,
 			wakeAgent: true,
 		});
 		await waitFor(() => purging.get("owner", id), idle(2));
 		// an unsent upload on another Project Conversation goes with the Conversation
-		const other = await purging.start("owner", "plain", { projectId });
+		const other = await projectConversation("owner", projectId);
 		await purging.upload(
 			"owner",
 			other,
@@ -592,18 +612,8 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const first = await conversations.send("owner", {
-			agentId: "plain",
-			text: "a",
-			projectId,
-			wakeAgent: true,
-		});
-		const second = await conversations.send("owner", {
-			agentId: "plain",
-			text: "b",
-			projectId,
-			wakeAgent: true,
-		});
+		const first = await sendProject("owner", projectId, "a");
+		const second = await sendProject("owner", projectId, "b");
 		const personal = await conversations.send("owner", {
 			agentId: "plain",
 			text: "c",
@@ -649,12 +659,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const project = await conversations.send("owner", {
-			agentId: "plain",
-			text: "hi",
-			projectId,
-			wakeAgent: true,
-		});
+		const project = await sendProject("owner", projectId, "hi");
 		const personal = await conversations.send("owner", {
 			agentId: "plain",
 			text: "hi",
@@ -687,12 +692,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const id = await conversations.send("owner", {
-			agentId: "plain",
-			text: "hi",
-			projectId,
-			wakeAgent: true,
-		});
+		const id = await sendProject("owner", projectId, "hi");
 		await waitFor(() => conversations.get("owner", id), idle(2));
 
 		expect(seen).toEqual({
@@ -724,12 +724,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const id = await conversations.send("owner", {
-			agentId: "plain",
-			text: "hi",
-			projectId,
-			wakeAgent: true,
-		});
+		const id = await sendProject("owner", projectId, "hi");
 		const view = await waitFor(
 			() => conversations.get("owner", id),
 			(v) => !!v?.subagents.length,
@@ -753,11 +748,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		// through the parent only: the personal list and another User leave it out
 		expect(await conversations.get("other", subagentId)).toBeUndefined();
 		expect(await conversations.list("owner")).toEqual([]);
-		expect(
-			(await conversations.listProject("user", "owner", projectId))?.map(
-				(t) => t.id,
-			),
-		).toEqual([id]);
+		expect((await topLevel(projectId)).map((c) => c.id)).toEqual([id]);
 	});
 
 	it("runs a Project Conversation as the Thread's Sponsor", async () => {
@@ -777,7 +768,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		await conversations.send("ada", {
 			conversationId: id,
 			text: "hi",
@@ -810,7 +801,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			},
 			{ concurrency: 1 },
 		);
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		await conversations.send("ada", {
 			conversationId: id,
 			text: "hi",
@@ -844,7 +835,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		await conversations.send("ada", {
 			conversationId: id,
 			text: "hi",
@@ -881,7 +872,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish(run.isSubagent ? { outcome: "completed" } : undefined);
 		});
-		const id = await conversations.start("owner", "plain", { projectId });
+		const id = await projectConversation("owner", projectId);
 		await conversations.send("ada", {
 			conversationId: id,
 			text: "hi",
@@ -914,12 +905,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const project = await conversations.send("owner", {
-			agentId: "plain",
-			text: "hi",
-			projectId,
-			wakeAgent: true,
-		});
+		const project = await sendProject("owner", projectId, "hi");
 		await waitFor(() => conversations.get("owner", project), idle(2));
 		const personal = await conversations.send("owner", {
 			agentId: "plain",

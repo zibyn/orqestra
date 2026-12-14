@@ -210,27 +210,29 @@ export function InboxView({
 
 				{items.length ? (
 					<ul className="flex flex-col divide-y rounded-xl border">
-						{items.map((item) => (
-							<li key={item.id}>
-								<InboxRow
-									item={item}
-									projectName={
-										item.projectId
-											? projectNames.get(item.projectId)
-											: undefined
-									}
-									title={inboxTitle(item, titles)}
-									issueId={
-										item.subjectKind === "issue"
-											? item.subjectId
-											: item.conversationId
-												? issueByConversation[item.conversationId]
+						{items.map((item) => {
+							const issueId =
+								item.subjectKind === "issue"
+									? item.subjectId
+									: item.conversationId
+										? issueByConversation[item.conversationId]
+										: undefined;
+							return (
+								<li key={item.id}>
+									<InboxRow
+										item={item}
+										projectName={
+											item.projectId
+												? projectNames.get(item.projectId)
 												: undefined
-									}
-									locale={locale}
-								/>
-							</li>
-						))}
+										}
+										title={inboxTitle(item, titles, issueId)}
+										issueId={issueId}
+										locale={locale}
+									/>
+								</li>
+							);
+						})}
 					</ul>
 				) : (
 					<div className="flex flex-col items-center gap-2 rounded-xl border border-dashed py-12 text-center">
@@ -247,8 +249,13 @@ export function InboxView({
 }
 
 /** The Issue or Conversation title an Attention is about, when the loader found it. */
-function inboxTitle(item: AttentionItem, titles: Record<string, string>) {
+function inboxTitle(
+	item: AttentionItem,
+	titles: Record<string, string>,
+	issueId?: string,
+) {
 	if (item.subjectKind === "issue") return titles[`issue:${item.subjectId}`];
+	if (issueId) return titles[`issue:${issueId}`];
 	if (item.conversationId) return titles[`conversation:${item.conversationId}`];
 	return titles[`${item.subjectKind}:${item.subjectId}`];
 }

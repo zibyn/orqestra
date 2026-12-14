@@ -4,6 +4,7 @@ import type { OrqestraReach } from "@orqestra/mcp";
 import type { MemoryService } from "@orqestra/memory";
 import { Elysia } from "elysia";
 import { z } from "zod";
+import { activityRoutes } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import { adminProjectRoutes } from "./admin-projects.ts";
 import { agents } from "./agents.ts";
@@ -27,7 +28,6 @@ import { sandboxProvider } from "./sandbox-provider.ts";
 import { scheduledTaskRoutes } from "./scheduled-tasks.ts";
 import { searchProviders } from "./search-providers.ts";
 import { skills } from "./skills.ts";
-import { threadRoutes } from "./threads.ts";
 import { usageRoutes } from "./usage.ts";
 import { users } from "./users.ts";
 
@@ -108,7 +108,7 @@ export function createApp({
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
 				.use(projectRoutes(user, conversations))
-				.use(threadRoutes(user, conversations))
+				.use(activityRoutes(user))
 				.use(issueRoutes(user, conversations))
 				.use(inboxRoutes(user, conversations))
 				.use(adminProjectRoutes(user, conversations))

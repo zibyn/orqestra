@@ -340,8 +340,8 @@ export type AdminProject = {
 	/** User and Agent Members alike. */
 	memberCount: number;
 	agentCount: number;
-	/** Project Threads: Conversations with a Project and no Subagent parent. */
-	threadCount: number;
+	/** Issue comment Conversations: top-level Conversations with a Project. */
+	conversationCount: number;
 	/** Every Issue, done and canceled included. */
 	issueCount: number;
 	/** Issues whose Status type is todo or active. */
@@ -373,7 +373,7 @@ export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 				select count(*) from project_member pm
 				where pm.project_id = ${project.id} and pm.actor_kind = 'agent'
 			)::int`,
-			threadCount: sql<number>`(
+			conversationCount: sql<number>`(
 				select count(*) from conversation c
 				where c.project_id = ${project.id} and c.parent_id is null
 			)::int`,
@@ -405,7 +405,7 @@ export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 			: null,
 		memberCount: row.memberCount,
 		agentCount: row.agentCount,
-		threadCount: row.threadCount,
+		conversationCount: row.conversationCount,
 		issueCount: row.issueCount,
 		openIssueCount: row.openIssueCount,
 		state: row.state,

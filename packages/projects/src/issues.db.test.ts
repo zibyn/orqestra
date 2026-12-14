@@ -24,7 +24,7 @@ const {
 	deleteIssue,
 	createIssueFromConversation,
 } = await import("./index.ts");
-const { createIssueIn, changeStatus } = await import("./index.ts");
+const { changeStatus } = await import("./index.ts");
 
 const limitIssuesTo = (maxIssuesPerProject: number) =>
 	db.execute(
@@ -226,135 +226,6 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 		await expect(
 			createIssue("user", "owner", projectId, { title: "Two" }),
 		).rejects.toMatchObject({ field: "project", code: "limit" });
-	});
-
-	it("links an existing Thread of the same Project in one transaction", async () => {
-		const projectId = await createProject("owner", { name: "Paper" });
-		const other = await createProject("owner", { name: "Other" });
-		const [thread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId })
-			.returning({ id: schema.conversation.id });
-		const [otherThread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId: other })
-			.returning({ id: schema.conversation.id });
-
-		const issue = await createIssue("user", "owner", projectId, {
-			title: "From a Thread",
-			threadId: thread.id,
-		});
-		const [linked] = await db
-			.select({ issueId: schema.conversation.issueId })
-			.from(schema.conversation)
-			.where(eq(schema.conversation.id, thread.id));
-		expect(linked.issueId).toBe(issue.id);
-		expect(
-			(await getIssue("user", "owner", projectId, issue.id)).activity.map(
-				(event) => event.kind,
-			),
-		).toEqual(["issue_created", "issue_participant_added"]);
-		expect(
-			(await getIssue("user", "owner", projectId, issue.id)).threads,
-		).toEqual([
-			expect.objectContaining({ id: thread.id, visibility: "project" }),
-		]);
-		expect(
-			(
-				await listActivity("user", "owner", projectId, {
-					subjectKind: "thread",
-					subjectId: thread.id,
-				})
-			).events.map((event) => event.kind),
-		).toEqual(["thread_linked"]);
-
-		await expect(
-			createIssue("user", "owner", projectId, {
-				title: "Nope",
-				threadId: otherThread.id,
-			}),
-		).rejects.toMatchObject({ field: "threadId", code: "not_found" });
-		await expect(
-			createIssue("user", "owner", projectId, {
-				title: "Nope",
-				threadId: thread.id,
-			}),
-		).rejects.toMatchObject({ field: "threadId", code: "thread_in_use" });
-	});
-
-	it("hides a private Thread from a non-participant's Issue detail and refuses linking one", async () => {
-		await addUser("owner", "owner@x.io");
-		await addUser("ada", "ada@x.io");
-		await addUser("bob", "bob@x.io");
-		const projectId = await createProject("owner", { name: "Paper" });
-		for (const email of ["ada@x.io", "bob@x.io"])
-			await addUserMember("owner", projectId, { email, role: "editor" });
-
-		const [thread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId, visibility: "private" })
-			.returning({ id: schema.conversation.id });
-		for (const actorId of ["owner", "bob"])
-			await db.insert(schema.threadParticipant).values({
-				conversationId: thread.id,
-				actorKind: "user",
-				actorId,
-				addedByKind: "user",
-				addedById: "owner",
-			});
-
-		const issue = await createIssue("user", "owner", projectId, {
-			title: "From a private Thread",
-			threadId: thread.id,
-		});
-
-		// a participant sees the Thread on the Issue; a non-participant does not even learn it exists
-		expect(
-			(await getIssue("user", "bob", projectId, issue.id)).threads,
-		).toEqual([
-			expect.objectContaining({ id: thread.id, visibility: "private" }),
-		]);
-		expect(
-			(await getIssue("user", "ada", projectId, issue.id)).threads,
-		).toEqual([]);
-
-		// nor may a non-participant link an Issue to it, even knowing its id
-		await expect(
-			createIssue("user", "ada", projectId, {
-				title: "Peek",
-				threadId: thread.id,
-			}),
-		).rejects.toMatchObject({ field: "threadId", code: "not_found" });
-	});
-
-	it("rolls the Issue and its Thread link back together when the caller's transaction fails", async () => {
-		const projectId = await createProject("owner", { name: "Paper" });
-		const [thread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId })
-			.returning({ id: schema.conversation.id });
-
-		await expect(
-			db.transaction(async (tx) => {
-				await createIssueIn(tx, "user", "owner", projectId, {
-					title: "Gone",
-					threadId: thread.id,
-				});
-				throw new Error("rollback");
-			}),
-		).rejects.toThrow("rollback");
-
-		expect(
-			await db
-				.select()
-				.from(schema.issue)
-				.where(eq(schema.issue.projectId, projectId)),
-		).toEqual([]);
-		const [unchanged] = await db
-			.select({ issueId: schema.conversation.issueId })
-			.from(schema.conversation)
-			.where(eq(schema.conversation.id, thread.id));
-		expect(unchanged.issueId).toBeNull();
 	});
 
 	it("lists for any Member, newest updated first, with Type and Status on every row", async () => {
@@ -712,7 +583,7 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 		).toHaveLength(1);
 	});
 
-	it("deletes Participants, field values and Link rows, and unlinks Threads without deleting them", async () => {
+	it("deletes Participants, field values and Link rows, and its hidden comment Conversation with its comments", async () => {
 		await addUser("owner", "owner@x.io");
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
@@ -727,15 +598,23 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 			type: "text",
 		});
 		await attachField("user", "owner", projectId, task.id, note.id);
-		const [thread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId })
-			.returning({ id: schema.conversation.id });
 		const issue = await createIssue("user", "owner", projectId, {
 			title: "Doomed",
 			fields: { note: "value" },
 			participantIds: [{ actorKind: "user", actorId: "ada" }],
-			threadId: thread.id,
+		});
+		// its hidden comment Conversation and the comments in it
+		const [chat] = await db
+			.insert(schema.conversation)
+			.values({ userId: "owner", projectId, issueId: issue.id })
+			.returning({ id: schema.conversation.id });
+		await db.insert(schema.message).values({
+			conversationId: chat.id,
+			authorKind: "user",
+			authorId: "owner",
+			message: { role: "user", content: "hi", timestamp: 0 },
+			model: "faux/faux-1",
+			thinkingLevel: "off",
 		});
 		await db.insert(schema.link).values({
 			projectId,
@@ -787,14 +666,19 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				.from(schema.attention)
 				.where(eq(schema.attention.subjectId, issue.id)),
 		).toEqual([]);
-		const [keptThread] = await db
-			.select({
-				id: schema.conversation.id,
-				issueId: schema.conversation.issueId,
-			})
-			.from(schema.conversation)
-			.where(eq(schema.conversation.id, thread.id));
-		expect(keptThread).toEqual({ id: thread.id, issueId: null });
+		// its hidden Conversation and comments cascade with it
+		expect(
+			await db
+				.select()
+				.from(schema.conversation)
+				.where(eq(schema.conversation.id, chat.id)),
+		).toEqual([]);
+		expect(
+			await db
+				.select()
+				.from(schema.message)
+				.where(eq(schema.message.conversationId, chat.id)),
+		).toEqual([]);
 		expect(
 			(
 				await listActivity("user", "owner", projectId, {

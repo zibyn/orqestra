@@ -49,8 +49,14 @@ export type ListAttentionQuery = {
 	limit?: number;
 };
 
+/** One Inbox row as the list shows it, with the Issue its Conversation comments on. */
+export type AttentionRow = Attention & {
+	/** The Issue the Conversation is the hidden comment feed of; null when it is not one. */
+	issueId: string | null;
+};
+
 export type AttentionPage = {
-	items: Attention[];
+	items: AttentionRow[];
 	next?: string;
 };
 
@@ -574,9 +580,11 @@ export async function listAttention(
 			actorId: attention.actorId,
 			readAt: attention.readAt,
 			createdAt: attention.createdAt,
+			issueId: conversation.issueId,
 			cursorAt: sql<string>`to_char(${attention.createdAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 		})
 		.from(attention)
+		.leftJoin(conversation, eq(conversation.id, attention.conversationId))
 		.where(and(...conditions))
 		.orderBy(desc(attention.createdAt), desc(attention.id))
 		.limit(limit + 1);

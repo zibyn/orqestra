@@ -23,7 +23,11 @@ import type { ToolGovernor } from "@orqestra/integrations/governor";
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
-import { issueTools, projectConversationIssueTools } from "./issue.ts";
+import {
+	type IssueAssignments,
+	issueTools,
+	projectConversationIssueTools,
+} from "./issue.ts";
 import {
 	convertToLlm,
 	lastMemory,
@@ -38,12 +42,7 @@ import {
 	recordRunStarted,
 } from "./project.ts";
 import { sandboxTools, skillsPrompt } from "./sandbox.ts";
-import {
-	agentContext,
-	projectThreadPrompt,
-	type ThreadsAccess,
-	threadTools,
-} from "./thread.ts";
+import { projectThreadPrompt } from "./thread.ts";
 import { generateTitle } from "./title.ts";
 import type { openToolbox } from "./toolbox.ts";
 import {
@@ -73,8 +72,8 @@ export type RuntimeDeps = {
 		| "limits"
 	>;
 	openToolbox: typeof openToolbox;
-	/** The Project Thread operations a Thread Agent's Tools reach; none disables the Thread Tools. */
-	threads?: ThreadsAccess;
+	/** The Issue assignment a Project Agent's Tools reach; none disables the Issue Tools. */
+	threads?: IssueAssignments;
 	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
 	governor?: ToolGovernor;
 	/** Where the Run's spans go; nowhere by default. */
@@ -424,27 +423,22 @@ async function reply(
 		const question = questionTool();
 		// only an Unattended top-level Run may end without a report: nobody asked it anything
 		const quiet = run.unattended && !sub ? quietTool() : undefined;
-		// a Project Thread's own Agent is told the Thread and, when linked, its Issue
+		// an Issue's own Agent is told its Conversation and, when linked, its Issue
 		const threadBlock = await projectThreadPrompt(run);
-		// its Thread Tools go only to that top-level Agent, and only as far as its Member role allows
-		const context = agentContext(run, threads);
-		// a private Project Conversation is no Thread, but its Agent may still create an Issue from it as the User
+		// its Issue Tools go only to that top-level Agent, and only as far as its Member role allows
+		const context =
+			run.project && run.agentMember && !run.isSubagent
+				? {
+						projectId: run.project.id,
+						agentId: run.agentMember.id,
+						role: run.agentMember.role,
+					}
+				: undefined;
+		// a private Project Conversation is no Issue comment feed, but its Agent may still create an Issue from it as the User
 		const projectConversation =
 			!!run.project && !run.thread && !run.agentMember && !sub;
 		const agentTools = context
-			? [
-					...threadTools(context, threads as ThreadsAccess),
-					...issueTools(
-						{
-							projectId: context.projectId,
-							threadId: context.threadId,
-							agentId: context.agentId,
-							role: context.role,
-						},
-						threads as ThreadsAccess,
-						run.issue?.id,
-					),
-				]
+			? issueTools(context, threads as IssueAssignments, run.issue?.id)
 			: projectConversation
 				? projectConversationIssueTools(run)
 				: [];

@@ -19,6 +19,8 @@ export type AttentionItem = {
 	subjectId: string;
 	conversationId: string | null;
 	messageId: number | null;
+	/** The Issue the Conversation comments on; null when it is not an Issue comment feed. */
+	issueId: string | null;
 	actorKind: ActorKind | "system";
 	actorId: string;
 	readAt: Date | string | null;

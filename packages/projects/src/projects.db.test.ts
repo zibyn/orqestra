@@ -723,7 +723,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 			// Users and Agents alike count as Members
 			memberCount: 3,
 			agentCount: 1,
-			threadCount: 1,
+			conversationCount: 1,
 			issueCount: 2,
 			openIssueCount: 1,
 			state: "active",
@@ -733,6 +733,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		// metadata and counts only: no Brief, description or other content columns
 		expect(Object.keys(paper ?? {}).sort()).toEqual([
 			"agentCount",
+			"conversationCount",
 			"createdAt",
 			"id",
 			"issueCount",
@@ -741,7 +742,6 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 			"openIssueCount",
 			"owner",
 			"state",
-			"threadCount",
 			"updatedAt",
 		]);
 		// every Project, not only one the Admin takes part in

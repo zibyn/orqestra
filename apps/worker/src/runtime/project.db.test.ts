@@ -20,7 +20,7 @@ const { createModels, fauxProvider, fauxAssistantMessage, fauxToolCall } =
 	await import("@earendil-works/pi-ai");
 const { runAgent, titlesSettled } = await import("./index.ts");
 const { issueTools } = await import("./issue.ts");
-type ThreadsAccess = import("./thread.ts").ThreadsAccess;
+type IssueAssignments = import("./issue.ts").IssueAssignments;
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const models = createModels();
@@ -300,11 +300,10 @@ describeDb("Project Runs (Postgres)", () => {
 		const tools = issueTools(
 			{
 				projectId: context.projectId,
-				threadId: context.thread.id,
 				agentId: "plain",
 				role: "editor",
 			},
-			{} as ThreadsAccess,
+			{} as IssueAssignments,
 			undefined,
 		);
 		const create = tools.find((tool) => tool.name === "issue_create");

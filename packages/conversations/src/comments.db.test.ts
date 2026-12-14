@@ -518,4 +518,37 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		});
 		expect(seen).toHaveLength(1);
 	}, 15_000);
+
+	it("detaches an Agent Member from its Issue comment Conversations", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Work",
+		});
+		await conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+			text: "before",
+		});
+		const assigned = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		expect(await conversations.detachAgent(projectId, "plain")).toBe(1);
+		const [row] = await db
+			.select({ agentId: schema.conversation.agentId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, assigned.conversationId));
+		expect(row.agentId).toBeNull();
+		// the comments stay; detaching again finds nothing
+		const page = await conversations.listIssueComments(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+		);
+		expect(page.agent).toBeNull();
+		expect(page.comments).toHaveLength(1);
+		expect(await conversations.detachAgent(projectId, "plain")).toBe(0);
+	});
 });

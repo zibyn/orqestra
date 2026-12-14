@@ -434,9 +434,9 @@ export const conversation = pgTable(
 			.$type<ProjectVisibility>()
 			.default("project")
 			.notNull(),
-		// the Thread's optional Issue; deleting the Issue leaves the Thread
+		// the Issue whose hidden comment feed this top-level Conversation is; deleted with the Issue
 		issueId: uuid("issue_id").references(() => issue.id, {
-			onDelete: "set null",
+			onDelete: "cascade",
 		}),
 		// a Subagent's Conversation sits under the one that started it; null for top-level ones
 		parentId: uuid("parent_id").references((): AnyPgColumn => conversation.id, {
@@ -520,6 +520,10 @@ export const conversation = pgTable(
 		index("conversation_issue_idx")
 			.on(table.issueId, table.createdAt.desc())
 			.where(sql`${table.issueId} is not null`),
+		// an Issue owns exactly one top-level comment Conversation
+		uniqueIndex("conversation_issue_unique")
+			.on(table.issueId)
+			.where(sql`${table.issueId} is not null and ${table.parentId} is null`),
 		// a Project's private Conversations, newest first; Subagents and Firings stay under their parent
 		index("conversation_contextProject_idx")
 			.on(table.contextProjectId, table.updatedAt.desc(), table.id.desc())

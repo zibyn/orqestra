@@ -37,8 +37,8 @@ import { testMemoryService } from "@orqestra/memory/testing";
 import { zip } from "@orqestra/skills/test-zip";
 import { otelTelemetry, tracing } from "../tracing.ts";
 import { runAgent, titlesSettled } from "./index.ts";
+import type { IssueAssignments } from "./issue.ts";
 import { memoryMessage, toLlm } from "./memory.ts";
-import type { ThreadsAccess } from "./thread.ts";
 import { openToolbox } from "./toolbox.ts";
 
 // The runtime replying to a Run kept in memory, against pi's faux provider: no Postgres, no BullMQ
@@ -2443,14 +2443,11 @@ describe("runAgent in a Project", () => {
 			},
 		});
 		const unused = async (): Promise<never> => {
-			throw new Error("a Subagent reaches no Thread Tool");
+			throw new Error("a Subagent reaches no Issue Tool");
 		};
 		const threads = {
-			createThread: unused,
-			listThreads: unused,
-			getThread: unused,
-			assignAgent: unused,
-		} as unknown as ThreadsAccess;
+			setIssueAgent: unused,
+		} as unknown as IssueAssignments;
 
 		await runAgent(m.run, { ...deps(), threads });
 
@@ -2458,7 +2455,6 @@ describe("runAgent in a Project", () => {
 			(context?.messages[0] as { toolsAdded?: unknown } | undefined)
 				?.toolsAdded,
 		);
-		expect(offered).not.toContain("thread_");
 		expect(offered).not.toContain("issue_");
 		expect(offered).not.toContain("link_");
 	});

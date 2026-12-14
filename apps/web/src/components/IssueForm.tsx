@@ -218,7 +218,6 @@ function defaultStatusId(statuses: ProjectStatus[]) {
 /** The composer that creates an Issue: its Type, built-in fields, Participants and the Type's custom Fields. */
 export function IssueForm({
 	projectId,
-	threadId,
 	initialTitle,
 	initialBody,
 	types,
@@ -230,7 +229,6 @@ export function IssueForm({
 	onCancel,
 }: {
 	projectId: string;
-	threadId?: string;
 	initialTitle?: string;
 	initialBody?: string;
 	types: IssueType[];
@@ -297,7 +295,6 @@ export function IssueForm({
 						fields: fields.length
 							? issueFieldParams(fields, values)
 							: undefined,
-						threadId,
 					}),
 			);
 			onCreated(created.issue.id);
@@ -313,14 +310,7 @@ export function IssueForm({
 			onSubmit={create}
 			className="flex flex-col gap-3 rounded-xl border p-4"
 		>
-			<h2 className="font-medium">
-				{threadId ? m.issue_create_from_chat() : m.issue_new()}
-			</h2>
-			{threadId && (
-				<p className="text-sm text-muted-foreground">
-					{m.issue_create_from_chat_hint()}
-				</p>
-			)}
+			<h2 className="font-medium">{m.issue_new()}</h2>
 			<div className="flex flex-wrap gap-3">
 				<Field className="min-w-44">
 					<FieldLabel>{m.issue_type()}</FieldLabel>

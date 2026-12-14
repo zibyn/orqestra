@@ -435,13 +435,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(assigned.status).toBe(200);
 		const conversationId = assigned.body.conversationId as string;
 		expect(typeof conversationId).toBe("string");
-		const detail = await call(
-			"GET",
-			`/api/projects/${projectId}/issues/${issueId}`,
-		);
-		expect(detail.body.threads).toEqual([
-			expect.objectContaining({ id: conversationId, agentId: "faux" }),
-		]);
 		// assigning again replaces the Agent on the same hidden Conversation
 		expect(
 			await call(
@@ -512,120 +505,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toHaveLength(1);
 	});
 
-	it("keeps a private Thread's Links to its participants and refuses a Viewer's write", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		const call = app(ada);
-		const { projectId } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "viewer",
-		});
-		const threadId = (
-			await call("POST", `/api/projects/${projectId}/threads`, {
-				visibility: "private",
-			})
-		).body.id as string;
-
-		expect(
-			(
-				await call(
-					"POST",
-					`/api/projects/${projectId}/links?subjectKind=thread&subjectId=${threadId}`,
-					{ url: "https://example.com/secret" },
-				)
-			).status,
-		).toBe(200);
-		// a Member who is not on the access list cannot read or add Links
-		expect(
-			(
-				await app(bob)(
-					"GET",
-					`/api/projects/${projectId}/links?subjectKind=thread&subjectId=${threadId}`,
-				)
-			).status,
-		).toBe(404);
-		expect(
-			(
-				await app(bob)(
-					"POST",
-					`/api/projects/${projectId}/links?subjectKind=thread&subjectId=${threadId}`,
-					{ url: "https://example.com/nope" },
-				)
-			).status,
-		).toBe(403);
-		// a non-Member reads the Project as missing
-		expect(
-			(
-				await app(cara)(
-					"GET",
-					`/api/projects/${projectId}/links?subjectKind=thread&subjectId=${threadId}`,
-				)
-			).status,
-		).toBe(404);
-	});
-
-	it("links an existing Thread when creating an Issue, and wakes an Agent on assign", async () => {
-		await addUser(ada);
-		await addAgentRow("faux", "Faux");
-		const call = app(ada);
-		const { projectId } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
-			kind: "agent",
-			agentId: "faux",
-			role: "editor",
-		});
-		const threadId = (
-			await call("POST", `/api/projects/${projectId}/threads`, {
-				visibility: "project",
-				title: "Where it started",
-			})
-		).body.id as string;
-		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
-				title: "From the Thread",
-				threadId,
-			})
-		).body.issue.id as string;
-		expect(
-			(await call("GET", `/api/projects/${projectId}/threads/${threadId}`))
-				.body,
-		).toMatchObject({
-			issueId,
-			issue: { id: issueId, title: "From the Thread" },
-		});
-		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueId}`)).body
-				.threads,
-		).toEqual([expect.objectContaining({ id: threadId })]);
-
-		const woken = await call(
-			"POST",
-			`/api/projects/${projectId}/issues/${issueId}/assign`,
-			{ agentId: "faux", wake: true },
-		);
-		expect(woken.status).toBe(200);
-		expect(typeof woken.body.runId).toBe("string");
-		expect(
-			(
-				await call(
-					"GET",
-					`/api/projects/${projectId}/threads/${woken.body.conversationId}`,
-				)
-			).body,
-		).toMatchObject({
-			issueId,
-			messages: [
-				expect.objectContaining({
-					authorKind: "user",
-					authorId: "ada",
-					message: expect.objectContaining({ content: "From the Thread" }),
-				}),
-			],
-		});
-	});
-
 	it("creates an Issue with its Type, Status and custom Fields, and reads it back", async () => {
 		await addUser(ada);
 		const call = app(ada);
@@ -686,7 +565,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 				}),
 			],
 			links: [],
-			threads: [],
 			activity: [
 				expect.objectContaining({ kind: "issue_created" }),
 				expect.objectContaining({ kind: "issue_participant_added" }),
