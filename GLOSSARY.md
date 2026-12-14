@@ -86,6 +86,10 @@ _Avoid_: Dependency, Link (a Link is a titled URL, pull request or document), Pa
 A Project-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Project starts with Task (default), Bug and Feature, and may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
 _Avoid_: Status, workflow, template, category
 
+**Issue Template**:
+A Project-defined prefill for new Issues: a name, an optional Issue Type, Status and priority, Field Values keyed by Field key, a Markdown body and a position. Any Member reads templates; an Owner or Editor creates, edits, reorders and deletes them, and an archived Project refuses changes. Choosing one in the new Issue form fills the matching Type, Status, priority, Fields and body, which the author may still change; applying goes through normal Issue validation, so required Fields are never skipped. Deleting a referenced Issue Type or Status clears that reference, and Field defaults for deleted Fields or Fields not on the chosen Type are ignored.
+_Avoid_: Form, preset
+
 **Field Definition**:
 One Project-level custom field: a stable `key`, a name, a controlled type (`text`, `number`, `select`, `multi_select`, `date`, `person`, `url` or `checkbox`) and, for the select types, its options. It is attached to Issue Types through `issue_type_field`, with required and position. Its type cannot change once values exist, and it cannot be deleted while values exist.
 _Avoid_: Property (Notion's arbitrary property model), column, attribute

@@ -10,6 +10,7 @@ import {
 } from "#/components/ui/dialog";
 import type {
 	IssueListSummary,
+	IssueTemplate,
 	IssueType,
 	ProjectMember,
 	ProjectStatus,
@@ -28,6 +29,7 @@ export function NewIssueDialog({
 	members,
 	issues,
 	currentUserId,
+	templates = [],
 	initialParent,
 	stayOpenOnCreate,
 	onCreated,
@@ -42,6 +44,7 @@ export function NewIssueDialog({
 	/** The Project's loaded Issues, for the Parent picker. */
 	issues: IssueListSummary[];
 	currentUserId: string;
+	templates?: IssueTemplate[];
 	initialParent?: InitialIssueParent;
 	stayOpenOnCreate?: boolean;
 	onCreated: (issueId: string) => void;
@@ -78,6 +81,7 @@ export function NewIssueDialog({
 					members={members}
 					issues={issues}
 					currentUserId={currentUserId}
+					templates={templates}
 					initialParent={initialParent}
 					stayOpenOnCreate={stayOpenOnCreate}
 					onCreated={onCreated}

@@ -1550,4 +1550,317 @@ describe.skipIf(!url)("Issues through the api", () => {
 			attachments: [expect.objectContaining({ name: "report.txt" })],
 		});
 	}, 15_000);
+
+	it("creates and lists Issue Templates through the api", async () => {
+		await addUser(ada);
+		await addUser(cara);
+		const call = app(ada);
+		const { projectId, todo, task } = await project(call);
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "viewer",
+		});
+
+		const created = await call(
+			"POST",
+			`/api/projects/${projectId}/issue-templates`,
+			{
+				name: "  Bug report  ",
+				typeId: task.id,
+				statusId: todo.id,
+				priority: "high",
+				fieldValues: {},
+				body: "## Steps",
+			},
+		);
+		expect(created).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				projectId,
+				name: "Bug report",
+				typeId: task.id,
+				statusId: todo.id,
+				priority: "high",
+				body: "## Steps",
+				position: 0,
+				createdByKind: "user",
+				createdById: "ada",
+			}),
+		});
+		expect(
+			await app(cara)("GET", `/api/projects/${projectId}/issue-templates`),
+		).toEqual({ status: 200, body: [created.body] });
+	});
+
+	it("updates, deletes and validates Issue Templates with roles and archive", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const owner = app(ada);
+		const editor = app(bob);
+		const viewer = app(cara);
+		const eve = app({
+			id: "eve",
+			name: "Eve",
+			email: "eve@x.io",
+			admin: false,
+		});
+		const { projectId, todo, task } = await project(owner);
+		await owner("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await owner("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "viewer",
+		});
+		const field = await owner("POST", `/api/projects/${projectId}/fields`, {
+			key: "impact",
+			name: "Impact",
+			type: "text",
+		});
+		expect(field.status).toBe(200);
+
+		const created = await owner(
+			"POST",
+			`/api/projects/${projectId}/issue-templates`,
+			{
+				name: "Crash",
+				typeId: task.id,
+				statusId: todo.id,
+				priority: "high",
+				fieldValues: { impact: "Data loss" },
+				body: "## Steps",
+			},
+		);
+		const templateId = created.body.id as string;
+		expect(
+			await editor(
+				"PATCH",
+				`/api/projects/${projectId}/issue-templates/${templateId}`,
+				{
+					name: "Crash report",
+					priority: "urgent",
+					fieldValues: { impact: "Crash" },
+					body: "New body",
+					position: 2,
+				},
+			),
+		).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				id: templateId,
+				name: "Crash report",
+				priority: "urgent",
+				fieldValues: { impact: "Crash" },
+				body: "New body",
+				position: 2,
+			}),
+		});
+		expect(
+			await editor(
+				"PATCH",
+				`/api/projects/${projectId}/issue-templates/${templateId}`,
+				{ typeId: null, statusId: null, priority: null },
+			),
+		).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				typeId: null,
+				statusId: null,
+				priority: null,
+			}),
+		});
+
+		for (const call of [
+			() =>
+				viewer("POST", `/api/projects/${projectId}/issue-templates`, {
+					name: "Nope",
+				}),
+			() =>
+				viewer(
+					"PATCH",
+					`/api/projects/${projectId}/issue-templates/${templateId}`,
+					{ name: "Nope" },
+				),
+			() =>
+				viewer(
+					"DELETE",
+					`/api/projects/${projectId}/issue-templates/${templateId}`,
+				),
+		]) {
+			expect(await call()).toEqual({
+				status: 403,
+				body: { errors: { project: { code: "forbidden" } } },
+			});
+		}
+		expect(
+			await eve("GET", `/api/projects/${projectId}/issue-templates`),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect(
+			await eve("POST", `/api/projects/${projectId}/issue-templates`, {
+				name: "Eve",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+
+		const badBodies = [
+			["name", { name: "" }],
+			["name", { name: "x".repeat(61) }],
+			["priority", { name: "Bad", priority: "highest" }],
+			["body", { name: "Bad", body: "b".repeat(20_001) }],
+			["fieldValues", { name: "Bad", fieldValues: [] }],
+			["position", { name: "Bad", position: -1 }],
+		] as const;
+		for (const [field, body] of badBodies) {
+			const response = await owner(
+				"POST",
+				`/api/projects/${projectId}/issue-templates`,
+				body,
+			);
+			expect(response.status).toBe(422);
+			expect(response.body.errors[field]).toBeDefined();
+		}
+		const other = await project(owner);
+		expect(
+			await owner("POST", `/api/projects/${projectId}/issue-templates`, {
+				name: "Bad",
+				typeId: other.task.id,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { typeId: { code: "invalid_issue_type" } } },
+		});
+		expect(
+			await owner("POST", `/api/projects/${projectId}/issue-templates`, {
+				name: "Bad",
+				statusId: other.todo.id,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { statusId: { code: "invalid_status" } } },
+		});
+		expect(
+			await owner("POST", `/api/projects/${projectId}/issue-templates`, {
+				name: "Bad",
+				fieldValues: { missing: "x" },
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { fieldValues: { code: "invalid_field_values" } } },
+		});
+
+		// deleting a referenced Type, Status or Field clears or keeps the template's stored values
+		const tempType = await owner(
+			"POST",
+			`/api/projects/${projectId}/issue-types`,
+			{ name: "Temporary type" },
+		);
+		const tempStatus = await owner(
+			"POST",
+			`/api/projects/${projectId}/statuses`,
+			{ name: "Temporary status", type: "active" },
+		);
+		const stale = await owner(
+			"POST",
+			`/api/projects/${projectId}/issue-templates`,
+			{
+				name: "Stale",
+				typeId: tempType.body.id,
+				statusId: tempStatus.body.id,
+				fieldValues: { impact: "Kept" },
+			},
+		);
+		expect(
+			(
+				await owner(
+					"DELETE",
+					`/api/projects/${projectId}/fields/${field.body.id}`,
+				)
+			).status,
+		).toBe(200);
+		await owner(
+			"DELETE",
+			`/api/projects/${projectId}/issue-types/${tempType.body.id}`,
+		);
+		await owner(
+			"DELETE",
+			`/api/projects/${projectId}/statuses/${tempStatus.body.id}`,
+		);
+		expect(
+			(
+				await owner("GET", `/api/projects/${projectId}/issue-templates`)
+			).body.find((item: { id: string }) => item.id === stale.body.id),
+		).toEqual(
+			expect.objectContaining({
+				typeId: null,
+				statusId: null,
+				fieldValues: { impact: "Kept" },
+			}),
+		);
+
+		expect(
+			(
+				await editor(
+					"DELETE",
+					`/api/projects/${projectId}/issue-templates/${templateId}`,
+				)
+			).status,
+		).toBe(200);
+		expect(
+			await editor(
+				"DELETE",
+				`/api/projects/${projectId}/issue-templates/${templateId}`,
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { templateId: { code: "not_found" } } },
+		});
+		expect(
+			(
+				await owner("GET", `/api/projects/${projectId}/issue-templates`)
+			).body.map((item: { name: string }) => item.name),
+		).toEqual(["Stale"]);
+
+		await owner("POST", `/api/projects/${projectId}/archive`);
+		expect(
+			(await viewer("GET", `/api/projects/${projectId}/issue-templates`))
+				.status,
+		).toBe(200);
+		expect(
+			await owner("POST", `/api/projects/${projectId}/issue-templates`, {
+				name: "Too late",
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await owner(
+				"PATCH",
+				`/api/projects/${projectId}/issue-templates/${stale.body.id}`,
+				{ name: "Too late" },
+			),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await owner(
+				"DELETE",
+				`/api/projects/${projectId}/issue-templates/${stale.body.id}`,
+			),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+	});
 });

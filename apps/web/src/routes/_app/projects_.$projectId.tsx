@@ -135,6 +135,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			updatePage,
 			stats,
 			views,
+			templates,
 		] = await Promise.all([
 			ok(api().api.projects({ id: params.projectId }).members.get()),
 			ok(
@@ -157,6 +158,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			),
 			ok(api().api.projects({ id: params.projectId }).stats.get()),
 			ok(api().api.projects({ id: params.projectId }).views.get()),
+			ok(api().api.projects({ id: params.projectId })["issue-templates"].get()),
 		]);
 		const typeFieldLists = await Promise.all(
 			types.map((type) =>
@@ -200,6 +202,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			updates: updatePage.updates,
 			issueStats: stats.issues,
 			views,
+			templates,
 		};
 	},
 	component: ProjectView,
@@ -228,6 +231,7 @@ function ProjectView() {
 		updates,
 		issueStats,
 		views,
+		templates,
 	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
 	const { agents } = app.useLoaderData();
@@ -553,6 +557,7 @@ function ProjectView() {
 							fields={fields}
 							typeFields={typeFields}
 							views={views}
+							templates={templates}
 						/>
 					) : (
 						<>
@@ -741,6 +746,7 @@ function ProjectView() {
 				members={members}
 				issues={issues}
 				currentUserId={user.id}
+				templates={templates}
 				onCreated={(issueId) => {
 					setNewIssue(false);
 					// the overlay reads the list from this layout, so refresh it for the new Issue's position

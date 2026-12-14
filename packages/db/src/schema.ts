@@ -1049,6 +1049,68 @@ export const projectView = pgTable(
 	],
 );
 
+// A Project-defined prefill for new Issues: default Type, Status, priority, Field values and body
+export const issueTemplate = pgTable(
+	"issue_template",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		name: text("name").notNull(),
+		// a deleted Type or Status clears the template's reference rather than deleting the template
+		typeId: uuid("type_id").references(() => issueType.id, {
+			onDelete: "set null",
+		}),
+		statusId: uuid("status_id").references(() => issueStatus.id, {
+			onDelete: "set null",
+		}),
+		priority: text("priority").$type<IssuePriority>(),
+		// Field defaults keyed by Field key; keys of deleted Fields are ignored on apply
+		fieldValues: jsonb("field_values")
+			.$type<Record<string, unknown>>()
+			.default({})
+			.notNull(),
+		body: text("body").default("").notNull(),
+		position: integer("position").default(0).notNull(),
+		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
+		createdById: text("created_by_id").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"issue_template_name_length",
+			sql`char_length(${table.name}) between 1 and 60`,
+		),
+		check(
+			"issue_template_priority",
+			sql`${table.priority} is null or ${table.priority} in ('low', 'normal', 'high', 'urgent')`,
+		),
+		check(
+			"issue_template_body_length",
+			sql`char_length(${table.body}) <= 20000`,
+		),
+		check(
+			"issue_template_field_values_object",
+			sql`jsonb_typeof(${table.fieldValues}) = 'object'`,
+		),
+		check(
+			"issue_template_created_by_kind",
+			sql`${table.createdByKind} in ('user', 'agent')`,
+		),
+		index("issue_template_project_idx").on(
+			table.projectId,
+			table.position,
+			table.createdAt,
+		),
+	],
+);
+
 /** Every kind a File can have, as the generated `kind` column writes them. */
 export const FILE_KINDS = [
 	"image",

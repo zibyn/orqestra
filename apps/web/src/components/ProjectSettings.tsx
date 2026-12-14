@@ -4,11 +4,13 @@ import {
 	ChevronLeftIcon,
 	ChevronUpIcon,
 	PencilIcon,
+	PlusIcon,
 	StarIcon,
 	Trash2Icon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { FieldsSettings } from "#/components/FieldsSettings";
+import { IssueFieldInputs } from "#/components/IssueForm";
 import { IssueTypesSettings } from "#/components/IssueTypesSettings";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { ProjectMembers } from "#/components/ProjectMembers";
@@ -60,12 +62,19 @@ import {
 import { api, ok } from "#/lib/api";
 import {
 	type FieldDefinition,
+	type IssuePriority,
+	type IssueTemplate,
 	type IssueType,
 	issueErrorText,
+	issueFieldParams,
 	memberLabel,
 	type ProjectMember,
 	type ProjectStatus,
+	priorityLabels,
+	type TypeField,
 	type TypeFields,
+	templateFieldInputValues,
+	typeLabel,
 } from "#/lib/issues";
 import type { ProjectViewConfig } from "#/lib/project-view";
 import { errorText } from "#/lib/save-errors";
@@ -83,6 +92,7 @@ export const settingsSections = [
 	"types",
 	"fields",
 	"views",
+	"templates",
 	"usage",
 	"danger",
 ] as const;
@@ -119,6 +129,7 @@ const sectionLabels: Record<SettingsSection, () => string> = {
 	types: m.project_settings_types,
 	fields: m.project_settings_fields,
 	views: m.project_settings_views,
+	templates: m.project_settings_templates,
 	usage: m.project_settings_usage,
 	danger: m.project_settings_danger,
 };
@@ -149,6 +160,7 @@ const navGroups: {
 			"types",
 			"fields",
 			"views",
+			"templates",
 			"usage",
 		],
 	},
@@ -161,8 +173,8 @@ const navGroups: {
 
 /**
  * A Project's administration in settings: a grouped left nav beside one section pane. Sections are
- * driven by `?tab=settings&section=<section>`; General, Members, Statuses, Issue Types, Usage, and
- * the Owner-only Archive and delete page.
+ * driven by `?tab=settings&section=<section>`; General, Members, Agents, Statuses, Issue Types,
+ * Fields, Views, Templates, Usage, and the Owner-only Archive and delete page.
  */
 export function ProjectSettings({
 	project,
@@ -177,6 +189,7 @@ export function ProjectSettings({
 	fields,
 	typeFields,
 	views,
+	templates,
 }: {
 	project: SettingsProject;
 	section?: SettingsSection;
@@ -190,6 +203,7 @@ export function ProjectSettings({
 	fields: FieldDefinition[];
 	typeFields: TypeFields;
 	views: ProjectViewRecord[];
+	templates: IssueTemplate[];
 }) {
 	const navigate = useNavigate();
 	const owner = project.myRole === "owner";
@@ -430,6 +444,30 @@ export function ProjectSettings({
 											? m.project_archived_read_only()
 											: project.myRole === "viewer"
 												? m.project_settings_views_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
+
+					{activeSection === "templates" && (
+						<Card>
+							<CardContent>
+								<ProjectTemplatesSettings
+									projectId={project.id}
+									templates={templates}
+									types={types}
+									statuses={statuses}
+									fields={fields}
+									typeFields={typeFields}
+									members={members}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.project_settings_templates_read_only()
 												: undefined
 									}
 								/>
@@ -1733,5 +1771,663 @@ function ProjectViewsSettings({
 				</DialogContent>
 			</Dialog>
 		</section>
+	);
+}
+
+const NO_TEMPLATE_VALUE = "__none__";
+
+function templateDialogFields(
+	typeId: string,
+	fields: FieldDefinition[],
+	typeFields: TypeFields,
+): TypeField[] {
+	if (!typeId)
+		return fields.map((field) => ({
+			id: field.id,
+			key: field.key,
+			name: field.name,
+			type: field.type,
+			options: field.options,
+			required: false,
+			position: 0,
+		}));
+	return [...(typeFields[typeId] ?? [])]
+		.sort((a, b) => a.position - b.position)
+		.map((field) => ({ ...field, required: false }));
+}
+
+/** Settings → Templates: reusable prefill templates with create, edit, reorder and delete for writers. */
+function ProjectTemplatesSettings({
+	projectId,
+	templates,
+	types,
+	statuses,
+	fields,
+	typeFields,
+	members,
+	canWrite,
+	readOnlyNotice,
+}: {
+	projectId: string;
+	templates: IssueTemplate[];
+	types: IssueType[];
+	statuses: ProjectStatus[];
+	fields: FieldDefinition[];
+	typeFields: TypeFields;
+	members: ProjectMember[];
+	canWrite: boolean;
+	readOnlyNotice?: string;
+}) {
+	const router = useRouter();
+	const ordered = useMemo(
+		() => [...templates].sort((a, b) => a.position - b.position),
+		[templates],
+	);
+	const [createOpen, setCreateOpen] = useState(false);
+	const [editTarget, setEditTarget] = useState<IssueTemplate | null>(null);
+	const [deleteTarget, setDeleteTarget] = useState<IssueTemplate | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [deleting, setDeleting] = useState(false);
+	const [deleteError, setDeleteError] = useState("");
+
+	async function move(index: number, delta: -1 | 1) {
+		const item = ordered[index];
+		const neighbor = ordered[index + delta];
+		if (!canWrite || busy || !item || !neighbor) return;
+		setBusy(true);
+		setError("");
+		try {
+			let itemPosition = neighbor.position;
+			let neighborPosition = item.position;
+			if (itemPosition === neighborPosition) {
+				itemPosition = index + delta;
+				neighborPosition = index;
+			}
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					["issue-templates"]({ templateId: item.id })
+					.patch({ position: itemPosition }),
+			);
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					["issue-templates"]({ templateId: neighbor.id })
+					.patch({ position: neighborPosition }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setError(issueErrorText(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function confirmDelete() {
+		if (!deleteTarget || deleting) return;
+		setDeleting(true);
+		setDeleteError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					["issue-templates"]({ templateId: deleteTarget.id })
+					.delete(),
+			);
+			setDeleting(false);
+			setDeleteTarget(null);
+			await router.invalidate();
+		} catch (e) {
+			setDeleting(false);
+			setDeleteError(issueErrorText(e));
+		}
+	}
+
+	return (
+		<section className="flex flex-col gap-4">
+			<div className="flex flex-wrap items-start justify-between gap-3">
+				<div className="min-w-0">
+					<h2 className="text-base font-medium">
+						{m.project_settings_templates()}
+					</h2>
+					<p className="pt-1 text-sm text-muted-foreground">
+						{m.project_settings_templates_hint()}
+					</p>
+				</div>
+				{canWrite && (
+					<Button type="button" onClick={() => setCreateOpen(true)}>
+						<PlusIcon data-icon="inline-start" />
+						{m.project_settings_templates_new()}
+					</Button>
+				)}
+			</div>
+			{readOnlyNotice && (
+				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
+					{readOnlyNotice}
+				</p>
+			)}
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
+			<div className="overflow-x-auto rounded-xl border">
+				<Table>
+					<TableHeader>
+						<TableRow>
+							<TableHead>{m.project_template_name()}</TableHead>
+							<TableHead>{m.project_template_type()}</TableHead>
+							<TableHead>{m.project_template_status()}</TableHead>
+							<TableHead>{m.project_template_priority()}</TableHead>
+							<TableHead>{m.project_template_position()}</TableHead>
+							{canWrite && <TableHead className="w-0" />}
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{ordered.length === 0 ? (
+							<TableRow>
+								<TableCell
+									colSpan={canWrite ? 6 : 5}
+									className="text-center text-muted-foreground"
+								>
+									{m.project_settings_templates_empty()}
+								</TableCell>
+							</TableRow>
+						) : (
+							ordered.map((item, index) => {
+								const type = types.find((value) => value.id === item.typeId);
+								const status = statuses.find(
+									(value) => value.id === item.statusId,
+								);
+								return (
+									<TableRow key={item.id}>
+										<TableCell className="font-medium">{item.name}</TableCell>
+										<TableCell>{type ? typeLabel(type) : m.none()}</TableCell>
+										<TableCell>{status ? status.name : m.none()}</TableCell>
+										<TableCell>
+											{item.priority
+												? priorityLabels[item.priority]()
+												: m.none()}
+										</TableCell>
+										<TableCell className="tabular-nums">
+											{item.position}
+										</TableCell>
+										{canWrite && (
+											<TableCell className="text-right">
+												<div className="inline-flex items-center gap-0.5">
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-xs"
+														disabled={busy || index === 0}
+														aria-label={m.project_settings_templates_move_up({
+															name: item.name,
+														})}
+														onClick={() => void move(index, -1)}
+													>
+														<ChevronUpIcon />
+													</Button>
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-xs"
+														disabled={busy || index === ordered.length - 1}
+														aria-label={m.project_settings_templates_move_down({
+															name: item.name,
+														})}
+														onClick={() => void move(index, 1)}
+													>
+														<ChevronDownIcon />
+													</Button>
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-xs"
+														disabled={busy}
+														aria-label={m.project_settings_templates_edit_name({
+															name: item.name,
+														})}
+														onClick={() => setEditTarget(item)}
+													>
+														<PencilIcon />
+													</Button>
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-xs"
+														disabled={busy}
+														aria-label={m.project_settings_templates_delete_name(
+															{
+																name: item.name,
+															},
+														)}
+														onClick={() => {
+															setDeleteError("");
+															setDeleteTarget(item);
+														}}
+													>
+														<Trash2Icon />
+													</Button>
+												</div>
+											</TableCell>
+										)}
+									</TableRow>
+								);
+							})
+						)}
+					</TableBody>
+				</Table>
+			</div>
+
+			{canWrite && createOpen && (
+				<TemplateDialog
+					projectId={projectId}
+					open
+					types={types}
+					statuses={statuses}
+					fields={fields}
+					typeFields={typeFields}
+					members={members}
+					onOpenChange={(open) => {
+						if (!open) setCreateOpen(false);
+					}}
+				/>
+			)}
+			{canWrite && editTarget && (
+				<TemplateDialog
+					key={editTarget.id}
+					projectId={projectId}
+					template={editTarget}
+					open
+					types={types}
+					statuses={statuses}
+					fields={fields}
+					typeFields={typeFields}
+					members={members}
+					onOpenChange={(open) => {
+						if (!open) setEditTarget(null);
+					}}
+				/>
+			)}
+
+			<Dialog
+				open={deleteTarget !== null}
+				onOpenChange={(open) => {
+					if (!open && !deleting) {
+						setDeleteTarget(null);
+						setDeleteError("");
+					}
+				}}
+			>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>{m.project_settings_templates_delete()}</DialogTitle>
+						<DialogDescription>
+							{deleteTarget &&
+								m.project_settings_templates_delete_confirm({
+									name: deleteTarget.name,
+								})}
+						</DialogDescription>
+					</DialogHeader>
+					{deleteError && (
+						<p role="alert" className="text-sm text-destructive">
+							{deleteError}
+						</p>
+					)}
+					<DialogFooter>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={deleting}
+							onClick={() => {
+								setDeleteTarget(null);
+								setDeleteError("");
+							}}
+						>
+							{m.cancel()}
+						</Button>
+						<Button
+							type="button"
+							variant="destructive"
+							disabled={deleting}
+							onClick={() => void confirmDelete()}
+						>
+							{m.delete()}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+		</section>
+	);
+}
+
+/** The New and Edit Issue Template dialog: defaults for Type, Status, priority, Fields, body and order. */
+function TemplateDialog({
+	projectId,
+	template,
+	open,
+	types,
+	statuses,
+	fields,
+	typeFields,
+	members,
+	onOpenChange,
+}: {
+	projectId: string;
+	template?: IssueTemplate;
+	open: boolean;
+	types: IssueType[];
+	statuses: ProjectStatus[];
+	fields: FieldDefinition[];
+	typeFields: TypeFields;
+	members: ProjectMember[];
+	onOpenChange: (open: boolean) => void;
+}) {
+	const router = useRouter();
+	const initialTypeId = template?.typeId ?? "";
+	const [name, setName] = useState(template?.name ?? "");
+	const [typeId, setTypeId] = useState(initialTypeId);
+	const [statusId, setStatusId] = useState(template?.statusId ?? "");
+	const [priority, setPriority] = useState<IssuePriority | "">(
+		template?.priority ?? "",
+	);
+	const [position, setPosition] = useState(
+		template ? String(template.position) : "",
+	);
+	const [body, setBody] = useState(template?.body ?? "");
+	const [values, setValues] = useState<Record<string, unknown>>(() =>
+		templateFieldInputValues(
+			template?.fieldValues ?? {},
+			templateDialogFields(initialTypeId, fields, typeFields),
+		),
+	);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const fieldsForTemplate = templateDialogFields(typeId, fields, typeFields);
+	const orderedTypes = [...types].sort((a, b) => a.position - b.position);
+	const orderedStatuses = [...statuses].sort((a, b) => a.position - b.position);
+
+	function close() {
+		if (busy) return;
+		onOpenChange(false);
+	}
+
+	async function submit(event: React.FormEvent) {
+		event.preventDefault();
+		if (busy) return;
+		const trimmedName = name.trim();
+		if (!trimmedName) {
+			setError(m.issue_error_required());
+			return;
+		}
+		if (trimmedName.length > 60) {
+			setError(m.issue_error_too_long());
+			return;
+		}
+		const positionNumber =
+			position.trim() === "" ? undefined : Number(position);
+		if (
+			positionNumber !== undefined &&
+			(!Number.isInteger(positionNumber) || positionNumber < 0)
+		) {
+			setError(m.project_view_error_invalid_position());
+			return;
+		}
+		if (body.length > 20_000) {
+			setError(m.issue_error_too_long());
+			return;
+		}
+		setBusy(true);
+		setError("");
+		const payload = {
+			name: trimmedName,
+			typeId: typeId || null,
+			statusId: statusId || null,
+			priority: priority || null,
+			fieldValues: issueFieldParams(fieldsForTemplate, values),
+			body,
+			...(positionNumber === undefined ? {} : { position: positionNumber }),
+		};
+		try {
+			if (template)
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						["issue-templates"]({ templateId: template.id })
+						.patch(payload),
+				);
+			else
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						["issue-templates"].post(payload),
+				);
+			setBusy(false);
+			onOpenChange(false);
+			await router.invalidate();
+		} catch (e) {
+			setBusy(false);
+			setError(issueErrorText(e));
+		}
+	}
+
+	return (
+		<Dialog
+			open={open}
+			onOpenChange={(next) => {
+				if (!next) close();
+			}}
+		>
+			<DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+				<DialogHeader>
+					<DialogTitle>
+						{template
+							? m.project_template_edit_title()
+							: m.project_template_new_title()}
+					</DialogTitle>
+				</DialogHeader>
+				<form onSubmit={submit} className="flex flex-col gap-4">
+					<Field>
+						<FieldLabel htmlFor="template-name">
+							{m.project_template_name()}
+						</FieldLabel>
+						<Input
+							id="template-name"
+							value={name}
+							maxLength={60}
+							placeholder={m.project_template_name_placeholder()}
+							onChange={(event) => {
+								setName(event.currentTarget.value);
+								if (error) setError("");
+							}}
+						/>
+					</Field>
+					<div className="grid gap-3 sm:grid-cols-2">
+						<Field>
+							<FieldLabel htmlFor="template-type">
+								{m.project_template_type()}
+							</FieldLabel>
+							<Select
+								items={[
+									{ value: NO_TEMPLATE_VALUE, label: m.none() },
+									...orderedTypes.map((type) => ({
+										value: type.id,
+										label: typeLabel(type),
+									})),
+								]}
+								value={typeId || NO_TEMPLATE_VALUE}
+								onValueChange={(value) => {
+									setTypeId(!value || value === NO_TEMPLATE_VALUE ? "" : value);
+								}}
+							>
+								<SelectTrigger id="template-type">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value={NO_TEMPLATE_VALUE}>
+											{m.none()}
+										</SelectItem>
+										{orderedTypes.map((type) => (
+											<SelectItem key={type.id} value={type.id}>
+												{typeLabel(type)}
+											</SelectItem>
+										))}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor="template-status">
+								{m.project_template_status()}
+							</FieldLabel>
+							<Select
+								items={[
+									{ value: NO_TEMPLATE_VALUE, label: m.none() },
+									...orderedStatuses.map((status) => ({
+										value: status.id,
+										label: status.name,
+									})),
+								]}
+								value={statusId || NO_TEMPLATE_VALUE}
+								onValueChange={(value) =>
+									setStatusId(
+										!value || value === NO_TEMPLATE_VALUE ? "" : value,
+									)
+								}
+							>
+								<SelectTrigger id="template-status">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value={NO_TEMPLATE_VALUE}>
+											{m.none()}
+										</SelectItem>
+										{orderedStatuses.map((status) => (
+											<SelectItem key={status.id} value={status.id}>
+												{status.name}
+											</SelectItem>
+										))}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor="template-priority">
+								{m.project_template_priority()}
+							</FieldLabel>
+							<Select
+								items={[
+									{ value: NO_TEMPLATE_VALUE, label: m.none() },
+									...(Object.keys(priorityLabels) as IssuePriority[]).map(
+										(value) => ({
+											value,
+											label: priorityLabels[value](),
+										}),
+									),
+								]}
+								value={priority || NO_TEMPLATE_VALUE}
+								onValueChange={(value) =>
+									setPriority(
+										!value || value === NO_TEMPLATE_VALUE
+											? ""
+											: (value as IssuePriority),
+									)
+								}
+							>
+								<SelectTrigger id="template-priority">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value={NO_TEMPLATE_VALUE}>
+											{m.none()}
+										</SelectItem>
+										{(Object.keys(priorityLabels) as IssuePriority[]).map(
+											(value) => (
+												<SelectItem key={value} value={value}>
+													{priorityLabels[value]()}
+												</SelectItem>
+											),
+										)}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor="template-position">
+								{m.project_template_position()}
+							</FieldLabel>
+							<Input
+								id="template-position"
+								type="number"
+								min={0}
+								step={1}
+								value={position}
+								onChange={(event) => setPosition(event.currentTarget.value)}
+							/>
+							<FieldDescription>
+								{m.project_template_position_hint()}
+							</FieldDescription>
+						</Field>
+					</div>
+					<Field>
+						<FieldLabel>{m.project_template_fields()}</FieldLabel>
+						<FieldDescription>
+							{m.project_template_fields_hint()}
+						</FieldDescription>
+						{fieldsForTemplate.length === 0 ? (
+							<p className="text-sm text-muted-foreground">
+								{m.issue_custom_fields_none()}
+							</p>
+						) : (
+							<IssueFieldInputs
+								compact
+								fields={fieldsForTemplate}
+								values={values}
+								members={members}
+								onChange={(key, value) =>
+									setValues((current) => ({ ...current, [key]: value }))
+								}
+							/>
+						)}
+					</Field>
+					<Field>
+						<FieldLabel htmlFor="template-body">
+							{m.project_template_body()}
+						</FieldLabel>
+						<MarkdownEditor
+							id="template-body"
+							value={body}
+							ariaLabel={m.project_template_body()}
+							placeholder={m.issue_body_placeholder()}
+							maxLength={20_000}
+							rows={6}
+							onChange={setBody}
+						/>
+					</Field>
+					{error && (
+						<p role="alert" className="text-sm text-destructive">
+							{error}
+						</p>
+					)}
+					<DialogFooter>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={busy}
+							onClick={close}
+						>
+							{m.cancel()}
+						</Button>
+						<Button type="submit" disabled={busy}>
+							{m.save()}
+						</Button>
+					</DialogFooter>
+				</form>
+			</DialogContent>
+		</Dialog>
 	);
 }

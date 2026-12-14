@@ -94,6 +94,17 @@ export {
 	updateStatus,
 } from "./statuses.ts";
 export type {
+	CreateIssueTemplateInput,
+	IssueTemplate,
+	UpdateIssueTemplateInput,
+} from "./templates.ts";
+export {
+	createIssueTemplate,
+	deleteIssueTemplate,
+	listIssueTemplates,
+	updateIssueTemplate,
+} from "./templates.ts";
+export type {
 	ProjectIssueStats,
 	ProjectUpdate,
 	ProjectUpdateHealth,

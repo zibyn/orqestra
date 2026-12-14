@@ -46,16 +46,19 @@ import {
 	fieldTypeLabels,
 	type IssueListSummary,
 	type IssuePriority,
+	type IssueTemplate,
 	type IssueType,
 	issueErrorText,
 	issueFieldParams,
 	memberLabel,
 	NO_LEAD,
+	NO_TEMPLATE,
 	type ProjectMember,
 	type ProjectStatus,
 	priorityLabels,
 	type TypeField,
 	type TypeFields,
+	templatePrefill,
 	typeLabel,
 } from "#/lib/issues";
 import { cn } from "#/lib/utils";
@@ -472,6 +475,7 @@ export function IssueForm({
 	members,
 	issues,
 	currentUserId,
+	templates = [],
 	initialParent,
 	stayOpenOnCreate = false,
 	onCreated,
@@ -483,6 +487,7 @@ export function IssueForm({
 	members: ProjectMember[];
 	issues: IssueListSummary[];
 	currentUserId: string;
+	templates?: IssueTemplate[];
 	initialParent?: InitialIssueParent;
 	/** Keep the composer open and reset it after creating, for adding several sub-issues in a row. */
 	stayOpenOnCreate?: boolean;
@@ -506,6 +511,7 @@ export function IssueForm({
 	const [leadUserId, setLeadUserId] = useState<string | null>(null);
 	const [typeTouched, setTypeTouched] = useState(false);
 	const [priorityTouched, setPriorityTouched] = useState(false);
+	const [templateId, setTemplateId] = useState<string | null>(null);
 	const [participantKeys, setParticipantKeys] = useState<string[]>([]);
 	const [values, setValues] = useState<Record<string, unknown>>({});
 	const [titleError, setTitleError] = useState("");
@@ -553,9 +559,43 @@ export function IssueForm({
 		setLeadUserId(null);
 		setTypeTouched(false);
 		setPriorityTouched(false);
+		setTemplateId(null);
 		setParticipantKeys([]);
 		setValues({});
 		setTitleError("");
+		setFieldErrors({});
+		setError("");
+	}
+
+	const orderedTemplates = [...templates].sort(
+		(a, b) => a.position - b.position,
+	);
+
+	function chooseTemplate(id: string) {
+		if (id === NO_TEMPLATE) {
+			setTemplateId(null);
+			return;
+		}
+		const template = templates.find((item) => item.id === id);
+		if (!template) return;
+		const prefill = templatePrefill(template, {
+			typeId,
+			types,
+			statuses,
+			typeFields,
+		});
+		setTemplateId(template.id);
+		if (prefill.typeId) {
+			setTypeId(prefill.typeId);
+			setTypeTouched(true);
+		}
+		if (prefill.statusId) setStatusId(prefill.statusId);
+		if (prefill.priority) {
+			setPriority(prefill.priority);
+			setPriorityTouched(true);
+		}
+		setBody(prefill.body);
+		setValues(prefill.values);
 		setFieldErrors({});
 		setError("");
 	}
@@ -651,6 +691,47 @@ export function IssueForm({
 			onKeyDown={submitOnModifierEnter}
 			className="flex flex-col gap-3"
 		>
+			{orderedTemplates.length > 0 && (
+				<div className="flex items-center gap-2">
+					<span className="text-xs text-muted-foreground">
+						{m.issue_template_start()}
+					</span>
+					<Select
+						items={[
+							{ value: NO_TEMPLATE, label: m.issue_template_none() },
+							...orderedTemplates.map((template) => ({
+								value: template.id,
+								label: template.name,
+							})),
+						]}
+						value={templateId ?? NO_TEMPLATE}
+						onValueChange={(value) => {
+							if (value) chooseTemplate(value);
+						}}
+					>
+						<SelectTrigger
+							aria-label={m.issue_template_start()}
+							size="sm"
+							className="h-7 min-w-0 max-w-64 text-xs"
+						>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectGroup>
+								<SelectItem value={NO_TEMPLATE}>
+									{m.issue_template_none()}
+								</SelectItem>
+								{orderedTemplates.map((template) => (
+									<SelectItem key={template.id} value={template.id}>
+										{template.name}
+									</SelectItem>
+								))}
+							</SelectGroup>
+						</SelectContent>
+					</Select>
+				</div>
+			)}
+
 			<Field data-invalid={titleError ? true : undefined} className="gap-1">
 				<FieldLabel htmlFor="new-issue-title" className="sr-only">
 					{m.issue_title()}
