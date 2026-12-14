@@ -898,7 +898,7 @@ export async function deleteIssue(
 					eq(attention.subjectId, issueId),
 				),
 			);
-		// conversation.issue_id is ON DELETE SET NULL: the Thread stays, unlinked
+		// its hidden comment Conversation and comments cascade with it
 		await tx.delete(issue).where(eq(issue.id, issueId));
 		await recordIssueEvent(
 			tx,

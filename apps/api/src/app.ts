@@ -110,7 +110,7 @@ export function createApp({
 				.use(projectRoutes(user, conversations))
 				.use(activityRoutes(user))
 				.use(issueRoutes(user, conversations))
-				.use(inboxRoutes(user, conversations))
+				.use(inboxRoutes(user))
 				.use(adminProjectRoutes(user, conversations))
 				.use(scheduledTaskRoutes(user, conversations))
 				.use(pushRoutes(user, conversations))

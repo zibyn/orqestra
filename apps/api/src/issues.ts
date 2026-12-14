@@ -327,8 +327,11 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		)
 		.delete(
 			"/projects/:id/issues/:issueId",
-			({ user, params }) =>
-				deleteIssue("user", user.id, params.id, params.issueId),
+			async ({ user, params }) => {
+				// its hidden Conversation's Run would be left without its row; stop it first
+				await conversations.stopIssueConversation(params.id, params.issueId);
+				return deleteIssue("user", user.id, params.id, params.issueId);
+			},
 			{ params: issueParams },
 		)
 		.post(

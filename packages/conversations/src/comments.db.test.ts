@@ -165,6 +165,77 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		).rejects.toMatchObject({ code: "not_found" });
 	});
 
+	it("returns only user and Agent comments, never tool results or notifications", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Discuss",
+		});
+		const conversationId = await conversations.ensureIssueConversation(
+			"ada",
+			projectId,
+			issue.id,
+		);
+		const comment = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{ text: "a comment" },
+		);
+		// a Run's tool result, and a Notification, carry no author and are not comments
+		const [tool] = await db
+			.insert(schema.message)
+			.values({
+				conversationId,
+				message: {
+					role: "toolResult",
+					toolCallId: "call-1",
+					toolName: "read",
+					content: [{ type: "text", text: "raw tool output" }],
+					isError: false,
+					timestamp: Date.now(),
+				},
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+		const [notification] = await db
+			.insert(schema.message)
+			.values({
+				conversationId,
+				message: {
+					role: "user",
+					content: "Subagent finished",
+					timestamp: Date.now(),
+				},
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+
+		const page = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			projectId,
+			issue.id,
+		);
+		expect(page.comments.map((c) => c.id)).toEqual([comment.id]);
+		expect(page.comments[0]).toMatchObject({
+			authorKind: "user",
+			authorId: "ada",
+			text: "a comment",
+		});
+
+		// neither is a reply target
+		for (const replyToId of [tool.id, notification.id])
+			await expect(
+				conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+					text: "reply",
+					replyToId,
+				}),
+			).rejects.toMatchObject({ code: "reply_not_found" });
+	});
+
 	it("posts and lists comments newest-first with authors, mentions, attachments and replyToId", async () => {
 		const projectId = await project();
 		const issue = await createIssue("user", "owner", projectId, {

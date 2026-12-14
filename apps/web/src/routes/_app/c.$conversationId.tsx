@@ -16,6 +16,7 @@ import {
 	createFileRoute,
 	getRouteApi,
 	notFound,
+	redirect,
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
@@ -133,6 +134,12 @@ export const Route = createFileRoute("/_app/c/$conversationId")({
 		// another User's, or no Conversation's id at all
 		if (error?.status === 404 || error?.status === 422) throw notFound();
 		if (error) throw error;
+		// an Issue's hidden comment Conversation is not a page: its comments live on the Issue
+		if (data.project && !data.private && data.issueId)
+			throw redirect({
+				to: "/projects/$projectId/issues/$issueId",
+				params: { projectId: data.project.id, issueId: data.issueId },
+			});
 		// a private Project Conversation can create an Issue from its Chat: the form needs the Project's Types,
 		// their Fields, its Statuses and its Members
 		const projectId = data.private ? data.contextProjectId : undefined;
@@ -384,6 +391,28 @@ function ConversationView() {
 				.seen.post()
 				.then(() => router.invalidate());
 	}, [conversation.id, conversation.unread, canMarkSeen, router]);
+
+	// a private Project Conversation tracks how far its owner has read, never backwards
+	const lastMessageId =
+		conversation.messages.filter((row) => !row.queued).at(-1)?.id ?? 0;
+	useEffect(() => {
+		if (
+			!conversation.private ||
+			conversation.unreadCount === 0 ||
+			lastMessageId === 0
+		)
+			return;
+		void api()
+			.api.conversations({ id: conversation.id })
+			.read.post({ lastReadMessageId: lastMessageId })
+			.then(() => router.invalidate());
+	}, [
+		conversation.private,
+		conversation.id,
+		conversation.unreadCount,
+		lastMessageId,
+		router,
+	]);
 
 	return (
 		<PanelContext

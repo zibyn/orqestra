@@ -2,6 +2,7 @@ import { db } from "@orqestra/db";
 import {
 	conversation,
 	firing,
+	issue,
 	pushSubscription,
 	scheduledTask,
 } from "@orqestra/db/schema";
@@ -78,10 +79,14 @@ export async function alertRun(conversationId: string, status: AlertStatus) {
 			alertOnComplete: scheduledTask.alertOnComplete,
 			firing: firing.outcome,
 			unread: conversation.unread,
+			projectId: conversation.projectId,
+			issueId: conversation.issueId,
+			issueTitle: issue.title,
 		})
 		.from(conversation)
 		.leftJoin(scheduledTask, eq(scheduledTask.id, conversation.scheduledTaskId))
 		.leftJoin(firing, eq(firing.conversationId, conversation.id))
+		.leftJoin(issue, eq(issue.id, conversation.issueId))
 		.where(eq(conversation.id, conversationId));
 	if (!conv || conv.firing === "running") return;
 	// nothing the User has not seen: a quiet end, or one they already read
@@ -91,10 +96,16 @@ export async function alertRun(conversationId: string, status: AlertStatus) {
 		(status === "completed" || status === "partial")
 	)
 		return;
+	// an Issue's hidden comment Conversation opens the Issue, not the Conversation the User never sees
+	const onIssue = !!conv.projectId && !!conv.issueId;
 	await sendAlert(conv.userId, {
-		title: conv.title ?? conv.taskName ?? "",
+		title: onIssue
+			? (conv.issueTitle ?? conv.title ?? conv.taskName ?? "")
+			: (conv.title ?? conv.taskName ?? ""),
 		status,
-		url: `/c/${conversationId}`,
+		url: onIssue
+			? `/projects/${conv.projectId}/issues/${conv.issueId}`
+			: `/c/${conversationId}`,
 	});
 }
 

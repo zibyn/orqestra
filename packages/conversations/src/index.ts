@@ -119,6 +119,7 @@ import {
 	type ServeOptions,
 	serveRuns,
 } from "./serve.ts";
+import { messageText } from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { SPENDING_LIMIT_USED_UP, spendingLimitStatus } from "./spending.ts";
 import { tasksOf } from "./tasks.ts";
@@ -218,9 +219,24 @@ const owned = (userId: string, id: string) =>
  */
 async function writableConversationOrThrow(
 	userId: string,
-	conv: { projectId: string | null },
+	conv: { projectId: string | null; contextProjectId: string | null },
 ) {
-	if (conv.projectId) await writableProjectOrThrow(userId, conv.projectId);
+	if (conv.projectId) {
+		await writableProjectOrThrow(userId, conv.projectId);
+		return;
+	}
+	// a private Project Conversation is written by its owner even as a Viewer, but not in an archived Project
+	if (!conv.contextProjectId) return;
+	const [row] = await db
+		.select({ state: project.state })
+		.from(project)
+		.where(eq(project.id, conv.contextProjectId));
+	if (row?.state !== "active")
+		throw new ConversationError(
+			"This Project is archived",
+			"projectId",
+			"archived",
+		);
 }
 
 /**
@@ -260,22 +276,6 @@ type Shown = Pick<
 	| "origin"
 > & { queued: boolean };
 
-/** The text of a pi message, without thinking or Tool calls: the same the web's `messageText` reads. */
-const commentText = (value: unknown) => {
-	const content = (value as { content?: unknown }).content;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.map((part) =>
-			part &&
-			typeof part === "object" &&
-			(part as { type?: string }).type === "text"
-				? String((part as { text?: unknown }).text ?? "")
-				: "",
-		)
-		.join("");
-};
-
 /** The files a message was sent with, as the web's `messageAttachments` reads them. */
 const commentAttachments = (value: unknown) => {
 	const attachments = (
@@ -303,6 +303,9 @@ type Read = Pick<
 	createdBy: string;
 	projectId: string | null;
 	contextProjectId: string | null;
+	issueId: string | null;
+	/** The messages after the User's read mark: a private Project Conversation's unread count, 0 otherwise. */
+	unreadCount: number;
 	messages: Shown[];
 	pending: Shown[];
 	compactedBefore: number[];
@@ -335,6 +338,7 @@ const ownedSubagent = async (userId: string, id: string) => {
 			parentId: conversation.parentId,
 			number: subagent.number,
 			projectId: conversation.projectId,
+			contextProjectId: conversation.contextProjectId,
 			ownerId: conversation.userId,
 		})
 		.from(subagent)
@@ -346,6 +350,7 @@ const ownedSubagent = async (userId: string, id: string) => {
 				parentId: string;
 				number: number;
 				projectId: string | null;
+				contextProjectId: string | null;
 				ownerId: string;
 		  }
 		| undefined;
@@ -526,6 +531,26 @@ export function createConversations({
 		await stopFiring(id);
 		await stopSubagents(id, cancelStopped(config, mcp));
 		return { jobId: conv.jobId };
+	}
+
+	/** Stops the Run of an Issue's hidden comment Conversation, if it has one; the Issue's deletion calls this first. */
+	async function stopIssueConversation(projectId: string, issueId: string) {
+		const [conv] = await db
+			.select({
+				id: conversation.id,
+				status: conversation.status,
+				jobId: conversation.jobId,
+			})
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.issueId, issueId),
+					eq(conversation.projectId, projectId),
+					isNull(conversation.parentId),
+				),
+			)
+			.limit(1);
+		if (conv) await stopConversation(conv);
 	}
 
 	/** Stops every top-level Conversation of the Project, as a User's Stop would, with no user check. */
@@ -759,6 +784,13 @@ export function createConversations({
 			.replace(/</g, "&lt;")
 			.replace(/>/g, "&gt;");
 
+	/** Referenced content that cannot close the block, or a tag inside it, early. */
+	const inside = (text: string) =>
+		text
+			.replace(/<\/references/gi, "<\\/references")
+			.replace(/<\/issue/gi, "<\\/issue")
+			.replace(/<\/file/gi, "<\\/file");
+
 	/**
 	 * A private Project Conversation's references, validated as the Project's own: the chips the web shows, and the
 	 * block the Agent reads, with each Issue's title, body and Status and each text File's content.
@@ -799,7 +831,7 @@ export function createConversations({
 				const row = byId.get(id) as (typeof issues)[number];
 				chips.push({ subjectKind: "issue", subjectId: id, title: row.title });
 				blocks.push(
-					`<issue id="${id}" title="${quoteAttribute(row.title)}" status="${quoteAttribute(row.status)}">\n${row.body}\n</issue>`,
+					`<issue id="${id}" title="${quoteAttribute(row.title)}" status="${quoteAttribute(row.status)}">\n${inside(row.body)}\n</issue>`,
 				);
 			}
 		}
@@ -834,7 +866,7 @@ export function createConversations({
 				blocks.push(
 					content === undefined
 						? `<file name="${quoteAttribute(row.name)}" binary="true" />`
-						: `<file name="${quoteAttribute(row.name)}">\n${content}\n</file>`,
+						: `<file name="${quoteAttribute(row.name)}">\n${inside(content)}\n</file>`,
 				);
 			}
 		}
@@ -1145,6 +1177,16 @@ export function createConversations({
 		input: { agentId: string },
 	) {
 		await requireMember("user", userId, projectId);
+		const [projectRow] = await db
+			.select({ state: project.state })
+			.from(project)
+			.where(eq(project.id, projectId));
+		if (projectRow?.state !== "active")
+			throw new ProjectError(
+				"This Project is archived and read-only",
+				"project",
+				"archived",
+			);
 		const [member] = await db
 			.select({ actorId: projectMember.actorId })
 			.from(projectMember)
@@ -1228,8 +1270,46 @@ export function createConversations({
 	}
 
 	/**
+	 * Marks a private Project Conversation read up to `lastReadMessageId`, for its owner only, never moving the mark
+	 * backwards. A Conversation that is not theirs, or is not a project chat, reads as missing.
+	 */
+	async function markConversationRead(
+		userId: string,
+		conversationId: string,
+		lastReadMessageId: number,
+	) {
+		const [conv] = await db
+			.select({ id: conversation.id })
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.id, conversationId),
+					eq(conversation.userId, userId),
+					isNotNull(conversation.contextProjectId),
+					isNull(conversation.parentId),
+				),
+			);
+		if (!conv)
+			throw new ConversationError(
+				"Conversation not found",
+				"conversationId",
+				"not_found",
+			);
+		await db
+			.insert(conversationRead)
+			.values({ conversationId, userId, lastReadMessageId })
+			.onConflictDoUpdate({
+				target: [conversationRead.conversationId, conversationRead.userId],
+				set: {
+					lastReadMessageId: sql`greatest(${conversationRead.lastReadMessageId}, excluded.last_read_message_id)`,
+					updatedAt: sql`now()`,
+				},
+			});
+	}
+
+	/**
 	 * The Issue's single hidden Conversation, created lazily and never user-facing. Locking the Issue's row serializes
-	 * concurrent first comments until ticket 05 adds the unique index.
+	 * concurrent first comments while the unique index keeps the one conversation.
 	 */
 	async function ensureIssueConversation(
 		userId: string,
@@ -1303,8 +1383,6 @@ export function createConversations({
 				awaitingReply: false,
 				comments: [],
 				next: undefined,
-				unreadCount: 0,
-				read: null,
 			};
 		const cursor = query.cursor ? Number(query.cursor) : undefined;
 		const rows = await db
@@ -1320,6 +1398,7 @@ export function createConversations({
 			.where(
 				and(
 					eq(message.conversationId, conv.id),
+					isNotNull(message.authorKind),
 					cursor !== undefined && Number.isInteger(cursor)
 						? lt(message.id, cursor)
 						: undefined,
@@ -1348,25 +1427,6 @@ export function createConversations({
 			list.push({ actorKind: mention.actorKind, actorId: mention.actorId });
 			mentionsOf.set(mention.messageId, list);
 		}
-		const read =
-			actorKind === "user"
-				? await db.query.conversationRead.findFirst({
-						where: and(
-							eq(conversationRead.conversationId, conv.id),
-							eq(conversationRead.userId, actorId),
-						),
-					})
-				: undefined;
-		const lastReadMessageId = read?.lastReadMessageId ?? 0;
-		const [{ unread }] = await db
-			.select({ unread: sql<number>`count(*)::int` })
-			.from(message)
-			.where(
-				and(
-					eq(message.conversationId, conv.id),
-					sql`${message.id} > ${lastReadMessageId}`,
-				),
-			);
 		const cfg = await config();
 		const agent = conv.agentId
 			? {
@@ -1384,7 +1444,7 @@ export function createConversations({
 				id: row.id,
 				authorKind: row.authorKind,
 				authorId: row.authorId,
-				text: commentText(row.message),
+				text: messageText(row.message as Message),
 				message: row.message,
 				mentions: mentionsOf.get(row.id) ?? [],
 				attachments: commentAttachments(row.message),
@@ -1392,8 +1452,6 @@ export function createConversations({
 				createdAt: row.createdAt,
 			})),
 			next: rows.length > limit ? String(page[page.length - 1].id) : undefined,
-			unreadCount: actorKind === "user" ? unread : 0,
-			read: read ? { lastReadMessageId } : null,
 		};
 	}
 
@@ -1443,6 +1501,7 @@ export function createConversations({
 					and(
 						eq(message.id, input.replyToId),
 						eq(message.conversationId, conversationId),
+						isNotNull(message.authorKind),
 					),
 				);
 			if (!parent)
@@ -1717,8 +1776,10 @@ export function createConversations({
 		listIssueComments,
 		sendIssueComment,
 		setIssueAgent,
+		stopIssueConversation,
 		createProjectConversation,
 		listProjectConversations,
+		markConversationRead,
 
 		async get(userId: string, id: string) {
 			// one statement, so one snapshot: a write across tables shows whole or not at all, such as a Background Call's end and its Notification
@@ -1730,6 +1791,11 @@ export function createConversations({
 					${conversation.userId} "createdBy",
 					${conversation.incognito}, ${conversation.unread}, ${conversation.awaitingReply} "awaitingReply", ${conversation.projectId} "projectId",
 					${conversation.contextProjectId} "contextProjectId",
+					${conversation.issueId} "issueId",
+					(select count(*)::int from ${message} m
+						where m.conversation_id = ${conversation.id}
+							and m.id > coalesce((select cr.last_read_message_id from ${conversationRead} cr
+								where cr.conversation_id = ${conversation.id} and cr.user_id = ${userId}), 0)) "unreadCount",
 					(select coalesce(json_agg(json_build_object('id', ${message.id}, 'message', ${message.message}, 'model', ${message.model},
 						'thinkingLevel', ${message.thinkingLevel}, 'subagentId', ${message.subagentId}, 'backgroundCallId', ${message.backgroundCallId},
 						'origin', ${message.origin}, 'queued', false) order by ${message.id}), '[]')
@@ -1764,6 +1830,7 @@ export function createConversations({
 				calls,
 				projectId,
 				contextProjectId,
+				unreadCount,
 				...conv
 			} = read;
 			// a private Project Conversation is about its Project, never a Project-scoped conversation
@@ -1796,6 +1863,10 @@ export function createConversations({
 				/** A private Project Conversation: only its User reads it, never the Project's other Members. */
 				private: !!contextProjectId,
 				contextProjectId,
+				/** The Issue whose hidden comment feed this is; null for a private Project Conversation. */
+				issueId: conv.issueId,
+				/** Unread messages for a private Project Conversation; Issue comments have no per-user unread. */
+				unreadCount: contextProjectId ? unreadCount : 0,
 				// the Agent was removed from config or has no Model left
 				readOnly: !resolveTurn(cfg, conv.agentId),
 				messages: [...messages, ...pending].map((m) => ({
