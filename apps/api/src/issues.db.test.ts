@@ -706,6 +706,192 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toBe(404);
 	});
 
+	it("creates and moves sub-issues, returns hierarchy shapes and maps parent errors", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { projectId, statuses, todo, bug } = await project(call);
+		const done = statuses.find((status) => status.type === "done") as {
+			id: string;
+		};
+		const createdParent = await call(
+			"POST",
+			`/api/projects/${projectId}/issues`,
+			{ title: "Parent", typeId: bug.id, priority: "urgent" },
+		);
+		expect(createdParent.status).toBe(200);
+		expect(createdParent.body).toMatchObject({
+			issue: {
+				title: "Parent",
+				parentId: null,
+				number: 1,
+				typeId: bug.id,
+				priority: "urgent",
+			},
+			parent: null,
+			subIssues: [],
+			progress: { total: 0, done: 0 },
+		});
+		const parentId = createdParent.body.issue.id as string;
+
+		const createdChild = await call(
+			"POST",
+			`/api/projects/${projectId}/issues`,
+			{ title: "Child", parentId },
+		);
+		expect(createdChild.status).toBe(200);
+		expect(createdChild.body).toMatchObject({
+			issue: {
+				title: "Child",
+				parentId,
+				number: 2,
+				typeId: bug.id,
+				priority: "urgent",
+				statusId: todo.id,
+			},
+			parent: {
+				id: parentId,
+				number: 1,
+				title: "Parent",
+				type: { id: bug.id, name: "Bug" },
+				status: { id: todo.id, name: "Todo", type: "todo" },
+			},
+			subIssues: [],
+			progress: { total: 0, done: 0 },
+		});
+		const childId = createdChild.body.issue.id as string;
+
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues/${parentId}`)).body,
+		).toMatchObject({
+			parent: null,
+			subIssues: [
+				{
+					id: childId,
+					number: 2,
+					title: "Child",
+					type: { id: bug.id, name: "Bug" },
+					status: { id: todo.id, name: "Todo", type: "todo" },
+				},
+			],
+			progress: { total: 1, done: 0 },
+		});
+
+		expect(
+			(
+				await call("PATCH", `/api/projects/${projectId}/issues/${childId}`, {
+					statusId: done.id,
+				})
+			).status,
+		).toBe(200);
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues/${parentId}`)).body,
+		).toMatchObject({ progress: { total: 1, done: 1 } });
+
+		const list = await call("GET", `/api/projects/${projectId}/issues`);
+		expect(list.status).toBe(200);
+		const rows = new Map(
+			(list.body.issues as { title: string }[]).map((row) => [row.title, row]),
+		);
+		expect(rows.get("Parent")).toMatchObject({
+			parentId: null,
+			subIssueTotal: 1,
+			subIssueDone: 1,
+		});
+		expect(rows.get("Child")).toMatchObject({
+			parentId,
+			subIssueTotal: 0,
+			subIssueDone: 0,
+		});
+
+		const missingId = "00000000-0000-0000-0000-000000000000";
+		expect(
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Missing parent",
+				parentId: missingId,
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { parentId: { code: "not_found" } } },
+		});
+		const other = await project(call);
+		const foreignId = (
+			await call("POST", `/api/projects/${other.projectId}/issues`, {
+				title: "Foreign",
+			})
+		).body.issue.id as string;
+		expect(
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Foreign parent",
+				parentId: foreignId,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { parentId: { code: "invalid_parent" } } },
+		});
+		expect(
+			await call("PATCH", `/api/projects/${projectId}/issues/${parentId}`, {
+				parentId,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { parentId: { code: "parent_cycle" } } },
+		});
+		expect(
+			await call("PATCH", `/api/projects/${projectId}/issues/${parentId}`, {
+				parentId: childId,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { parentId: { code: "parent_cycle" } } },
+		});
+		expect(
+			await call("PATCH", `/api/projects/${projectId}/issues/${childId}`, {
+				parentId: "not-a-uuid",
+			}),
+		).toMatchObject({ status: 422 });
+
+		const removed = await call(
+			"PATCH",
+			`/api/projects/${projectId}/issues/${childId}`,
+			{ parentId: null },
+		);
+		expect(removed).toMatchObject({
+			status: 200,
+			body: {
+				issue: { parentId: null },
+				parent: null,
+			},
+		});
+		expect(removed.body.activity).toContainEqual(
+			expect.objectContaining({
+				kind: "issue_parent_changed",
+				payload: { from: parentId, to: null },
+			}),
+		);
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues/${parentId}`)).body,
+		).toMatchObject({ subIssues: [], progress: { total: 0, done: 0 } });
+
+		let leaf = parentId;
+		for (let level = 2; level <= 8; level++) {
+			const nested = await call("POST", `/api/projects/${projectId}/issues`, {
+				title: `Level ${level}`,
+				parentId: leaf,
+			});
+			expect(nested.status).toBe(200);
+			leaf = nested.body.issue.id as string;
+		}
+		expect(
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Too deep",
+				parentId: leaf,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { parentId: { code: "parent_depth" } } },
+		});
+	});
+
 	it("posts Issue comments, enforces roles and replies, and wakes the Agent", async () => {
 		await addUser(ada);
 		await addUser(bob);

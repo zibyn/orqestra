@@ -42,6 +42,7 @@ export type CreateIssueInput = {
 	typeId?: string;
 	title: string;
 	body?: string;
+	parentId?: string;
 	statusId?: string;
 	participantIds?: IssueParticipantInput[];
 	priority?: IssuePriority;
@@ -53,6 +54,7 @@ export type UpdateIssueInput = {
 	typeId?: string;
 	title?: string;
 	body?: string;
+	parentId?: string | null;
 	priority?: IssuePriority;
 	dueAt?: Date | null;
 	statusId?: string;
@@ -79,6 +81,27 @@ export type IssueParticipantView = {
 	name: string | null;
 	email: string | null;
 	description: string | null;
+};
+
+/** Another Issue as a hierarchy row shows it: enough to link and display it. */
+export type IssueReference = {
+	id: string;
+	number: number;
+	title: string;
+	type: {
+		id: string;
+		name: string;
+		icon: string | null;
+		color: string | null;
+		position: number;
+		isDefault: boolean;
+	};
+	status: {
+		id: string;
+		name: string;
+		type: (typeof issueStatus.$inferSelect)["type"];
+		position: number;
+	};
 };
 
 export type IssueWithTypeAndStatus = ProjectIssue & {
@@ -111,6 +134,8 @@ const MAX_TITLE = 200;
 const MAX_BODY = 20_000;
 const DEFAULT_MAX_ISSUES_PER_PROJECT = 500;
 const MAX_LIMIT = 100;
+const MAX_ISSUE_DEPTH = 8;
+const MAX_DIRECT_SUB_ISSUES = 100;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AT = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?$/;
@@ -309,6 +334,120 @@ async function requireParticipantMember(
 /** A query runner: the database, or a transaction. */
 type Executor = Pick<Tx, "select">;
 
+/** The parent Issue: missing is `not_found`, and another Project's is `invalid_parent`. */
+async function resolveParent(
+	tx: Executor,
+	projectId: string,
+	parentId: string,
+): Promise<ProjectIssue> {
+	const [row] = await tx.select().from(issue).where(eq(issue.id, parentId));
+	if (!row)
+		throw new ProjectError("Parent Issue not found", "parentId", "not_found");
+	if (row.projectId !== projectId)
+		throw new ProjectError(
+			"The parent Issue does not belong to this Project",
+			"parentId",
+			"invalid_parent",
+		);
+	return row;
+}
+
+/** Refuses a parent that is the Issue itself or a descendant, or a move past the depth limit. */
+async function validateParent(
+	tx: Tx,
+	projectId: string,
+	parentId: string,
+	movingIssueId?: string,
+): Promise<ProjectIssue> {
+	const parent = await resolveParent(tx, projectId, parentId);
+	const { rows: ancestors } = await tx.execute<{ id: string }>(sql`
+		with recursive up as (
+			select id, parent_id
+			from issue
+			where id = ${parentId} and project_id = ${projectId}
+			union
+			select i.id, i.parent_id
+			from issue i
+			join up on i.id = up.parent_id
+		)
+		select id from up
+	`);
+	if (movingIssueId && ancestors.some((row) => row.id === movingIssueId))
+		throw new ProjectError(
+			"An Issue cannot become a sub-issue of itself or its descendant",
+			"parentId",
+			"parent_cycle",
+		);
+	let height = 1;
+	if (movingIssueId) {
+		const { rows } = await tx.execute<{ height: number }>(sql`
+			with recursive down as (
+				select id, 1::int as depth
+				from issue
+				where id = ${movingIssueId} and project_id = ${projectId}
+				union all
+				select i.id, down.depth + 1
+				from issue i
+				join down on i.parent_id = down.id
+			)
+			select coalesce(max(depth), 0)::int as height from down
+		`);
+		height = Number(rows[0]?.height ?? 1);
+	}
+	if (ancestors.length + height > MAX_ISSUE_DEPTH)
+		throw new ProjectError(
+			`Sub-issues can nest at most ${MAX_ISSUE_DEPTH} levels deep`,
+			"parentId",
+			"parent_depth",
+		);
+	const [{ count }] = await tx
+		.select({ count: sql<number>`count(*)::int` })
+		.from(issue)
+		.where(and(eq(issue.projectId, projectId), eq(issue.parentId, parentId)));
+	if (count >= MAX_DIRECT_SUB_ISSUES)
+		throw new ProjectError(
+			`An Issue can have at most ${MAX_DIRECT_SUB_ISSUES} direct sub-issues`,
+			"parentId",
+			"parent_limit",
+		);
+	return parent;
+}
+
+const issueRefColumns = {
+	id: issue.id,
+	number: issue.number,
+	title: issue.title,
+	type: {
+		id: issueType.id,
+		name: issueType.name,
+		icon: issueType.icon,
+		color: issueType.color,
+		position: issueType.position,
+		isDefault: issueType.isDefault,
+	},
+	status: {
+		id: issueStatus.id,
+		name: issueStatus.name,
+		type: issueStatus.type,
+		position: issueStatus.position,
+	},
+};
+
+/** One Issue's reference row, or null when it is missing from the Project. */
+async function issueReference(
+	tx: Executor,
+	projectId: string,
+	issueId: string,
+): Promise<IssueReference | null> {
+	const [row] = await tx
+		.select(issueRefColumns)
+		.from(issue)
+		.innerJoin(issueType, eq(issueType.id, issue.typeId))
+		.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+		.where(and(eq(issue.projectId, projectId), eq(issue.id, issueId)));
+	return row ?? null;
+}
+
 /** The Issue, refusing a missing or other-Project one as not found. */
 async function requireIssue(
 	tx: Executor,
@@ -427,9 +566,15 @@ export async function createIssueIn(
 	await requireWriter(actorKind, actorId, projectId);
 	const title = issueTitle(input.title);
 	const body = issueBody(input.body ?? "");
-	const priority = issuePriority(input.priority ?? "normal");
+	const parent =
+		input.parentId !== undefined
+			? await validateParent(tx, projectId, input.parentId)
+			: undefined;
+	const priority = issuePriority(
+		input.priority ?? parent?.priority ?? "normal",
+	);
 	const dueAt = issueDueAt(input.dueAt);
-	const type = await resolveType(tx, projectId, input.typeId);
+	const type = await resolveType(tx, projectId, input.typeId ?? parent?.typeId);
 	const statusId = await resolveStatus(tx, projectId, input.statusId);
 	const resolvedFields = await resolveFieldValues(type.id, input.fields ?? {});
 
@@ -476,6 +621,7 @@ export async function createIssueIn(
 		.values({
 			projectId,
 			number: counter.number,
+			parentId: parent?.id ?? null,
 			typeId: type.id,
 			title,
 			body,
@@ -494,7 +640,12 @@ export async function createIssueIn(
 		"issue_created",
 		"issue",
 		created.id,
-		{ title, typeId: type.id, statusId },
+		{
+			title,
+			typeId: type.id,
+			statusId,
+			...(parent ? { parentId: parent.id } : {}),
+		},
 	);
 	for (const participant of participants)
 		await addParticipantIn(
@@ -605,8 +756,25 @@ export async function getIssue(
 			),
 		)
 		.orderBy(desc(link.createdAt), desc(link.id));
+	const subIssues = await db
+		.select(issueRefColumns)
+		.from(issue)
+		.innerJoin(issueType, eq(issueType.id, issue.typeId))
+		.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+		.where(and(eq(issue.projectId, projectId), eq(issue.parentId, issueId)))
+		.orderBy(asc(issue.number));
+	const parent = found.parentId
+		? await issueReference(db, projectId, found.parentId)
+		: null;
 	return {
 		issue: found,
+		parent,
+		subIssues,
+		progress: {
+			total: subIssues.length,
+			done: subIssues.filter((subIssue) => subIssue.status.type === "done")
+				.length,
+		},
 		type,
 		status,
 		participants,
@@ -649,6 +817,7 @@ export async function listIssues(
 			id: issue.id,
 			projectId: issue.projectId,
 			number: issue.number,
+			parentId: issue.parentId,
 			typeId: issue.typeId,
 			title: issue.title,
 			body: issue.body,
@@ -687,6 +856,10 @@ export async function listIssues(
 	const ids = page.map((row) => row.id);
 	const participantsByIssue = new Map<string, IssueParticipantView[]>();
 	const linkCountByIssue = new Map<string, number>();
+	const subIssueCountsByParent = new Map<
+		string,
+		{ total: number; done: number }
+	>();
 	if (ids.length) {
 		for (const { issueId, ...participant } of await participantsOf(db, ids)) {
 			const list = participantsByIssue.get(issueId);
@@ -706,13 +879,30 @@ export async function listIssues(
 			.groupBy(link.subjectId);
 		for (const { issueId, count } of linkCounts)
 			linkCountByIssue.set(issueId, count);
+		const subIssueCounts = await db
+			.select({
+				parentId: issue.parentId,
+				total: sql<number>`count(*)::int`,
+				done: sql<number>`(count(*) filter (where ${issueStatus.type} = 'done'))::int`,
+			})
+			.from(issue)
+			.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+			.where(and(eq(issue.projectId, projectId), inArray(issue.parentId, ids)))
+			.groupBy(issue.parentId);
+		for (const { parentId, total, done } of subIssueCounts)
+			if (parentId) subIssueCountsByParent.set(parentId, { total, done });
 	}
 	return {
-		issues: page.map(({ cursorAt: _cursorAt, ...row }) => ({
-			...row,
-			participants: participantsByIssue.get(row.id) ?? [],
-			linkCount: linkCountByIssue.get(row.id) ?? 0,
-		})),
+		issues: page.map(({ cursorAt: _cursorAt, ...row }) => {
+			const subIssueCounts = subIssueCountsByParent.get(row.id);
+			return {
+				...row,
+				participants: participantsByIssue.get(row.id) ?? [],
+				linkCount: linkCountByIssue.get(row.id) ?? 0,
+				subIssueTotal: subIssueCounts?.total ?? 0,
+				subIssueDone: subIssueCounts?.done ?? 0,
+			};
+		}),
 		next:
 			rows.length > limit && last
 				? encodeCursor({ at: last.cursorAt, id: last.id })
@@ -740,6 +930,13 @@ export async function updateIssue(
 		if (input.priority !== undefined)
 			changes.priority = issuePriority(input.priority);
 		if (input.dueAt !== undefined) changes.dueAt = issueDueAt(input.dueAt);
+		let parentChanged = false;
+		if (input.parentId !== undefined && input.parentId !== current.parentId) {
+			if (input.parentId !== null)
+				await validateParent(tx, projectId, input.parentId, issueId);
+			changes.parentId = input.parentId;
+			parentChanged = true;
+		}
 		const type =
 			input.typeId !== undefined
 				? await resolveType(tx, projectId, input.typeId)
@@ -826,6 +1023,17 @@ export async function updateIssue(
 				"issue",
 				issueId,
 				{ from: current.statusId, to: changes.statusId },
+			);
+		if (parentChanged)
+			await recordIssueEvent(
+				tx,
+				projectId,
+				actorKind,
+				actorId,
+				"issue_parent_changed",
+				"issue",
+				issueId,
+				{ from: current.parentId, to: input.parentId ?? null },
 			);
 		return saved;
 	});
