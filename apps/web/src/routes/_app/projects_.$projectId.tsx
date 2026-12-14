@@ -23,6 +23,7 @@ import {
 	type SettingsSection,
 	settingsSections,
 } from "#/components/ProjectSettings";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import {
 	Breadcrumb,
@@ -41,6 +42,7 @@ import {
 	DropdownMenuLabel,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
+import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import { api, ok } from "#/lib/api";
 import type { TypeFields } from "#/lib/issues";
 import {
@@ -534,13 +536,17 @@ function ProjectView() {
 											/>
 										</div>
 										{issues.length === 0 ? (
-											<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-												{m.issue_none()}
-											</p>
+											<Empty>
+												<EmptyHeader>
+													<EmptyTitle>{m.issue_none()}</EmptyTitle>
+												</EmptyHeader>
+											</Empty>
 										) : orderedIssues.length === 0 ? (
-											<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-												{m.issue_no_match()}
-											</p>
+											<Empty>
+												<EmptyHeader>
+													<EmptyTitle>{m.issue_no_match()}</EmptyTitle>
+												</EmptyHeader>
+											</Empty>
 										) : issueView.view === "board" ? (
 											<IssueBoard
 												projectId={project.id}
@@ -591,13 +597,17 @@ function ProjectView() {
 					)}
 
 					{project.state !== "active" ? (
-						<p className="pt-2 text-center text-sm text-muted-foreground">
-							{m.project_archived_read_only()}
-						</p>
+						<Alert>
+							<AlertDescription className="text-center">
+								{m.project_archived_read_only()}
+							</AlertDescription>
+						</Alert>
 					) : project.myRole === "viewer" ? (
-						<p className="pt-2 text-center text-sm text-muted-foreground">
-							{m.project_viewer_read_only()}
-						</p>
+						<Alert>
+							<AlertDescription className="text-center">
+								{m.project_viewer_read_only()}
+							</AlertDescription>
+						</Alert>
 					) : null}
 				</div>
 			</div>

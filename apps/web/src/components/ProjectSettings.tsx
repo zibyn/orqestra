@@ -5,6 +5,13 @@ import { IssueTypeFieldsSettings } from "#/components/IssueTypeFieldsSettings";
 import { ProjectMembers } from "#/components/ProjectMembers";
 import { ProjectStatuses } from "#/components/ProjectStatuses";
 import { Button } from "#/components/ui/button";
+import {
+	Card,
+	CardContent,
+	CardDescription,
+	CardHeader,
+	CardTitle,
+} from "#/components/ui/card";
 import { Field, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
@@ -146,46 +153,58 @@ export function ProjectSettings({
 			</section>
 
 			<section id="settings-members" className="scroll-mt-4">
-				<ProjectMembers
-					projectId={project.id}
-					members={members}
-					agents={agents}
-					currentUserId={currentUserId}
-					isOwner={owner}
-					canWrite={canWrite}
-					readOnlyNotice={
-						archived
-							? m.project_archived_read_only()
-							: project.myRole !== "owner"
-								? m.member_read_only()
-								: undefined
-					}
-				/>
+				<Card>
+					<CardContent>
+						<ProjectMembers
+							projectId={project.id}
+							members={members}
+							agents={agents}
+							currentUserId={currentUserId}
+							isOwner={owner}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole !== "owner"
+										? m.member_read_only()
+										: undefined
+							}
+						/>
+					</CardContent>
+				</Card>
 			</section>
 
 			<section id="settings-statuses" className="scroll-mt-4">
-				<ProjectStatuses
-					projectId={project.id}
-					statuses={statuses}
-					canWrite={canWrite}
-					readOnlyNotice={
-						archived
-							? m.project_archived_read_only()
-							: project.myRole === "viewer"
-								? m.status_read_only()
-								: undefined
-					}
-				/>
+				<Card>
+					<CardContent>
+						<ProjectStatuses
+							projectId={project.id}
+							statuses={statuses}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole === "viewer"
+										? m.status_read_only()
+										: undefined
+							}
+						/>
+					</CardContent>
+				</Card>
 			</section>
 
 			<section id="settings-types" className="scroll-mt-4">
-				<IssueTypeFieldsSettings
-					projectId={project.id}
-					types={types}
-					fields={fields}
-					typeFields={typeFields}
-					canWrite={canWrite}
-				/>
+				<Card>
+					<CardContent>
+						<IssueTypeFieldsSettings
+							projectId={project.id}
+							types={types}
+							fields={fields}
+							typeFields={typeFields}
+							canWrite={canWrite}
+						/>
+					</CardContent>
+				</Card>
 			</section>
 
 			<section id="settings-usage" className="scroll-mt-4">
@@ -230,73 +249,77 @@ function ProjectDetails({
 	}
 
 	return (
-		<div className="rounded-lg border p-4">
-			<h2 className="pb-1 text-sm font-medium">
-				{m.project_settings_general()}
-			</h2>
-			<p className="pb-3 text-sm text-muted-foreground">{m.settings_hint()}</p>
-			{canWrite ? (
-				<form onSubmit={save} className="flex flex-col gap-3">
-					<Field>
-						<FieldLabel htmlFor="settings-project-name">
-							{m.settings_name()}
-						</FieldLabel>
-						<Input
-							id="settings-project-name"
-							value={name}
-							maxLength={100}
-							onChange={(event) => {
-								setName(event.currentTarget.value);
-								setStatus(undefined);
-							}}
-						/>
-					</Field>
-					<Field>
-						<FieldLabel htmlFor="settings-project-description">
-							{m.settings_description()}
-						</FieldLabel>
-						<Textarea
-							id="settings-project-description"
-							value={description}
-							maxLength={500}
-							rows={3}
-							onChange={(event) => {
-								setDescription(event.currentTarget.value);
-								setStatus(undefined);
-							}}
-						/>
-					</Field>
-					<div className="flex items-center gap-3">
-						<Button
-							type="submit"
-							disabled={
-								saving ||
-								!name.trim() ||
-								(name.trim() === project.name &&
-									description === (project.description ?? ""))
-							}
-						>
-							{m.settings_save()}
-						</Button>
-						{status === "saved" && (
-							<p className="text-sm text-muted-foreground">
-								{m.settings_saved()}
-							</p>
-						)}
-						{status === "failed" && (
-							<p className="text-sm text-destructive">{m.settings_failed()}</p>
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.project_settings_general()}</CardTitle>
+				<CardDescription>{m.settings_hint()}</CardDescription>
+			</CardHeader>
+			<CardContent>
+				{canWrite ? (
+					<form onSubmit={save} className="flex flex-col gap-3">
+						<Field>
+							<FieldLabel htmlFor="settings-project-name">
+								{m.settings_name()}
+							</FieldLabel>
+							<Input
+								id="settings-project-name"
+								value={name}
+								maxLength={100}
+								onChange={(event) => {
+									setName(event.currentTarget.value);
+									setStatus(undefined);
+								}}
+							/>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor="settings-project-description">
+								{m.settings_description()}
+							</FieldLabel>
+							<Textarea
+								id="settings-project-description"
+								value={description}
+								maxLength={500}
+								rows={3}
+								onChange={(event) => {
+									setDescription(event.currentTarget.value);
+									setStatus(undefined);
+								}}
+							/>
+						</Field>
+						<div className="flex items-center gap-3">
+							<Button
+								type="submit"
+								disabled={
+									saving ||
+									!name.trim() ||
+									(name.trim() === project.name &&
+										description === (project.description ?? ""))
+								}
+							>
+								{m.settings_save()}
+							</Button>
+							{status === "saved" && (
+								<p className="text-sm text-muted-foreground">
+									{m.settings_saved()}
+								</p>
+							)}
+							{status === "failed" && (
+								<p className="text-sm text-destructive">
+									{m.settings_failed()}
+								</p>
+							)}
+						</div>
+					</form>
+				) : (
+					<div className="flex flex-col gap-1 text-sm">
+						<p className="font-medium">{project.name}</p>
+						{project.description && (
+							<p className="text-muted-foreground">{project.description}</p>
 						)}
 					</div>
-				</form>
-			) : (
-				<div className="flex flex-col gap-1 text-sm">
-					<p className="font-medium">{project.name}</p>
-					{project.description && (
-						<p className="text-muted-foreground">{project.description}</p>
-					)}
-				</div>
-			)}
-		</div>
+				)}
+			</CardContent>
+		</Card>
 	);
 }
 
@@ -330,47 +353,54 @@ function ProjectBrief({
 	}
 
 	return (
-		<div className="rounded-lg border p-4">
-			<h2 className="pb-2 text-sm font-medium">{m.project_brief()}</h2>
-			{canWrite ? (
-				<form onSubmit={save} className="flex flex-col gap-3">
-					<Textarea
-						id="project-brief"
-						aria-label={m.project_brief()}
-						value={brief}
-						maxLength={20_000}
-						rows={10}
-						placeholder={m.project_brief_placeholder()}
-						onChange={(event) => {
-							setBrief(event.currentTarget.value);
-							setStatus(undefined);
-						}}
-					/>
-					<div className="flex items-center gap-3">
-						<Button type="submit" disabled={saving || brief === project.brief}>
-							{m.project_brief_save()}
-						</Button>
-						{status === "saved" && (
-							<p className="text-sm text-muted-foreground">
-								{m.project_brief_saved()}
-							</p>
-						)}
-						{status === "failed" && (
-							<p className="text-sm text-destructive">
-								{m.project_brief_failed()}
-							</p>
-						)}
-					</div>
-				</form>
-			) : (
-				<p className="whitespace-pre-wrap text-sm">
-					{project.brief || m.project_brief_empty()}
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.project_brief()}</CardTitle>
+			</CardHeader>
+			<CardContent>
+				{canWrite ? (
+					<form onSubmit={save} className="flex flex-col gap-3">
+						<Textarea
+							id="project-brief"
+							aria-label={m.project_brief()}
+							value={brief}
+							maxLength={20_000}
+							rows={10}
+							placeholder={m.project_brief_placeholder()}
+							onChange={(event) => {
+								setBrief(event.currentTarget.value);
+								setStatus(undefined);
+							}}
+						/>
+						<div className="flex items-center gap-3">
+							<Button
+								type="submit"
+								disabled={saving || brief === project.brief}
+							>
+								{m.project_brief_save()}
+							</Button>
+							{status === "saved" && (
+								<p className="text-sm text-muted-foreground">
+									{m.project_brief_saved()}
+								</p>
+							)}
+							{status === "failed" && (
+								<p className="text-sm text-destructive">
+									{m.project_brief_failed()}
+								</p>
+							)}
+						</div>
+					</form>
+				) : (
+					<p className="whitespace-pre-wrap text-sm">
+						{project.brief || m.project_brief_empty()}
+					</p>
+				)}
+				<p className="text-xs text-muted-foreground">
+					{m.project_brief_hint()}
 				</p>
-			)}
-			<p className="pt-2 text-xs text-muted-foreground">
-				{m.project_brief_hint()}
-			</p>
-		</div>
+			</CardContent>
+		</Card>
 	);
 }
 
@@ -400,44 +430,48 @@ function ProjectDanger({ project }: { project: SettingsProject }) {
 	}
 
 	return (
-		<section id="settings-danger" className="flex scroll-mt-4 flex-col gap-3">
-			<h2 className="text-sm font-medium text-muted-foreground">
-				{m.project_settings_danger()}
-			</h2>
-			{project.state === "active" ? (
-				<Button variant="outline" onClick={archive}>
-					{m.project_archive()}
-				</Button>
-			) : (
-				<>
-					<Button variant="outline" onClick={unarchive}>
-						{m.project_unarchive()}
+		<Card id="settings-danger" className="scroll-mt-4 ring-destructive/40">
+			<CardHeader>
+				<CardTitle className="text-muted-foreground">
+					{m.project_settings_danger()}
+				</CardTitle>
+			</CardHeader>
+			<CardContent>
+				{project.state === "active" ? (
+					<Button variant="outline" onClick={archive}>
+						{m.project_archive()}
 					</Button>
-					<div className="flex flex-col gap-3 rounded-lg border border-destructive/40 p-4">
-						<p className="text-sm text-muted-foreground">
-							{m.project_delete_hint()}
-						</p>
-						<Field>
-							<FieldLabel htmlFor="delete-project-name">
-								{m.project_delete_confirm_label()}
-							</FieldLabel>
-							<Input
-								id="delete-project-name"
-								value={deleteName}
-								onChange={(event) => setDeleteName(event.currentTarget.value)}
-							/>
-						</Field>
-						<Button
-							variant="destructive"
-							disabled={deleteName !== project.name}
-							onClick={destroy}
-						>
-							{m.project_delete()}
+				) : (
+					<>
+						<Button variant="outline" onClick={unarchive}>
+							{m.project_unarchive()}
 						</Button>
-					</div>
-				</>
-			)}
-		</section>
+						<div className="flex flex-col gap-3">
+							<p className="text-sm text-muted-foreground">
+								{m.project_delete_hint()}
+							</p>
+							<Field>
+								<FieldLabel htmlFor="delete-project-name">
+									{m.project_delete_confirm_label()}
+								</FieldLabel>
+								<Input
+									id="delete-project-name"
+									value={deleteName}
+									onChange={(event) => setDeleteName(event.currentTarget.value)}
+								/>
+							</Field>
+							<Button
+								variant="destructive"
+								disabled={deleteName !== project.name}
+								onClick={destroy}
+							>
+								{m.project_delete()}
+							</Button>
+						</div>
+					</>
+				)}
+			</CardContent>
+		</Card>
 	);
 }
 
@@ -494,132 +528,134 @@ function ProjectUsage({ projectId }: { projectId: string }) {
 		});
 
 	return (
-		<section className="flex flex-col gap-3">
-			<div>
-				<h2 className="text-sm font-medium text-muted-foreground">
+		<Card>
+			<CardHeader>
+				<CardTitle className="text-muted-foreground">
 					{m.project_usage()}
-				</h2>
-				<p className="text-sm text-muted-foreground">
-					{m.project_usage_hint()}
-				</p>
-			</div>
-			<div className="flex flex-wrap items-center gap-3">
-				<ToggleGroup
-					variant="outline"
-					spacing={0}
-					value={[preset]}
-					onValueChange={([p]) => p && setPreset(p as typeof preset)}
-				>
-					{(Object.keys(usagePresets) as (keyof typeof usagePresets)[]).map(
-						(p) => (
-							<ToggleGroupItem key={p} value={p}>
-								{usagePresets[p]()}
-							</ToggleGroupItem>
-						),
-					)}
-				</ToggleGroup>
-				{preset === "custom" && (
-					<div className="flex items-center gap-2">
-						<Input
-							type="date"
-							aria-label={m.usage_from()}
-							value={custom.from}
-							onChange={(event) =>
-								setCustom({ ...custom, from: event.currentTarget.value })
-							}
-						/>
-						<span>–</span>
-						<Input
-							type="date"
-							aria-label={m.usage_to()}
-							value={custom.to}
-							onChange={(event) =>
-								setCustom({ ...custom, to: event.currentTarget.value })
-							}
-						/>
-					</div>
-				)}
-			</div>
-			{error && <p className="text-sm text-destructive">{error}</p>}
-			<div className="overflow-x-auto rounded-xl border">
-				<Table>
-					<TableHeader>
-						<TableRow>
-							<TableHead>{m.usage_user()}</TableHead>
-							<TableHead className="text-right">{m.usage_requests()}</TableHead>
-							<TableHead className="text-right">{m.usage_input()}</TableHead>
-							<TableHead className="text-right">{m.usage_output()}</TableHead>
-							<TableHead className="text-right">
-								{m.usage_cache_read()}
-							</TableHead>
-							<TableHead className="text-right">
-								{m.usage_cache_write()}
-							</TableHead>
-							<TableHead className="text-right">{m.usage_cost()}</TableHead>
-						</TableRow>
-					</TableHeader>
-					<TableBody>
-						{data?.rows.length === 0 && (
-							<TableRow>
-								<TableCell
-									colSpan={7}
-									className="text-center text-muted-foreground"
-								>
-									{m.usage_none()}
-								</TableCell>
-							</TableRow>
+				</CardTitle>
+				<CardDescription>{m.project_usage_hint()}</CardDescription>
+			</CardHeader>
+			<CardContent>
+				<div className="flex flex-wrap items-center gap-3">
+					<ToggleGroup
+						variant="outline"
+						spacing={0}
+						value={[preset]}
+						onValueChange={([p]) => p && setPreset(p as typeof preset)}
+					>
+						{(Object.keys(usagePresets) as (keyof typeof usagePresets)[]).map(
+							(p) => (
+								<ToggleGroupItem key={p} value={p}>
+									{usagePresets[p]()}
+								</ToggleGroupItem>
+							),
 						)}
-						{data?.rows.map((row) => (
-							<TableRow key={row.key ?? ""}>
-								<TableCell className="font-medium">{row.name}</TableCell>
-								<TableCell className="text-right">
-									{number(row.requests)}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(row.inputTokens)}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(row.outputTokens)}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(row.cacheReadTokens)}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(row.cacheWriteTokens)}
-								</TableCell>
-								<TableCell className="text-right">{usd(row.cost)}</TableCell>
-							</TableRow>
-						))}
-					</TableBody>
-					{data && data.rows.length > 0 && (
-						<TableFooter>
-							<TableRow>
-								<TableCell className="font-medium">
-									{m.project_usage_total()}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(data.totals.requests)}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(data.totals.inputTokens)}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(data.totals.outputTokens)}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(data.totals.cacheReadTokens)}
-								</TableCell>
-								<TableCell className="text-right">
-									{number(data.totals.cacheWriteTokens)}
-								</TableCell>
-								<TableCell className="text-right">
-									{usd(data.totals.cost)}
-								</TableCell>
-							</TableRow>
-						</TableFooter>
+					</ToggleGroup>
+					{preset === "custom" && (
+						<div className="flex items-center gap-2">
+							<Input
+								type="date"
+								aria-label={m.usage_from()}
+								value={custom.from}
+								onChange={(event) =>
+									setCustom({ ...custom, from: event.currentTarget.value })
+								}
+							/>
+							<span>–</span>
+							<Input
+								type="date"
+								aria-label={m.usage_to()}
+								value={custom.to}
+								onChange={(event) =>
+									setCustom({ ...custom, to: event.currentTarget.value })
+								}
+							/>
+						</div>
 					)}
-				</Table>
-			</div>
-		</section>
+				</div>
+				{error && <p className="text-sm text-destructive">{error}</p>}
+				<div className="overflow-x-auto rounded-xl border">
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>{m.usage_user()}</TableHead>
+								<TableHead className="text-right">
+									{m.usage_requests()}
+								</TableHead>
+								<TableHead className="text-right">{m.usage_input()}</TableHead>
+								<TableHead className="text-right">{m.usage_output()}</TableHead>
+								<TableHead className="text-right">
+									{m.usage_cache_read()}
+								</TableHead>
+								<TableHead className="text-right">
+									{m.usage_cache_write()}
+								</TableHead>
+								<TableHead className="text-right">{m.usage_cost()}</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{data?.rows.length === 0 && (
+								<TableRow>
+									<TableCell
+										colSpan={7}
+										className="text-center text-muted-foreground"
+									>
+										{m.usage_none()}
+									</TableCell>
+								</TableRow>
+							)}
+							{data?.rows.map((row) => (
+								<TableRow key={row.key ?? ""}>
+									<TableCell className="font-medium">{row.name}</TableCell>
+									<TableCell className="text-right">
+										{number(row.requests)}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(row.inputTokens)}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(row.outputTokens)}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(row.cacheReadTokens)}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(row.cacheWriteTokens)}
+									</TableCell>
+									<TableCell className="text-right">{usd(row.cost)}</TableCell>
+								</TableRow>
+							))}
+						</TableBody>
+						{data && data.rows.length > 0 && (
+							<TableFooter>
+								<TableRow>
+									<TableCell className="font-medium">
+										{m.project_usage_total()}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(data.totals.requests)}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(data.totals.inputTokens)}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(data.totals.outputTokens)}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(data.totals.cacheReadTokens)}
+									</TableCell>
+									<TableCell className="text-right">
+										{number(data.totals.cacheWriteTokens)}
+									</TableCell>
+									<TableCell className="text-right">
+										{usd(data.totals.cost)}
+									</TableCell>
+								</TableRow>
+							</TableFooter>
+						)}
+					</Table>
+				</div>
+			</CardContent>
+		</Card>
 	);
 }

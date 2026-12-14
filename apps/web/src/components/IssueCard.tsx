@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { BotIcon, LinkIcon, MoreHorizontalIcon } from "lucide-react";
+import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -94,25 +95,27 @@ export function IssueCard({
 					{has("participants") && shown.length > 0 && (
 						<span className="flex items-center gap-1">
 							{shown.map((participant) => (
-								<span
+								<Avatar
 									key={`${participant.actorKind}:${participant.actorId}`}
-									className="flex size-5 items-center justify-center rounded-full border bg-muted text-[10px] font-medium uppercase"
+									size="sm"
 									title={memberName(
 										members,
 										participant.actorKind,
 										participant.actorId,
 									)}
 								>
-									{participant.actorKind === "agent" ? (
-										<BotIcon className="size-3" />
-									) : (
-										memberName(
-											members,
-											participant.actorKind,
-											participant.actorId,
-										).charAt(0)
-									)}
-								</span>
+									<AvatarFallback className="text-[10px] font-medium uppercase">
+										{participant.actorKind === "agent" ? (
+											<BotIcon className="size-3" />
+										) : (
+											memberName(
+												members,
+												participant.actorKind,
+												participant.actorId,
+											).charAt(0)
+										)}
+									</AvatarFallback>
+								</Avatar>
 							))}
 						</span>
 					)}
