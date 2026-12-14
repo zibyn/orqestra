@@ -38,30 +38,59 @@ import {
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
-/** The inputs of one Issue Type's custom Fields, shared by creation and the detail editor. */
+/** The inputs of one Issue Type's custom Fields, shared by creation and the detail rail. */
 export function IssueFieldInputs({
 	fields,
 	values,
 	members,
 	disabled,
+	compact,
 	onChange,
 }: {
 	fields: TypeField[];
 	values: Record<string, unknown>;
 	members: ProjectMember[];
 	disabled?: boolean;
+	/** Compact horizontal property rows for the detail rail instead of stacked fields with type hints. */
+	compact?: boolean;
 	onChange: (key: string, value: unknown) => void;
 }) {
 	if (!fields.length)
-		return (
+		return compact ? null : (
 			<p className="text-sm text-muted-foreground">
 				{m.issue_custom_fields_none()}
 			</p>
 		);
 	return (
-		<FieldGroup className="gap-3">
+		<FieldGroup className={compact ? "gap-2 text-sm" : "gap-3"}>
 			{fields.map((field) => {
 				const id = `issue-field-${field.id}`;
+				if (compact)
+					return (
+						<Field
+							key={field.id}
+							orientation="horizontal"
+							className="gap-2"
+							data-disabled={disabled || undefined}
+						>
+							<FieldLabel
+								htmlFor={field.type === "multi_select" ? undefined : id}
+								className="w-16 shrink-0 flex-none! text-muted-foreground"
+							>
+								{field.name}
+								{field.required && <span className="text-destructive"> *</span>}
+							</FieldLabel>
+							<FieldInput
+								id={id}
+								field={field}
+								value={values[field.key]}
+								members={members}
+								disabled={disabled}
+								compact
+								onChange={(value) => onChange(field.key, value)}
+							/>
+						</Field>
+					);
 				return (
 					<Field
 						key={field.id}
@@ -96,6 +125,7 @@ function FieldInput({
 	value,
 	members,
 	disabled,
+	compact,
 	onChange,
 }: {
 	id: string;
@@ -103,6 +133,7 @@ function FieldInput({
 	value: unknown;
 	members: ProjectMember[];
 	disabled?: boolean;
+	compact?: boolean;
 	onChange: (value: unknown) => void;
 }) {
 	if (field.type === "checkbox")
@@ -124,7 +155,12 @@ function FieldInput({
 				value={typeof value === "string" && value ? value : null}
 				onValueChange={(next) => onChange(next ?? "")}
 			>
-				<SelectTrigger id={id} disabled={disabled}>
+				<SelectTrigger
+					id={id}
+					disabled={disabled}
+					size={compact ? "sm" : "default"}
+					className={compact ? "min-w-0 flex-1" : undefined}
+				>
 					<SelectValue placeholder={m.field_type_select()} />
 				</SelectTrigger>
 				<SelectContent>
@@ -141,7 +177,12 @@ function FieldInput({
 	if (field.type === "multi_select") {
 		const picked = Array.isArray(value) ? (value as string[]) : [];
 		return (
-			<div className="flex flex-wrap gap-2">
+			<div
+				className={cn(
+					"flex flex-wrap gap-2",
+					compact && "min-w-0 flex-1 gap-1",
+				)}
+			>
 				{field.options.map((option) => {
 					const on = picked.includes(option.id);
 					return (
@@ -176,7 +217,12 @@ function FieldInput({
 				value={typeof value === "string" && value ? value : null}
 				onValueChange={(next) => onChange(next ?? "")}
 			>
-				<SelectTrigger id={id} disabled={disabled}>
+				<SelectTrigger
+					id={id}
+					disabled={disabled}
+					size={compact ? "sm" : "default"}
+					className={compact ? "min-w-0 flex-1" : undefined}
+				>
 					<SelectValue placeholder={m.field_type_person()} />
 				</SelectTrigger>
 				<SelectContent>
@@ -199,6 +245,7 @@ function FieldInput({
 				id={id}
 				type="date"
 				disabled={disabled}
+				className={compact ? "h-8 min-w-0 flex-1" : undefined}
 				value={typeof value === "string" ? value : ""}
 				onChange={(event) => onChange(event.currentTarget.value)}
 			/>
@@ -214,6 +261,7 @@ function FieldInput({
 						: "text"
 			}
 			disabled={disabled}
+			className={compact ? "h-8 min-w-0 flex-1" : undefined}
 			value={value === undefined || value === null ? "" : String(value)}
 			onChange={(event) => onChange(event.currentTarget.value)}
 		/>
