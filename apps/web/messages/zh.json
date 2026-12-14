@@ -44,6 +44,8 @@
   "project_update_error_body": "发布前请填写内容。",
   "project_update_error_too_long": "状态更新最多 20,000 个字符。",
   "project_update_error_failed": "无法发布状态更新。",
+  "project_update_load_more": "加载更多更新",
+  "project_update_load_more_failed": "无法加载更早的状态更新。",
   "project_overview_open_brief": "打开 Brief",
   "project_overview_progress": "议题进度",
   "project_overview_total_issues": "议题总数：{count}",

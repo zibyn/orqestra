@@ -44,6 +44,8 @@
   "project_update_error_body": "Write something before posting.",
   "project_update_error_too_long": "The update is at most 20,000 characters.",
   "project_update_error_failed": "Could not post the update.",
+  "project_update_load_more": "Load more updates",
+  "project_update_load_more_failed": "Could not load older updates.",
   "project_overview_open_brief": "Open Brief",
   "project_overview_progress": "Issue progress",
   "project_overview_total_issues": "Total issues: {count}",

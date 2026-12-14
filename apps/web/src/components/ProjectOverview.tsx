@@ -1,6 +1,12 @@
 import { Link, useRouter } from "@tanstack/react-router";
-import { BotIcon, FileTextIcon, PencilLineIcon, PlusIcon } from "lucide-react";
-import { useState } from "react";
+import {
+	BotIcon,
+	FileTextIcon,
+	Loader2Icon,
+	PencilLineIcon,
+	PlusIcon,
+} from "lucide-react";
+import { useEffect, useState } from "react";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import {
 	activityKindLabel,
@@ -103,6 +109,7 @@ export function HealthBadge({ health }: { health: ProjectUpdateHealth }) {
 export function ProjectOverview({
 	project,
 	updates,
+	updatesNext,
 	issueStats,
 	members,
 	activity,
@@ -112,6 +119,7 @@ export function ProjectOverview({
 }: {
 	project: { id: string; brief: string };
 	updates: ProjectUpdate[];
+	updatesNext?: string;
 	issueStats: ProjectIssueStats;
 	members: ProjectMember[];
 	activity: ActivityEvent[];
@@ -126,15 +134,47 @@ export function ProjectOverview({
 	const [body, setBody] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState("");
+	const [olderUpdates, setOlderUpdates] = useState<ProjectUpdate[]>([]);
+	const [nextCursor, setNextCursor] = useState(updatesNext);
+	const [loadingMore, setLoadingMore] = useState(false);
+	const [moreError, setMoreError] = useState("");
+
+	// a reloaded first page, such as after posting an update, replaces the loaded history
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the new updates prop is what resets the history
+	useEffect(() => {
+		setOlderUpdates([]);
+		setNextCursor(updatesNext);
+		setLoadingMore(false);
+		setMoreError("");
+	}, [updates, updatesNext]);
 
 	const latest = updates[0];
-	const earlier = updates.slice(1);
+	const earlier = [...updates.slice(1), ...olderUpdates];
 	const recentActivity = activity.slice(0, 5);
 	const userMembers = members.filter((member) => member.actorKind === "user");
 	const sponsorName = (id: string) => {
 		const member = userMembers.find((row) => row.actorId === id);
 		return member ? memberLabel(member) : id;
 	};
+
+	async function loadMore() {
+		if (!nextCursor || loadingMore) return;
+		setLoadingMore(true);
+		setMoreError("");
+		try {
+			const page = await ok(
+				api()
+					.api.projects({ id: project.id })
+					.updates.get({ query: { cursor: nextCursor, limit: 50 } }),
+			);
+			setOlderUpdates((current) => [...current, ...page.updates]);
+			setNextCursor(page.next);
+		} catch {
+			setMoreError(m.project_update_load_more_failed());
+		} finally {
+			setLoadingMore(false);
+		}
+	}
 
 	async function postUpdate(event: React.FormEvent) {
 		event.preventDefault();
@@ -317,6 +357,28 @@ export function ProjectOverview({
 												</li>
 											))}
 										</ul>
+									</div>
+								)}
+								{nextCursor && (
+									<div className="flex flex-col items-center gap-2">
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={loadingMore}
+											onClick={() => void loadMore()}
+										>
+											{loadingMore && (
+												<Loader2Icon
+													data-icon="inline-start"
+													className="animate-spin"
+												/>
+											)}
+											{m.project_update_load_more()}
+										</Button>
+										{moreError && (
+											<p className="text-sm text-destructive">{moreError}</p>
+										)}
 									</div>
 								)}
 							</>

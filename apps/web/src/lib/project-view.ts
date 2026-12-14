@@ -178,6 +178,21 @@ export function issueViewSearch(view: IssueView): IssueViewSearch {
 	return search;
 }
 
+/**
+ * Applies a filter, search or display change to the current view. Any change leaves a saved or built-in
+ * view so the URL carries the resolved settings as custom view params, unless the patch explicitly
+ * selects another saved view id.
+ */
+export function patchIssueView(
+	view: IssueView,
+	patch: Partial<IssueView>,
+): IssueView {
+	const next = { ...view, ...patch };
+	if (!("savedViewId" in patch) || !next.savedViewId) delete next.savedViewId;
+	if (next.statusTypes === undefined) delete next.statusTypes;
+	return next;
+}
+
 /** A saved view's configuration as the api stores it. */
 export type ProjectViewConfig = {
 	view: IssueViewMode;
