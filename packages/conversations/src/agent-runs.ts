@@ -7,7 +7,7 @@ import {
 	type RunFailure,
 } from "@orqestra/db/schema";
 import { readableProject } from "@orqestra/projects";
-import { and, desc, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 
 /** How an Agent session stands, derived from its Conversation's existing fields. */
 export type AgentRunStatus = "running" | "waiting" | "failed" | "idle";
@@ -167,7 +167,11 @@ export async function listAgentRunsOf(
 					: undefined,
 			),
 		)
-		.orderBy(desc(conversation.updatedAt), desc(conversation.id))
+		// matches conversation_agent_idx's pathkeys, so the global list reads it in order without sorting
+		.orderBy(
+			sql`${conversation.updatedAt} desc nulls last`,
+			sql`${conversation.id} desc nulls last`,
+		)
 		.limit(limit + 1);
 	const page = rows.slice(0, limit);
 	const last = page.at(-1);

@@ -1,0 +1,1 @@
+CREATE INDEX "conversation_agent_idx" ON "conversation" USING btree ("updated_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "conversation"."parent_id" is null and "conversation"."agent_id" is not null;
