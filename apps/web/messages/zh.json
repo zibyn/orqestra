@@ -103,6 +103,7 @@
   "issue_participants_none": "还没有参与者。",
   "issue_custom_fields": "自定义字段",
   "issue_custom_fields_none": "这个议题类型没有自定义字段。",
+  "issue_fields": "字段",
   "issue_none": "还没有议题",
   "issue_no_match": "没有符合筛选条件的议题。",
   "issue_filter_all": "全部",

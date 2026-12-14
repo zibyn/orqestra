@@ -103,6 +103,7 @@
   "issue_participants_none": "No participants yet.",
   "issue_custom_fields": "Custom Fields",
   "issue_custom_fields_none": "This Issue Type has no custom Fields.",
+  "issue_fields": "Fields",
   "issue_none": "No issues yet",
   "issue_no_match": "No issue matches these filters.",
   "issue_filter_all": "All",
