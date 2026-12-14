@@ -72,6 +72,8 @@
   "project_tab_members_placeholder": "Member management (inviting Users and Agents, roles, the Owner) arrives with the Members work. For now every Member reads this list.",
   "issue_new": "New issue",
   "issue_create": "Create issue",
+  "issue_create_hint": "Create with Cmd/Ctrl+Enter",
+  "issue_more_fields": "More fields",
   "issue_title": "Title",
   "issue_title_required": "A title is required.",
   "issue_body": "Description",
@@ -982,5 +984,15 @@
   "settings_description": "Description",
   "settings_save": "Save Project",
   "settings_saved": "Saved",
-  "settings_failed": "Could not save the Project."
+  "settings_failed": "Could not save the Project.",
+  "markdown_write": "Write",
+  "markdown_toolbar": "Formatting",
+  "markdown_bold": "Bold",
+  "markdown_italic": "Italic",
+  "markdown_code": "Inline code",
+  "markdown_link": "Link",
+  "markdown_bullet_list": "Bulleted list",
+  "markdown_numbered_list": "Numbered list",
+  "markdown_preview_empty": "Nothing to preview."
+
 }
