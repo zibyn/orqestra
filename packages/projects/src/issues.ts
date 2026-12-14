@@ -2,7 +2,6 @@ import { db } from "@orqestra/db";
 import {
 	agent,
 	attention,
-	conversation,
 	fieldDefinition,
 	type IssuePriority,
 	issue,
@@ -20,16 +19,7 @@ import {
 	projectMember,
 	user,
 } from "@orqestra/db/schema";
-import {
-	and,
-	asc,
-	desc,
-	eq,
-	inArray,
-	isNull,
-	type SQL,
-	sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { resolveFieldValues } from "./fields.ts";
 import {
 	ProjectError,
@@ -522,43 +512,6 @@ export async function createIssue(
 	projectId: string,
 	input: CreateIssueInput,
 ): Promise<ProjectIssue> {
-	return db.transaction((tx) =>
-		createIssueIn(tx, actorKind, actorId, projectId, input),
-	);
-}
-
-/** What an Issue created from a private Project Conversation takes: the user-approved fields, never a source Conversation. */
-export type CreateIssueFromConversationInput = CreateIssueInput;
-
-/**
- * Creates an Issue from the caller's own top-level private Project Conversation. Only the user-approved title and body
- * are copied: no source conversation is stored, no comments are copied and no comment conversation is created, so the
- * Chat and the Issue stay independent.
- */
-export async function createIssueFromConversation(
-	actorKind: ProjectMemberKind,
-	actorId: string,
-	projectId: string,
-	conversationId: string,
-	input: CreateIssueFromConversationInput,
-): Promise<ProjectIssue> {
-	const [chat] = await db
-		.select({ id: conversation.id })
-		.from(conversation)
-		.where(
-			and(
-				eq(conversation.id, conversationId),
-				isNull(conversation.parentId),
-				eq(conversation.contextProjectId, projectId),
-				eq(conversation.userId, actorId),
-			),
-		);
-	if (!chat)
-		throw new ProjectError(
-			"Conversation not found",
-			"conversationId",
-			"not_found",
-		);
 	return db.transaction((tx) =>
 		createIssueIn(tx, actorKind, actorId, projectId, input),
 	);

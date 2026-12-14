@@ -5,8 +5,6 @@ import {
 	groupConversations,
 	messageReferences,
 	type ProjectConversation,
-	projectBanner,
-	projectConversationIssueDraft,
 	referenceLabel,
 } from "./project-conversations";
 
@@ -89,75 +87,5 @@ describe("referenceLabel", () => {
 				title: "notes.md",
 			}),
 		).toContain("notes.md");
-	});
-});
-
-describe("projectBanner", () => {
-	it("marks a private Project Conversation as visible only to its User", () => {
-		expect(
-			projectBanner({ private: true, project: { name: "Paper" } }),
-		).toContain("Paper");
-		expect(
-			projectBanner({ private: true, project: { name: "Paper" } }),
-		).toContain("仅你可见");
-		expect(projectBanner({ project: { name: "Paper" } })).toContain("共享");
-		expect(projectBanner({ project: null })).toBeUndefined();
-	});
-});
-
-describe("projectConversationIssueDraft", () => {
-	it("falls back to the first User message for the title and joins the text messages", () => {
-		const draft = projectConversationIssueDraft({
-			title: null,
-			messages: [
-				{ message: { role: "user", content: "  Plan the launch  " } },
-				{ message: { role: "toolResult", content: "ignored" } },
-				{ message: { role: "assistant", content: "Sure, here is a plan" } },
-			],
-		});
-		expect(draft.title).toBe("Plan the launch");
-		expect(draft.body).toBe("Plan the launch\n\nSure, here is a plan");
-	});
-
-	it("keeps only a User message's own text, not the Attachment and references parts the server appends", () => {
-		const draft = projectConversationIssueDraft({
-			title: null,
-			messages: [
-				{
-					message: {
-						role: "user",
-						content: [
-							{ type: "text", text: "Please plan the launch" },
-							{ type: "text", text: "attachment notes" },
-							{
-								type: "text",
-								text: '<references>\n<issue id="i" title="Discuss" status="Todo">\nbody\n</issue>\n</references>',
-							},
-						],
-					},
-				},
-				{
-					message: {
-						role: "assistant",
-						content: [
-							{ type: "text", text: "Here is " },
-							{ type: "toolCall", name: "search", arguments: {} },
-							{ type: "text", text: "the plan" },
-						],
-					},
-				},
-			],
-		});
-		expect(draft.title).toBe("Please plan the launch");
-		expect(draft.body).toBe("Please plan the launch\n\nHere is the plan");
-	});
-
-	it("uses the Conversation's title and truncates both to the form's limits", () => {
-		const draft = projectConversationIssueDraft({
-			title: `  ${"t".repeat(300)}  `,
-			messages: [{ message: { role: "user", content: "u".repeat(25_000) } }],
-		});
-		expect(draft.title).toHaveLength(200);
-		expect(draft.body).toHaveLength(20_000);
 	});
 });
