@@ -968,6 +968,8 @@ type StagedAuthor = {
 	actorKind: ProjectMemberKind;
 	actorId: string;
 	mentions: { actorKind: ProjectMemberKind; actorId: string }[];
+	/** The comment the staged message replies to, written with it. */
+	replyToId?: number;
 };
 
 /** A staged inbox message's body without the transport metadata, and that metadata when it carries it. */
@@ -1045,6 +1047,7 @@ export async function drain(
 						origin: input.origin,
 						authorKind: author?.actorKind ?? null,
 						authorId: author?.actorId ?? null,
+						replyToId: author?.replyToId ?? null,
 					})
 					.returning({ id: message.id });
 				if (author?.mentions.length)

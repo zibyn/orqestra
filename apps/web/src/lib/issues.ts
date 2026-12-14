@@ -333,6 +333,7 @@ const texts: Record<string, () => string> = {
 	status_in_use: m.status_error_in_use,
 	last_status: m.status_error_last,
 	invalid_link: m.issue_error_invalid_link,
+	reply_depth: m.comment_reply_depth,
 };
 
 /** Throws the error Eden returns (`{ data, error }`), including from a Promise.all of calls. */

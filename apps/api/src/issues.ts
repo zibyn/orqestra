@@ -366,10 +366,48 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				}),
 			},
 		)
+		.get(
+			"/projects/:id/issues/:issueId/comments",
+			({ user, params, query }) =>
+				conversations.listIssueComments(
+					"user",
+					user.id,
+					params.id,
+					params.issueId,
+					query,
+				),
+			{
+				params: issueParams,
+				query: z.object({
+					cursor: z.string().optional(),
+					limit: z.coerce.number().int().positive().max(100).optional(),
+				}),
+			},
+		)
+		.post(
+			"/projects/:id/issues/:issueId/comments",
+			({ user, params, body }) =>
+				conversations.sendIssueComment(
+					"user",
+					user.id,
+					params.id,
+					params.issueId,
+					body,
+				),
+			{
+				params: issueParams,
+				body: z.object({
+					text: z.string().trim().min(1).max(20_000),
+					replyToId: z.number().int().positive().optional(),
+					mentions: z.array(participant).max(100).optional(),
+					attachments: z.array(z.string()).max(20).optional(),
+				}),
+			},
+		)
 		.post(
 			"/projects/:id/issues/:issueId/assign",
 			({ user, params, body }) =>
-				conversations.assignAgent(
+				conversations.setIssueAgent(
 					"user",
 					user.id,
 					params.id,

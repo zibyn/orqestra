@@ -83,6 +83,7 @@ import {
 	inArray,
 	isNotNull,
 	isNull,
+	lt,
 	ne,
 	or,
 	sql,
@@ -277,6 +278,30 @@ type Shown = Pick<
 	| "backgroundCallId"
 	| "origin"
 > & { queued: boolean };
+
+/** The text of a pi message, without thinking or Tool calls: the same the web's `messageText` reads. */
+const commentText = (value: unknown) => {
+	const content = (value as { content?: unknown }).content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((part) =>
+			part &&
+			typeof part === "object" &&
+			(part as { type?: string }).type === "text"
+				? String((part as { text?: unknown }).text ?? "")
+				: "",
+		)
+		.join("");
+};
+
+/** The files a message was sent with, as the web's `messageAttachments` reads them. */
+const commentAttachments = (value: unknown) => {
+	const attachments = (
+		value as { attachments?: { name: string; path: string }[] }
+	).attachments;
+	return Array.isArray(attachments) ? attachments : [];
+};
 
 /** A Conversation of the tree `get` reads, beside the one it shows. */
 const tree = alias(conversation, "tree");
@@ -1977,6 +2002,8 @@ export function createConversations({
 		thinking?: ThinkingLevel;
 		/** Names `upload` returned; with a Sandbox Provider they are copied into the Sandbox before the Agent sees the message. */
 		attachments?: string[];
+		/** The comment this replies to; one level only. */
+		replyToId?: number;
 		/** Who the message names; the sender resolves the names. */
 		mentions?: { actorKind: ProjectMemberKind; actorId: string }[];
 		/** Ask an Agent in the Thread to reply; false (the default) is a comment that does not wake one. */
@@ -2226,6 +2253,7 @@ export function createConversations({
 							actorKind: "user",
 							actorId: userId,
 							mentions,
+							replyToId: input.replyToId,
 						},
 					},
 					model: messageModel,
@@ -2245,6 +2273,7 @@ export function createConversations({
 					model: messageModel,
 					thinkingLevel: messageThinking,
 					origin: input.origin,
+					replyToId: input.replyToId,
 				})
 				.returning({ id: message.id });
 			if (mentions.length)
@@ -2282,7 +2311,391 @@ export function createConversations({
 				{ actorKind: "user", actorId: userId },
 			);
 		}
-		return result.id;
+		return { id: result.id, messageId: result.messageId };
+	}
+
+	/**
+	 * The Issue's single hidden Conversation, created lazily and never user-facing. Locking the Issue's row serializes
+	 * concurrent first comments until ticket 05 adds the unique index.
+	 */
+	async function ensureIssueConversation(
+		userId: string,
+		projectId: string,
+		issueId: string,
+	) {
+		// a Viewer reads but does not create; a non-Member reads as missing
+		await writableProjectOrThrow(userId, projectId);
+		return db.transaction(async (tx) => {
+			const [found] = await tx
+				.select({ id: issue.id })
+				.from(issue)
+				.where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)))
+				.for("update");
+			if (!found)
+				throw new ProjectError("Issue not found", "issueId", "not_found");
+			const [existing] = await tx
+				.select({ id: conversation.id })
+				.from(conversation)
+				.where(
+					and(
+						eq(conversation.issueId, issueId),
+						eq(conversation.projectId, projectId),
+						isNull(conversation.parentId),
+					),
+				)
+				.limit(1);
+			if (existing) return existing.id;
+			const [{ id }] = await tx
+				.insert(conversation)
+				.values({ userId, actorId: userId, projectId, issueId })
+				.returning({ id: conversation.id });
+			return id;
+		});
+	}
+
+	/**
+	 * The Issue's comments newest-first, with their authors, mentions, Attachments and Agent status; a Viewer reads.
+	 * Reading an Issue with no comments creates nothing and returns an empty page.
+	 */
+	async function listIssueComments(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		issueId: string,
+		query: { cursor?: string; limit?: number } = {},
+	) {
+		await requireMember(actorKind, actorId, projectId);
+		const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
+		const [conv] = await db
+			.select({
+				id: conversation.id,
+				agentId: conversation.agentId,
+				status: conversation.status,
+				awaitingReply: conversation.awaitingReply,
+			})
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.issueId, issueId),
+					eq(conversation.projectId, projectId),
+					isNull(conversation.parentId),
+				),
+			)
+			.limit(1);
+		if (!conv)
+			return {
+				conversationId: null,
+				agent: null,
+				status: "idle",
+				awaitingReply: false,
+				comments: [],
+				next: undefined,
+				unreadCount: 0,
+				read: null,
+			};
+		const cursor = query.cursor ? Number(query.cursor) : undefined;
+		const rows = await db
+			.select({
+				id: message.id,
+				authorKind: message.authorKind,
+				authorId: message.authorId,
+				message: message.message,
+				replyToId: message.replyToId,
+				createdAt: message.createdAt,
+			})
+			.from(message)
+			.where(
+				and(
+					eq(message.conversationId, conv.id),
+					cursor !== undefined && Number.isInteger(cursor)
+						? lt(message.id, cursor)
+						: undefined,
+				),
+			)
+			.orderBy(desc(message.id))
+			.limit(limit + 1);
+		const page = rows.slice(0, limit);
+		const mentions = page.length
+			? await db
+					.select()
+					.from(messageMention)
+					.where(
+						inArray(
+							messageMention.messageId,
+							page.map((m) => m.id),
+						),
+					)
+			: [];
+		const mentionsOf = new Map<
+			number,
+			{ actorKind: ProjectMemberKind; actorId: string }[]
+		>();
+		for (const mention of mentions) {
+			const list = mentionsOf.get(mention.messageId) ?? [];
+			list.push({ actorKind: mention.actorKind, actorId: mention.actorId });
+			mentionsOf.set(mention.messageId, list);
+		}
+		const read =
+			actorKind === "user"
+				? await db.query.threadRead.findFirst({
+						where: and(
+							eq(threadRead.conversationId, conv.id),
+							eq(threadRead.userId, actorId),
+						),
+					})
+				: undefined;
+		const lastReadMessageId = read?.lastReadMessageId ?? 0;
+		const [{ unread }] = await db
+			.select({ unread: sql<number>`count(*)::int` })
+			.from(message)
+			.where(
+				and(
+					eq(message.conversationId, conv.id),
+					sql`${message.id} > ${lastReadMessageId}`,
+				),
+			);
+		const cfg = await config();
+		const agent = conv.agentId
+			? {
+					id: conv.agentId,
+					name:
+						cfg.agents.find((a) => a.id === conv.agentId)?.name ?? conv.agentId,
+				}
+			: null;
+		return {
+			conversationId: conv.id,
+			agent,
+			status: conv.status,
+			awaitingReply: conv.awaitingReply,
+			comments: page.map((row) => ({
+				id: row.id,
+				authorKind: row.authorKind,
+				authorId: row.authorId,
+				text: commentText(row.message),
+				mentions: mentionsOf.get(row.id) ?? [],
+				attachments: commentAttachments(row.message),
+				replyToId: row.replyToId,
+				createdAt: row.createdAt,
+			})),
+			next: rows.length > limit ? String(page[page.length - 1].id) : undefined,
+			unreadCount: actorKind === "user" ? unread : 0,
+			read: read ? { lastReadMessageId } : null,
+		};
+	}
+
+	/**
+	 * Posts one comment into the Issue's hidden Conversation: a Viewer reads but does not write. A reply goes one level
+	 * down; naming the assigned Agent wakes it, and a comment without it waits for the next Run.
+	 */
+	async function sendIssueComment(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		issueId: string,
+		input: {
+			text: string;
+			replyToId?: number;
+			mentions?: { actorKind: ProjectMemberKind; actorId: string }[];
+			attachments?: string[];
+		},
+	) {
+		await requireWriter(actorKind, actorId, projectId);
+		// an Agent's replies are written by its Runs, not through here
+		if (actorKind !== "user")
+			throw new ConversationError(
+				"Only a User may comment",
+				"actorId",
+				"forbidden",
+			);
+		const conversationId = await ensureIssueConversation(
+			actorId,
+			projectId,
+			issueId,
+		);
+		const conv = await db.query.conversation.findFirst({
+			where: eq(conversation.id, conversationId),
+		});
+		if (!conv)
+			throw new ConversationError(
+				"Conversation not found",
+				"conversationId",
+				"not_found",
+			);
+		if (input.replyToId !== undefined) {
+			const [parent] = await db
+				.select({ replyToId: message.replyToId })
+				.from(message)
+				.where(
+					and(
+						eq(message.id, input.replyToId),
+						eq(message.conversationId, conversationId),
+					),
+				);
+			if (!parent)
+				throw new ConversationError(
+					"This comment is not part of the Issue's conversation",
+					"replyToId",
+					"reply_not_found",
+				);
+			if (parent.replyToId !== null)
+				throw new ConversationError(
+					"A reply cannot be replied to",
+					"replyToId",
+					"reply_depth",
+				);
+		}
+		const mentions = input.mentions ?? [];
+		const wake =
+			!!conv.agentId &&
+			mentions.some(
+				(mention) =>
+					mention.actorKind === "agent" && mention.actorId === conv.agentId,
+			);
+		const cfg = await config();
+		const result = await sendThread(
+			actorId,
+			{
+				conversationId,
+				text: input.text,
+				mentions,
+				attachments: input.attachments,
+				replyToId: input.replyToId,
+				wakeAgent: wake,
+			},
+			conv,
+			cfg,
+		);
+		return { id: result.messageId, conversationId: result.id };
+	}
+
+	/**
+	 * Assigns the Issue's Agent on its hidden Conversation; reassigning replaces it and existing comments keep their
+	 * author. With `wake`, posts the Issue title as the assigning Actor's comment and starts a Run.
+	 */
+	async function setIssueAgent(
+		actorKind: ProjectMemberKind,
+		actorId: string,
+		projectId: string,
+		issueId: string,
+		input: { agentId: string; wake?: boolean },
+	) {
+		await requireWriter(actorKind, actorId, projectId);
+		const [found] = await db
+			.select({ id: issue.id, title: issue.title })
+			.from(issue)
+			.where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)));
+		if (!found)
+			throw new ProjectError("Issue not found", "issueId", "not_found");
+		const [member] = await db
+			.select({ sponsorUserId: projectMember.sponsorUserId })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "agent"),
+					eq(projectMember.actorId, input.agentId),
+				),
+			);
+		if (!member)
+			throw new ProjectError(
+				"This Agent is not a Member of the Project",
+				"agentId",
+				"agent_not_pickable",
+			);
+		const cfg = await config();
+		const turn = resolveTurn(cfg, input.agentId);
+		if (!turn)
+			throw new ConversationError(
+				"This Agent is offline",
+				"agentId",
+				"agent_offline",
+			);
+		if (!turn.agent.pickable)
+			throw new ConversationError(
+				"This Agent cannot be picked",
+				"agentId",
+				"agent_not_pickable",
+			);
+		// an Agent Thread's user_id is its Agent Member's current Sponsor; comments are the acting User's
+		const userId =
+			actorKind === "user"
+				? actorId
+				: ((await agentSponsor(projectId, actorId)) ?? actorId);
+		const conversationId = await ensureIssueConversation(
+			userId,
+			projectId,
+			issueId,
+		);
+		const wake = input.wake ?? false;
+		let messageId: number | undefined;
+		await db.transaction(async (tx) => {
+			await lockRoot(tx, conversationId);
+			await tx
+				.update(conversation)
+				.set({
+					agentId: input.agentId,
+					userId: member.sponsorUserId as string,
+					...(wake
+						? {
+								actorId:
+									actorKind === "user"
+										? actorId
+										: (member.sponsorUserId as string),
+							}
+						: {}),
+				})
+				.where(eq(conversation.id, conversationId));
+			if (!wake) return;
+			const messageValue = {
+				role: "user" as const,
+				content: found.title,
+				timestamp: Date.now(),
+			};
+			const [conv] = await tx
+				.select({ status: conversation.status })
+				.from(conversation)
+				.where(eq(conversation.id, conversationId));
+			if (conv?.status === "running") {
+				await tx.insert(inbox).values({
+					conversationId,
+					message: {
+						...messageValue,
+						// `drain` writes the author from it, as for `sendThread`'s staged messages
+						_threadAuthor: {
+							actorKind,
+							actorId,
+							mentions: [],
+						},
+					},
+					model: modelRef(turn.model),
+					thinkingLevel: turn.thinking,
+					wake: true,
+				});
+			} else {
+				const [row] = await tx
+					.insert(message)
+					.values({
+						conversationId,
+						authorKind: actorKind,
+						authorId: actorId,
+						message: messageValue,
+						model: modelRef(turn.model),
+						thinkingLevel: turn.thinking,
+					})
+					.returning({ id: message.id });
+				messageId = row.id;
+			}
+		});
+		let runId: string | undefined;
+		if (wake) {
+			await ensureRun(conversationId, !!messageId);
+			const [row] = await db
+				.select({ jobId: conversation.jobId })
+				.from(conversation)
+				.where(eq(conversation.id, conversationId));
+			runId = row?.jobId ?? undefined;
+		}
+		return { conversationId, runId };
 	}
 
 	return {
@@ -2414,6 +2827,10 @@ export function createConversations({
 		deleteThread,
 		assignAgent,
 		detachAgent,
+		ensureIssueConversation,
+		listIssueComments,
+		sendIssueComment,
+		setIssueAgent,
 
 		async get(userId: string, id: string) {
 			// one statement, so one snapshot: a write across tables shows whole or not at all, such as a Background Call's end and its Notification
@@ -2694,7 +3111,7 @@ export function createConversations({
 			if (existing) await writableConversationOrThrow(userId, existing);
 			// a Project Thread has its own send rules: comments, mentions and waking its Agent
 			if (existing?.projectId || (!existing && input.projectId))
-				return sendThread(userId, input, existing, cfg);
+				return (await sendThread(userId, input, existing, cfg)).id;
 			if ((await spendingLimitStatus(userId))?.reached)
 				throw new ConversationError(
 					SPENDING_LIMIT_USED_UP,

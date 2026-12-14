@@ -664,10 +664,18 @@ export const message = pgTable(
 		origin: text("origin").$type<InputOrigin>(),
 		// what Recall searches: a user or assistant message's text, without thinking or Tool calls; null for other messages
 		text: text("text").generatedAlwaysAs(sql`message_text(message)`),
+		// the Issue comment this replies to; one reply level only, and a deleted parent leaves its replies top-level
+		replyToId: integer("reply_to_id").references(
+			(): AnyPgColumn => message.id,
+			{
+				onDelete: "set null",
+			},
+		),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 	},
 	(table) => [
 		index("message_conversationId_idx").on(table.conversationId),
+		index("message_replyToId_idx").on(table.replyToId),
 		// ILIKE rather than tsvector, which does not segment Chinese
 		index("message_text_trgm_idx").using("gin", table.text.op("gin_trgm_ops")),
 	],

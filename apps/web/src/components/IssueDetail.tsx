@@ -1,12 +1,7 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
-import {
-	ArrowLeftIcon,
-	BotIcon,
-	FileIcon,
-	Trash2Icon,
-	XIcon,
-} from "lucide-react";
+import { ArrowLeftIcon, BotIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
+import { CommentFeed } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
 import { IssueFieldInputs } from "#/components/IssueForm";
 import { Links } from "#/components/Links";
@@ -25,12 +20,12 @@ import {
 import { Switch } from "#/components/ui/switch";
 import { Textarea } from "#/components/ui/textarea";
 import { api, ok } from "#/lib/api";
+import type { CommentPage } from "#/lib/comments";
 import {
 	dueDateParam,
 	dueDateValue,
 	emptyFieldValue,
 	fieldMissing,
-	type IssueAttachment,
 	type IssueDetail,
 	type IssuePriority,
 	type IssueType,
@@ -40,7 +35,6 @@ import {
 	type ProjectMember,
 	type ProjectStatus,
 	priorityLabels,
-	type ThreadItem,
 	type TypeFields,
 	typeLabel,
 	valuesByKey,
@@ -65,7 +59,7 @@ const eventLabels: Record<string, () => string> = {
 	thread_linked: m.activity_thread_linked,
 };
 
-/** An Issue's page: its fields, Participants, Assign to Agent, Threads, Links, Attachments and Activity. */
+/** An Issue's page: its fields, Participants, Assign to Agent, comments, Links and Activity. */
 export function IssueDetailView({
 	project,
 	detail,
@@ -73,8 +67,7 @@ export function IssueDetailView({
 	types,
 	typeFields,
 	members,
-	threads,
-	attachments,
+	comments,
 	currentUserId,
 	canWrite,
 }: {
@@ -84,8 +77,7 @@ export function IssueDetailView({
 	types: IssueType[];
 	typeFields: TypeFields;
 	members: ProjectMember[];
-	threads: ThreadItem[];
-	attachments: IssueAttachment[];
+	comments: CommentPage;
 	currentUserId: string;
 	canWrite: boolean;
 }) {
@@ -105,7 +97,6 @@ export function IssueDetailView({
 	const [participantKey, setParticipantKey] = useState("");
 	const [agentId, setAgentId] = useState("");
 	const [wake, setWake] = useState(false);
-	const [linkThreadId, setLinkThreadId] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [saved, setSaved] = useState(false);
@@ -200,26 +191,19 @@ export function IssueDetailView({
 			),
 	);
 	const agentMembers = members.filter((member) => member.actorKind === "agent");
-	const linkable = threads.filter(
-		(thread) => !thread.issueId && thread.visibility === "project",
-	);
 
 	async function assign() {
 		if (!agentId) return;
 		setBusy(true);
 		setError("");
 		try {
-			const result = await ok(
+			await ok(
 				api()
 					.api.projects({ id: project.id })
 					.issues({ issueId: issue.id })
 					.assign.post({ agentId, wake }),
 			);
 			await router.invalidate();
-			await navigate({
-				to: "/projects/$projectId/threads/$threadId",
-				params: { projectId: project.id, threadId: result.threadId },
-			});
 		} catch (e) {
 			setError(issueErrorText(e));
 		} finally {
@@ -558,7 +542,15 @@ export function IssueDetailView({
 
 			{canWrite && agentMembers.length > 0 && (
 				<section className="flex flex-col gap-2 rounded-lg border p-3">
-					<h2 className="text-sm font-medium">{m.issue_assign()}</h2>
+					<div className="flex flex-wrap items-center gap-2">
+						<h2 className="text-sm font-medium">{m.issue_assign()}</h2>
+						{comments.agent && (
+							<Badge variant="secondary">
+								<BotIcon />
+								{comments.agent.name}
+							</Badge>
+						)}
+					</div>
 					<div className="flex flex-wrap items-end gap-3">
 						<Field className="min-w-44">
 							<FieldLabel>{m.issue_assign_agent()}</FieldLabel>
@@ -604,106 +596,13 @@ export function IssueDetailView({
 				</section>
 			)}
 
-			<section className="flex flex-col gap-3">
-				<h2 className="text-sm font-medium text-muted-foreground">
-					{m.issue_threads()}
-				</h2>
-				{detail.threads.length === 0 ? (
-					<p className="text-sm text-muted-foreground">
-						{m.issue_threads_none()}
-					</p>
-				) : (
-					<ul className="flex flex-col divide-y rounded-xl border">
-						{detail.threads.map((thread) => (
-							<li
-								key={thread.id}
-								className="flex flex-wrap items-center gap-2 px-4 py-3"
-							>
-								<Link
-									to="/projects/$projectId/threads/$threadId"
-									params={{ projectId: project.id, threadId: thread.id }}
-									className="min-w-0 flex-1 truncate font-medium hover:underline"
-								>
-									{thread.title ?? m.thread_untitled()}
-								</Link>
-								<Badge variant="outline">
-									{thread.visibility === "private"
-										? m.visibility_private()
-										: m.visibility_project()}
-								</Badge>
-								<Badge variant="secondary">{thread.status}</Badge>
-								{canWrite && (
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										disabled={busy}
-										onClick={() =>
-											void act(() =>
-												ok(
-													api()
-														.api.projects({ id: project.id })
-														.threads({ threadId: thread.id })
-														.unlink.post(),
-												),
-											)
-										}
-									>
-										{m.issue_threads_unlink()}
-									</Button>
-								)}
-							</li>
-						))}
-					</ul>
-				)}
-				{canWrite && linkable.length > 0 && (
-					<div className="flex items-end gap-2">
-						<Field className="min-w-52 flex-1">
-							<FieldLabel>{m.issue_threads_link()}</FieldLabel>
-							<Select
-								items={linkable.map((thread) => ({
-									value: thread.id,
-									label: thread.title ?? m.thread_untitled(),
-								}))}
-								value={linkThreadId || null}
-								onValueChange={(value) => setLinkThreadId(value ?? "")}
-							>
-								<SelectTrigger aria-label={m.issue_threads_link()}>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										{linkable.map((thread) => (
-											<SelectItem key={thread.id} value={thread.id}>
-												{thread.title ?? m.thread_untitled()}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</Field>
-						<Button
-							type="button"
-							variant="outline"
-							disabled={!linkThreadId || busy}
-							onClick={() => {
-								const threadId = linkThreadId;
-								setLinkThreadId("");
-								void act(() =>
-									ok(
-										api()
-											.api.projects({ id: project.id })
-											.threads({ threadId })
-											.link.post({ issueId: issue.id }),
-									),
-								);
-							}}
-						>
-							{m.issue_threads_link()}
-						</Button>
-					</div>
-				)}
-			</section>
+			<CommentFeed
+				projectId={project.id}
+				issueId={issue.id}
+				page={comments}
+				members={members}
+				canWrite={canWrite}
+			/>
 
 			<Links
 				projectId={project.id}
@@ -711,33 +610,6 @@ export function IssueDetailView({
 				links={detail.links}
 				canWrite={canWrite}
 			/>
-
-			<section className="flex flex-col gap-3">
-				<h2 className="text-sm font-medium text-muted-foreground">
-					{m.issue_attachments()}
-				</h2>
-				{attachments.length === 0 ? (
-					<p className="text-sm text-muted-foreground">
-						{m.issue_attachments_none()}
-					</p>
-				) : (
-					<ul className="flex flex-col gap-2">
-						{attachments.map((attachment) => (
-							<li key={`${attachment.threadId}:${attachment.path}`}>
-								<a
-									href={`/api/conversations/${attachment.threadId}/files?${new URLSearchParams(
-										{ name: attachment.name },
-									)}`}
-									className="flex items-center gap-2 text-sm text-primary hover:underline"
-								>
-									<FileIcon className="size-4" />
-									{attachment.name}
-								</a>
-							</li>
-						))}
-					</ul>
-				)}
-			</section>
 
 			<section className="flex flex-col gap-3">
 				<h2 className="text-sm font-medium text-muted-foreground">

@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import {
+	type Comment,
+	commentStatus,
+	groupComments,
+	mentionTargets,
+	replyTarget,
+} from "./comments";
+
+/** A comment with only what the grouping reads. */
+const comment = (
+	id: number,
+	replyToId: number | null = null,
+	text = `comment ${id}`,
+): Comment => ({
+	id,
+	authorKind: "user",
+	authorId: "ada",
+	text,
+	mentions: [],
+	attachments: [],
+	replyToId,
+	createdAt: new Date(2026, 0, id),
+});
+
+describe("groupComments", () => {
+	it("keeps top-level comments newest-first and nests replies oldest-first", () => {
+		// the api answers newest-first
+		const threads = groupComments([
+			comment(5, 2, "second reply"),
+			comment(4, 2, "first reply"),
+			comment(3),
+			comment(2),
+			comment(1),
+		]);
+		expect(threads.map((thread) => thread.comment.id)).toEqual([3, 2, 1]);
+		expect(threads[1].replies.map((reply) => reply.id)).toEqual([4, 5]);
+	});
+
+	it("shows a reply whose parent is on another page as top-level", () => {
+		const threads = groupComments([comment(9, 100), comment(8)]);
+		expect(threads.map((thread) => thread.comment.id)).toEqual([9, 8]);
+		expect(threads[0].replies).toEqual([]);
+	});
+});
+
+describe("replyTarget", () => {
+	it("answers a reply on its parent, keeping one level", () => {
+		expect(replyTarget(comment(1))).toBe(1);
+		expect(replyTarget(comment(2, 1))).toBe(1);
+	});
+});
+
+describe("commentStatus", () => {
+	it("reports the Agent working, waiting, or idle", () => {
+		expect(commentStatus({ status: "running", awaitingReply: false })).toBe(
+			"working",
+		);
+		expect(commentStatus({ status: "idle", awaitingReply: true })).toBe(
+			"waiting",
+		);
+		expect(commentStatus({ status: "idle", awaitingReply: false })).toBe(
+			"idle",
+		);
+	});
+});
+
+describe("mentionTargets", () => {
+	it("finds the Members a comment names", () => {
+		const members = [
+			{
+				actorKind: "user" as const,
+				actorId: "ada",
+				role: "editor" as const,
+				sponsorUserId: null,
+				name: "Ada",
+				email: "ada@x.io",
+				description: null,
+			},
+			{
+				actorKind: "agent" as const,
+				actorId: "plain",
+				role: "editor" as const,
+				sponsorUserId: "ada",
+				name: "Plain",
+				email: null,
+				description: null,
+			},
+		];
+		expect(mentionTargets("hi @Ada and @Plain", members)).toEqual([
+			{ actorKind: "user", actorId: "ada" },
+			{ actorKind: "agent", actorId: "plain" },
+		]);
+	});
+});
