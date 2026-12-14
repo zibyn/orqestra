@@ -1,7 +1,13 @@
-import { Dialog } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
 import { IssueForm } from "#/components/IssueForm";
 import { Button } from "#/components/ui/button";
+import {
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogHeader,
+	DialogTitle,
+} from "#/components/ui/dialog";
 import type {
 	IssueType,
 	ProjectMember,
@@ -33,35 +39,33 @@ export function NewIssueDialog({
 	onCreated: (issueId: string) => void;
 }) {
 	return (
-		<Dialog.Root open={open} onOpenChange={onOpenChange}>
-			<Dialog.Portal>
-				<Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 backdrop-blur-xs" />
-				<Dialog.Popup
-					initialFocus={() => document.getElementById("new-issue-title")}
-					className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[min(42rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg"
-				>
-					<div className="flex items-center justify-between gap-2">
-						<Dialog.Title className="font-medium">{m.issue_new()}</Dialog.Title>
-						<Dialog.Close
-							render={
-								<Button variant="ghost" size="icon-sm" aria-label={m.close()} />
-							}
-						>
-							<XIcon />
-						</Dialog.Close>
-					</div>
-					<IssueForm
-						dialog
-						projectId={projectId}
-						types={types}
-						statuses={statuses}
-						typeFields={typeFields}
-						members={members}
-						currentUserId={currentUserId}
-						onCreated={onCreated}
-					/>
-				</Dialog.Popup>
-			</Dialog.Portal>
-		</Dialog.Root>
+		<Dialog open={open} onOpenChange={onOpenChange}>
+			<DialogContent
+				initialFocus={() => document.getElementById("new-issue-title")}
+				showCloseButton={false}
+				className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-y-auto p-4 sm:max-w-[42rem]"
+			>
+				<DialogHeader className="flex-row items-center justify-between gap-2">
+					<DialogTitle>{m.issue_new()}</DialogTitle>
+					<DialogClose
+						render={
+							<Button variant="ghost" size="icon-sm" aria-label={m.close()} />
+						}
+					>
+						<XIcon />
+					</DialogClose>
+				</DialogHeader>
+				<IssueForm
+					dialog
+					projectId={projectId}
+					types={types}
+					statuses={statuses}
+					typeFields={typeFields}
+					members={members}
+					currentUserId={currentUserId}
+					onCreated={onCreated}
+				/>
+			</DialogContent>
+		</Dialog>
 	);
 }
