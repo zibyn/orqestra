@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { ClipboardListIcon, PlusIcon, SettingsIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueBoard } from "#/components/IssueBoard";
 import { IssueDisplayOptions } from "#/components/IssueDisplayOptions";
 import { IssueFilters } from "#/components/IssueFilters";
@@ -228,6 +229,29 @@ function ProjectView() {
 		if (!canWrite) return;
 		setNewIssue(true);
 	}, [canWrite]);
+	// the command menu is global; the Project teaches it the Project and the highlighted Issue
+	const { setProjectContext } = useCommandMenu();
+	useEffect(() => {
+		setProjectContext({
+			project,
+			statuses,
+			members,
+			types,
+			canWrite,
+			openCreateIssue,
+			highlightedIssueId,
+		});
+		return () => setProjectContext(null);
+	}, [
+		setProjectContext,
+		project,
+		statuses,
+		members,
+		types,
+		canWrite,
+		openCreateIssue,
+		highlightedIssueId,
+	]);
 	const myAgentIds = useMemo(
 		() =>
 			members

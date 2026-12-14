@@ -1,4 +1,6 @@
 import { createFileRoute, getRouteApi, notFound } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueDetailView } from "#/components/IssueDetail";
 import { api, ok } from "#/lib/api";
 import {
@@ -42,6 +44,12 @@ function IssuePage() {
 		projectRoute.useLoaderData();
 	const search = projectRoute.useSearch();
 	const { user } = app.useRouteContext();
+	// the command menu acts on the Issue the overlay shows
+	const { setOpenIssueId } = useCommandMenu();
+	useEffect(() => {
+		setOpenIssueId(detail.issue.id);
+		return () => setOpenIssueId(null);
+	}, [setOpenIssueId, detail.issue.id]);
 	const issueView = parseIssueView(search);
 	const myAgentIds = members
 		.filter(
