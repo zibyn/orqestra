@@ -52,6 +52,7 @@ import {
 	groupConversations,
 	type ProjectConversation,
 } from "#/lib/project-conversations";
+import { type ContentTab, contentTabs } from "#/lib/project-tabs";
 import {
 	filterIssues,
 	groupIssues,
@@ -65,16 +66,7 @@ import { errorText } from "#/lib/save-errors";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
-type ContentTab = "issues" | "brief" | "chats" | "activity" | "files";
 type Tab = ContentTab | "settings";
-
-const contentTabs: { value: ContentTab; label: () => string }[] = [
-	{ value: "issues", label: m.project_tab_issues },
-	{ value: "brief", label: m.project_tab_brief },
-	{ value: "chats", label: m.project_tab_chats },
-	{ value: "activity", label: m.project_tab_activity },
-	{ value: "files", label: m.project_tab_files },
-];
 
 const isSettingsSection = (value: unknown): value is SettingsSection =>
 	typeof value === "string" &&
@@ -159,19 +151,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const typeFields: TypeFields = Object.fromEntries(
 			types.map((type, index) => [type.id, typeFieldLists[index]]),
 		);
-		// list rows carry sub-issue progress counts; older API type declarations omit them
-		const issues: IssueListSummary[] = issuePage.issues.map((issue) => {
-			const counts = issue as typeof issue & {
-				subIssueTotal?: number;
-				subIssueDone?: number;
-			};
-			return {
-				...issue,
-				parentId: issue.parentId ?? null,
-				subIssueTotal: counts.subIssueTotal ?? 0,
-				subIssueDone: counts.subIssueDone ?? 0,
-			};
-		});
+		const issues: IssueListSummary[] = issuePage.issues;
 		return {
 			project: project.data,
 			projectConversations,

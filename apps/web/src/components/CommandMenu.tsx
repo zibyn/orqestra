@@ -30,6 +30,7 @@ import {
 	type ProjectStatus,
 	priorityLabels,
 } from "#/lib/issues";
+import { contentTabs } from "#/lib/project-tabs";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
@@ -111,13 +112,6 @@ type CommandOption = {
 	disabled?: boolean;
 	run: () => void | Promise<void>;
 };
-
-const contentTabs = [
-	{ value: "issues" as const, label: m.project_tab_issues },
-	{ value: "chats" as const, label: m.project_tab_chats },
-	{ value: "activity" as const, label: m.project_tab_activity },
-	{ value: "files" as const, label: m.project_tab_files },
-];
 
 const pickerTitle = (picker: Picker) =>
 	picker === "status"
