@@ -27,6 +27,7 @@ import {
 	requireWriter,
 	type Tx,
 } from "./index.ts";
+import { relationViewsForIssue } from "./relations.ts";
 import { defaultStatusId } from "./statuses.ts";
 
 /** An Issue as stored. */
@@ -766,10 +767,12 @@ export async function getIssue(
 	const parent = found.parentId
 		? await issueReference(db, projectId, found.parentId)
 		: null;
+	const relations = await relationViewsForIssue(projectId, issueId);
 	return {
 		issue: found,
 		parent,
 		subIssues,
+		relations,
 		progress: {
 			total: subIssues.length,
 			done: subIssues.filter((subIssue) => subIssue.status.type === "done")

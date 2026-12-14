@@ -17,6 +17,8 @@ const EVENT_KINDS = new Set<ProjectEventKind>([
 	"issue_participant_added",
 	"issue_participant_removed",
 	"issue_parent_changed",
+	"issue_relation_added",
+	"issue_relation_removed",
 	"link_added",
 	"link_removed",
 	"run_started",

@@ -112,6 +112,15 @@ export {
 	removeLink,
 } from "./links.ts";
 export {
+	type AddIssueRelationInput,
+	addIssueRelation,
+	type IssueRelationInputKind,
+	type IssueRelationIssue,
+	type IssueRelationView,
+	relationViewsForIssue,
+	removeIssueRelation,
+} from "./relations.ts";
+export {
 	createStatus,
 	defaultStatusId,
 	deleteStatus,
