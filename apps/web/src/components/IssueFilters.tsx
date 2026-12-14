@@ -11,7 +11,11 @@ import {
 	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
-import { Input } from "#/components/ui/input";
+import {
+	InputGroup,
+	InputGroupAddon,
+	InputGroupInput,
+} from "#/components/ui/input-group";
 import {
 	type IssuePriority,
 	type IssueType,
@@ -95,17 +99,18 @@ export function IssueFilters({
 
 	return (
 		<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-			<div className="flex min-w-48 flex-1 items-center gap-2 rounded-md border px-2 sm:max-w-sm">
-				<SearchIcon className="size-4 text-muted-foreground" />
-				<Input
+			<InputGroup className="min-w-48 flex-1 sm:max-w-sm">
+				<InputGroupAddon>
+					<SearchIcon />
+				</InputGroupAddon>
+				<InputGroupInput
 					type="search"
-					className="border-0 px-0 shadow-none focus-visible:ring-0"
 					aria-label={m.issue_search()}
 					placeholder={m.issue_search()}
 					value={text}
 					onChange={(event) => setText(event.currentTarget.value)}
 				/>
-			</div>
+			</InputGroup>
 			<DropdownMenu>
 				<DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
 					<ListFilterIcon data-icon="inline-start" />
