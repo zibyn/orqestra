@@ -11,7 +11,7 @@ import {
 } from "#/components/ui/select";
 import { api, ok } from "#/lib/api";
 import {
-	type IssueDetail,
+	type IssueListSummary,
 	issueErrorText,
 	type ProjectMember,
 	type ProjectStatus,
@@ -28,7 +28,7 @@ export function IssueBoard({
 }: {
 	projectId: string;
 	statuses: ProjectStatus[];
-	issues: IssueDetail[];
+	issues: IssueListSummary[];
 	members: ProjectMember[];
 	canWrite: boolean;
 }) {
@@ -59,9 +59,7 @@ export function IssueBoard({
 			{error && <p className="text-sm text-destructive">{error}</p>}
 			<div className="flex gap-3 overflow-x-auto pb-2">
 				{statuses.map((status) => {
-					const column = issues.filter(
-						(issue) => issue.issue.statusId === status.id,
-					);
+					const column = issues.filter((issue) => issue.statusId === status.id);
 					return (
 						<section
 							key={status.id}
@@ -92,14 +90,11 @@ export function IssueBoard({
 								{column.map((issue) => (
 									// biome-ignore lint/a11y/noStaticElementInteractions: a card is dragged, not activated
 									<div
-										key={issue.issue.id}
+										key={issue.id}
 										className="flex flex-col gap-1"
 										draggable={canWrite}
 										onDragStart={(event) => {
-											event.dataTransfer.setData(
-												"text/issue-id",
-												issue.issue.id,
-											);
+											event.dataTransfer.setData("text/issue-id", issue.id);
 											event.dataTransfer.effectAllowed = "move";
 										}}
 									>
@@ -114,16 +109,16 @@ export function IssueBoard({
 													value: item.id,
 													label: item.name,
 												}))}
-												value={issue.issue.statusId}
+												value={issue.statusId}
 												onValueChange={(value) => {
-													if (value && value !== issue.issue.statusId)
-														void move(issue.issue.id, value);
+													if (value && value !== issue.statusId)
+														void move(issue.id, value);
 												}}
 											>
 												<SelectTrigger
 													size="sm"
 													className="w-full"
-													disabled={busy === issue.issue.id}
+													disabled={busy === issue.id}
 													aria-label={m.issue_move_status()}
 												>
 													<SelectValue />

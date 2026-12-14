@@ -265,6 +265,84 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 		});
 	});
 
+	it("returns each row's Participants and Link count in the page query", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "viewer",
+		});
+		await addAgentMember("owner", projectId, {
+			agentId: "helper",
+			role: "editor",
+		});
+
+		// no Participant and no Link
+		const alone = await createIssue("user", "owner", projectId, {
+			title: "Alone",
+		});
+		await removeParticipant("user", "owner", projectId, alone.id, {
+			actorKind: "user",
+			actorId: "owner",
+		});
+		// several Participants and Links
+		const shared = await createIssue("user", "owner", projectId, {
+			title: "Shared",
+			participantIds: [
+				{ actorKind: "user", actorId: "ada" },
+				{ actorKind: "agent", actorId: "helper" },
+			],
+		});
+		await db.insert(schema.link).values([
+			{
+				projectId,
+				subjectKind: "issue",
+				subjectId: shared.id,
+				url: "https://example.com/pull/1",
+				kind: "pull_request",
+				createdByKind: "user",
+				createdById: "owner",
+			},
+			{
+				projectId,
+				subjectKind: "issue",
+				subjectId: shared.id,
+				url: "https://example.com/pull/2",
+				kind: "pull_request",
+				createdByKind: "user",
+				createdById: "owner",
+			},
+		]);
+		await createIssue("user", "owner", projectId, { title: "Solo" });
+
+		const page = await listIssues("user", "owner", projectId);
+		const rows = new Map(page.issues.map((row) => [row.title, row]));
+
+		expect(rows.get("Alone")).toEqual(
+			expect.objectContaining({ participants: [], linkCount: 0 }),
+		);
+		expect(
+			rows
+				.get("Shared")
+				?.participants.map((p) => [p.actorKind, p.actorId, p.name]),
+		).toEqual([
+			["agent", "helper", "Helper"],
+			["user", "ada", "ada"],
+			["user", "owner", "owner"],
+		]);
+		expect(rows.get("Shared")?.linkCount).toBe(2);
+		// the same actor shape the detail returns
+		expect(rows.get("Shared")?.participants).toEqual(
+			(await getIssue("user", "owner", projectId, shared.id)).participants,
+		);
+		expect(
+			rows.get("Solo")?.participants.map((p) => [p.actorKind, p.actorId]),
+		).toEqual([["user", "owner"]]);
+		expect(rows.get("Solo")?.linkCount).toBe(0);
+	});
+
 	it("filters by Type, Status, Participant and title/body search", async () => {
 		await addUser("ada", "ada@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });

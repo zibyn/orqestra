@@ -10,7 +10,7 @@ import {
 	TableRow,
 } from "#/components/ui/table";
 import {
-	type IssueDetail,
+	type IssueListSummary,
 	type ProjectMember,
 	priorityLabels,
 } from "#/lib/issues";
@@ -25,11 +25,11 @@ export function IssueList({
 	members,
 }: {
 	projectId: string;
-	issues: IssueDetail[];
+	issues: IssueListSummary[];
 	members: ProjectMember[];
 }) {
 	const locale = getLocale();
-	const names = (issue: IssueDetail) =>
+	const names = (issue: IssueListSummary) =>
 		issue.participants
 			.map((participant) =>
 				memberName(members, participant.actorKind, participant.actorId),
@@ -52,7 +52,7 @@ export function IssueList({
 				</TableHeader>
 				<TableBody>
 					{issues.map((issue) => (
-						<TableRow key={issue.issue.id}>
+						<TableRow key={issue.id}>
 							<TableCell>
 								<span className="flex items-center gap-2">
 									<TypeMark type={issue.type} />
@@ -62,22 +62,22 @@ export function IssueList({
 							<TableCell className="max-w-xs truncate font-medium">
 								<Link
 									to="/projects/$projectId/issues/$issueId"
-									params={{ projectId, issueId: issue.issue.id }}
+									params={{ projectId, issueId: issue.id }}
 									className="hover:underline"
 								>
-									{issue.issue.title}
+									{issue.title}
 								</Link>
 							</TableCell>
 							<TableCell>
 								<Badge variant="outline">{issue.status.name}</Badge>
 							</TableCell>
-							<TableCell>{priorityLabels[issue.issue.priority]()}</TableCell>
+							<TableCell>{priorityLabels[issue.priority]()}</TableCell>
 							<TableCell className="max-w-xs truncate text-muted-foreground">
 								{names(issue) || m.issue_participants_none()}
 							</TableCell>
-							<TableCell className="text-right">{issue.links.length}</TableCell>
+							<TableCell className="text-right">{issue.linkCount}</TableCell>
 							<TableCell className="text-right text-xs text-muted-foreground">
-								{threadTime(issue.issue.updatedAt, locale)}
+								{threadTime(issue.updatedAt, locale)}
 							</TableCell>
 						</TableRow>
 					))}

@@ -113,17 +113,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 				ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
 				ok(api().api.projects({ id: params.projectId }).fields.get()),
 			]);
-		// the cards need Participants and Links, which the detail carries
-		const issueViews = await Promise.all(
-			issuePage.issues.map((issue) =>
-				ok(
-					api()
-						.api.projects({ id: params.projectId })
-						.issues({ issueId: issue.id })
-						.get(),
-				),
-			),
-		);
 		const typeFieldLists = await Promise.all(
 			types.map((type) =>
 				ok(
@@ -142,7 +131,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			projectConversations,
 			members,
 			issues: issuePage.issues,
-			issueViews,
 			activity: activity.events,
 			statuses,
 			types,
@@ -167,7 +155,6 @@ function ProjectView() {
 		projectConversations,
 		members,
 		issues,
-		issueViews,
 		activity,
 		statuses,
 		types,
@@ -217,30 +204,30 @@ function ProjectView() {
 
 	const visibleIssues = useMemo(() => {
 		const q = issueSearch.trim().toLowerCase();
-		return issueViews.filter((view) => {
-			if (issueType !== "all" && view.type.id !== issueType) return false;
+		return issues.filter((issue) => {
+			if (issueType !== "all" && issue.type.id !== issueType) return false;
 			if (
 				q &&
 				!(
-					view.issue.title.toLowerCase().includes(q) ||
-					view.issue.body.toLowerCase().includes(q)
+					issue.title.toLowerCase().includes(q) ||
+					issue.body.toLowerCase().includes(q)
 				)
 			)
 				return false;
 			if (issueFilter === "mine")
-				return view.participants.some(
+				return issue.participants.some(
 					(participant) =>
 						participant.actorKind === "user" && participant.actorId === user.id,
 				);
 			if (issueFilter === "agents")
-				return view.participants.some(
+				return issue.participants.some(
 					(participant) =>
 						participant.actorKind === "agent" &&
 						myAgentIds.includes(participant.actorId),
 				);
 			return true;
 		});
-	}, [issueViews, issueType, issueSearch, issueFilter, user.id, myAgentIds]);
+	}, [issues, issueType, issueSearch, issueFilter, user.id, myAgentIds]);
 
 	async function saveBrief(event: React.FormEvent) {
 		event.preventDefault();
@@ -438,7 +425,7 @@ function ProjectView() {
 								</Button>
 							)}
 						</div>
-						{issueViews.length === 0 ? (
+						{issues.length === 0 ? (
 							<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
 								{m.issue_none()}
 							</p>

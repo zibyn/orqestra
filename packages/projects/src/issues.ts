@@ -20,7 +20,16 @@ import {
 	projectMember,
 	user,
 } from "@orqestra/db/schema";
-import { and, asc, desc, eq, isNull, type SQL, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	inArray,
+	isNull,
+	type SQL,
+	sql,
+} from "drizzle-orm";
 import { resolveFieldValues } from "./fields.ts";
 import {
 	ProjectError,
@@ -70,6 +79,18 @@ export type ListIssuesQuery = {
 	cursor?: string;
 };
 
+/** A Participant as an Issue shows it: who takes part, and how to show them. */
+export type IssueParticipantView = {
+	actorKind: ProjectMemberKind;
+	actorId: string;
+	addedByKind: ProjectMemberKind;
+	addedById: string;
+	createdAt: Date;
+	name: string | null;
+	email: string | null;
+	description: string | null;
+};
+
 export type IssueWithTypeAndStatus = ProjectIssue & {
 	type: {
 		id: string;
@@ -85,6 +106,8 @@ export type IssueWithTypeAndStatus = ProjectIssue & {
 		type: (typeof issueStatus.$inferSelect)["type"];
 		position: number;
 	};
+	participants: IssueParticipantView[];
+	linkCount: number;
 };
 
 export type IssuePage = {
@@ -310,21 +333,23 @@ async function requireIssue(
 	return row;
 }
 
-/** The Issue's Participants with how to show a User or an Agent. */
-function participantsOf(tx: Executor, issueId: string) {
+const participantColumns = {
+	actorKind: issueParticipant.actorKind,
+	actorId: issueParticipant.actorId,
+	addedByKind: issueParticipant.addedByKind,
+	addedById: issueParticipant.addedById,
+	createdAt: issueParticipant.createdAt,
+	name: sql<
+		string | null
+	>`coalesce(${user.name}, ${agent.definition}->>'name')`,
+	email: user.email,
+	description: sql<string | null>`${agent.definition}->>'description'`,
+};
+
+/** The Participants of one or more Issues, with the Issue each belongs to. */
+function participantsOf(tx: Executor, issueIds: string[]) {
 	return tx
-		.select({
-			actorKind: issueParticipant.actorKind,
-			actorId: issueParticipant.actorId,
-			addedByKind: issueParticipant.addedByKind,
-			addedById: issueParticipant.addedById,
-			createdAt: issueParticipant.createdAt,
-			name: sql<
-				string | null
-			>`coalesce(${user.name}, ${agent.definition}->>'name')`,
-			email: user.email,
-			description: sql<string | null>`${agent.definition}->>'description'`,
-		})
+		.select({ issueId: issueParticipant.issueId, ...participantColumns })
 		.from(issueParticipant)
 		.leftJoin(
 			user,
@@ -340,8 +365,9 @@ function participantsOf(tx: Executor, issueId: string) {
 				eq(agent.id, issueParticipant.actorId),
 			),
 		)
-		.where(eq(issueParticipant.issueId, issueId))
+		.where(inArray(issueParticipant.issueId, issueIds))
 		.orderBy(
+			asc(issueParticipant.issueId),
 			asc(issueParticipant.createdAt),
 			asc(issueParticipant.actorKind),
 			asc(issueParticipant.actorId),
@@ -568,7 +594,9 @@ export async function getIssue(
 		.select()
 		.from(issueStatus)
 		.where(eq(issueStatus.id, found.statusId));
-	const participants = await participantsOf(db, issueId);
+	const participants = (await participantsOf(db, [issueId])).map(
+		({ issueId: _issueId, ...participant }) => participant,
+	);
 	const activity = await db
 		.select()
 		.from(projectEvent)
@@ -690,8 +718,36 @@ export async function listIssues(
 		.limit(limit + 1);
 	const page = rows.slice(0, limit);
 	const last = page.at(-1);
+	// one query for the page's Participants and one for its Link counts, not one each per Issue
+	const ids = page.map((row) => row.id);
+	const participantsByIssue = new Map<string, IssueParticipantView[]>();
+	const linkCountByIssue = new Map<string, number>();
+	if (ids.length) {
+		for (const { issueId, ...participant } of await participantsOf(db, ids)) {
+			const list = participantsByIssue.get(issueId);
+			if (list) list.push(participant);
+			else participantsByIssue.set(issueId, [participant]);
+		}
+		const linkCounts = await db
+			.select({ issueId: link.subjectId, count: sql<number>`count(*)::int` })
+			.from(link)
+			.where(
+				and(
+					eq(link.projectId, projectId),
+					eq(link.subjectKind, "issue"),
+					inArray(link.subjectId, ids),
+				),
+			)
+			.groupBy(link.subjectId);
+		for (const { issueId, count } of linkCounts)
+			linkCountByIssue.set(issueId, count);
+	}
 	return {
-		issues: page.map(({ cursorAt: _cursorAt, ...row }) => row),
+		issues: page.map(({ cursorAt: _cursorAt, ...row }) => ({
+			...row,
+			participants: participantsByIssue.get(row.id) ?? [],
+			linkCount: linkCountByIssue.get(row.id) ?? 0,
+		})),
 		next:
 			rows.length > limit && last
 				? encodeCursor({ at: last.cursorAt, id: last.id })
@@ -958,5 +1014,7 @@ export async function listParticipants(
 ) {
 	await requireMember(actorKind, actorId, projectId);
 	await requireIssue(db, projectId, issueId);
-	return participantsOf(db, issueId);
+	return (await participantsOf(db, [issueId])).map(
+		({ issueId: _issueId, ...participant }) => participant,
+	);
 }

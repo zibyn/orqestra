@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { BotIcon, LinkIcon } from "lucide-react";
 import { Badge } from "#/components/ui/badge";
 import {
-	type IssueDetail,
+	type IssueListSummary,
 	memberLabel,
 	type ProjectMember,
 	priorityLabels,
@@ -12,7 +12,7 @@ import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
 /** The marker a Type shows on a card: its icon, or its first letter in its color. */
-export function TypeMark({ type }: { type: IssueDetail["type"] }) {
+export function TypeMark({ type }: { type: IssueListSummary["type"] }) {
 	return (
 		<span
 			className="flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-medium"
@@ -31,7 +31,7 @@ export function IssueCard({
 	members,
 }: {
 	projectId: string;
-	issue: IssueDetail;
+	issue: IssueListSummary;
 	members: ProjectMember[];
 }) {
 	const locale = getLocale();
@@ -39,17 +39,17 @@ export function IssueCard({
 	return (
 		<Link
 			to="/projects/$projectId/issues/$issueId"
-			params={{ projectId, issueId: issue.issue.id }}
+			params={{ projectId, issueId: issue.id }}
 			className="flex flex-col gap-2 rounded-lg border bg-background p-3 hover:bg-accent"
 		>
 			<div className="flex items-start gap-2">
 				<TypeMark type={issue.type} />
-				<span className="min-w-0 flex-1 font-medium">{issue.issue.title}</span>
+				<span className="min-w-0 flex-1 font-medium">{issue.title}</span>
 			</div>
 			<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 				<Badge variant="outline">{issue.status.name}</Badge>
 				<Badge variant="ghost" title={m.issue_priority()}>
-					{priorityLabels[issue.issue.priority]()}
+					{priorityLabels[issue.priority]()}
 				</Badge>
 				{shown.length > 0 && (
 					<span className="flex items-center gap-1">
@@ -76,15 +76,13 @@ export function IssueCard({
 						))}
 					</span>
 				)}
-				{issue.links.length > 0 && (
+				{issue.linkCount > 0 && (
 					<span className="flex items-center gap-1" title={m.board_links()}>
 						<LinkIcon className="size-3.5" />
-						{issue.links.length}
+						{issue.linkCount}
 					</span>
 				)}
-				<span className="ml-auto">
-					{threadTime(issue.issue.updatedAt, locale)}
-				</span>
+				<span className="ml-auto">{threadTime(issue.updatedAt, locale)}</span>
 			</div>
 		</Link>
 	);

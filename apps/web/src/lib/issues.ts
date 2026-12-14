@@ -123,6 +123,14 @@ export type IssueDetail = {
 	links: IssueLink[];
 };
 
+/** One Issue as the list and board read it: the card fields, without the detail's Fields, Activity or Links. */
+export type IssueListSummary = IssueRecord & {
+	type: IssueType;
+	status: ProjectStatus;
+	participants: IssueParticipant[];
+	linkCount: number;
+};
+
 /** The Field attachments of every Type of a Project, by Type id. */
 export type TypeFields = Record<string, TypeField[]>;
 
