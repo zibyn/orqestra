@@ -7,10 +7,9 @@ import {
 	LinkIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { IssueTimeline } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
-import { IssueFieldInputs } from "#/components/IssueForm";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { Links } from "#/components/Links";
 import {
@@ -22,14 +21,7 @@ import {
 	BreadcrumbSeparator,
 } from "#/components/ui/breadcrumb";
 import { Button } from "#/components/ui/button";
-import {
-	Field,
-	FieldError,
-	FieldGroup,
-	FieldLabel,
-	FieldLegend,
-	FieldSet,
-} from "#/components/ui/field";
+import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { Textarea } from "#/components/ui/textarea";
 import { api, ok } from "#/lib/api";
@@ -44,7 +36,6 @@ import {
 import {
 	dueDateParam,
 	type IssueDetail,
-	type IssueFieldValue,
 	type IssueType,
 	issueErrorText,
 	type ProjectMember,
@@ -52,10 +43,8 @@ import {
 	type TypeField,
 	type TypeFields,
 } from "#/lib/issues";
-import { type ActorKind, memberName } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
-import { getLocale } from "#/paraglide/runtime";
 
 type ProjectSummary = {
 	id: string;
@@ -67,50 +56,6 @@ type ProjectSummary = {
 type SaveState = "idle" | "saving" | "saved" | "failed";
 type ErrorTarget = "" | "title" | "body" | "properties" | "fields";
 
-/** A custom Field's stored value as the reader sees it, with select and person values shown by name. */
-function fieldText(
-	field: IssueFieldValue,
-	members: ProjectMember[],
-	locale: string,
-): string {
-	const value = field.value;
-	if (field.type === "checkbox")
-		return value === true ? m.issue_field_yes() : m.issue_field_no();
-	if (
-		value === null ||
-		value === undefined ||
-		value === "" ||
-		(Array.isArray(value) && value.length === 0)
-	)
-		return m.issue_field_none();
-	if (field.type === "multi_select")
-		return (Array.isArray(value) ? value : [])
-			.map(
-				(id) => field.options.find((option) => option.id === id)?.label ?? id,
-			)
-			.join(", ");
-	if (field.type === "select")
-		return (
-			field.options.find((option) => option.id === value)?.label ??
-			String(value)
-		);
-	if (field.type === "date")
-		return new Date(value as string).toLocaleDateString(locale, {
-			dateStyle: "medium",
-		});
-	if (field.type === "person") {
-		const person = value as {
-			actorKind?: ActorKind | null;
-			actorId?: string | null;
-		};
-		return (
-			memberName(members, person.actorKind ?? null, person.actorId ?? null) ||
-			m.issue_unknown()
-		);
-	}
-	return String(value);
-}
-
 /** Which control a failed PATCH belongs beside. */
 function errorTarget(patch: IssuePatch): ErrorTarget {
 	if (patch.title !== undefined) return "title";
@@ -121,7 +66,7 @@ function errorTarget(patch: IssuePatch): ErrorTarget {
 
 /**
  * An Issue's overlay: the header with breadcrumbs and previous/next navigation, the main column with its
- * editable title, description and custom Fields, Links and comments, and the Properties rail.
+ * editable title, description, Links and comments, and the Properties rail.
  */
 export function IssueDetailView({
 	project,
@@ -149,7 +94,6 @@ export function IssueDetailView({
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
-	const locale = getLocale();
 	const issue = detail.issue;
 	const overlayRef = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -702,61 +646,6 @@ export function IssueDetailView({
 							</p>
 						)}
 
-						<FieldSet className="flex min-w-0 flex-col gap-3 rounded-xl border p-4">
-							<FieldLegend variant="label" className="mb-0 text-sm font-medium">
-								{m.issue_custom_fields()}
-							</FieldLegend>
-							{canWrite ? (
-								<IssueFieldInputs
-									fields={fields}
-									values={draft.fields}
-									members={members}
-									onChange={(key, value) =>
-										commit(
-											{
-												fields: {
-													...draftRef.current.fields,
-													[key]: value,
-												},
-											},
-											"immediate",
-										)
-									}
-								/>
-							) : detail.fields.length === 0 ? (
-								<p className="text-sm text-muted-foreground">
-									{m.issue_custom_fields_none()}
-								</p>
-							) : (
-								<FieldGroup>
-									<dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-4 gap-y-2 text-sm">
-										{detail.fields.map((field) => (
-											<Fragment key={field.id}>
-												<dt className="text-muted-foreground">{field.name}</dt>
-												<dd>{fieldText(field, members, locale)}</dd>
-											</Fragment>
-										))}
-									</dl>
-								</FieldGroup>
-							)}
-							{saveErrorTarget === "fields" && saveError && (
-								<FieldError>{saveError}</FieldError>
-							)}
-							{missingFields.length > 0 && (
-								<div
-									role="alert"
-									className="flex flex-col gap-1 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm text-destructive"
-								>
-									<p>{m.issue_change_type_required()}</p>
-									<ul className="list-inside list-disc">
-										{missingFields.map((field) => (
-											<li key={field.id}>{field.name}</li>
-										))}
-									</ul>
-								</div>
-							)}
-						</FieldSet>
-
 						<Links
 							projectId={project.id}
 							issueId={issue.id}
@@ -781,10 +670,24 @@ export function IssueDetailView({
 						agent={comments.agent}
 						statuses={statuses}
 						types={types}
+						fields={fields}
 						canWrite={canWrite}
 						draft={draft}
 						onChange={(patch) => commit(patch, "immediate")}
+						onFieldChange={(key, value) =>
+							commit(
+								{
+									fields: {
+										...draftRef.current.fields,
+										[key]: value,
+									},
+								},
+								"immediate",
+							)
+						}
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
+						fieldsError={saveErrorTarget === "fields" ? saveError : ""}
+						missingFields={missingFields}
 						peopleBusy={peopleBusy}
 						peopleError={peopleError}
 						onAddParticipant={(member) => void addParticipant(member)}
