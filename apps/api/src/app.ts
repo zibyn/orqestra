@@ -7,7 +7,7 @@ import { z } from "zod";
 import { activityRoutes } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import { adminProjectRoutes } from "./admin-projects.ts";
-import { agents } from "./agents.ts";
+import { agentRuns, agents } from "./agents.ts";
 import type { Capabilities } from "./capabilities.ts";
 import { connectionRoutes } from "./connections.ts";
 import { conversationRoutes, notFound } from "./conversations.ts";
@@ -107,6 +107,7 @@ export function createApp({
 				.use(user)
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
+				.use(agentRuns(user, conversations))
 				.use(projectRoutes(user, conversations))
 				.use(activityRoutes(user))
 				.use(issueRoutes(user, conversations))

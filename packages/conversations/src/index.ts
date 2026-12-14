@@ -83,6 +83,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pg from "pg";
+import { type ListAgentRunsQuery, listAgentRunsOf } from "./agent-runs.ts";
 import { alerts } from "./alerts.ts";
 import {
 	askToCancel,
@@ -132,6 +133,12 @@ import {
 	sweepPendingFiles,
 } from "./uploads.ts";
 
+export type {
+	AgentRun,
+	AgentRunPage,
+	AgentRunStatus,
+	ListAgentRunsQuery,
+} from "./agent-runs.ts";
 export { ConversationError } from "./errors.ts";
 export {
 	createLimits,
@@ -1765,6 +1772,13 @@ export function createConversations({
 				})),
 				defaultModel: preferred ? modelRef(preferred) : "",
 			};
+		},
+
+		/** The User's visible top-level Project Agent sessions, newest first; read-only. */
+		async listAgentRuns(userId: string, query: ListAgentRunsQuery = {}) {
+			const cfg = await config();
+			const names = new Map(cfg.agents.map((a) => [a.id, a.name]));
+			return listAgentRunsOf(userId, query, (id) => names.get(id) ?? id);
 		},
 
 		list: (userId: string) =>

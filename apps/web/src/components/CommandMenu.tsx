@@ -245,6 +245,11 @@ function CommandMenu({
 			run: () => void navigate({ to: "/my-work" }),
 		},
 		{
+			id: "go-agents",
+			label: m.agents_page(),
+			run: () => void navigate({ to: "/agents" }),
+		},
+		{
 			id: "go-projects",
 			label: m.projects(),
 			run: () => void navigate({ to: "/projects" }),

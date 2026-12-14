@@ -7,6 +7,7 @@ import {
 	useRouter,
 } from "@tanstack/react-router";
 import {
+	BotIcon,
 	BrainIcon,
 	CalendarClockIcon,
 	EyeOffIcon,
@@ -74,6 +75,7 @@ type NavItem = {
 	to:
 		| "/inbox"
 		| "/my-work"
+		| "/agents"
 		| "/library"
 		| "/tasks"
 		| "/memory"
@@ -135,6 +137,7 @@ export function AppSidebar({
 	const workNav: NavItem[] = [
 		{ to: "/inbox", label: m.inbox_page(), icon: InboxIcon, badge: attention },
 		{ to: "/my-work", label: m.my_work_page(), icon: ListTodoIcon },
+		{ to: "/agents", label: m.agents_page(), icon: BotIcon },
 	];
 	const personalNav: NavItem[] = [
 		{ to: "/library", label: m.library_page(), icon: LibraryIcon },
@@ -164,10 +167,7 @@ export function AppSidebar({
 			<SidebarContent>
 				<SidebarGroup>
 					<SidebarGroupLabel>{m.sidebar_group_work()}</SidebarGroupLabel>
-					<SidebarMenu>
-						{navItems(workNav)}
-						{/* Ticket 09 adds the Agents entry to the Work group */}
-					</SidebarMenu>
+					<SidebarMenu>{navItems(workNav)}</SidebarMenu>
 					<SidebarGroupLabel className="mt-2">{m.projects()}</SidebarGroupLabel>
 					<SidebarMenu>
 						<SidebarMenuItem>
