@@ -324,12 +324,17 @@ describe.skipIf(!url)("Project Updates (Postgres)", () => {
 		).rejects.toMatchObject({ field: "project", code: "archived" });
 	});
 
-	it("lets only the creator delete an Update, recording deleted Activity", async () => {
+	it("lets its creator or the Project Owner delete an Update, recording deleted Activity", async () => {
 		await addUser("editor", "editor@x.io");
+		await addUser("editor2", "editor2@x.io");
 		await addUser("viewer", "viewer@x.io");
 		const projectId = await createProject("owner", { name: "Paper" });
 		await addUserMember("owner", projectId, {
 			email: "editor@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", projectId, {
+			email: "editor2@x.io",
 			role: "editor",
 		});
 		await addUserMember("owner", projectId, {
@@ -341,7 +346,7 @@ describe.skipIf(!url)("Project Updates (Postgres)", () => {
 			body: "Wrong.",
 		});
 		await expect(
-			deleteProjectUpdate("owner", projectId, update.id),
+			deleteProjectUpdate("editor2", projectId, update.id),
 		).rejects.toMatchObject({ field: "updateId", code: "forbidden" });
 		await expect(
 			deleteProjectUpdate("viewer", projectId, update.id),
@@ -357,7 +362,28 @@ describe.skipIf(!url)("Project Updates (Postgres)", () => {
 			),
 		).rejects.toMatchObject({ field: "updateId", code: "not_found" });
 
-		await deleteProjectUpdate("editor", projectId, update.id);
+		// the Project Owner may delete another User's Update
+		await deleteProjectUpdate("owner", projectId, update.id);
+		expect(await listProjectUpdates("editor", projectId)).toEqual({
+			updates: [],
+		});
+		expect(
+			(await listActivity("user", "owner", projectId)).events[0],
+		).toMatchObject({
+			actorKind: "user",
+			actorId: "owner",
+			kind: "project_update_deleted",
+			subjectKind: "project_update",
+			subjectId: update.id,
+			payload: { health: "off_track" },
+		});
+
+		// its creator may still delete their own Update
+		const own = await createProjectUpdate("editor", projectId, {
+			health: "on_track",
+			body: "Own.",
+		});
+		await deleteProjectUpdate("editor", projectId, own.id);
 		expect(await listProjectUpdates("editor", projectId)).toEqual({
 			updates: [],
 		});
@@ -368,8 +394,8 @@ describe.skipIf(!url)("Project Updates (Postgres)", () => {
 			actorId: "editor",
 			kind: "project_update_deleted",
 			subjectKind: "project_update",
-			subjectId: update.id,
-			payload: { health: "off_track" },
+			subjectId: own.id,
+			payload: { health: "on_track" },
 		});
 
 		const kept = await createProjectUpdate("editor", projectId, {
@@ -379,6 +405,9 @@ describe.skipIf(!url)("Project Updates (Postgres)", () => {
 		await db.execute(
 			sql`update project set state = 'archived' where id = ${projectId}`,
 		);
+		await expect(
+			deleteProjectUpdate("owner", projectId, kept.id),
+		).rejects.toMatchObject({ field: "project", code: "archived" });
 		await expect(
 			deleteProjectUpdate("editor", projectId, kept.id),
 		).rejects.toMatchObject({ field: "project", code: "archived" });

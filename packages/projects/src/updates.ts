@@ -207,7 +207,7 @@ export async function updateProjectUpdate(
 }
 
 /**
- * Deletes a Project Update only as its creator while they may write to the Project, recording
+ * Deletes a Project Update as its creator or the Project Owner while they may write to the Project, recording
  * `project_update_deleted` Activity in the same transaction; the Activity row stays after the Update is gone.
  */
 export async function deleteProjectUpdate(
@@ -215,7 +215,7 @@ export async function deleteProjectUpdate(
 	projectId: string,
 	updateId: string,
 ): Promise<void> {
-	await requireWriter("user", userId, projectId);
+	const role = await requireWriter("user", userId, projectId);
 	await db.transaction(async (tx) => {
 		const [current] = await tx
 			.select()
@@ -232,9 +232,9 @@ export async function deleteProjectUpdate(
 				"updateId",
 				"not_found",
 			);
-		if (current.authorUserId !== userId)
+		if (current.authorUserId !== userId && role !== "owner")
 			throw new ProjectError(
-				"Only the creator may delete this Project Update",
+				"Only the creator or the Project Owner may delete this Project Update",
 				"updateId",
 				"forbidden",
 			);

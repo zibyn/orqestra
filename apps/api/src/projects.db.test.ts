@@ -1186,7 +1186,7 @@ describe.skipIf(!url)("Projects through the api", () => {
 		);
 	});
 
-	it("edits and deletes Project Updates only as their creator, recording Activity", async () => {
+	it("edits Project Updates only as their creator, and deletes them as their creator or the Project Owner, recording Activity", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		await addUser(cara);
@@ -1270,8 +1270,33 @@ describe.skipIf(!url)("Projects through the api", () => {
 			status: 404,
 			body: { errors: { project: { code: "not_found" } } },
 		});
+		const dan: User = {
+			id: "dan",
+			name: "Dan",
+			email: "dan@x.io",
+			admin: false,
+		};
+		await addUser(dan);
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "dan@x.io",
+			role: "editor",
+		});
 		expect(
-			await editor("DELETE", `/api/projects/${id}/updates/${updateId}`),
+			await app(dan)("DELETE", `/api/projects/${id}/updates/${updateId}`),
+		).toEqual({
+			status: 403,
+			body: { errors: { updateId: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("DELETE", `/api/projects/${id}/updates/${updateId}`),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		// the Project Owner may delete another User's Update
+		expect(
+			await owner("DELETE", `/api/projects/${id}/updates/${updateId}`),
 		).toMatchObject({ status: 200 });
 		expect(await editor("GET", `/api/projects/${id}/updates`)).toEqual({
 			status: 200,
@@ -1288,10 +1313,19 @@ describe.skipIf(!url)("Projects through the api", () => {
 					expect.objectContaining({
 						kind: "project_update_deleted",
 						subjectId: updateId,
+						actorId: "ada",
 					}),
 				]),
 			}),
 		});
+		// its creator may still delete their own Update
+		const own = await editor("POST", `/api/projects/${id}/updates`, {
+			health: "on_track",
+			body: "Own.",
+		});
+		expect(
+			await editor("DELETE", `/api/projects/${id}/updates/${own.body.id}`),
+		).toMatchObject({ status: 200 });
 
 		const kept = await editor("POST", `/api/projects/${id}/updates`, {
 			health: "on_track",

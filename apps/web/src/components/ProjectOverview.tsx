@@ -123,13 +123,13 @@ export function HealthBadge({ health }: { health: ProjectUpdateHealth }) {
 	);
 }
 
-/** The creator-only menu on a Project Update: edit it or delete it. */
+/** The menu on a Project Update: edit for its creator, delete for its creator or the Project Owner. */
 function UpdateActions({
 	onEdit,
 	onDelete,
 }: {
-	onEdit: () => void;
-	onDelete: () => void;
+	onEdit?: () => void;
+	onDelete?: () => void;
 }) {
 	return (
 		<DropdownMenu>
@@ -146,14 +146,18 @@ function UpdateActions({
 				<MoreHorizontalIcon />
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end">
-				<DropdownMenuItem onClick={onEdit}>
-					<PencilLineIcon />
-					{m.edit()}
-				</DropdownMenuItem>
-				<DropdownMenuItem variant="destructive" onClick={onDelete}>
-					<Trash2Icon />
-					{m.delete()}
-				</DropdownMenuItem>
+				{onEdit && (
+					<DropdownMenuItem onClick={onEdit}>
+						<PencilLineIcon />
+						{m.edit()}
+					</DropdownMenuItem>
+				)}
+				{onDelete && (
+					<DropdownMenuItem variant="destructive" onClick={onDelete}>
+						<Trash2Icon />
+						{m.delete()}
+					</DropdownMenuItem>
+				)}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
@@ -336,8 +340,16 @@ export function ProjectOverview({
 		}
 	}
 
+	const isOwner = members.some(
+		(member) =>
+			member.actorKind === "user" &&
+			member.actorId === currentUserId &&
+			member.role === "owner",
+	);
 	const canEditUpdate = (update: ProjectUpdate) =>
 		canWrite && update.authorUserId === currentUserId;
+	const canDeleteUpdate = (update: ProjectUpdate) =>
+		canWrite && (update.authorUserId === currentUserId || isOwner);
 
 	return (
 		<div className="flex flex-col gap-6">
@@ -470,10 +482,18 @@ export function ProjectOverview({
 											{threadTime(latest.createdAt, locale)}
 											{wasEdited(latest) && ` · ${m.project_update_edited()}`}
 										</span>
-										{canEditUpdate(latest) && (
+										{(canEditUpdate(latest) || canDeleteUpdate(latest)) && (
 											<UpdateActions
-												onEdit={() => openEdit(latest)}
-												onDelete={() => openDelete(latest)}
+												onEdit={
+													canEditUpdate(latest)
+														? () => openEdit(latest)
+														: undefined
+												}
+												onDelete={
+													canDeleteUpdate(latest)
+														? () => openDelete(latest)
+														: undefined
+												}
 											/>
 										)}
 									</header>
@@ -510,11 +530,20 @@ export function ProjectOverview({
 															<MarkdownPreview value={update.body} />
 														</div>
 													</details>
-													{canEditUpdate(update) && (
+													{(canEditUpdate(update) ||
+														canDeleteUpdate(update)) && (
 														<div className="absolute right-2 top-1.5">
 															<UpdateActions
-																onEdit={() => openEdit(update)}
-																onDelete={() => openDelete(update)}
+																onEdit={
+																	canEditUpdate(update)
+																		? () => openEdit(update)
+																		: undefined
+																}
+																onDelete={
+																	canDeleteUpdate(update)
+																		? () => openDelete(update)
+																		: undefined
+																}
 															/>
 														</div>
 													)}
