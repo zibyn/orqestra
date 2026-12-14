@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { BotIcon, ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
 import { Fragment, useState } from "react";
 import { IssueFieldInputs, IssuePicker } from "#/components/IssueForm";
+import { IssueRelations } from "#/components/IssueRelations";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -37,6 +38,7 @@ import {
 	type IssueFieldValue,
 	type IssueListSummary,
 	type IssuePriority,
+	type IssueRelationKind,
 	type IssueType,
 	memberLabel,
 	type ProjectMember,
@@ -163,6 +165,10 @@ export function IssueProperties({
 	onAddParticipant,
 	onRemoveParticipant,
 	onAssignAgent,
+	relationsBusy,
+	relationsError,
+	onAddRelation,
+	onRemoveRelation,
 }: {
 	detail: IssueDetail;
 	members: ProjectMember[];
@@ -183,6 +189,13 @@ export function IssueProperties({
 	onAddParticipant: (member: ProjectMember) => void;
 	onRemoveParticipant: (person: Person) => void;
 	onAssignAgent: (agentId: string, wake: boolean) => void;
+	relationsBusy: boolean;
+	relationsError: string;
+	onAddRelation: (
+		relatedIssueId: string,
+		kind: IssueRelationKind,
+	) => Promise<boolean>;
+	onRemoveRelation: (relationId: string) => Promise<boolean>;
 }) {
 	const locale = getLocale();
 	const issue = detail.issue;
@@ -586,6 +599,17 @@ export function IssueProperties({
 					)}
 				</div>
 			) : null}
+			<IssueRelations
+				projectId={issue.projectId}
+				currentIssueId={issue.id}
+				relations={detail.relations}
+				issues={issues}
+				canWrite={canWrite}
+				busy={relationsBusy}
+				error={relationsError}
+				onAddRelation={onAddRelation}
+				onRemoveRelation={onRemoveRelation}
+			/>
 			<div className="flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
 				<p>{m.issue_created_by({ name: createdBy })}</p>
 				<p>{threadTime(issue.createdAt, locale)}</p>

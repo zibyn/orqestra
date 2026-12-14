@@ -45,6 +45,7 @@ import {
 	dueDateParam,
 	type IssueDetail,
 	type IssueListSummary,
+	type IssueRelationKind,
 	type IssueType,
 	issueErrorText,
 	type ProjectMember,
@@ -131,6 +132,8 @@ export function IssueDetailView({
 	const [missingFields, setMissingFields] = useState<TypeField[]>([]);
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
+	const [relationsBusy, setRelationsBusy] = useState(false);
+	const [relationsError, setRelationsError] = useState("");
 	const draftRef = useRef(draft);
 	const savedRef = useRef(draft);
 	const savingRef = useRef(false);
@@ -447,6 +450,50 @@ export function IssueDetailView({
 			setPeopleError(issueErrorText(e));
 		} finally {
 			setPeopleBusy(false);
+		}
+	}
+
+	async function addRelation(
+		relatedIssueId: string,
+		kind: IssueRelationKind,
+	): Promise<boolean> {
+		setRelationsBusy(true);
+		setRelationsError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.relations.post({ relatedIssueId, kind }),
+			);
+			await router.invalidate();
+			return true;
+		} catch (e) {
+			setRelationsError(issueErrorText(e));
+			return false;
+		} finally {
+			setRelationsBusy(false);
+		}
+	}
+
+	async function removeRelation(relationId: string): Promise<boolean> {
+		setRelationsBusy(true);
+		setRelationsError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.relations({ relationId })
+					.delete(),
+			);
+			await router.invalidate();
+			return true;
+		} catch (e) {
+			setRelationsError(issueErrorText(e));
+			return false;
+		} finally {
+			setRelationsBusy(false);
 		}
 	}
 
@@ -850,6 +897,10 @@ export function IssueDetailView({
 						onAddParticipant={(member) => void addParticipant(member)}
 						onRemoveParticipant={(person) => void removeParticipant(person)}
 						onAssignAgent={(agentId, wake) => void assignAgent(agentId, wake)}
+						relationsBusy={relationsBusy}
+						relationsError={relationsError}
+						onAddRelation={addRelation}
+						onRemoveRelation={removeRelation}
 					/>
 				</div>
 			</article>

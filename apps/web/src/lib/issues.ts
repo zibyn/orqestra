@@ -91,6 +91,16 @@ export type IssueReference = {
 	status: ProjectStatus;
 };
 
+/** How an Issue relates to another, from the acting Issue's perspective. */
+export type IssueRelationKind = "blocks" | "blocked_by" | "related";
+
+/** One relation as `getIssue` returns it, with the other Issue and the perspective kind. */
+export type IssueRelation = {
+	id: string;
+	kind: IssueRelationKind;
+	issue: IssueReference;
+};
+
 export type IssueLink = {
 	id: string;
 	projectId: string;
@@ -129,6 +139,7 @@ export type IssueDetail = {
 	parent: IssueReference | null;
 	subIssues: IssueReference[];
 	progress: { total: number; done: number };
+	relations: IssueRelation[];
 	type: IssueType;
 	status: ProjectStatus;
 	participants: IssueParticipant[];
@@ -298,6 +309,8 @@ const texts: Record<string, () => string> = {
 	parent_cycle: m.issue_error_parent_cycle,
 	parent_depth: m.issue_error_parent_depth,
 	parent_limit: m.issue_error_parent_limit,
+	relation_duplicate: m.issue_error_relation_duplicate,
+	invalid_relation: m.issue_error_invalid_relation,
 	reply_depth: m.comment_reply_depth,
 };
 
