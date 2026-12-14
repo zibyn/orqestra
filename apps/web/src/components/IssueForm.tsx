@@ -1,7 +1,12 @@
 import { BotIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "#/components/ui/button";
-import { Field, FieldLabel } from "#/components/ui/field";
+import {
+	Field,
+	FieldDescription,
+	FieldGroup,
+	FieldLabel,
+} from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -54,36 +59,46 @@ export function IssueFieldInputs({
 			</p>
 		);
 	return (
-		<div className="flex flex-col gap-3">
-			{fields.map((field) => (
-				<div key={field.id} className="flex flex-col gap-1.5">
-					<span className="text-sm font-medium">
-						{field.name}
-						{field.required && <span className="text-destructive"> *</span>}
-						<span className="pl-2 text-xs font-normal text-muted-foreground">
-							{fieldTypeLabels[field.type]()}
-						</span>
-					</span>
-					<FieldInput
-						field={field}
-						value={values[field.key]}
-						members={members}
-						disabled={disabled}
-						onChange={(value) => onChange(field.key, value)}
-					/>
-				</div>
-			))}
-		</div>
+		<FieldGroup className="gap-3">
+			{fields.map((field) => {
+				const id = `issue-field-${field.id}`;
+				return (
+					<Field
+						key={field.id}
+						className="gap-1.5"
+						data-disabled={disabled || undefined}
+					>
+						<FieldLabel
+							htmlFor={field.type === "multi_select" ? undefined : id}
+						>
+							{field.name}
+							{field.required && <span className="text-destructive"> *</span>}
+						</FieldLabel>
+						<FieldDescription>{fieldTypeLabels[field.type]()}</FieldDescription>
+						<FieldInput
+							id={id}
+							field={field}
+							value={values[field.key]}
+							members={members}
+							disabled={disabled}
+							onChange={(value) => onChange(field.key, value)}
+						/>
+					</Field>
+				);
+			})}
+		</FieldGroup>
 	);
 }
 
 function FieldInput({
+	id,
 	field,
 	value,
 	members,
 	disabled,
 	onChange,
 }: {
+	id: string;
 	field: TypeField;
 	value: unknown;
 	members: ProjectMember[];
@@ -92,15 +107,12 @@ function FieldInput({
 }) {
 	if (field.type === "checkbox")
 		return (
-			<span className="flex items-center gap-2 text-sm">
-				<Switch
-					aria-label={field.name}
-					checked={value === true}
-					disabled={disabled}
-					onCheckedChange={(checked) => onChange(checked)}
-				/>
-				<span>{field.name}</span>
-			</span>
+			<Switch
+				id={id}
+				checked={value === true}
+				disabled={disabled}
+				onCheckedChange={(checked) => onChange(checked)}
+			/>
 		);
 	if (field.type === "select")
 		return (
@@ -112,7 +124,7 @@ function FieldInput({
 				value={typeof value === "string" && value ? value : null}
 				onValueChange={(next) => onChange(next ?? "")}
 			>
-				<SelectTrigger disabled={disabled} aria-label={field.name}>
+				<SelectTrigger id={id} disabled={disabled}>
 					<SelectValue placeholder={m.field_type_select()} />
 				</SelectTrigger>
 				<SelectContent>
@@ -164,7 +176,7 @@ function FieldInput({
 				value={typeof value === "string" && value ? value : null}
 				onValueChange={(next) => onChange(next ?? "")}
 			>
-				<SelectTrigger disabled={disabled} aria-label={field.name}>
+				<SelectTrigger id={id} disabled={disabled}>
 					<SelectValue placeholder={m.field_type_person()} />
 				</SelectTrigger>
 				<SelectContent>
@@ -184,8 +196,8 @@ function FieldInput({
 	if (field.type === "date")
 		return (
 			<Input
+				id={id}
 				type="date"
-				aria-label={field.name}
 				disabled={disabled}
 				value={typeof value === "string" ? value : ""}
 				onChange={(event) => onChange(event.currentTarget.value)}
@@ -193,6 +205,7 @@ function FieldInput({
 		);
 	return (
 		<Input
+			id={id}
 			type={
 				field.type === "number"
 					? "number"
@@ -200,7 +213,6 @@ function FieldInput({
 						? "url"
 						: "text"
 			}
-			aria-label={field.name}
 			disabled={disabled}
 			value={value === undefined || value === null ? "" : String(value)}
 			onChange={(event) => onChange(event.currentTarget.value)}
@@ -515,23 +527,25 @@ export function IssueForm({
 			)}
 		>
 			{!dialog && <h2 className="font-medium">{m.issue_new()}</h2>}
-			{dialog && (
-				<>
-					{titleField}
-					{bodyField}
-					{typeStatusFields}
-				</>
-			)}
-			{!dialog && (
-				<>
-					{typeStatusFields}
-					{titleField}
-					{bodyField}
-				</>
-			)}
-			{priorityDueFields}
-			{participantsField}
-			{customFields}
+			<FieldGroup className={cn(dialog ? "gap-2" : "gap-3")}>
+				{dialog && (
+					<>
+						{titleField}
+						{bodyField}
+						{typeStatusFields}
+					</>
+				)}
+				{!dialog && (
+					<>
+						{typeStatusFields}
+						{titleField}
+						{bodyField}
+					</>
+				)}
+				{priorityDueFields}
+				{participantsField}
+				{customFields}
+			</FieldGroup>
 			{actions}
 		</form>
 	);

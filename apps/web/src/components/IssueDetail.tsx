@@ -22,6 +22,14 @@ import {
 	BreadcrumbSeparator,
 } from "#/components/ui/breadcrumb";
 import { Button } from "#/components/ui/button";
+import {
+	Field,
+	FieldError,
+	FieldGroup,
+	FieldLabel,
+	FieldLegend,
+	FieldSet,
+} from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { Textarea } from "#/components/ui/textarea";
 import { api, ok } from "#/lib/api";
@@ -605,11 +613,7 @@ export function IssueDetailView({
 							)}
 						</div>
 					</div>
-					{error && (
-						<p role="alert" className="text-sm text-destructive">
-							{error}
-						</p>
-					)}
+					{error && <FieldError>{error}</FieldError>}
 				</header>
 
 				{!canWrite && (
@@ -627,10 +631,15 @@ export function IssueDetailView({
 								<TypeMark type={type} />
 							</span>
 							{canWrite ? (
-								<div className="flex min-w-0 flex-1 flex-col gap-1">
+								<Field
+									data-invalid={saveErrorTarget === "title" ? true : undefined}
+									className="min-w-0 flex-1 gap-1"
+								>
+									<FieldLabel htmlFor="issue-detail-title" className="sr-only">
+										{m.issue_title()}
+									</FieldLabel>
 									<Input
 										id="issue-detail-title"
-										aria-label={m.issue_title()}
 										value={draft.title}
 										maxLength={200}
 										aria-invalid={
@@ -643,11 +652,9 @@ export function IssueDetailView({
 										onBlur={() => void saveRef.current()}
 									/>
 									{saveErrorTarget === "title" && saveError && (
-										<p role="alert" className="px-2 text-sm text-destructive">
-											{saveError}
-										</p>
+										<FieldError className="px-2">{saveError}</FieldError>
 									)}
-								</div>
+								</Field>
 							) : (
 								<h1
 									id="issue-detail-title"
@@ -659,9 +666,15 @@ export function IssueDetailView({
 						</div>
 
 						{canWrite ? (
-							<div className="flex flex-col gap-1">
+							<Field
+								data-invalid={saveErrorTarget === "body" ? true : undefined}
+								className="gap-1"
+							>
+								<FieldLabel htmlFor="issue-detail-body" className="sr-only">
+									{m.issue_body()}
+								</FieldLabel>
 								<Textarea
-									aria-label={m.issue_body()}
+									id="issue-detail-body"
 									value={draft.body}
 									rows={3}
 									placeholder={m.issue_body_placeholder()}
@@ -673,11 +686,9 @@ export function IssueDetailView({
 									onBlur={() => void saveRef.current()}
 								/>
 								{saveErrorTarget === "body" && saveError && (
-									<p role="alert" className="text-sm text-destructive">
-										{saveError}
-									</p>
+									<FieldError>{saveError}</FieldError>
 								)}
-							</div>
+							</Field>
 						) : issue.body ? (
 							<p className="whitespace-pre-wrap text-sm leading-relaxed">
 								{issue.body}
@@ -688,8 +699,10 @@ export function IssueDetailView({
 							</p>
 						)}
 
-						<section className="flex flex-col gap-3 rounded-xl border p-4">
-							<h2 className="text-sm font-medium">{m.issue_custom_fields()}</h2>
+						<FieldSet className="flex min-w-0 flex-col gap-3 rounded-xl border p-4">
+							<FieldLegend variant="label" className="mb-0 text-sm font-medium">
+								{m.issue_custom_fields()}
+							</FieldLegend>
 							{canWrite ? (
 								<IssueFieldInputs
 									fields={fields}
@@ -712,19 +725,19 @@ export function IssueDetailView({
 									{m.issue_custom_fields_none()}
 								</p>
 							) : (
-								<dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-4 gap-y-2 text-sm">
-									{detail.fields.map((field) => (
-										<Fragment key={field.id}>
-											<dt className="text-muted-foreground">{field.name}</dt>
-											<dd>{fieldText(field, members, locale)}</dd>
-										</Fragment>
-									))}
-								</dl>
+								<FieldGroup>
+									<dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-4 gap-y-2 text-sm">
+										{detail.fields.map((field) => (
+											<Fragment key={field.id}>
+												<dt className="text-muted-foreground">{field.name}</dt>
+												<dd>{fieldText(field, members, locale)}</dd>
+											</Fragment>
+										))}
+									</dl>
+								</FieldGroup>
 							)}
 							{saveErrorTarget === "fields" && saveError && (
-								<p role="alert" className="text-sm text-destructive">
-									{saveError}
-								</p>
+								<FieldError>{saveError}</FieldError>
 							)}
 							{missingFields.length > 0 && (
 								<div
@@ -739,7 +752,7 @@ export function IssueDetailView({
 									</ul>
 								</div>
 							)}
-						</section>
+						</FieldSet>
 
 						<Links
 							projectId={project.id}
