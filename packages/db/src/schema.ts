@@ -273,6 +273,10 @@ export const issue = pgTable(
 			.references(() => project.id, { onDelete: "cascade" }),
 		// immutable, unique within its Project, shown as #N; never reused after deletion
 		number: integer("number").notNull(),
+		// the Parent Issue in the same Project; deleting it unparents its direct children
+		parentId: uuid("parent_id").references((): AnyPgColumn => issue.id, {
+			onDelete: "set null",
+		}),
 		// no cascade: a Type in use cannot be deleted
 		typeId: uuid("type_id")
 			.notNull()
@@ -312,6 +316,8 @@ export const issue = pgTable(
 			sql`char_length(${table.title}) between 1 and 200`,
 		),
 		check("issue_body_length", sql`char_length(${table.body}) <= 20000`),
+		check("issue_parent_not_self", sql`${table.parentId} <> ${table.id}`),
+		index("issue_parent_idx").on(table.projectId, table.parentId),
 		index("issue_project_idx").on(
 			table.projectId,
 			table.statusId,
@@ -397,6 +403,7 @@ export type ProjectEventKind =
 	| "status_changed"
 	| "issue_participant_added"
 	| "issue_participant_removed"
+	| "issue_parent_changed"
 	| "link_added"
 	| "link_removed"
 	| "run_started"
@@ -830,6 +837,7 @@ export const projectEvent = pgTable(
 			sql`${table.kind} in (
 				'issue_created', 'issue_deleted', 'status_changed',
 				'issue_participant_added', 'issue_participant_removed',
+				'issue_parent_changed',
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
 				'member_added', 'member_removed', 'member_role_changed'
