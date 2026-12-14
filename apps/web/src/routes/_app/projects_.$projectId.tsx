@@ -5,6 +5,8 @@ import {
 	notFound,
 	Outlet,
 	useNavigate,
+	useRouter,
+	useRouterState,
 } from "@tanstack/react-router";
 import { ClipboardListIcon, PlusIcon, SettingsIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -186,6 +188,7 @@ function ProjectView() {
 	const { user } = app.useRouteContext();
 	const { agents } = app.useLoaderData();
 	const navigate = useNavigate();
+	const router = useRouter();
 	const routeNavigate = Route.useNavigate();
 	const search = Route.useSearch();
 	const { tab: tabParam, section } = search;
@@ -200,6 +203,11 @@ function ProjectView() {
 		null,
 	);
 	const issueView = parseIssueView(search);
+	// the Issue overlay covers the list and owns j/k and Esc while it is open
+	const overlayOpen = useRouterState({
+		select: (state) =>
+			state.location.pathname.startsWith(`/projects/${project.id}/issues/`),
+	});
 
 	// every filter or display change starts with no highlight and leaves a history entry, so Back restores it
 	const setIssueView = useCallback(
@@ -274,8 +282,22 @@ function ProjectView() {
 			setHighlightedIssueId(null);
 	}, [highlightedIssueId, highlightOrder]);
 
+	// closing the overlay clears the highlight and returns focus to the row it was opened from
+	// biome-ignore lint/correctness/useExhaustiveDependencies: this follows the overlay opening and closing only
 	useEffect(() => {
-		if (tab !== "issues") return;
+		if (overlayOpen) return;
+		const issueId = highlightedIssueId;
+		setHighlightedIssueId(null);
+		if (!issueId) return;
+		document
+			.querySelector<HTMLElement>(
+				`a[href^="/projects/${project.id}/issues/${issueId}"]`,
+			)
+			?.focus();
+	}, [overlayOpen]);
+
+	useEffect(() => {
+		if (tab !== "issues" || overlayOpen) return;
 		function onKeyDown(event: KeyboardEvent) {
 			if (
 				event.defaultPrevented ||
@@ -314,7 +336,14 @@ function ProjectView() {
 		}
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [tab, highlightOrder, highlightedIssueId, navigate, project.id]);
+	}, [
+		tab,
+		overlayOpen,
+		highlightOrder,
+		highlightedIssueId,
+		navigate,
+		project.id,
+	]);
 
 	return (
 		<div className="relative flex min-h-0 w-full flex-1 flex-col">
@@ -454,6 +483,8 @@ function ProjectView() {
 												currentUserId={user.id}
 												onCreated={(issueId) => {
 													setNewIssue(false);
+													// the overlay reads the list from this layout, so refresh it for the new Issue's position
+													void router.invalidate();
 													void navigate({
 														to: "/projects/$projectId/issues/$issueId",
 														params: { projectId: project.id, issueId },

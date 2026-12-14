@@ -1,17 +1,18 @@
 import { createFileRoute, getRouteApi, notFound } from "@tanstack/react-router";
 import { IssueDetailView } from "#/components/IssueDetail";
 import { api, ok } from "#/lib/api";
-import type { TypeFields } from "#/lib/issues";
+import {
+	filterIssues,
+	groupIssues,
+	orderIssues,
+	parseIssueView,
+} from "#/lib/project-view";
 
 export const Route = createFileRoute(
 	"/_app/projects_/$projectId/issues/$issueId",
 )({
+	// the parent layout already loads the Project, Statuses, Types and Members; only the detail is ours
 	loader: async ({ params }) => {
-		const project = await api().api.projects({ id: params.projectId }).get();
-		if (project.error) {
-			if (project.error.status === 404) throw notFound();
-			throw project.error;
-		}
 		const issue = await api()
 			.api.projects({ id: params.projectId })
 			.issues({ issueId: params.issueId })
@@ -20,60 +21,58 @@ export const Route = createFileRoute(
 			if ((issue.error as { status?: number }).status === 404) throw notFound();
 			throw issue.error;
 		}
-		if (!project.data || !issue.data) throw notFound();
-		const [statuses, types, members, comments] = await Promise.all([
-			ok(api().api.projects({ id: params.projectId }).statuses.get()),
-			ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
-			ok(api().api.projects({ id: params.projectId }).members.get()),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.issues({ issueId: params.issueId })
-					.comments.get({ query: { limit: 100 } }),
-			),
-		]);
-		const typeFieldLists = await Promise.all(
-			types.map((type) =>
-				ok(
-					api()
-						.api.projects({ id: params.projectId })
-						["issue-types"]({ typeId: type.id })
-						.fields.get(),
-				),
-			),
+		if (!issue.data) throw notFound();
+		const comments = await ok(
+			api()
+				.api.projects({ id: params.projectId })
+				.issues({ issueId: params.issueId })
+				.comments.get({ query: { limit: 100 } }),
 		);
-		const typeFields: TypeFields = Object.fromEntries(
-			types.map((type, index) => [type.id, typeFieldLists[index]]),
-		);
-		return {
-			project: project.data,
-			detail: issue.data,
-			statuses,
-			types,
-			typeFields,
-			members,
-			comments,
-		};
+		return { detail: issue.data, comments };
 	},
 	component: IssuePage,
 });
 
 const app = getRouteApi("/_app");
+const projectRoute = getRouteApi("/_app/projects_/$projectId");
 
 function IssuePage() {
-	const { project, detail, statuses, types, typeFields, members, comments } =
-		Route.useLoaderData();
+	const { detail, comments } = Route.useLoaderData();
+	const { project, issues, statuses, members } = projectRoute.useLoaderData();
+	const search = projectRoute.useSearch();
 	const { user } = app.useRouteContext();
+	const issueView = parseIssueView(search);
+	const myAgentIds = members
+		.filter(
+			(member) =>
+				member.actorKind === "agent" && member.sponsorUserId === user.id,
+		)
+		.map((member) => member.actorId);
+	const ordered = orderIssues(
+		filterIssues(issues, issueView, { currentUserId: user.id, myAgentIds }),
+		issueView.order,
+	);
+	// j/k and the previous/next controls walk the order the list or board shows
+	const issueOrder =
+		issueView.view === "board"
+			? [...statuses]
+					.sort((a, b) => a.position - b.position)
+					.flatMap((status) =>
+						ordered
+							.filter((issue) => issue.statusId === status.id)
+							.map((issue) => issue.id),
+					)
+			: groupIssues(ordered, issueView.group, { statuses, members }).flatMap(
+					(group) => group.issues.map((issue) => issue.id),
+				);
 	return (
 		<div className="absolute inset-0 flex flex-col bg-background">
 			<IssueDetailView
 				project={project}
 				detail={detail}
-				statuses={statuses}
-				types={types}
-				typeFields={typeFields}
 				members={members}
 				comments={comments}
+				issueOrder={issueOrder}
 				currentUserId={user.id}
 				canWrite={project.state === "active" && project.myRole !== "viewer"}
 			/>
