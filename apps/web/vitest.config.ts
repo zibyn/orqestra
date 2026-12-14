@@ -11,4 +11,8 @@ export default defineConfig({
 			strategy: ["cookie", "baseLocale"],
 		}),
 	],
+	// local date helpers are tested against a fixed zone, so results don't depend on the runner's TZ
+	test: {
+		env: { TZ: "UTC" },
+	},
 });
