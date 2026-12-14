@@ -22,6 +22,7 @@ import {
 	link,
 	message,
 	messageMention,
+	messageReference,
 	project,
 	projectEvent,
 	projectMember,
@@ -132,6 +133,7 @@ import { tasksOf } from "./tasks.ts";
 import { cancelTimer } from "./timers.ts";
 import {
 	deleteKeys,
+	MAX_QUOTED_BYTES,
 	sendAttachments,
 	storeAttachment,
 	sweepPendingFiles,
@@ -321,6 +323,7 @@ type Read = Pick<
 	/** The User whose Conversation it is: a shared Project Conversation keeps its creator. */
 	createdBy: string;
 	projectId: string | null;
+	contextProjectId: string | null;
 	messages: Shown[];
 	pending: Shown[];
 	compactedBefore: number[];
@@ -400,6 +403,9 @@ async function writableProjectOrThrow(userId: string, projectId: string) {
 	);
 }
 
+/** A Conversation's Project, joined beside it for the sidebar: a Project Thread's or a private Project Conversation's. */
+const contextProject = alias(project, "context_project");
+
 /** What a Conversation's list shows; `projectName` comes from the Project joined beside it. */
 const listed = {
 	id: conversation.id,
@@ -414,6 +420,8 @@ const listed = {
 	// both null for a personal Conversation
 	projectId: conversation.projectId,
 	projectName: project.name,
+	// the Project a private Project Conversation is about; null for a personal Conversation and a Project Thread
+	contextProjectName: contextProject.name,
 };
 
 /** What of the capabilities Conversations use. */
@@ -2004,6 +2012,8 @@ export function createConversations({
 		attachments?: string[];
 		/** The comment this replies to; one level only. */
 		replyToId?: number;
+		/** The Issues and Project Files this message references; only a private Project Conversation may carry them. */
+		references?: { issueIds?: string[]; fileIds?: string[] };
 		/** Who the message names; the sender resolves the names. */
 		mentions?: { actorKind: ProjectMemberKind; actorId: string }[];
 		/** Ask an Agent in the Thread to reply; false (the default) is a comment that does not wake one. */
@@ -2020,6 +2030,241 @@ export function createConversations({
 		 */
 		session?: { kind: IntegrationKind; id: string };
 	};
+
+	/** A text File's content, up to MAX_QUOTED_BYTES; undefined when storage no longer has it. */
+	async function quotedText(key: string) {
+		const object = await store.get(key);
+		if (!object) return undefined;
+		const reader = object.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let size = 0;
+		try {
+			while (size < MAX_QUOTED_BYTES) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				const take = value.subarray(
+					0,
+					Math.min(value.byteLength, MAX_QUOTED_BYTES - size),
+				);
+				chunks.push(take);
+				size += take.byteLength;
+			}
+		} finally {
+			await reader.cancel().catch(() => {});
+		}
+		return new TextDecoder().decode(Buffer.concat(chunks));
+	}
+
+	/** A reference block's attributes keep the text they quote from closing the tag. */
+	const quoteAttribute = (text: string) =>
+		text
+			.replace(/&/g, "&amp;")
+			.replace(/"/g, "&quot;")
+			.replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;");
+
+	/**
+	 * A private Project Conversation's references, validated as the Project's own: the chips the web shows, and the
+	 * block the Agent reads, with each Issue's title, body and Status and each text File's content.
+	 */
+	async function projectReferences(
+		projectId: string,
+		references: SendInput["references"],
+	) {
+		const issueIds = [...new Set(references?.issueIds ?? [])];
+		const fileIds = [...new Set(references?.fileIds ?? [])];
+		const chips: {
+			subjectKind: "issue" | "file";
+			subjectId: string;
+			title: string;
+		}[] = [];
+		const blocks: string[] = [];
+		if (issueIds.length) {
+			const issues = await db
+				.select({
+					id: issue.id,
+					title: issue.title,
+					body: issue.body,
+					status: issueStatus.name,
+				})
+				.from(issue)
+				.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+				.where(
+					and(eq(issue.projectId, projectId), inArray(issue.id, issueIds)),
+				);
+			if (issues.length !== issueIds.length)
+				throw new ConversationError(
+					"Issue not found",
+					"references",
+					"not_found",
+				);
+			const byId = new Map(issues.map((row) => [row.id, row]));
+			for (const id of issueIds) {
+				const row = byId.get(id) as (typeof issues)[number];
+				chips.push({ subjectKind: "issue", subjectId: id, title: row.title });
+				blocks.push(
+					`<issue id="${id}" title="${quoteAttribute(row.title)}" status="${quoteAttribute(row.status)}">\n${row.body}\n</issue>`,
+				);
+			}
+		}
+		if (fileIds.length) {
+			const files = await db
+				.select({
+					id: libraryFile.id,
+					name: libraryFile.name,
+					kind: libraryFile.kind,
+					key: libraryFile.key,
+				})
+				.from(libraryFile)
+				.where(
+					and(
+						eq(libraryFile.projectId, projectId),
+						eq(libraryFile.scope, "library"),
+						inArray(libraryFile.id, fileIds),
+					),
+				);
+			if (files.length !== fileIds.length)
+				throw new ConversationError(
+					"File not found",
+					"references",
+					"not_found",
+				);
+			const byId = new Map(files.map((row) => [row.id, row]));
+			for (const id of fileIds) {
+				const row = byId.get(id) as (typeof files)[number];
+				chips.push({ subjectKind: "file", subjectId: id, title: row.name });
+				const content =
+					row.kind === "text" ? await quotedText(row.key) : undefined;
+				blocks.push(
+					content === undefined
+						? `<file name="${quoteAttribute(row.name)}" binary="true" />`
+						: `<file name="${quoteAttribute(row.name)}">\n${content}\n</file>`,
+				);
+			}
+		}
+		return {
+			chips,
+			block: blocks.length
+				? `<references>\n${blocks.join("\n")}\n</references>`
+				: "",
+		};
+	}
+
+	/**
+	 * Sends one User message into a private Project Conversation: personal, so a Viewer writes too; the Agent is
+	 * woken and sees the Project Brief and the referenced Issues and Files. A Run already going takes it at its next
+	 * step boundary, with the reference rows written when `drain` writes the message.
+	 */
+	async function sendProjectConversation(
+		userId: string,
+		input: SendInput,
+		existing: typeof conversation.$inferSelect,
+		cfg: Snapshots,
+	) {
+		const { chips, block } = await projectReferences(
+			existing.contextProjectId as string,
+			input.references,
+		);
+		const turn = resolveTurn(
+			cfg,
+			existing.agentId ?? cfg.defaultAgent?.id,
+			input,
+		);
+		if (!turn)
+			throw new ConversationError(
+				"This Agent is offline",
+				"agentId",
+				"agent_offline",
+			);
+		if ((await spendingLimitStatus(userId))?.reached)
+			throw new ConversationError(
+				SPENDING_LIMIT_USED_UP,
+				"text",
+				"spending_limit_reached",
+			);
+		const content = await expandSkill(cfg, turn.agent, input.text);
+		const attached = await sendAttachments(
+			{ store, orrery },
+			existing.id,
+			input.attachments ?? [],
+			{
+				sandboxProvider: cfg.sandboxProvider,
+				parse: !!turn.agent.tools.includes("parse") && !!cfg.tools.parse,
+			},
+		);
+		const parts = [{ type: "text" as const, text: content }];
+		if (attached) parts.push({ type: "text" as const, text: attached.text });
+		if (block) parts.push({ type: "text" as const, text: block });
+		const messageValue = {
+			role: "user" as const,
+			content: parts.length === 1 ? content : parts,
+			...(attached ? { attachments: attached.attachments } : {}),
+			...(chips.length ? { references: chips } : {}),
+			timestamp: Date.now(),
+		};
+		const running = existing.status === "running";
+		const result = await db.transaction(async (tx) => {
+			await lockRoot(tx, existing.id);
+			await tx
+				.update(conversation)
+				.set({
+					actorId: userId,
+					subagentsSinceUser: 0,
+					timerRingsSinceUser: 0,
+					awaitingReply: false,
+					unattended: !!input.origin,
+				})
+				.where(eq(conversation.id, existing.id));
+			if (running) {
+				await tx.insert(inbox).values({
+					conversationId: existing.id,
+					message: {
+						...messageValue,
+						_threadAuthor: {
+							actorKind: "user" as const,
+							actorId: userId,
+							mentions: [],
+							references: chips.map(({ subjectKind, subjectId }) => ({
+								subjectKind,
+								subjectId,
+							})),
+						},
+					},
+					model: modelRef(turn.model),
+					thinkingLevel: turn.thinking,
+					origin: input.origin,
+					wake: true,
+				});
+				return { id: existing.id, messageId: undefined as number | undefined };
+			}
+			const [row] = await tx
+				.insert(message)
+				.values({
+					conversationId: existing.id,
+					authorKind: "user",
+					authorId: userId,
+					message: messageValue,
+					model: modelRef(turn.model),
+					thinkingLevel: turn.thinking,
+					origin: input.origin,
+				})
+				.returning({ id: message.id });
+			if (chips.length)
+				await tx
+					.insert(messageReference)
+					.values(
+						chips.map(({ subjectKind, subjectId }) => ({
+							messageId: row.id,
+							subjectKind,
+							subjectId,
+						})),
+					)
+					.onConflictDoNothing();
+			return { id: existing.id, messageId: row.id as number | undefined };
+		});
+		await ensureRun(result.id, !!result.messageId);
+		return result;
+	}
 
 	/**
 	 * Sends one User message into a Project Thread. A comment is written with its author and starts no Run; a comment
@@ -2312,6 +2557,98 @@ export function createConversations({
 			);
 		}
 		return { id: result.id, messageId: result.messageId };
+	}
+
+	/**
+	 * A private Conversation about the Project, with the Agent its Run works as. The User may have many, and a Viewer
+	 * writes their own; a non-Member reads as missing, and an Agent that is not a pickable Project Agent Member is refused.
+	 */
+	async function createProjectConversation(
+		userId: string,
+		projectId: string,
+		input: { agentId: string },
+	) {
+		await requireMember("user", userId, projectId);
+		const [member] = await db
+			.select({ actorId: projectMember.actorId })
+			.from(projectMember)
+			.where(
+				and(
+					eq(projectMember.projectId, projectId),
+					eq(projectMember.actorKind, "agent"),
+					eq(projectMember.actorId, input.agentId),
+				),
+			);
+		if (!member)
+			throw new ProjectError(
+				"This Agent is not a Member of the Project",
+				"agentId",
+				"agent_not_pickable",
+			);
+		const cfg = await config();
+		if (!cfg.agents.find((a) => a.id === input.agentId)?.pickable)
+			throw new ProjectError(
+				"This Agent cannot be picked",
+				"agentId",
+				"agent_not_pickable",
+			);
+		const [row] = await db
+			.insert(conversation)
+			.values({
+				userId,
+				actorId: userId,
+				contextProjectId: projectId,
+				agentId: input.agentId,
+			})
+			.returning({ id: conversation.id });
+		return { id: row.id };
+	}
+
+	/**
+	 * The caller's private Conversations about the Project, newest first; another Member's, the Owner's and an
+	 * Admin's included, are not listed.
+	 */
+	async function listProjectConversations(userId: string, projectId: string) {
+		await requireMember("user", userId, projectId);
+		const unreadAfter = sql`coalesce((
+			select tr.last_read_message_id from thread_read tr
+			where tr.conversation_id = "conversation"."id" and tr.user_id = ${userId}
+		), 0)`;
+		const unreadCount = sql<number>`(
+			select count(*)::int from message m
+			where m.conversation_id = "conversation"."id" and m.id > ${unreadAfter}
+		)`;
+		const rows = await db
+			.select({
+				id: conversation.id,
+				title: conversation.title,
+				agentId: conversation.agentId,
+				unread: conversation.unread,
+				unreadCount,
+				createdAt: conversation.createdAt,
+				updatedAt: conversation.updatedAt,
+			})
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.contextProjectId, projectId),
+					eq(conversation.userId, userId),
+					isNull(conversation.parentId),
+					isNull(conversation.scheduledTaskId),
+				),
+			)
+			.orderBy(desc(conversation.updatedAt), desc(conversation.id));
+		const cfg = await config();
+		return rows.map((row) => ({
+			...row,
+			agent: row.agentId
+				? {
+						id: row.agentId,
+						name:
+							cfg.agents.find((a) => a.id === row.agentId)?.name ?? row.agentId,
+					}
+				: null,
+		}));
 	}
 
 	/**
@@ -2783,8 +3120,13 @@ export function createConversations({
 				.select(listed)
 				.from(conversation)
 				.leftJoin(project, eq(project.id, conversation.projectId))
-				// personal Conversations only: Project Threads come from `listThreads` / `listProject`.
-				// A Subagent's Conversation shows only within its parent, a Firing's under its Scheduled Task.
+				.leftJoin(
+					contextProject,
+					eq(contextProject.id, conversation.contextProjectId),
+				)
+				// personal Conversations and private Project Conversations only: Project Threads come from
+				// `listThreads` / `listProject`. A Subagent's Conversation shows only within its parent, a Firing's
+				// under its Scheduled Task.
 				.where(
 					and(
 						isNull(conversation.projectId),
@@ -2832,6 +3174,8 @@ export function createConversations({
 		listIssueComments,
 		sendIssueComment,
 		setIssueAgent,
+		createProjectConversation,
+		listProjectConversations,
 
 		async get(userId: string, id: string) {
 			// one statement, so one snapshot: a write across tables shows whole or not at all, such as a Background Call's end and its Notification
@@ -2842,6 +3186,7 @@ export function createConversations({
 				select ${conversation.id}, ${conversation.agentId} "agentId", ${conversation.title}, ${conversation.status}, ${conversation.failure},
 					${conversation.userId} "createdBy",
 					${conversation.incognito}, ${conversation.unread}, ${conversation.awaitingReply} "awaitingReply", ${conversation.projectId} "projectId",
+					${conversation.contextProjectId} "contextProjectId",
 					(select coalesce(json_agg(json_build_object('id', ${message.id}, 'message', ${message.message}, 'model', ${message.model},
 						'thinkingLevel', ${message.thinkingLevel}, 'subagentId', ${message.subagentId}, 'backgroundCallId', ${message.backgroundCallId},
 						'origin', ${message.origin}, 'queued', false) order by ${message.id}), '[]')
@@ -2875,9 +3220,14 @@ export function createConversations({
 				timer: set,
 				calls,
 				projectId,
+				contextProjectId,
 				...conv
 			} = read;
-			const owner = projectId ? await getProject(userId, projectId) : undefined;
+			// a private Project Conversation is about its Project, while never a Thread in it
+			const scopeProjectId = projectId ?? contextProjectId;
+			const owner = scopeProjectId
+				? await getProject(userId, scopeProjectId)
+				: undefined;
 			const cfg = await config();
 			return {
 				id: conv.id,
@@ -2890,16 +3240,19 @@ export function createConversations({
 				incognito: conv.incognito,
 				unread: conv.unread,
 				awaitingReply: conv.awaitingReply,
-				/** The Project, the User's role and whether it is read-only; null for a personal Conversation. */
+				/** The Project the Conversation is about, its User's role and whether it is read-only; null otherwise. */
 				project:
-					owner && projectId
+					owner && scopeProjectId
 						? {
-								id: projectId,
+								id: scopeProjectId,
 								name: owner.name,
 								role: owner.role,
 								state: owner.state,
 							}
 						: null,
+				/** A private Project Conversation: only its User reads it, never the Project's other Members. */
+				private: !!contextProjectId,
+				contextProjectId,
 				// the Agent was removed from config or has no Model left
 				readOnly: !resolveTurn(cfg, conv.agentId),
 				messages: [...messages, ...pending].map((m) => ({
@@ -3110,6 +3463,16 @@ export function createConversations({
 					"not_found",
 				);
 			if (existing) await writableConversationOrThrow(userId, existing);
+			// only a private Project Conversation references Issues and Project Files
+			if (input.references && !existing?.contextProjectId)
+				throw new ConversationError(
+					"Only a Project conversation may reference Issues and Files",
+					"references",
+					"references_not_allowed",
+				);
+			// a private Project Conversation sends as personal, with its Project's references and the Agent woken
+			if (existing?.contextProjectId)
+				return (await sendProjectConversation(userId, input, existing, cfg)).id;
 			// a Project Thread has its own send rules: comments, mentions and waking its Agent
 			if (existing?.projectId || (!existing && input.projectId))
 				return (await sendThread(userId, input, existing, cfg)).id;

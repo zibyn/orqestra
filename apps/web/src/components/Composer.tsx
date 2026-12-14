@@ -2,7 +2,7 @@ import { MAX_UPLOAD_BYTES } from "@orqestra/conversations/shared";
 import { invokedSkill } from "@orqestra/skills/shared";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
-import { FileIcon, PlusIcon, XIcon } from "lucide-react";
+import { BookmarkIcon, FileIcon, PlusIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import {
 	PromptInput,
@@ -21,6 +21,14 @@ import {
 	AttachmentMedia,
 	AttachmentTitle,
 } from "#/components/ui/attachment";
+import {
+	DropdownMenu,
+	DropdownMenuCheckboxItem,
+	DropdownMenuContent,
+	DropdownMenuLabel,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu";
 import { InputGroupButton } from "#/components/ui/input-group";
 import { type Api, api, ok } from "#/lib/api";
 import { tooLarge, UploadError } from "#/lib/uploads";
@@ -45,6 +53,12 @@ export const pickModel = (options: ModelOptions, ref?: string) =>
 	options.models[0];
 export type Choice = { model?: string; thinking?: Level };
 
+/** The Issues and Project Files a private Project Conversation may reference. */
+export type ReferenceOptions = {
+	issues: { id: string; title: string }[];
+	files: { id: string; name: string }[];
+};
+
 export const levelLabels: Record<Level, () => string> = {
 	off: m.thinking_off,
 	minimal: m.thinking_minimal,
@@ -65,6 +79,7 @@ export function Composer({
 	manyAgents,
 	initial,
 	running,
+	references,
 	onSend,
 	onStop,
 }: {
@@ -75,13 +90,23 @@ export function Composer({
 	/** Last message's pick; a Model no longer enabled falls back to the default one. */
 	initial?: Choice;
 	running: boolean;
+	/** The Issues and Project Files this Conversation may reference; none for a personal Conversation. */
+	references?: ReferenceOptions;
 	onSend: (
-		message: Required<Choice> & { text: string; files: File[] },
+		message: Required<Choice> & {
+			text: string;
+			files: File[];
+			references?: { issueIds?: string[]; fileIds?: string[] };
+		},
 	) => Promise<unknown>;
 	onStop: () => void;
 }) {
 	const [text, setText] = useState("");
 	const [files, setFiles] = useState<File[]>([]);
+	const [selected, setSelected] = useState<{
+		issueIds: string[];
+		fileIds: string[];
+	}>({ issueIds: [], fileIds: [] });
 	const picker = useRef<HTMLInputElement>(null);
 	const [picked, setPicked] = useState<Choice>(initial ?? {});
 	const [error, setError] = useState("");
@@ -110,6 +135,25 @@ export function Composer({
 	const [active, setActive] = useState(0);
 	const highlighted = matches[Math.min(active, matches.length - 1)];
 	const pick = (name: string) => setText(`/skill:${name} `);
+	const chips = [
+		...selected.issueIds.map((id) => ({
+			kind: "issue" as const,
+			id,
+			title: references?.issues.find((issue) => issue.id === id)?.title ?? "",
+		})),
+		...selected.fileIds.map((id) => ({
+			kind: "file" as const,
+			id,
+			title: references?.files.find((file) => file.id === id)?.name ?? "",
+		})),
+	];
+	const toggle = (kind: "issueIds" | "fileIds", id: string) =>
+		setSelected((current) => ({
+			...current,
+			[kind]: current[kind].includes(id)
+				? current[kind].filter((candidate) => candidate !== id)
+				: [...current[kind], id],
+		}));
 
 	return (
 		<div className="mx-auto w-full max-w-3xl px-4 pb-4">
@@ -136,9 +180,23 @@ export function Composer({
 					setSending(true);
 					setError("");
 					try {
-						await onSend({ text, model: model.ref, thinking, files });
+						await onSend({
+							text,
+							model: model.ref,
+							thinking,
+							files,
+							...(chips.length
+								? {
+										references: {
+											issueIds: selected.issueIds,
+											fileIds: selected.fileIds,
+										},
+									}
+								: {}),
+						});
 						setText("");
 						setFiles([]);
+						setSelected({ issueIds: [], fileIds: [] });
 					} catch (e) {
 						setError(e instanceof UploadError ? e.message : m.request_failed());
 						// refused maybe for the limit, used up since it was last read
@@ -203,6 +261,42 @@ export function Composer({
 						}
 					}}
 				/>
+				{chips.length > 0 && (
+					<PromptInputHeader aria-label={m.reference_add()} role="list">
+						{chips.map((chip) => (
+							<Attachment
+								key={`${chip.kind}-${chip.id}`}
+								size="sm"
+								role="listitem"
+								className="max-w-56"
+							>
+								<AttachmentMedia>
+									<BookmarkIcon />
+								</AttachmentMedia>
+								<AttachmentContent>
+									<AttachmentTitle>
+										{chip.kind === "issue"
+											? m.reference_issue({ title: chip.title })
+											: m.reference_file({ title: chip.title })}
+									</AttachmentTitle>
+								</AttachmentContent>
+								<AttachmentActions>
+									<AttachmentAction
+										aria-label={m.remove_attachment({ name: chip.title })}
+										onClick={() =>
+											toggle(
+												chip.kind === "issue" ? "issueIds" : "fileIds",
+												chip.id,
+											)
+										}
+									>
+										<XIcon />
+									</AttachmentAction>
+								</AttachmentActions>
+							</Attachment>
+						))}
+					</PromptInputHeader>
+				)}
 				{files.length > 0 && (
 					<PromptInputHeader aria-label={m.attachments()} role="list">
 						{files.map((file, i) => (
@@ -257,6 +351,63 @@ export function Composer({
 					>
 						<PlusIcon />
 					</InputGroupButton>
+					{references &&
+						(references.issues.length > 0 || references.files.length > 0) && (
+							<DropdownMenu>
+								<DropdownMenuTrigger
+									render={
+										<InputGroupButton
+											size="icon-sm"
+											variant="outline"
+											className="rounded-full"
+											aria-label={m.reference_add()}
+										/>
+									}
+								>
+									<BookmarkIcon />
+								</DropdownMenuTrigger>
+								<DropdownMenuContent
+									align="start"
+									className="max-h-64 overflow-y-auto"
+								>
+									{references.issues.length > 0 && (
+										<>
+											<DropdownMenuLabel>
+												{m.reference_issues()}
+											</DropdownMenuLabel>
+											{references.issues.map((issue) => (
+												<DropdownMenuCheckboxItem
+													key={issue.id}
+													checked={selected.issueIds.includes(issue.id)}
+													onCheckedChange={() => toggle("issueIds", issue.id)}
+												>
+													<span className="truncate">{issue.title}</span>
+												</DropdownMenuCheckboxItem>
+											))}
+										</>
+									)}
+									{references.files.length > 0 && (
+										<>
+											{references.issues.length > 0 && (
+												<DropdownMenuSeparator />
+											)}
+											<DropdownMenuLabel>
+												{m.reference_files()}
+											</DropdownMenuLabel>
+											{references.files.map((file) => (
+												<DropdownMenuCheckboxItem
+													key={file.id}
+													checked={selected.fileIds.includes(file.id)}
+													onCheckedChange={() => toggle("fileIds", file.id)}
+												>
+													<span className="truncate">{file.name}</span>
+												</DropdownMenuCheckboxItem>
+											))}
+										</>
+									)}
+								</DropdownMenuContent>
+							</DropdownMenu>
+						)}
 					{manyAgents && (
 						<span className="truncate px-2 text-sm text-muted-foreground">
 							{agent.name}

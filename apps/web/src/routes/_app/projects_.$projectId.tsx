@@ -18,6 +18,13 @@ import { ProjectStatuses } from "#/components/ProjectStatuses";
 import { ThreadsList } from "#/components/ThreadsList";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuLabel,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
@@ -41,12 +48,19 @@ import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
 import type { TypeFields } from "#/lib/issues";
+import {
+	conversationTitle,
+	emptyState,
+	groupConversations,
+	type ProjectConversation,
+} from "#/lib/project-conversations";
 import { errorText } from "#/lib/save-errors";
 import { type UsagePreset, usageRange } from "#/lib/usage";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
 type Tab =
+	| "conversations"
 	| "threads"
 	| "issues"
 	| "activity"
@@ -56,6 +70,7 @@ type Tab =
 	| "settings";
 
 const tabs: { value: Tab; label: () => string }[] = [
+	{ value: "conversations", label: m.project_tab_conversations },
 	{ value: "threads", label: m.project_tab_threads },
 	{ value: "issues", label: m.project_tab_issues },
 	{ value: "activity", label: m.project_tab_activity },
@@ -83,6 +98,9 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			api()
 				.api.projects({ id: params.projectId })
 				.threads.get({ query: { limit: 100 } }),
+		);
+		const projectConversations = await ok(
+			api().api.projects({ id: params.projectId }).conversations.get(),
 		);
 		const [members, issuePage, activity, statuses, types, fields] =
 			await Promise.all([
@@ -128,6 +146,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		return {
 			project: project.data,
 			threads: threads.items,
+			projectConversations,
 			members,
 			issues: issuePage.issues,
 			issueViews,
@@ -153,6 +172,7 @@ function ProjectView() {
 	const {
 		project,
 		threads,
+		projectConversations,
 		members,
 		issues,
 		issueViews,
@@ -195,6 +215,14 @@ function ProjectView() {
 				member.actorKind === "agent" && member.sponsorUserId === user.id,
 		)
 		.map((member) => member.actorId);
+	// the Project's pickable Agent Members, the private chats' Agents
+	const chatAgents = agents.filter(
+		(agent) =>
+			agent.pickable &&
+			members.some(
+				(member) => member.actorKind === "agent" && member.actorId === agent.id,
+			),
+	);
 
 	const visibleIssues = useMemo(() => {
 		const q = issueSearch.trim().toLowerCase();
@@ -311,6 +339,15 @@ function ProjectView() {
 					))}
 				</ToggleGroup>
 			</div>
+
+			{tab === "conversations" && (
+				<ProjectChats
+					projectId={project.id}
+					conversations={projectConversations}
+					agents={chatAgents}
+					canChat={project.state === "active"}
+				/>
+			)}
 
 			{tab === "threads" && (
 				<ThreadsList
@@ -724,6 +761,121 @@ function ProjectDetails({
 				</div>
 			)}
 		</div>
+	);
+}
+
+/** The caller's private Conversations about the Project, and the action that starts another with an Agent Member. */
+function ProjectChats({
+	projectId,
+	conversations,
+	agents,
+	canChat,
+}: {
+	projectId: string;
+	conversations: ProjectConversation[];
+	agents: { id: string; name: string }[];
+	canChat: boolean;
+}) {
+	const navigate = useNavigate();
+	const [creating, setCreating] = useState(false);
+	const [error, setError] = useState("");
+	const groups = groupConversations(conversations);
+	const empty = emptyState(conversations);
+
+	async function start(agentId: string) {
+		if (creating) return;
+		setCreating(true);
+		setError("");
+		try {
+			const { id } = await ok(
+				api().api.projects({ id: projectId }).conversations.post({ agentId }),
+			);
+			await navigate({
+				to: "/c/$conversationId",
+				params: { conversationId: id },
+			});
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setCreating(false);
+		}
+	}
+
+	return (
+		<section className="flex flex-col gap-4">
+			<div className="flex flex-wrap items-start justify-between gap-3">
+				<p className="max-w-prose text-sm text-muted-foreground">
+					{m.project_chat_hint()}
+				</p>
+				{canChat && agents.length > 0 && (
+					<DropdownMenu>
+						<DropdownMenuTrigger
+							render={
+								<Button
+									variant="outline"
+									aria-label={m.project_chat_new()}
+									disabled={creating}
+								/>
+							}
+						>
+							<PlusIcon data-icon="inline-start" />
+							{m.project_chat_new()}
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							<DropdownMenuLabel>
+								{m.project_chat_pick_agent()}
+							</DropdownMenuLabel>
+							{agents.map((agent) => (
+								<DropdownMenuItem
+									key={agent.id}
+									disabled={creating}
+									onClick={() => void start(agent.id)}
+								>
+									{agent.name}
+								</DropdownMenuItem>
+							))}
+						</DropdownMenuContent>
+					</DropdownMenu>
+				)}
+			</div>
+			{error && <p className="text-sm text-destructive">{error}</p>}
+			{empty ? (
+				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+					{empty}
+				</p>
+			) : (
+				groups.map((group) => (
+					<div key={group.agentId} className="flex flex-col gap-2">
+						<h2 className="text-sm font-medium text-muted-foreground">
+							{group.name}
+						</h2>
+						<ul className="flex flex-col gap-1">
+							{group.conversations.map((conversation) => (
+								<li key={conversation.id}>
+									<button
+										type="button"
+										className="flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm hover:bg-accent"
+										onClick={() =>
+											void navigate({
+												to: "/c/$conversationId",
+												params: { conversationId: conversation.id },
+											})
+										}
+									>
+										<span className="min-w-0 flex-1 truncate">
+											{conversationTitle(conversation)}
+										</span>
+										{conversation.unread && (
+											<Badge variant="secondary">{m.unread()}</Badge>
+										)}
+									</button>
+								</li>
+							))}
+						</ul>
+					</div>
+				))
+			)}
+		</section>
 	);
 }
 

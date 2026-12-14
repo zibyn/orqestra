@@ -10,6 +10,7 @@ import {
 	inbox,
 	message,
 	messageMention,
+	messageReference,
 	type ProjectMemberKind,
 	type RunFailure,
 	scheduledTask,
@@ -970,6 +971,8 @@ type StagedAuthor = {
 	mentions: { actorKind: ProjectMemberKind; actorId: string }[];
 	/** The comment the staged message replies to, written with it. */
 	replyToId?: number;
+	/** The Issues and Project Files the staged message references, written with it. */
+	references?: { subjectKind: "issue" | "file"; subjectId: string }[];
 };
 
 /** A staged inbox message's body without the transport metadata, and that metadata when it carries it. */
@@ -1058,6 +1061,17 @@ export async function drain(
 								messageId: row.id,
 								actorKind: mention.actorKind,
 								actorId: mention.actorId,
+							})),
+						)
+						.onConflictDoNothing();
+				if (author?.references?.length)
+					await tx
+						.insert(messageReference)
+						.values(
+							author.references.map((reference) => ({
+								messageId: row.id,
+								subjectKind: reference.subjectKind,
+								subjectId: reference.subjectId,
 							})),
 						)
 						.onConflictDoNothing();

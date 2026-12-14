@@ -424,6 +424,11 @@ export const conversation = pgTable(
 		projectId: uuid("project_id").references(() => project.id, {
 			onDelete: "cascade",
 		}),
+		// the Project a private Conversation is about; null for personal Conversations and Project Threads. Kept when the
+		// Project or the User's membership goes, so the transcript stays readable
+		contextProjectId: uuid("context_project_id").references(() => project.id, {
+			onDelete: "set null",
+		}),
 		// a Project Thread's audience: every Member, or only its participants; personal Conversations are unaffected
 		visibility: text("visibility")
 			.$type<ProjectVisibility>()
@@ -501,10 +506,26 @@ export const conversation = pgTable(
 			"conversation_visibility",
 			sql`${table.visibility} in ('project', 'private')`,
 		),
+		// a private Project Conversation is about its Project, never a Project Thread in it
+		check(
+			"conversation_project_scope",
+			sql`not (${table.projectId} is not null and ${table.contextProjectId} is not null)`,
+		),
+		// an Issue's hidden Conversation is a Project Thread
+		check(
+			"conversation_issue_needs_project",
+			sql`${table.issueId} is null or ${table.projectId} is not null`,
+		),
 		// an Issue's Threads, newest first
 		index("conversation_issue_idx")
 			.on(table.issueId, table.createdAt.desc())
 			.where(sql`${table.issueId} is not null`),
+		// a Project's private Conversations, newest first; Subagents and Firings stay under their parent
+		index("conversation_contextProject_idx")
+			.on(table.contextProjectId, table.updatedAt.desc(), table.id.desc())
+			.where(
+				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
+			),
 	],
 );
 
@@ -702,6 +723,29 @@ export const messageMention = pgTable(
 			table.actorId,
 			table.messageId,
 		),
+	],
+);
+
+// An Issue or Project File a private Project Conversation's message references; the Run injects the content
+export const messageReference = pgTable(
+	"message_reference",
+	{
+		id: serial("id").primaryKey(),
+		messageId: bigint("message_id", { mode: "number" })
+			.notNull()
+			.references(() => message.id, { onDelete: "cascade" }),
+		subjectKind: text("subject_kind").$type<"issue" | "file">().notNull(),
+		// the Issue's or library File's id; no foreign key, since it points at one of two tables
+		subjectId: uuid("subject_id").notNull(),
+		createdAt: timestamp("created_at").defaultNow().notNull(),
+	},
+	(table) => [
+		check(
+			"message_reference_subject_kind",
+			sql`${table.subjectKind} in ('issue', 'file')`,
+		),
+		unique().on(table.messageId, table.subjectKind, table.subjectId),
+		index("message_reference_message_idx").on(table.messageId),
 	],
 );
 

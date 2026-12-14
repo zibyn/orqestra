@@ -242,13 +242,19 @@ export const projectRoutes = (
 		)
 		.get(
 			"/projects/:id/conversations",
-			async ({ user, params }) => {
-				const project = await conversations.listProject(user.id, params.id);
-				if (!project)
-					throw new ProjectError("Project not found", "project", "not_found");
-				return project;
-			},
+			({ user, params }) =>
+				conversations.listProjectConversations(user.id, params.id),
 			{ params: idParams },
+		)
+		/** A private Conversation about the Project, with one of its Agent Members; the caller may have many. */
+		.post(
+			"/projects/:id/conversations",
+			({ user, params, body }) =>
+				conversations.createProjectConversation(user.id, params.id, body),
+			{
+				params: idParams,
+				body: z.object({ agentId: z.string().min(1) }),
+			},
 		)
 		/** Every Member, a Viewer too, reads the Project's Usage over a range. */
 		.get(

@@ -111,6 +111,7 @@ describe.skipIf(!url)("Conversations through the api", () => {
 				background: false,
 				projectId: null,
 				projectName: null,
+				contextProjectName: null,
 			},
 		]);
 	});

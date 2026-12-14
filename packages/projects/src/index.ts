@@ -1,6 +1,7 @@
 import { db } from "@orqestra/db";
 import {
 	agent,
+	conversation,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
 	issueStatus,
@@ -814,6 +815,17 @@ export async function removeMember(
 				"actorId",
 				"not_found",
 			);
+		// a User's private Project Conversations lose their Project context; the transcript stays theirs
+		if (input.actorKind === "user")
+			await tx
+				.update(conversation)
+				.set({ contextProjectId: null })
+				.where(
+					and(
+						eq(conversation.contextProjectId, projectId),
+						eq(conversation.userId, input.actorId),
+					),
+				);
 		await recordMemberEvent(
 			tx,
 			projectId,

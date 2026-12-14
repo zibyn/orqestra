@@ -219,6 +219,13 @@ export const conversationRoutes = (
 						.optional(),
 					/** Ask an Agent in the Thread to reply; the default is a comment that wakes nobody. */
 					wakeAgent: z.boolean().optional(),
+					/** The Issues and Project Files a private Project Conversation's message references. */
+					references: z
+						.object({
+							issueIds: z.array(z.uuid()).max(100).optional(),
+							fileIds: z.array(z.uuid()).max(100).optional(),
+						})
+						.optional(),
 				}),
 			},
 		)

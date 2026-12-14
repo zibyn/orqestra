@@ -93,6 +93,8 @@ type SidebarConversation = {
 	awaitingReply: boolean;
 	background: boolean;
 	projectId: string | null;
+	/** The Project a private Project Conversation is about; null for a personal Conversation. */
+	contextProjectName: string | null;
 	unreadCount: number;
 };
 
@@ -110,6 +112,10 @@ function sidebarConversation(value: Listed): SidebarConversation {
 		awaitingReply: row.awaitingReply === true,
 		background: row.background === true,
 		projectId: typeof row.projectId === "string" ? row.projectId : null,
+		contextProjectName:
+			typeof row.contextProjectName === "string"
+				? row.contextProjectName
+				: null,
 		unreadCount: typeof row.unreadCount === "number" ? row.unreadCount : 0,
 	};
 }
@@ -422,6 +428,12 @@ function ConversationItem({
 				<span className={cn(conversation.unread && "font-medium")}>
 					{title}
 				</span>
+				{conversation.contextProjectName && (
+					<span className="ml-2 flex min-w-0 shrink items-center gap-1 text-xs text-muted-foreground">
+						<FolderKanbanIcon className="size-3 shrink-0" />
+						<span className="truncate">{conversation.contextProjectName}</span>
+					</span>
+				)}
 				{conversation.background ? (
 					<Loader2Icon
 						aria-label={m.background_subagents()}

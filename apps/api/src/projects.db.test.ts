@@ -392,7 +392,8 @@ describe.skipIf(!url)("Projects through the api", () => {
 		).toBe(403);
 	});
 
-	it("starts a Project Conversation and shows it to its Collaborator only", async () => {
+	it("starts a private Project Conversation and shows it to its User only", async () => {
+		await addUser(bob);
 		const projectId = (
 			await app(ada)("POST", "/api/projects", { name: "Paper" })
 		).body.id as string;
@@ -401,23 +402,31 @@ describe.skipIf(!url)("Projects through the api", () => {
 			agentId: "faux",
 			role: "editor",
 		});
-		const started = await app(ada)("POST", "/api/conversations", {
-			agentId: "faux",
-			incognito: false,
-			projectId,
-		});
+		const started = await app(ada)(
+			"POST",
+			`/api/projects/${projectId}/conversations`,
+			{ agentId: "faux" },
+		);
 		expect(started.status).toBe(200);
 		const id = started.body.id as string;
+		// the sidebar lists it as personal, with the Project it is about
 		expect(await app(ada)("GET", "/api/conversations")).toEqual({
 			status: 200,
 			body: [
 				expect.objectContaining({
 					id,
-					projectId,
-					projectName: "Paper",
+					projectId: null,
+					projectName: null,
+					contextProjectName: "Paper",
 				}),
 			],
 		});
+		// the Project page lists the caller's chats
+		expect(
+			(
+				await app(ada)("GET", `/api/projects/${projectId}/conversations`)
+			).body.map((c: { id: string }) => c.id),
+		).toEqual([id]);
 		expect((await app(ada)("GET", `/api/conversations/${id}`)).body).toEqual(
 			expect.objectContaining({
 				project: {
@@ -426,20 +435,10 @@ describe.skipIf(!url)("Projects through the api", () => {
 					role: "owner",
 					state: "active",
 				},
+				private: true,
+				contextProjectId: projectId,
 			}),
 		);
-		// a first message can start one too
-		const sent = await app(ada)("POST", "/api/messages", {
-			agentId: "faux",
-			text: "hi",
-			projectId,
-		});
-		expect(sent.status).toBe(200);
-		expect(
-			(
-				await app(ada)("GET", `/api/projects/${projectId}/conversations`)
-			).body.map((c: { id: string }) => c.id),
-		).toEqual(expect.arrayContaining([id, sent.body.conversationId]));
 		// a personal Conversation has no Project
 		const personal = await app(ada)("POST", "/api/conversations", {
 			agentId: "faux",
@@ -468,7 +467,7 @@ describe.skipIf(!url)("Projects through the api", () => {
 			body: { errors: { conversation: { code: "not_found" } } },
 		});
 		// let the Runs those messages started end before the next test truncates
-		for (const conversationId of [sent.body.conversationId, personal.body.id])
+		for (const conversationId of [id, personal.body.id])
 			for (let i = 0; i < 200; i++) {
 				const view = await conversations.get("ada", conversationId);
 				if (view?.status !== "running") break;
