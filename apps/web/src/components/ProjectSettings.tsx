@@ -246,6 +246,7 @@ export function ProjectSettings({
 				<Button
 					variant="ghost"
 					size="sm"
+					nativeButton={false}
 					render={
 						<Link
 							to="/projects/$projectId"
