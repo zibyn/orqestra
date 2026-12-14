@@ -8,6 +8,7 @@ import {
 	type ProjectStatus,
 	type TypeField,
 	type TypeFields,
+	templateFormPrefill,
 	templatePrefill,
 } from "./issues";
 
@@ -169,6 +170,66 @@ describe("templatePrefill", () => {
 			},
 		);
 		expect(prefill.values).toEqual({ notes: "Set" });
+	});
+});
+
+describe("templateFormPrefill", () => {
+	const baseline = {
+		defaultTypeId: "type-task",
+		defaultStatusId: "status-todo",
+		defaultPriority: "normal" as const,
+		types: [issueType("type-task", true), issueType("type-bug")],
+		statuses: [
+			{ ...issueStatus("status-todo"), type: "todo" as const },
+			{ ...issueStatus("status-done"), type: "done" as const },
+		],
+		typeFields: {
+			"type-task": [field("notes", "text")],
+			"type-bug": [field("severity", "text")],
+		} satisfies TypeFields,
+	};
+
+	it("resets fields omitted by the next template to the form baseline when switching templates", () => {
+		const templateA = issueTemplate({
+			id: "template-a",
+			typeId: "type-bug",
+			statusId: "status-done",
+			priority: "urgent",
+			body: "Crash steps",
+			fieldValues: { severity: "high" },
+		});
+		const templateB = issueTemplate({
+			id: "template-b",
+			body: "Feature body",
+		});
+
+		expect(templateFormPrefill(templateA, baseline)).toEqual({
+			templateId: "template-a",
+			typeId: "type-bug",
+			statusId: "status-done",
+			priority: "urgent",
+			body: "Crash steps",
+			values: { severity: "high" },
+		});
+		expect(templateFormPrefill(templateB, baseline)).toEqual({
+			templateId: "template-b",
+			typeId: "type-task",
+			statusId: "status-todo",
+			priority: "normal",
+			body: "Feature body",
+			values: {},
+		});
+	});
+
+	it("clears template prefill back to the form baseline when no template is chosen", () => {
+		expect(templateFormPrefill(null, baseline)).toEqual({
+			templateId: null,
+			typeId: "type-task",
+			statusId: "status-todo",
+			priority: "normal",
+			body: "",
+			values: {},
+		});
 	});
 });
 

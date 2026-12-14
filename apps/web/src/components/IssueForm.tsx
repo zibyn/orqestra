@@ -58,7 +58,7 @@ import {
 	priorityLabels,
 	type TypeField,
 	type TypeFields,
-	templatePrefill,
+	templateFormPrefill,
 	typeLabel,
 } from "#/lib/issues";
 import { cn } from "#/lib/utils";
@@ -572,30 +572,31 @@ export function IssueForm({
 	);
 
 	function chooseTemplate(id: string) {
-		if (id === NO_TEMPLATE) {
-			setTemplateId(null);
-			return;
-		}
-		const template = templates.find((item) => item.id === id);
-		if (!template) return;
-		const prefill = templatePrefill(template, {
-			typeId,
+		const template =
+			id === NO_TEMPLATE ? null : templates.find((item) => item.id === id);
+		if (id !== NO_TEMPLATE && !template) return;
+		const defaultTypeId = initialParent?.typeId ?? initialType?.id ?? "";
+		const defaultPriority = initialParent?.priority ?? "normal";
+		const prefill = templateFormPrefill(template ?? null, {
+			defaultTypeId,
+			defaultStatusId: defaultStatusId(statuses),
+			defaultPriority,
 			types,
 			statuses,
 			typeFields,
 		});
-		setTemplateId(template.id);
-		if (prefill.typeId) {
-			setTypeId(prefill.typeId);
-			setTypeTouched(true);
-		}
-		if (prefill.statusId) setStatusId(prefill.statusId);
-		if (prefill.priority) {
-			setPriority(prefill.priority);
-			setPriorityTouched(true);
-		}
+		setTemplateId(prefill.templateId);
+		setTypeId(prefill.typeId);
+		setStatusId(prefill.statusId);
+		setPriority(prefill.priority);
 		setBody(prefill.body);
 		setValues(prefill.values);
+		setTypeTouched(
+			prefill.templateId !== null && template?.typeId === prefill.typeId,
+		);
+		setPriorityTouched(
+			prefill.templateId !== null && template?.priority === prefill.priority,
+		);
 		setFieldErrors({});
 		setError("");
 	}

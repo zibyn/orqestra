@@ -351,6 +351,46 @@ export function templatePrefill(
 	};
 }
 
+/**
+ * The Issue form state after choosing a template, or the form baseline when none is chosen.
+ * Fields omitted by the template fall back to the baseline; its body and Field values replace what was there.
+ */
+export function templateFormPrefill(
+	template: IssueTemplate | null,
+	context: {
+		defaultTypeId: string;
+		defaultStatusId: string;
+		defaultPriority: IssuePriority;
+		types: IssueType[];
+		statuses: ProjectStatus[];
+		typeFields: TypeFields;
+	},
+) {
+	if (!template)
+		return {
+			templateId: null,
+			typeId: context.defaultTypeId,
+			statusId: context.defaultStatusId,
+			priority: context.defaultPriority,
+			body: "",
+			values: {} as Record<string, unknown>,
+		};
+	const prefill = templatePrefill(template, {
+		typeId: context.defaultTypeId,
+		types: context.types,
+		statuses: context.statuses,
+		typeFields: context.typeFields,
+	});
+	return {
+		templateId: template.id,
+		typeId: prefill.typeId ?? context.defaultTypeId,
+		statusId: prefill.statusId ?? context.defaultStatusId,
+		priority: prefill.priority ?? context.defaultPriority,
+		body: prefill.body,
+		values: prefill.values,
+	};
+}
+
 /** The values of the shown Fields as creation takes them, omitting empty optional ones. */
 export function issueFieldParams(
 	fields: TypeField[],
