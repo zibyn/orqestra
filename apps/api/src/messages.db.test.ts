@@ -116,15 +116,11 @@ describe.skipIf(!url)(
 				id,
 				project: null,
 				private: false,
+				issueId: null,
+				unreadCount: 0,
 				messages: [],
 			});
-			for (const gone of [
-				"visibility",
-				"participants",
-				"issueId",
-				"issueTitle",
-				"unreadCount",
-			])
+			for (const gone of ["visibility", "participants", "issueTitle"])
 				expect(gone in (view.body as object)).toBe(false);
 
 			const listed = await call("GET", "/api/conversations");

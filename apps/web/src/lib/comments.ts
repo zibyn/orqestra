@@ -31,8 +31,6 @@ export type CommentPage = {
 	awaitingReply: boolean;
 	comments: Comment[];
 	next?: string;
-	unreadCount: number;
-	read: { lastReadMessageId: number } | null;
 };
 
 /** A top-level comment and the replies shown under it, oldest first. */

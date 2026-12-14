@@ -8,7 +8,7 @@ const idParams = z.object({ id: z.uuid() });
 
 /** Maps a Project error onto the api's `{ errors: { field: { code } } }` body. */
 export function projectErrorStatus(error: ProjectError): number {
-	if (error.code === "not_found" || error.code === "private_thread") return 404;
+	if (error.code === "not_found") return 404;
 	if (error.code === "forbidden") return 403;
 	if (
 		error.code === "archived" ||

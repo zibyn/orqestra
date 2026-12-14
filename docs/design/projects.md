@@ -147,7 +147,7 @@ Project
 
 ## 4. 数据模型
 
-迁移从 0055 开始，新增 `0056_issue_comments.sql`。它把 `thread_read` 改名为 `conversation_read`，删除 `thread_participant` 与 `conversation.visibility`，并收紧 Link / Attention / Project Event 的 CHECK。已有 `thread_read` 行保留。
+迁移从 0053 开始，新增 `0056_issue_comments.sql`。它把 `thread_read` 改名为 `conversation_read`，删除 `thread_participant` 与 `conversation.visibility`，并收紧 Link / Attention / Project Event 的 CHECK。已有 `thread_read` 行保留。
 
 ### 4.1 Project Member
 

@@ -261,6 +261,65 @@ describe.skipIf(!url)("Private project conversations through the api", () => {
 		).toBe(422);
 	});
 
+	it("marks a private chat read for its owner, never backwards", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		const call = app(ada);
+		const projectId = await project(call);
+		const created = await call(
+			"POST",
+			`/api/projects/${projectId}/conversations`,
+			{ agentId: "faux" },
+		);
+		const conversationId = created.body.id as string;
+		const [first] = await db
+			.insert(schema.message)
+			.values({
+				conversationId,
+				message: { role: "user", content: "one", timestamp: Date.now() },
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+		const [second] = await db
+			.insert(schema.message)
+			.values({
+				conversationId,
+				message: { role: "user", content: "two", timestamp: Date.now() },
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+		const unreadCount = async () =>
+			(
+				(await call("GET", `/api/projects/${projectId}/conversations`))
+					.body as { unreadCount: number }[]
+			)[0].unreadCount;
+		expect(await unreadCount()).toBe(2);
+
+		expect(
+			(
+				await call("POST", `/api/conversations/${conversationId}/read`, {
+					lastReadMessageId: second.id,
+				})
+			).status,
+		).toBe(200);
+		expect(await unreadCount()).toBe(0);
+		// a mark never moves backwards
+		await call("POST", `/api/conversations/${conversationId}/read`, {
+			lastReadMessageId: first.id,
+		});
+		expect(await unreadCount()).toBe(0);
+		// only its owner may mark it read
+		expect(
+			(
+				await app(bob)("POST", `/api/conversations/${conversationId}/read`, {
+					lastReadMessageId: second.id,
+				})
+			).status,
+		).toBe(404);
+	});
+
 	it("sends a message with references and refuses them outside a Project conversation", async () => {
 		await addUser(ada);
 		const call = app(ada);

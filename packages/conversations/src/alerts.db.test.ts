@@ -45,6 +45,9 @@ const { sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { AGENT_RUNS_QUEUE, runQueue } = await import("./runs.ts");
+const { addAgentMember, createIssue, createProject } = await import(
+	"@orqestra/projects"
+);
 
 const vapid = {
 	VAPID_PUBLIC_KEY: "public",
@@ -154,7 +157,7 @@ describe.skipIf(!url)("Alerts (Postgres)", { timeout: 20_000 }, () => {
 		push.refuse.clear();
 		push.refused = 0;
 		await db.execute(
-			sql`truncate conversation, scheduled_task, push_subscription cascade`,
+			sql`truncate project, conversation, scheduled_task, push_subscription cascade`,
 		);
 		await subscribe(ada, "https://push.example/ada-phone");
 		await subscribe(ada, "https://push.example/ada-laptop");
@@ -175,6 +178,27 @@ describe.skipIf(!url)("Alerts (Postgres)", { timeout: 20_000 }, () => {
 			url: `/c/${id}`,
 		});
 	});
+
+	it("opens the Issue, not the hidden Conversation, for an Issue comment Run", async () => {
+		const projectId = await createProject(ada, { name: "Paper" });
+		await addAgentMember(ada, projectId, { agentId: "faux", role: "editor" });
+		const issue = await createIssue("user", ada, projectId, {
+			title: "Discuss",
+		});
+		await conversations.setIssueAgent("user", ada, projectId, issue.id, {
+			agentId: "faux",
+		});
+		await conversations.sendIssueComment("user", ada, projectId, issue.id, {
+			text: "@faux go",
+			mentions: [{ actorKind: "agent", actorId: "faux" }],
+		});
+		await waitFor(alerts, (a) => a.length === 2);
+		expect((await settled())[0]).toEqual({
+			title: "Discuss",
+			status: "completed",
+			url: `/projects/${projectId}/issues/${issue.id}`,
+		});
+	}, 15_000);
 
 	it("says a Run that asked a Question waits for the User", async () => {
 		end = "question";

@@ -163,6 +163,21 @@ export const conversationRoutes = (
 			},
 			{ params: idParams },
 		)
+		/** A private Project Conversation's unread count: how far its owner has read, never backwards. */
+		.post(
+			"/conversations/:id/read",
+			async ({ user, params, body }) => {
+				await conversations.markConversationRead(
+					user.id,
+					params.id,
+					body.lastReadMessageId,
+				);
+			},
+			{
+				params: idParams,
+				body: z.object({ lastReadMessageId: z.number().int().positive() }),
+			},
+		)
 		/** Reverses the Memory change of one of the Agent's Tool calls in the Conversation. */
 		.post(
 			"/conversations/:id/memory-undo",

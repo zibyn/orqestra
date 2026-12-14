@@ -1,4 +1,3 @@
-import type { Conversations } from "@orqestra/conversations";
 import {
 	listAttention,
 	listIssues,
@@ -28,10 +27,7 @@ const filter = z.object({
 });
 
 /** One User's Attention, and the aggregate of the Issues they are in. */
-export const inboxRoutes = (
-	signedIn: SignedIn,
-	_conversations: Conversations,
-) =>
+export const inboxRoutes = (signedIn: SignedIn) =>
 	new Elysia()
 		.use(signedIn)
 		.derive(signedInOnly)
