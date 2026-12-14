@@ -18,7 +18,6 @@ import type {
 	LinkKind,
 	ProjectEventKind,
 	ProjectMemberKind,
-	ProjectVisibility,
 } from "./schema.ts";
 import * as schema from "./schema.ts";
 
@@ -117,30 +116,6 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 		await rejects(insert("robot", "robot-1", "editor", null));
 		await rejects(insert("user", "user-bad-role", "admin", null));
 		await insert("agent", "agent-1", "editor", "owner-1");
-	});
-
-	it("rejects a bad Thread visibility and participant actor kinds", async () => {
-		const conversation = await client.query<{ id: string }>(
-			`insert into conversation (user_id, project_id) values ('user-1', $1) returning id`,
-			[projectId],
-		);
-		const id = conversation.rows[0].id;
-		await rejects(
-			client.query(
-				`update conversation set visibility = 'secret' where id = $1`,
-				[id],
-			),
-		);
-		const insert = (kind: string, addedBy: string) =>
-			client.query(
-				`insert into thread_participant
-				 (conversation_id, actor_kind, actor_id, added_by_kind, added_by_id)
-				 values ($1, $2, $3, $4, 'user-1')`,
-				[id, kind, `${kind}-1`, addedBy],
-			);
-		await rejects(insert("robot", "user"));
-		await rejects(insert("user", "robot"));
-		await insert("user", "system");
 	});
 
 	it("rejects a bad Mention actor kind", async () => {
@@ -270,10 +245,10 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 				[projectId, subjectKind, conversation.rows[0].id, kind, url, byKind],
 			);
 		await rejects(insert("project", "url", "https://example.com", "user"));
-		await rejects(insert("thread", "file", "https://example.com", "user"));
-		await rejects(insert("thread", "url", "", "user"));
-		await rejects(insert("thread", "url", "https://example.com", "system"));
-		await insert("thread", "pull_request", "https://example.com/pr/1", "agent");
+		await rejects(insert("issue", "file", "https://example.com", "user"));
+		await rejects(insert("issue", "url", "", "user"));
+		await rejects(insert("issue", "url", "https://example.com", "system"));
+		await insert("issue", "pull_request", "https://example.com/pr/1", "agent");
 	});
 
 	it("rejects a bad Attention reason, subject and actor", async () => {
@@ -284,10 +259,10 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 				 values ('user-1', $1, $2, $3, gen_random_uuid()::text, $4, 'actor-1')`,
 				[projectId, reason, subjectKind, actorKind],
 			);
-		await rejects(insert("ping", "thread", "user"));
+		await rejects(insert("ping", "issue", "user"));
 		await rejects(insert("mention", "project", "user"));
-		await rejects(insert("mention", "thread", "robot"));
-		await insert("thread_invite", "message", "system");
+		await rejects(insert("mention", "issue", "robot"));
+		await insert("reply", "message", "system");
 	});
 
 	it("rejects a bad Project Event kind, subject and actor", async () => {
@@ -327,8 +302,7 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 describe.skipIf(!url)("collaboration schema exports", () => {
 	it("exports the collaboration tables and types", () => {
 		const tables = [
-			"threadParticipant",
-			"threadRead",
+			"conversationRead",
 			"messageMention",
 			"issueType",
 			"fieldDefinition",
@@ -349,14 +323,12 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			"canceled",
 		];
 		const priorities: IssuePriority[] = ["low", "normal", "high", "urgent"];
-		const visibilities: ProjectVisibility[] = ["project", "private"];
 		const reasons: AttentionReason[] = [
 			"mention",
 			"reply",
 			"assigned",
 			"question",
 			"run_failed",
-			"thread_invite",
 		];
 		const linkKinds: LinkKind[] = ["url", "pull_request", "document"];
 		const fieldTypes: FieldType[] = [
@@ -370,13 +342,6 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			"checkbox",
 		];
 		const eventKinds: ProjectEventKind[] = [
-			"thread_created",
-			"thread_updated",
-			"thread_linked",
-			"thread_unlinked",
-			"thread_deleted",
-			"thread_participant_added",
-			"thread_participant_removed",
 			"issue_created",
 			"issue_deleted",
 			"status_changed",
@@ -394,12 +359,11 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			memberKinds.length,
 			statusTypes.length,
 			priorities.length,
-			visibilities.length,
 			reasons.length,
 			linkKinds.length,
 			fieldTypes.length,
 			eventKinds.length,
-		]).toEqual([2, 4, 4, 2, 6, 3, 8, 19]);
+		]).toEqual([2, 4, 4, 5, 3, 8, 12]);
 	});
 
 	it("creates every collaboration table", async () => {
@@ -412,8 +376,7 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			"issue_status",
 			"issue",
 			"issue_participant",
-			"thread_participant",
-			"thread_read",
+			"conversation_read",
 			"message_mention",
 			"link",
 			"attention",
@@ -434,18 +397,22 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 		}
 	});
 
-	it("has no Review, Decision or Pin schema", async () => {
+	it("has no Review, Decision, Pin or Thread schema", async () => {
 		const client = await connect(url as string);
 		try {
 			const tables = await client.query(
 				`select to_regclass('public.issue_review') as issue_review,
 				        to_regclass('public.decision') as decision,
-				        to_regclass('public.project_pin') as project_pin`,
+				        to_regclass('public.project_pin') as project_pin,
+				        to_regclass('public.thread_participant') as thread_participant,
+				        to_regclass('public.thread_read') as thread_read`,
 			);
 			expect(tables.rows[0]).toEqual({
 				issue_review: null,
 				decision: null,
 				project_pin: null,
+				thread_participant: null,
+				thread_read: null,
 			});
 			const columns = await client.query(
 				`select table_name, column_name from information_schema.columns
@@ -454,6 +421,7 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 				     ('project', 'requires_review'),
 				     ('issue', 'review_state'),
 				     ('conversation', 'decision_id'),
+				     ('conversation', 'visibility'),
 				     ('link', 'file_id'),
 				     ('link', 'metadata'),
 				     ('link', 'version'),
@@ -487,9 +455,12 @@ describe.skipIf(!url)("collaboration backfill (0051 to 0052)", () => {
 		client = await connect(target.toString());
 
 		const files = migrationFiles();
-		const latest = files.find((name) => name.startsWith("0052_"));
-		if (!latest) throw new Error("0052_collaboration.sql is missing");
-		for (const file of files.filter((name) => name !== latest)) {
+		const collaborationIndex = files.findIndex((name) =>
+			name.startsWith("0052_"),
+		);
+		if (collaborationIndex < 0)
+			throw new Error("0052_collaboration.sql is missing");
+		for (const file of files.slice(0, collaborationIndex)) {
 			await apply(client, file);
 		}
 
@@ -515,7 +486,9 @@ describe.skipIf(!url)("collaboration backfill (0051 to 0052)", () => {
 		);
 		messageId = message.rows[0].id;
 
-		await apply(client, latest);
+		for (const file of files.slice(collaborationIndex)) {
+			await apply(client, file);
+		}
 	}, 60_000);
 
 	afterAll(async () => {
@@ -542,18 +515,22 @@ describe.skipIf(!url)("collaboration backfill (0051 to 0052)", () => {
 		]);
 	});
 
-	it("makes a top-level Project Conversation a project Thread with no participants", async () => {
-		const thread = await client.query(
-			`select visibility, issue_id from conversation where id = $1`,
+	it("turns a top-level Project Conversation into an Issue comment conversation", async () => {
+		const conversation = await client.query(
+			`select issue_id from conversation where id = $1`,
 			[conversationId],
 		);
-		expect(thread.rows).toEqual([{ visibility: "project", issue_id: null }]);
-		const participants = await client.query(
-			`select count(*)::int as count from thread_participant
-			 where conversation_id = $1`,
-			[conversationId],
+		expect(conversation.rows).toEqual([{ issue_id: null }]);
+		const tables = await client.query(
+			`select to_regclass('public.thread_participant') as thread_participant,
+			        to_regclass('public.thread_read') as thread_read,
+			        to_regclass('public.conversation_read') as conversation_read`,
 		);
-		expect(participants.rows[0].count).toBe(0);
+		expect(tables.rows[0]).toEqual({
+			thread_participant: null,
+			thread_read: null,
+			conversation_read: "conversation_read",
+		});
 	});
 
 	it("leaves an existing message's author empty", async () => {

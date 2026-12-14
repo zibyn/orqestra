@@ -13,23 +13,15 @@ import {
 	type IssueSummary,
 	memberName,
 	type ProjectMember,
-	type ThreadItem,
 	threadTime,
 } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
-type Subject = ActivityEvent["subjectKind"];
+type Subject = Exclude<ActivityEvent["subjectKind"], "thread">;
 type Filter = "all" | Subject;
 
 const kindLabels: Record<string, () => string> = {
-	thread_created: m.activity_thread_created,
-	thread_updated: m.activity_thread_updated,
-	thread_linked: m.activity_thread_linked,
-	thread_unlinked: m.activity_thread_unlinked,
-	thread_deleted: m.activity_thread_deleted,
-	thread_participant_added: m.activity_thread_participant_added,
-	thread_participant_removed: m.activity_thread_participant_removed,
 	issue_created: m.activity_issue_created,
 	issue_deleted: m.activity_issue_deleted,
 	status_changed: m.activity_status_changed,
@@ -48,31 +40,26 @@ const kindLabels: Record<string, () => string> = {
 export function ProjectActivity({
 	events,
 	members,
-	threads,
 	issues,
 }: {
 	events: ActivityEvent[];
 	members: ProjectMember[];
-	threads: ThreadItem[];
 	issues: IssueSummary[];
 }) {
 	const locale = getLocale();
 	const [filter, setFilter] = useState<Filter>("all");
 	const visible = useMemo(
 		() =>
-			filter === "all"
-				? events
-				: events.filter((event) => event.subjectKind === filter),
+			events.filter(
+				(event) =>
+					event.subjectKind !== "thread" &&
+					(filter === "all" || event.subjectKind === filter),
+			),
 		[events, filter],
 	);
 
 	const subjectTitle = (event: ActivityEvent) => {
 		const payload = (event.payload ?? {}) as Record<string, unknown>;
-		if (event.subjectKind === "thread")
-			return (
-				threads.find((thread) => thread.id === event.subjectId)?.title ??
-				m.thread_untitled()
-			);
 		if (event.subjectKind === "issue")
 			return (
 				issues.find((issue) => issue.id === event.subjectId)?.title ??
@@ -101,7 +88,6 @@ export function ProjectActivity({
 				<Select
 					items={[
 						{ value: "all", label: m.activity_filter_all() },
-						{ value: "thread", label: m.activity_filter_thread() },
 						{ value: "issue", label: m.activity_filter_issue() },
 						{ value: "link", label: m.activity_filter_link() },
 						{ value: "member", label: m.activity_filter_member() },
@@ -115,9 +101,6 @@ export function ProjectActivity({
 					<SelectContent>
 						<SelectGroup>
 							<SelectItem value="all">{m.activity_filter_all()}</SelectItem>
-							<SelectItem value="thread">
-								{m.activity_filter_thread()}
-							</SelectItem>
 							<SelectItem value="issue">{m.activity_filter_issue()}</SelectItem>
 							<SelectItem value="link">{m.activity_filter_link()}</SelectItem>
 							<SelectItem value="member">

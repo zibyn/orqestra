@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { BotIcon, LinkIcon, MessageSquareIcon } from "lucide-react";
+import { BotIcon, LinkIcon } from "lucide-react";
 import { Badge } from "#/components/ui/badge";
 import {
 	type IssueDetail,
@@ -24,7 +24,7 @@ export function TypeMark({ type }: { type: IssueDetail["type"] }) {
 	);
 }
 
-/** One Issue as a card: its Type, title, Status, Participants, Links, Threads and last activity. */
+/** One Issue as a card: its Type, title, Status, Participants, Links and last activity. */
 export function IssueCard({
 	projectId,
 	issue,
@@ -80,12 +80,6 @@ export function IssueCard({
 					<span className="flex items-center gap-1" title={m.board_links()}>
 						<LinkIcon className="size-3.5" />
 						{issue.links.length}
-					</span>
-				)}
-				{issue.threads.length > 0 && (
-					<span className="flex items-center gap-1" title={m.board_threads()}>
-						<MessageSquareIcon className="size-3.5" />
-						{issue.threads.length}
 					</span>
 				)}
 				<span className="ml-auto">

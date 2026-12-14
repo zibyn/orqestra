@@ -6,7 +6,7 @@ import {
 	expect,
 	it,
 } from "bun:test";
-import { fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
 import {
 	createConversations,
@@ -85,6 +85,15 @@ function parse(text: string) {
 	} catch {
 		return text;
 	}
+}
+
+async function waitFor<T>(read: () => Promise<T>, ok: (value: T) => boolean) {
+	for (let i = 0; i < 100; i++) {
+		const value = await read();
+		if (ok(value)) return value;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+	throw new Error("timed out");
 }
 
 /** The app, every request signed in as user. */
@@ -424,23 +433,9 @@ describe.skipIf(!url)("Issues through the api", () => {
 			{ agentId: "faux" },
 		);
 		expect(assigned.status).toBe(200);
-		const threadId = assigned.body.threadId as string;
-		expect(assigned.body).toMatchObject({
-			participant: { actorKind: "agent", actorId: "faux" },
-		});
-		const detail = await call(
-			"GET",
-			`/api/projects/${projectId}/issues/${issueId}`,
-		);
-		expect(detail.body.participants).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ actorKind: "agent", actorId: "faux" }),
-			]),
-		);
-		expect(detail.body.threads).toEqual([
-			expect.objectContaining({ id: threadId, agentId: "faux" }),
-		]);
-		// assigning again reuses the Thread
+		const conversationId = assigned.body.conversationId as string;
+		expect(typeof conversationId).toBe("string");
+		// assigning again replaces the Agent on the same hidden Conversation
 		expect(
 			await call(
 				"POST",
@@ -449,7 +444,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 					agentId: "faux",
 				},
 			),
-		).toMatchObject({ status: 200, body: { threadId } });
+		).toMatchObject({ status: 200, body: { conversationId } });
 		expect(
 			await call(
 				"POST",
@@ -508,120 +503,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 				)
 			).body,
 		).toHaveLength(1);
-	});
-
-	it("keeps a private Thread's Links to its participants and refuses a Viewer's write", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		const call = app(ada);
-		const { projectId } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "viewer",
-		});
-		const threadId = (
-			await call("POST", `/api/projects/${projectId}/threads`, {
-				visibility: "private",
-			})
-		).body.id as string;
-
-		expect(
-			(
-				await call(
-					"POST",
-					`/api/projects/${projectId}/links?subjectKind=thread&subjectId=${threadId}`,
-					{ url: "https://example.com/secret" },
-				)
-			).status,
-		).toBe(200);
-		// a Member who is not on the access list cannot read or add Links
-		expect(
-			(
-				await app(bob)(
-					"GET",
-					`/api/projects/${projectId}/links?subjectKind=thread&subjectId=${threadId}`,
-				)
-			).status,
-		).toBe(404);
-		expect(
-			(
-				await app(bob)(
-					"POST",
-					`/api/projects/${projectId}/links?subjectKind=thread&subjectId=${threadId}`,
-					{ url: "https://example.com/nope" },
-				)
-			).status,
-		).toBe(403);
-		// a non-Member reads the Project as missing
-		expect(
-			(
-				await app(cara)(
-					"GET",
-					`/api/projects/${projectId}/links?subjectKind=thread&subjectId=${threadId}`,
-				)
-			).status,
-		).toBe(404);
-	});
-
-	it("links an existing Thread when creating an Issue, and wakes an Agent on assign", async () => {
-		await addUser(ada);
-		await addAgentRow("faux", "Faux");
-		const call = app(ada);
-		const { projectId } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
-			kind: "agent",
-			agentId: "faux",
-			role: "editor",
-		});
-		const threadId = (
-			await call("POST", `/api/projects/${projectId}/threads`, {
-				visibility: "project",
-				title: "Where it started",
-			})
-		).body.id as string;
-		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
-				title: "From the Thread",
-				threadId,
-			})
-		).body.issue.id as string;
-		expect(
-			(await call("GET", `/api/projects/${projectId}/threads/${threadId}`))
-				.body,
-		).toMatchObject({
-			issueId,
-			issue: { id: issueId, title: "From the Thread" },
-		});
-		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueId}`)).body
-				.threads,
-		).toEqual([expect.objectContaining({ id: threadId })]);
-
-		const woken = await call(
-			"POST",
-			`/api/projects/${projectId}/issues/${issueId}/assign`,
-			{ agentId: "faux", wake: true },
-		);
-		expect(woken.status).toBe(200);
-		expect(typeof woken.body.runId).toBe("string");
-		expect(
-			(
-				await call(
-					"GET",
-					`/api/projects/${projectId}/threads/${woken.body.threadId}`,
-				)
-			).body,
-		).toMatchObject({
-			issueId,
-			messages: [
-				expect.objectContaining({
-					authorKind: "user",
-					authorId: "ada",
-					message: expect.objectContaining({ content: "From the Thread" }),
-				}),
-			],
-		});
 	});
 
 	it("creates an Issue with its Type, Status and custom Fields, and reads it back", async () => {
@@ -684,7 +565,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 				}),
 			],
 			links: [],
-			threads: [],
 			activity: [
 				expect.objectContaining({ kind: "issue_created" }),
 				expect.objectContaining({ kind: "issue_participant_added" }),
@@ -781,4 +661,132 @@ describe.skipIf(!url)("Issues through the api", () => {
 				.status,
 		).toBe(404);
 	});
+
+	it("posts Issue comments, enforces roles and replies, and wakes the Agent", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { projectId } = await project(call);
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Discuss",
+			})
+		).body.issue.id as string;
+		const comments = `/api/projects/${projectId}/issues/${issueId}/comments`;
+
+		// reading an Issue with no comments creates nothing; a non-Member reads as missing
+		expect(await call("GET", comments)).toMatchObject({
+			status: 200,
+			body: { conversationId: null, agent: null, comments: [] },
+		});
+		expect((await app(cara)("GET", comments)).status).toBe(404);
+
+		// the assigned Agent shows on the feed
+		await call("POST", `/api/projects/${projectId}/issues/${issueId}/assign`, {
+			agentId: "faux",
+		});
+		const first = await call("POST", comments, {
+			text: "hello @bob",
+			mentions: [{ actorKind: "user", actorId: "bob" }],
+		});
+		expect(first.status).toBe(200);
+		const conversationId = first.body.conversationId as string;
+		expect(typeof first.body.id).toBe("number");
+		// a Viewer reads what the Editor wrote
+		const read = await app(bob)("GET", comments);
+		expect(read.status).toBe(200);
+		expect(read.body).toMatchObject({
+			conversationId,
+			agent: { id: "faux", name: "faux" },
+			comments: [
+				expect.objectContaining({
+					id: first.body.id,
+					authorKind: "user",
+					authorId: "ada",
+					replyToId: null,
+					mentions: [{ actorKind: "user", actorId: "bob" }],
+				}),
+			],
+		});
+
+		// a reply goes one level; a reply to a reply is refused
+		const reply = await call("POST", comments, {
+			text: "reply",
+			replyToId: first.body.id,
+		});
+		expect(reply.status).toBe(200);
+		expect(
+			await call("POST", comments, {
+				text: "too deep",
+				replyToId: reply.body.id,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { replyToId: { code: "reply_depth" } } },
+		});
+		// a Viewer writes nothing
+		expect(await app(bob)("POST", comments, { text: "viewer" })).toMatchObject({
+			status: 403,
+		});
+
+		// an attachment, then an @agent comment wakes the Agent and its reply is a comment
+		stopWorker?.();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("on it"));
+			await run.finish();
+		});
+		const raw = createApp({
+			config: createCapabilities(db, memoryStore().store),
+			session: async () => ({ user: ada, cookies: [] }),
+			auth: () => new Response(),
+			conversations,
+		});
+		const uploaded = await raw.handle(
+			new Request(
+				`http://localhost/api/conversations/${conversationId}/uploads?name=report.txt`,
+				{ method: "POST", body: new TextEncoder().encode("hello") },
+			),
+		);
+		const { name } = (await uploaded.json()) as { name: string };
+		const woken = await call("POST", comments, {
+			text: "@faux look",
+			mentions: [{ actorKind: "agent", actorId: "faux" }],
+			attachments: [name],
+		});
+		expect(woken.status).toBe(200);
+		const page = await waitFor(
+			async () => (await app(bob)("GET", comments)).body,
+			(body) =>
+				body.comments.some(
+					(comment: { authorKind: string | null }) =>
+						comment.authorKind === "agent",
+				),
+		);
+		expect(
+			page.comments.find(
+				(comment: { authorKind: string | null }) =>
+					comment.authorKind === "agent",
+			),
+		).toMatchObject({ authorId: "faux", text: "on it" });
+		expect(
+			page.comments.find(
+				(comment: { id: number }) => comment.id === woken.body.id,
+			),
+		).toMatchObject({
+			authorKind: "user",
+			authorId: "ada",
+			attachments: [expect.objectContaining({ name: "report.txt" })],
+		});
+	}, 15_000);
 });

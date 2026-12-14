@@ -112,7 +112,7 @@ function AdminProjectsPage() {
 								{m.admin_projects_agents()}
 							</TableHead>
 							<TableHead className="text-right">
-								{m.admin_projects_threads()}
+								{m.admin_projects_conversations()}
 							</TableHead>
 							<TableHead className="text-right">
 								{m.admin_projects_issues()}
@@ -162,7 +162,7 @@ function AdminProjectsPage() {
 									{project.agentCount.toLocaleString(locale)}
 								</TableCell>
 								<TableCell className="text-right">
-									{project.threadCount.toLocaleString(locale)}
+									{project.conversationCount.toLocaleString(locale)}
 								</TableCell>
 								<TableCell className="text-right">
 									{project.issueCount.toLocaleString(locale)}

@@ -4,20 +4,13 @@ import {
 	type ProjectMemberKind,
 	projectEvent,
 } from "@orqestra/db/schema";
-import { type AnyColumn, and, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, type SQL, sql } from "drizzle-orm";
 import { ProjectError, projectRole } from "./index.ts";
 
 /** A Project Event as stored: one append-only Activity row. */
 export type ProjectEvent = typeof projectEvent.$inferSelect;
 
 const EVENT_KINDS = new Set<ProjectEventKind>([
-	"thread_created",
-	"thread_updated",
-	"thread_linked",
-	"thread_unlinked",
-	"thread_deleted",
-	"thread_participant_added",
-	"thread_participant_removed",
 	"issue_created",
 	"issue_deleted",
 	"status_changed",
@@ -32,10 +25,9 @@ const EVENT_KINDS = new Set<ProjectEventKind>([
 	"member_role_changed",
 ]);
 
-export type ProjectEventSubjectKind = "thread" | "issue" | "link" | "member";
+export type ProjectEventSubjectKind = "issue" | "link" | "member";
 
 const SUBJECT_KINDS = new Set<ProjectEventSubjectKind>([
-	"thread",
 	"issue",
 	"link",
 	"member",
@@ -140,7 +132,6 @@ function decodeCursor(cursor: string | undefined) {
 
 /**
  * The Project's Activity, newest first, for any Member: optionally one subject, page by page with an opaque cursor.
- * A `private` Thread's events are returned only to its Participants, so a non-participant does not learn it exists.
  * Throws `not_found` for a non-Member, as the api answers.
  */
 export async function listActivity(
@@ -153,25 +144,6 @@ export async function listActivity(
 		throw new ProjectError("Project not found", "project", "not_found");
 	const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_LIMIT);
 	const cursor = decodeCursor(query.cursor);
-	/** A Thread's own events, and a Link's when its subject is a Thread, follow that Thread's visibility. */
-	const threadVisible = (threadId: AnyColumn | SQL) => sql`(
-		exists (
-			select 1 from conversation c
-			where c.id::text = ${threadId}
-				and (
-					c.visibility <> 'private'
-					or exists (
-						select 1 from thread_participant tp
-						where tp.conversation_id = c.id
-							and tp.actor_kind = ${actorKind}
-							and tp.actor_id = ${actorId}
-					)
-				)
-		) or (
-			not exists (select 1 from conversation c where c.id::text = ${threadId})
-			and ${projectEvent.payload}->>'visibility' = 'project'
-		)
-	)`;
 	const conditions: (SQL | undefined)[] = [
 		eq(projectEvent.projectId, projectId),
 		query.subjectKind
@@ -181,26 +153,6 @@ export async function listActivity(
 		cursor
 			? sql`(${projectEvent.createdAt}, ${projectEvent.id}) < (${cursor.at}::timestamp, ${cursor.id}::uuid)`
 			: undefined,
-		// a private Thread is its Participants' alone; its events are hidden from every other Member. A deleted
-		// Thread keeps its events, but its participant list is gone, so only a `project` Thread's events survive
-		// deletion in Activity; every thread-subject event carries the Thread's visibility in its payload, and so
-		// does a Link whose subject is a Thread.
-		sql`(
-			${projectEvent.subjectKind} not in ('thread', 'link')
-			or (
-				${projectEvent.subjectKind} = 'thread'
-				and ${threadVisible(projectEvent.subjectId)}
-			)
-			or (
-				${projectEvent.subjectKind} = 'link'
-				and ${projectEvent.payload}->>'subjectKind' = 'thread'
-				and ${threadVisible(sql`${projectEvent.payload}->>'subjectId'`)}
-			)
-			or (
-				${projectEvent.subjectKind} = 'link'
-				and ${projectEvent.payload}->>'subjectKind' is distinct from 'thread'
-			)
-		)`,
 	];
 	const rows = await db
 		.select({

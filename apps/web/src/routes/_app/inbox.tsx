@@ -37,7 +37,7 @@ export const Route = createFileRoute("/_app/inbox")({
 			}),
 		);
 		const projects = await ok(api().api.projects.get());
-		// each row links to its Thread or Issue; the titles make the list readable
+		// each row links to its Issue; the titles make the list readable
 		const titles: Record<string, string> = {};
 		const projectIds = [
 			...new Set(
@@ -46,22 +46,16 @@ export const Route = createFileRoute("/_app/inbox")({
 		];
 		await Promise.all(
 			projectIds.map(async (projectId) => {
-				const [threads, issues] = await Promise.all([
-					api()
-						.api.projects({ id: projectId })
-						.threads.get({ query: { limit: 100 } }),
-					api()
-						.api.projects({ id: projectId })
-						.issues.get({ query: { limit: 100 } }),
-				]);
-				for (const thread of threads.data?.items ?? [])
-					titles[`thread:${thread.id}`] = thread.title ?? "";
+				// an Issue comment's hidden Conversation names its Issue, which the row links to
+				const issues = await api()
+					.api.projects({ id: projectId })
+					.issues.get({ query: { limit: 100 } });
 				for (const issue of issues.data?.issues ?? [])
 					titles[`issue:${issue.id}`] = issue.title;
 			}),
 		);
 		return {
-			items: inbox.items as AttentionItem[],
+			items: inbox.items as unknown as AttentionItem[],
 			projects: projects.map((project) => ({
 				id: project.id,
 				name: project.name,

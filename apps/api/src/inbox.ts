@@ -1,8 +1,6 @@
-import type { Conversations } from "@orqestra/conversations";
 import {
 	listAttention,
 	listIssues,
-	listMembers,
 	listProjects,
 	markAllAttentionRead,
 	markAttentionRead,
@@ -10,9 +8,9 @@ import {
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
+import { projectErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
-import { projectErrorStatus } from "./threads.ts";
 
 const reason = z.enum([
 	"mention",
@@ -20,7 +18,6 @@ const reason = z.enum([
 	"assigned",
 	"question",
 	"run_failed",
-	"thread_invite",
 ]);
 const unread = z.enum(["true", "false"]).transform((value) => value === "true");
 const limit = z.coerce.number().int().positive().max(100).optional();
@@ -29,8 +26,8 @@ const filter = z.object({
 	reason: reason.optional(),
 });
 
-/** One User's Attention, and the aggregate of the Issues and Threads they are in. */
-export const inboxRoutes = (signedIn: SignedIn, conversations: Conversations) =>
+/** One User's Attention, and the aggregate of the Issues they are in. */
+export const inboxRoutes = (signedIn: SignedIn) =>
 	new Elysia()
 		.use(signedIn)
 		.derive(signedInOnly)
@@ -75,7 +72,7 @@ export const inboxRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				if (query.projectId && !projects.length)
 					throw new ProjectError("Project not found", "project", "not_found");
 				const items: ({
-					kind: "issue" | "thread" | "agent_thread";
+					kind: "issue";
 					id: string;
 					updatedAt: Date;
 				} & Record<string, unknown>)[] = [];
@@ -91,53 +88,6 @@ export const inboxRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 							...issue,
 							projectName: project.name,
 						});
-					const agents = (await listMembers(project.id)).filter(
-						(member) =>
-							member.actorKind === "agent" && member.sponsorUserId === user.id,
-					);
-					const sponsored = new Set(agents.map((agent) => agent.actorId));
-					// a project Thread has no participant rows, so "mine" also means created or written in
-					const threads = await conversations.listThreads(
-						"user",
-						user.id,
-						project.id,
-						{
-							involvingKind: "user",
-							involvingId: user.id,
-							limit: 100,
-						},
-					);
-					const inThreads = new Set<string>();
-					for (const thread of threads.items) {
-						// a Thread run by the User's Agent is listed under My Agents' Threads instead
-						if (thread.agentId && sponsored.has(thread.agentId)) continue;
-						inThreads.add(thread.id);
-						items.push({
-							kind: "thread",
-							...thread,
-							projectId: project.id,
-							projectName: project.name,
-						});
-					}
-					for (const agent of agents) {
-						const owned = await conversations.listThreads(
-							"user",
-							user.id,
-							project.id,
-							{
-								agentId: agent.actorId,
-								limit: 100,
-							},
-						);
-						for (const thread of owned.items)
-							if (!inThreads.has(thread.id))
-								items.push({
-									kind: "agent_thread",
-									...thread,
-									projectId: project.id,
-									projectName: project.name,
-								});
-					}
 				}
 				items.sort(
 					(a, b) =>

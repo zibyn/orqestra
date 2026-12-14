@@ -74,6 +74,7 @@ const url = process.env.TEST_DATABASE_URL;
 const { db } = await import("@orqestra/db");
 const { and, asc, eq, sql } = await import("drizzle-orm");
 const {
+	conversation,
 	limits,
 	integrationAccount,
 	integrationInstallation,
@@ -455,7 +456,7 @@ describe.skipIf(!url)(
 			await start();
 		});
 
-		describe("a Project Thread's Agent", () => {
+		describe("an Issue comment Conversation's Agent", () => {
 			/** The Sponsor, with the name the prompt and the Members list show. */
 			const sponsor = () =>
 				db
@@ -463,10 +464,9 @@ describe.skipIf(!url)(
 					.values({ id: userId, name: "Ada", lastActiveAt: new Date() })
 					.onConflictDoNothing();
 
-			/** A Project whose Editor Agent runs a Thread, titled `title`. */
+			/** A Project whose Editor Agent is assigned to an Issue titled `title`. */
 			const fixture = async ({
 				role = "editor" as "editor" | "viewer",
-				visibility = "project" as "project" | "private",
 				title = "Plan the paper",
 			} = {}) => {
 				await sponsor();
@@ -480,22 +480,38 @@ describe.skipIf(!url)(
 					agentId: "faux",
 					role,
 				});
-				const thread = await conversations.createThread(
+				const issue = await projects.createIssue("user", userId, projectId, {
+					title,
+				});
+				const { conversationId } = await conversations.setIssueAgent(
 					"user",
 					userId,
 					projectId,
-					{ title, visibility, agentId: "faux" },
+					issue.id,
+					{ agentId: "faux" },
 				);
-				return { projectId, threadId: thread.id };
+				return { projectId, issueId: issue.id, threadId: conversationId };
 			};
 
-			/** Asks the Thread's Agent, and waits for its Run to end. */
+			/** Comments on the Issue and wakes its Agent, then waits for its Run to end. */
 			const ask = async (threadId: string) => {
-				await conversations.send(userId, {
-					threadId,
-					text: "hi",
-					wakeAgent: true,
-				});
+				const [conv] = await db
+					.select({
+						projectId: conversation.projectId,
+						issueId: conversation.issueId,
+					})
+					.from(conversation)
+					.where(eq(conversation.id, threadId));
+				await conversations.sendIssueComment(
+					"user",
+					userId,
+					conv.projectId as string,
+					conv.issueId as string,
+					{
+						text: "hi",
+						mentions: [{ actorKind: "agent", actorId: "faux" }],
+					},
+				);
 				await waitFor(
 					() => conversations.get(userId, threadId),
 					(view) => !!view && view.status !== "running",
@@ -506,8 +522,8 @@ describe.skipIf(!url)(
 			const promptOf = (context: Context) =>
 				String((context.messages[0] as { content?: unknown }).content ?? "");
 
-			it("is told the Brief, the Thread, its linked Issue and its own place among the Members", async () => {
-				const { projectId, threadId } = await fixture();
+			it("is told the Brief, the Issue's Conversation and its own place among the Members", async () => {
+				const { projectId, issueId, threadId } = await fixture();
 				const type = await projects.createIssueType("user", userId, projectId, {
 					name: "Research",
 				});
@@ -528,7 +544,7 @@ describe.skipIf(!url)(
 					name: "Review",
 					type: "active",
 				});
-				const issue = await projects.createIssue("user", userId, projectId, {
+				await projects.updateIssue("user", userId, projectId, issueId, {
 					typeId: type.id,
 					title: "Write the intro",
 					body: "Cover the background.",
@@ -536,9 +552,6 @@ describe.skipIf(!url)(
 					priority: "high",
 					dueAt: new Date("2026-02-01T00:00:00Z"),
 					fields: { source: "arXiv" },
-				});
-				await conversations.linkThread("user", userId, projectId, threadId, {
-					issueId: issue.id,
 				});
 				let prompt = "";
 				script({
@@ -553,7 +566,6 @@ describe.skipIf(!url)(
 				await ask(threadId);
 
 				expect(prompt).toContain("Goal: reproduce the result.");
-				expect(prompt).toContain("Plan the paper");
 				expect(prompt).toContain("Write the intro");
 				expect(prompt).toContain("Cover the background.");
 				expect(prompt).toContain("Research");
@@ -568,28 +580,8 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("Recent messages");
 				expect(prompt).toContain("hi");
 				expect(prompt).toContain("Recent activity");
-				expect(prompt).toContain("thread_created");
 				expect(prompt).toContain("issue_created");
 				expect(prompt).not.toContain("memory_instructions");
-			});
-
-			it("does not invent an Issue for a Thread that has none", async () => {
-				const { threadId } = await fixture({ title: "Just talking" });
-				let prompt = "";
-				script({
-					parent: [
-						(context) => {
-							prompt = promptOf(context);
-							return fauxAssistantMessage("ok");
-						},
-					],
-				});
-
-				await ask(threadId);
-
-				expect(prompt).toContain("Just talking");
-				expect(prompt).toContain("not linked to an Issue");
-				expect(prompt).not.toContain("<issue");
 			});
 
 			const offeredTo = async (role: "editor" | "viewer") => {
@@ -610,13 +602,10 @@ describe.skipIf(!url)(
 				return offered;
 			};
 
-			it("offers its Thread Tools only to the Thread's Agent, and reads only to a Viewer", async () => {
+			it("offers its Issue Tools only to the Issue's Agent, and reads only to a Viewer", async () => {
 				const editor = await offeredTo("editor");
 				expect(editor).toEqual(
 					expect.arrayContaining([
-						"thread_read",
-						"thread_list",
-						"thread_create",
 						"issue_schema",
 						"issue_read",
 						"issue_create",
@@ -633,15 +622,9 @@ describe.skipIf(!url)(
 
 				const viewer = await offeredTo("viewer");
 				expect(viewer).toEqual(
-					expect.arrayContaining([
-						"thread_read",
-						"thread_list",
-						"issue_schema",
-						"issue_read",
-					]),
+					expect.arrayContaining(["issue_schema", "issue_read"]),
 				);
 				for (const write of [
-					"thread_create",
 					"issue_create",
 					"issue_update",
 					"issue_participant_add",
@@ -657,13 +640,12 @@ describe.skipIf(!url)(
 
 			/** Runs `calls` as the Agent's Tool calls, then a final reply; returns their results. */
 			const useTools = async (
-				projectId: string,
 				threadId: string,
 				calls: [name: string, args: Record<string, unknown>][],
 			) => {
 				const before = (
-					await conversations.getThread("user", userId, projectId, threadId)
-				).messages.filter((m) => m.message.role === "toolResult").length;
+					(await conversations.get(userId, threadId))?.messages ?? []
+				).filter((m) => m.message.role === "toolResult").length;
 				script({
 					parent: [
 						...calls.map(([name, args]) =>
@@ -673,13 +655,8 @@ describe.skipIf(!url)(
 					],
 				});
 				await ask(threadId);
-				const view = await conversations.getThread(
-					"user",
-					userId,
-					projectId,
-					threadId,
-				);
-				return view.messages
+				const view = await conversations.get(userId, threadId);
+				return (view?.messages ?? [])
 					.filter((m) => m.message.role === "toolResult")
 					.slice(before)
 					.map((m) => m.message as ToolResultMessage);
@@ -717,7 +694,7 @@ describe.skipIf(!url)(
 				).find((status) => status.name === "Done");
 				if (!done) throw new Error("no Done Status");
 
-				const created = await useTools(projectId, threadId, [
+				const created = await useTools(threadId, [
 					[
 						"issue_create",
 						{
@@ -732,10 +709,12 @@ describe.skipIf(!url)(
 					"Created the Issue",
 				);
 
-				const page = await projects.listIssues("user", userId, projectId);
-				expect(page.issues).toHaveLength(1);
-				const issueId = page.issues[0].id;
-				await useTools(projectId, threadId, [
+				const details = (created[0] as ToolResultMessage).details as
+					| { issueId: string }
+					| undefined;
+				if (!details) throw new Error("The created Issue has no id");
+				const issueId = details.issueId;
+				await useTools(threadId, [
 					[
 						"issue_update",
 						{
@@ -793,9 +772,7 @@ describe.skipIf(!url)(
 					{ required: true },
 				);
 
-				const results = await useTools(projectId, threadId, [
-					["issue_schema", {}],
-				]);
+				const results = await useTools(threadId, [["issue_schema", {}]]);
 				const schema = toolText(results[0] as ToolResultMessage);
 				expect(schema).toContain('"Decision"');
 				expect(schema).toContain('"outcome"');
@@ -804,32 +781,8 @@ describe.skipIf(!url)(
 				expect(schema).toContain('"Todo"');
 			});
 
-			it("reads, lists and creates Threads in its Project", async () => {
-				const { projectId, threadId } = await fixture();
-				const results = await useTools(projectId, threadId, [
-					["thread_read", {}],
-					["thread_create", { title: "Follow-up", visibility: "project" }],
-					["thread_list", {}],
-				]);
-
-				expect(toolText(results[0] as ToolResultMessage)).toContain(
-					"Plan the paper",
-				);
-				expect(toolText(results[1] as ToolResultMessage)).toContain(
-					'Created the Thread "Follow-up"',
-				);
-				const listed = toolText(results[2] as ToolResultMessage);
-				expect(listed).toContain("Plan the paper");
-				expect(listed).toContain("Follow-up");
-				expect(
-					(
-						await conversations.listThreads("user", userId, projectId)
-					).items.map((item) => item.title),
-				).toEqual(expect.arrayContaining(["Plan the paper", "Follow-up"]));
-			});
-
 			it("adds and removes Issue Participants, and assigns the Issue to an Agent", async () => {
-				const { projectId, threadId } = await fixture();
+				const { projectId, issueId, threadId } = await fixture();
 				await db.insert(user).values({
 					id: "u2",
 					name: "Grace",
@@ -840,14 +793,8 @@ describe.skipIf(!url)(
 					email: "grace@example.com",
 					role: "editor",
 				});
-				const issue = await projects.createIssue("user", userId, projectId, {
-					title: "Assign me",
-				});
-				await conversations.linkThread("user", userId, projectId, threadId, {
-					issueId: issue.id,
-				});
 
-				await useTools(projectId, threadId, [
+				await useTools(threadId, [
 					["issue_participant_add", { actorKind: "user", actorId: "u2" }],
 					["issue_participant_remove", { actorKind: "user", actorId: "u2" }],
 					["issue_assign_agent", { agentId: "faux" }],
@@ -857,30 +804,26 @@ describe.skipIf(!url)(
 					"user",
 					userId,
 					projectId,
-					issue.id,
-				);
-				expect(view.participants).toContainEqual(
-					expect.objectContaining({ actorKind: "agent", actorId: "faux" }),
+					issueId,
 				);
 				expect(view.participants).not.toContainEqual(
 					expect.objectContaining({ actorKind: "user", actorId: "u2" }),
 				);
-				expect(view.threads.map((thread) => thread.id)).toContain(threadId);
 			});
 
 			it("adds and removes Links", async () => {
-				const { projectId, threadId } = await fixture();
+				const { projectId, issueId, threadId } = await fixture();
 				const old = await projects.addLink("user", userId, projectId, {
-					subjectKind: "thread",
-					subjectId: threadId,
+					subjectKind: "issue",
+					subjectId: issueId,
 					url: "https://old.example/paper",
 				});
-				await useTools(projectId, threadId, [
+				await useTools(threadId, [
 					[
 						"link_add",
 						{
-							subjectKind: "thread",
-							subjectId: threadId,
+							subjectKind: "issue",
+							subjectId: issueId,
 							url: "https://new.example/paper",
 						},
 					],
@@ -888,8 +831,8 @@ describe.skipIf(!url)(
 				]);
 
 				const links = await projects.listLinks("user", userId, projectId, {
-					subjectKind: "thread",
-					subjectId: threadId,
+					subjectKind: "issue",
+					subjectId: issueId,
 				});
 				expect(links.map((link) => link.url)).toEqual([
 					"https://new.example/paper",
@@ -899,28 +842,35 @@ describe.skipIf(!url)(
 			it("deletes an Issue only after an explicit confirmation argument", async () => {
 				const { projectId, threadId } = await fixture();
 				// the Agent creates it, so the Issue is its own to delete, as a User's would be
-				await useTools(projectId, threadId, [
+				const created = await useTools(threadId, [
 					["issue_create", { title: "Delete me" }],
 				]);
-				const issue = (await projects.listIssues("user", userId, projectId))
-					.issues[0];
+				const details = (created[0] as ToolResultMessage).details as
+					| { issueId: string }
+					| undefined;
+				if (!details) throw new Error("The created Issue has no id");
+				const issueId = details.issueId;
 
-				const refused = await useTools(projectId, threadId, [
-					["issue_delete", { issueId: issue.id }],
-					["issue_delete", { issueId: issue.id, confirm: false }],
+				const refused = await useTools(threadId, [
+					["issue_delete", { issueId }],
+					["issue_delete", { issueId, confirm: false }],
 				]);
 				expect(refused[0]?.isError).toBe(true);
 				expect(refused[1]?.isError).toBe(true);
 				expect(
-					(await projects.listIssues("user", userId, projectId)).issues,
-				).toHaveLength(1);
+					(await projects.listIssues("user", userId, projectId)).issues.map(
+						(issue) => issue.id,
+					),
+				).toContain(issueId);
 
-				await useTools(projectId, threadId, [
-					["issue_delete", { issueId: issue.id, confirm: true }],
+				await useTools(threadId, [
+					["issue_delete", { issueId, confirm: true }],
 				]);
 				expect(
-					(await projects.listIssues("user", userId, projectId)).issues,
-				).toHaveLength(0);
+					(await projects.listIssues("user", userId, projectId)).issues.map(
+						(issue) => issue.id,
+					),
+				).not.toContain(issueId);
 			});
 
 			/** The Project Activity of one subject, oldest first. */
@@ -935,7 +885,7 @@ describe.skipIf(!url)(
 					.where(
 						and(
 							eq(projectEvent.projectId, projectId),
-							eq(projectEvent.subjectKind, subjectKind as "thread"),
+							eq(projectEvent.subjectKind, subjectKind as "issue"),
 							eq(projectEvent.subjectId, subjectId),
 						),
 					)
@@ -953,12 +903,8 @@ describe.skipIf(!url)(
 				);
 
 			it("writes run_started and run_ended Activity without moving the Issue's Status", async () => {
-				const { projectId, threadId } = await fixture({ title: "Secret plan" });
-				const issue = await projects.createIssue("user", userId, projectId, {
-					title: "Private issue title",
-				});
-				await conversations.linkThread("user", userId, projectId, threadId, {
-					issueId: issue.id,
+				const { projectId, issueId, threadId } = await fixture({
+					title: "Secret plan",
 				});
 				script({
 					parent: [fauxAssistantMessage("a private reply")],
@@ -966,26 +912,17 @@ describe.skipIf(!url)(
 
 				await ask(threadId);
 
-				const issueEvents = await runEnded(projectId, "issue", issue.id);
+				const issueEvents = await runEnded(projectId, "issue", issueId);
 				expect(issueEvents.map((event) => event.kind)).toEqual(
 					expect.arrayContaining(["run_started", "run_ended"]),
 				);
 				const ended = issueEvents.find((event) => event.kind === "run_ended");
 				expect(ended?.payload).toMatchObject({ outcome: "completed" });
 
-				const threadEvents = await runEnded(projectId, "thread", threadId);
-				expect(threadEvents.map((event) => event.kind)).toEqual(
-					expect.arrayContaining(["run_started", "run_ended"]),
-				);
-				for (const event of threadEvents)
-					expect(event.payload).toMatchObject({ visibility: "project" });
-				for (const event of [...issueEvents, ...threadEvents].filter((event) =>
+				for (const event of issueEvents.filter((event) =>
 					event.kind.startsWith("run_"),
 				)) {
 					expect(JSON.stringify(event.payload)).not.toContain("Secret plan");
-					expect(JSON.stringify(event.payload)).not.toContain(
-						"Private issue title",
-					);
 					expect(JSON.stringify(event.payload)).not.toContain(
 						"a private reply",
 					);
@@ -995,19 +932,13 @@ describe.skipIf(!url)(
 					"user",
 					userId,
 					projectId,
-					issue.id,
+					issueId,
 				);
 				expect(view.status.name).toBe("Todo");
 			});
 
 			it("writes run_ended failed for a failed Run, and moves no Status", async () => {
-				const { projectId, threadId } = await fixture();
-				const issue = await projects.createIssue("user", userId, projectId, {
-					title: "Stays Todo",
-				});
-				await conversations.linkThread("user", userId, projectId, threadId, {
-					issueId: issue.id,
-				});
+				const { projectId, issueId, threadId } = await fixture();
 				script({
 					parent: [
 						fauxAssistantMessage("", {
@@ -1019,18 +950,17 @@ describe.skipIf(!url)(
 
 				await ask(threadId);
 
-				const ended = (await runEnded(projectId, "thread", threadId)).find(
+				const ended = (await runEnded(projectId, "issue", issueId)).find(
 					(event) => event.kind === "run_ended",
 				);
 				expect(ended?.payload).toMatchObject({
 					outcome: "failed",
-					visibility: "project",
 				});
 				const view = await projects.getIssue(
 					"user",
 					userId,
 					projectId,
-					issue.id,
+					issueId,
 				);
 				expect(view.status.name).toBe("Todo");
 				expect(
@@ -1039,13 +969,7 @@ describe.skipIf(!url)(
 			});
 
 			it("ends a Run that asked a Question without changing the Status", async () => {
-				const { projectId, threadId } = await fixture();
-				const issue = await projects.createIssue("user", userId, projectId, {
-					title: "Question stays Todo",
-				});
-				await conversations.linkThread("user", userId, projectId, threadId, {
-					issueId: issue.id,
-				});
+				const { projectId, issueId, threadId } = await fixture();
 				script({
 					parent: [
 						fauxAssistantMessage(
@@ -1058,7 +982,7 @@ describe.skipIf(!url)(
 
 				await ask(threadId);
 
-				const ended = (await runEnded(projectId, "issue", issue.id)).find(
+				const ended = (await runEnded(projectId, "issue", issueId)).find(
 					(event) => event.kind === "run_ended",
 				);
 				expect(ended?.payload).toMatchObject({ outcome: "completed" });
@@ -1066,7 +990,7 @@ describe.skipIf(!url)(
 					"user",
 					userId,
 					projectId,
-					issue.id,
+					issueId,
 				);
 				expect(view.status.name).toBe("Todo");
 				expect(

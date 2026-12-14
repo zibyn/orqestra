@@ -1,4 +1,4 @@
-/** The collaboration shapes the Threads UI reads: the api's Thread list and detail, Members, Issues and Rules. */
+/** The collaboration shapes the Issue comments and the Inbox read: Members, Actors and Issues. */
 
 export type ActorKind = "user" | "agent";
 
@@ -20,48 +20,10 @@ export type IssueSummary = {
 	status: { id: string; name: string; type: string };
 };
 
-export type ThreadAgent = { id: string; name: string };
-
 export type ThreadParticipant = ActorRef & {
 	addedByKind?: "user" | "agent" | "system";
 	addedById?: string;
 	createdAt?: Date | string;
-};
-
-export type ThreadMessage = {
-	id: number;
-	message: unknown;
-	authorKind: ActorKind | null;
-	authorId: string | null;
-	createdAt: Date | string;
-	mentions: ActorRef[];
-};
-
-export type ThreadItem = {
-	id: string;
-	title: string | null;
-	visibility: "project" | "private";
-	agentId: string | null;
-	agent: ThreadAgent | null;
-	issueId: string | null;
-	issue: IssueSummary | null;
-	participants: ThreadParticipant[];
-	unreadCount: number;
-	createdAt: Date | string;
-	updatedAt: Date | string;
-	lastMessageAt?: Date | string | null;
-	/** Who created the Thread, from its `thread_created` event; null when it cannot be known. */
-	creator?: ActorRef | null;
-};
-
-export type ThreadDetail = ThreadItem & {
-	projectId: string;
-	messages: ThreadMessage[];
-	read: { lastReadMessageId: number } | null;
-	/** The Thread's own Run state, so its page need not read the whole Conversation. */
-	status: string;
-	awaitingReply: boolean;
-	creator: ActorRef | null;
 };
 
 export type ActivityEvent = {

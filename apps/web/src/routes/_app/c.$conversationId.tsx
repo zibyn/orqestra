@@ -17,10 +17,12 @@ import {
 	getRouteApi,
 	notFound,
 	redirect,
+	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
 import {
 	AlarmClockIcon,
+	BookmarkIcon,
 	BotIcon,
 	BrainIcon,
 	CalendarClockIcon,
@@ -30,6 +32,7 @@ import {
 	FileIcon,
 	FolderKanbanIcon,
 	Loader2Icon,
+	PlusIcon,
 	RotateCcwIcon,
 	SquareIcon,
 	Undo2Icon,
@@ -48,6 +51,7 @@ import { MessageResponse } from "#/components/ai-elements/message";
 import { Reasoning } from "#/components/ai-elements/reasoning";
 import { type Choice, Composer } from "#/components/Composer";
 import { FormSheet, useSheet } from "#/components/ConsolePage";
+import { IssueForm } from "#/components/IssueForm";
 import { TaskForm } from "#/components/TaskForm";
 import {
 	Attachment,
@@ -107,7 +111,14 @@ import {
 } from "#/components/ui/trace";
 import { api, ok } from "#/lib/api";
 import { fileSize } from "#/lib/format";
+import type { TypeFields } from "#/lib/issues";
 import { nextFirings } from "#/lib/next-firing";
+import {
+	messageReferences,
+	projectBanner,
+	projectConversationIssueDraft,
+	referenceLabel,
+} from "#/lib/project-conversations";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
 import { uploadFiles } from "#/lib/uploads";
@@ -123,17 +134,38 @@ export const Route = createFileRoute("/_app/c/$conversationId")({
 		// another User's, or no Conversation's id at all
 		if (error?.status === 404 || error?.status === 422) throw notFound();
 		if (error) throw error;
-		// a Project Thread has its own page: visibility, Participants, Issue, and Comment vs Ask-agent.
-		// A Subagent's Conversation has a Project too but no Thread shape (no `visibility`), so it stays here.
-		const view = data as typeof data & {
-			visibility?: "project" | "private";
-		};
-		if (view.project && view.visibility)
+		// an Issue's hidden comment Conversation is not a page: its comments live on the Issue
+		if (data.project && !data.private && data.issueId)
 			throw redirect({
-				to: "/projects/$projectId/threads/$threadId",
-				params: { projectId: view.project.id, threadId: view.id },
+				to: "/projects/$projectId/issues/$issueId",
+				params: { projectId: data.project.id, issueId: data.issueId },
 			});
-		return data;
+		// a private Project Conversation can create an Issue from its Chat: the form needs the Project's Types,
+		// their Fields, its Statuses and its Members
+		const projectId = data.private ? data.contextProjectId : undefined;
+		if (!projectId) return { ...data, issueForm: undefined };
+		const [members, statuses, types] = await Promise.all([
+			ok(api().api.projects({ id: projectId }).members.get()),
+			ok(api().api.projects({ id: projectId }).statuses.get()),
+			ok(api().api.projects({ id: projectId })["issue-types"].get()),
+		]);
+		const typeFieldLists = await Promise.all(
+			types.map((type) =>
+				ok(
+					api()
+						.api.projects({ id: projectId })
+						["issue-types"]({ typeId: type.id })
+						.fields.get(),
+				),
+			),
+		);
+		const typeFields: TypeFields = Object.fromEntries(
+			types.map((type, index) => [type.id, typeFieldLists[index]]),
+		);
+		return {
+			...data,
+			issueForm: { members, statuses, types, typeFields },
+		};
 	},
 	component: ConversationView,
 });
@@ -203,7 +235,7 @@ function useLiveReplies(conversationId: string) {
 	return live;
 }
 
-/** A Conversation's or a Subagent's thread: follows the reply while it streams, and opens on the last question. */
+/** A Conversation's or a Subagent's transcript: follows the reply while it streams, and opens on the last question. */
 function Thread({
 	busy,
 	className,
@@ -248,21 +280,60 @@ function ConversationView() {
 	const { agents } = app.useLoaderData();
 	const { user } = app.useRouteContext();
 	const router = useRouter();
+	const navigate = useNavigate();
+	const [creatingIssue, setCreatingIssue] = useState(false);
 	const replies = useLiveReplies(conversation.id);
 	// a crashed Run never sends `end`: its reply stops showing with the status
 	const live = conversation.status === "running" ? replies[""] : undefined;
-	// destructive controls are the creator's or the Project Owner's; an archived Project refuses them all
-	const canWrite = conversation.project
-		? conversation.project.state === "active" &&
-			conversation.project.role !== "viewer" &&
-			(conversation.createdBy === user.id ||
-				conversation.project.role === "owner")
-		: conversation.createdBy === user.id;
-	// `seen` is a write too: a Viewer and an archived Project may not mark it read
-	const canMarkSeen =
-		!conversation.project ||
-		(conversation.project.state === "active" &&
-			conversation.project.role !== "viewer");
+	// a private Project Conversation is personal: its User writes it even as a Viewer, while an archived Project is read-only;
+	// a Thread's destructive controls are the creator's or the Project Owner's
+	const canWrite = conversation.private
+		? conversation.project?.state === "active"
+		: conversation.project
+			? conversation.project.state === "active" &&
+				conversation.project.role !== "viewer" &&
+				(conversation.createdBy === user.id ||
+					conversation.project.role === "owner")
+			: conversation.createdBy === user.id;
+	// `seen` is a write too: a Viewer and an archived Project may not mark a Thread read, while a personal chat always may
+	const canMarkSeen = conversation.private
+		? true
+		: !conversation.project ||
+			(conversation.project.state === "active" &&
+				conversation.project.role !== "viewer");
+	// only a private Chat in an active Project offers to create an Issue, and a Viewer may not
+	const issueForm = conversation.issueForm;
+	const canCreateIssue =
+		conversation.private &&
+		conversation.project?.state === "active" &&
+		conversation.project.role !== "viewer" &&
+		!!issueForm;
+	const issueDraft = canCreateIssue
+		? projectConversationIssueDraft(conversation)
+		: undefined;
+	// the Issues and Project Files a private Project Conversation may reference
+	const referenceOptions = useQuery({
+		queryKey: ["project-references", conversation.contextProjectId],
+		enabled: !!conversation.contextProjectId,
+		queryFn: async () => {
+			const projectId = conversation.contextProjectId as string;
+			const [issues, files] = await Promise.all([
+				ok(
+					api()
+						.api.projects({ id: projectId })
+						.issues.get({ query: { limit: 100 } }),
+				),
+				ok(api().api.files.get({ query: { projectId } })),
+			]);
+			return {
+				issues: issues.issues.map((issue) => ({
+					id: issue.id,
+					title: issue.title,
+				})),
+				files: files.files.map((file) => ({ id: file.id, name: file.name })),
+			};
+		},
+	});
 	// kept on close so the panel keeps its content while it slides out
 	const [panel, setPanel] = useState<{
 		run: SubagentTranscript;
@@ -291,12 +362,14 @@ function ConversationView() {
 		: undefined;
 	const send = async ({
 		files = [],
+		references,
 		...input
 	}: {
 		text: string;
 		model?: string;
 		thinking?: Choice["thinking"];
 		files?: File[];
+		references?: { issueIds?: string[]; fileIds?: string[] };
 	}) => {
 		const attachments = await uploadFiles(conversation.id, files);
 		await ok(
@@ -304,6 +377,7 @@ function ConversationView() {
 				...input,
 				attachments,
 				conversationId: conversation.id,
+				...(references ? { references } : {}),
 			}),
 		);
 		await router.invalidate();
@@ -318,11 +392,69 @@ function ConversationView() {
 				.then(() => router.invalidate());
 	}, [conversation.id, conversation.unread, canMarkSeen, router]);
 
+	// a private Project Conversation tracks how far its owner has read, never backwards
+	const lastMessageId =
+		conversation.messages.filter((row) => !row.queued).at(-1)?.id ?? 0;
+	useEffect(() => {
+		if (
+			!conversation.private ||
+			conversation.unreadCount === 0 ||
+			lastMessageId === 0
+		)
+			return;
+		void api()
+			.api.conversations({ id: conversation.id })
+			.read.post({ lastReadMessageId: lastMessageId })
+			.then(() => router.invalidate());
+	}, [
+		conversation.private,
+		conversation.id,
+		conversation.unreadCount,
+		lastMessageId,
+		router,
+	]);
+
 	return (
 		<PanelContext
 			value={{ replies, open: (run) => setPanel({ run, open: true }) }}
 		>
 			<div className="flex min-h-0 flex-1 flex-col">
+				{canCreateIssue && conversation.project && issueForm && issueDraft && (
+					<div className="mx-auto w-full max-w-3xl px-4 pt-4">
+						{creatingIssue ? (
+							<IssueForm
+								projectId={conversation.project.id}
+								initialTitle={issueDraft.title}
+								initialBody={issueDraft.body}
+								types={issueForm.types}
+								statuses={issueForm.statuses}
+								typeFields={issueForm.typeFields}
+								members={issueForm.members}
+								currentUserId={user.id}
+								onCreated={(issueId) => {
+									setCreatingIssue(false);
+									void navigate({
+										to: "/projects/$projectId/issues/$issueId",
+										params: {
+											projectId: conversation.project?.id ?? "",
+											issueId,
+										},
+									});
+								}}
+								onCancel={() => setCreatingIssue(false)}
+							/>
+						) : (
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => setCreatingIssue(true)}
+							>
+								<PlusIcon data-icon="inline-start" />
+								{m.issue_create_from_chat()}
+							</Button>
+						)}
+					</div>
+				)}
 				<Thread
 					busy={running}
 					className="mx-auto w-full max-w-3xl gap-6 px-4 py-6"
@@ -339,7 +471,7 @@ function ConversationView() {
 						<MessageScrollerItem messageId="project" className="self-center">
 							<Badge variant="outline">
 								<FolderKanbanIcon />
-								{m.project_shared({ name: conversation.project.name })}
+								{projectBanner(conversation)}
 							</Badge>
 						</MessageScrollerItem>
 					)}
@@ -465,7 +597,7 @@ function ConversationView() {
 					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
 						{m.project_archived_read_only()}
 					</p>
-				) : conversation.project?.role === "viewer" ? (
+				) : conversation.project?.role === "viewer" && !conversation.private ? (
 					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
 						{m.project_viewer_read_only()}
 					</p>
@@ -477,7 +609,9 @@ function ConversationView() {
 					<>
 						{conversation.project && (
 							<p className="mx-auto w-full max-w-3xl px-4 pb-2 text-center text-xs text-muted-foreground">
-								{m.project_shared_hint()}
+								{conversation.private
+									? m.project_chat_hint()
+									: m.project_shared_hint()}
 							</p>
 						)}
 						<Composer
@@ -488,6 +622,9 @@ function ConversationView() {
 							agentId={conversation.agentId ?? ""}
 							// only worth naming when the User had others to pick from
 							manyAgents={agents.filter((a) => a.pickable).length > 1}
+							references={
+								conversation.private ? referenceOptions.data : undefined
+							}
 							initial={
 								lastUser && {
 									model: lastUser.model,
@@ -1383,6 +1520,7 @@ function UserMessage({
 	const { attachments } = message as {
 		attachments?: { name: string; path: string }[];
 	};
+	const references = messageReferences(message);
 	const first = Array.isArray(message.content) ? message.content[0] : undefined;
 	return (
 		<Message align="end">
@@ -1390,12 +1528,27 @@ function UserMessage({
 				<UserBubble className={queued ? "opacity-60" : undefined}>
 					<UserText
 						text={
-							attachments && first?.type === "text"
+							(attachments || references.length) && first?.type === "text"
 								? first.text
 								: messageText(message)
 						}
 					/>
 				</UserBubble>
+				{references.length > 0 && (
+					<ul
+						className="flex flex-wrap justify-end gap-1"
+						aria-label={m.reference_add()}
+					>
+						{references.map((reference) => (
+							<li key={`${reference.subjectKind}-${reference.subjectId}`}>
+								<Badge variant="outline">
+									<BookmarkIcon data-icon="inline-start" />
+									{referenceLabel(reference)}
+								</Badge>
+							</li>
+						))}
+					</ul>
+				)}
 				{attachments && (
 					<AttachmentGroup aria-label={m.attachments()} role="list">
 						{attachments.map((a) => (

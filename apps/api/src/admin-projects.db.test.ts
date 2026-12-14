@@ -165,11 +165,14 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 			agentId: "faux",
 			role: "editor",
 		});
-		await call("POST", `/api/projects/${id}/threads`, {
-			visibility: "project",
-			title: "Plan",
+		const open = await call("POST", `/api/projects/${id}/issues`, {
+			title: "Open one",
 		});
-		await call("POST", `/api/projects/${id}/issues`, { title: "Open one" });
+		await call(
+			"POST",
+			`/api/projects/${id}/issues/${open.body.issue.id as string}/comments`,
+			{ text: "Looking at it" },
+		);
 		const done = await call("POST", `/api/projects/${id}/issues`, {
 			title: "Done one",
 		});
@@ -193,7 +196,7 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 				owner: { id: "ada", name: "Ada", email: "ada@x.io" },
 				memberCount: 3,
 				agentCount: 1,
-				threadCount: 1,
+				conversationCount: 1,
 				issueCount: 2,
 				openIssueCount: 1,
 				state: "active",
@@ -203,6 +206,7 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 		]);
 		expect(Object.keys(listed.body[0]).sort()).toEqual([
 			"agentCount",
+			"conversationCount",
 			"createdAt",
 			"id",
 			"issueCount",
@@ -211,10 +215,9 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 			"openIssueCount",
 			"owner",
 			"state",
-			"threadCount",
 			"updatedAt",
 		]);
-		// metadata only: no Brief, description, Thread title or Issue title travels to the console
+		// metadata only: no Brief, description, comment text or Issue title travels to the console
 		const serialized = JSON.stringify(listed.body);
 		for (const content of [
 			"a private Brief",
@@ -320,26 +323,22 @@ describe.skipIf(!url)("Admin Projects through the api", () => {
 			agentId: "faux",
 			role: "editor",
 		});
-		const conversationId = (
-			await call("POST", "/api/conversations", {
-				agentId: "faux",
-				incognito: false,
-				projectId: id,
-			})
-		).body.id as string;
+		const issueId = (
+			await call("POST", `/api/projects/${id}/issues`, { title: "Work" })
+		).body.issue.id as string;
+		await call("POST", `/api/projects/${id}/issues/${issueId}/assign`, {
+			agentId: "faux",
+		});
 		hang = true;
 		begun = new Promise<void>((resolve) => {
 			markBegun = resolve;
 		});
-		expect(
-			(
-				await call("POST", "/api/messages", {
-					conversationId,
-					text: "hi",
-					wakeAgent: true,
-				})
-			).status,
-		).toBe(200);
+		const conversationId = (
+			await call("POST", `/api/projects/${id}/issues/${issueId}/comments`, {
+				text: "hi",
+				mentions: [{ actorKind: "agent", actorId: "faux" }],
+			})
+		).body.conversationId as string;
 		await begun;
 		expect(
 			(await call("GET", `/api/conversations/${conversationId}`)).body.status,

@@ -30,9 +30,9 @@ import {
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
+import { projectErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
-import { projectErrorStatus } from "./threads.ts";
 
 const idParams = z.object({ id: z.uuid() });
 const typeParams = idParams.extend({ typeId: z.uuid() });
@@ -81,7 +81,6 @@ const issueInput = z.object({
 		.nullable()
 		.optional(),
 	fields: z.record(z.string(), z.unknown()).optional(),
-	threadId: z.uuid().optional(),
 });
 
 const issuePatch = z.object({
@@ -110,7 +109,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		.use(signedIn)
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
-			// assigning a Run (assignAgent) speaks in Conversations' errors too
+			// assigning a Run (setIssueAgent) speaks in Conversations' errors too
 			if (error instanceof ConversationError)
 				return status(
 					error.code === "not_found"
@@ -328,8 +327,11 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		)
 		.delete(
 			"/projects/:id/issues/:issueId",
-			({ user, params }) =>
-				deleteIssue("user", user.id, params.id, params.issueId),
+			async ({ user, params }) => {
+				// its hidden Conversation's Run would be left without its row; stop it first
+				await conversations.stopIssueConversation(params.id, params.issueId);
+				return deleteIssue("user", user.id, params.id, params.issueId);
+			},
 			{ params: issueParams },
 		)
 		.post(
@@ -366,10 +368,48 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				}),
 			},
 		)
+		.get(
+			"/projects/:id/issues/:issueId/comments",
+			({ user, params, query }) =>
+				conversations.listIssueComments(
+					"user",
+					user.id,
+					params.id,
+					params.issueId,
+					query,
+				),
+			{
+				params: issueParams,
+				query: z.object({
+					cursor: z.string().optional(),
+					limit: z.coerce.number().int().positive().max(100).optional(),
+				}),
+			},
+		)
+		.post(
+			"/projects/:id/issues/:issueId/comments",
+			({ user, params, body }) =>
+				conversations.sendIssueComment(
+					"user",
+					user.id,
+					params.id,
+					params.issueId,
+					body,
+				),
+			{
+				params: issueParams,
+				body: z.object({
+					text: z.string().trim().min(1).max(20_000),
+					replyToId: z.number().int().positive().optional(),
+					mentions: z.array(participant).max(100).optional(),
+					attachments: z.array(z.string()).max(20).optional(),
+				}),
+			},
+		)
 		.post(
 			"/projects/:id/issues/:issueId/assign",
 			({ user, params, body }) =>
-				conversations.assignAgent(
+				conversations.setIssueAgent(
 					"user",
 					user.id,
 					params.id,
@@ -390,7 +430,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{
 				params: idParams,
 				query: z.object({
-					subjectKind: z.enum(["thread", "issue"]),
+					subjectKind: z.enum(["issue"]),
 					subjectId: z.string().min(1),
 				}),
 			},
@@ -406,7 +446,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{
 				params: idParams,
 				query: z.object({
-					subjectKind: z.enum(["thread", "issue"]),
+					subjectKind: z.enum(["issue"]),
 					subjectId: z.string().min(1),
 				}),
 				body: linkInput,

@@ -682,7 +682,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await addAgentMember("ada", id, { agentId: "helper", role: "viewer" });
 		await db
 			.insert(schema.conversation)
-			.values({ userId: "ada", projectId: id, visibility: "project" });
+			.values({ userId: "ada", projectId: id });
 		const [type] = await db
 			.select({ id: schema.issueType.id })
 			.from(schema.issueType)
@@ -723,7 +723,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 			// Users and Agents alike count as Members
 			memberCount: 3,
 			agentCount: 1,
-			threadCount: 1,
+			conversationCount: 1,
 			issueCount: 2,
 			openIssueCount: 1,
 			state: "active",
@@ -733,6 +733,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		// metadata and counts only: no Brief, description or other content columns
 		expect(Object.keys(paper ?? {}).sort()).toEqual([
 			"agentCount",
+			"conversationCount",
 			"createdAt",
 			"id",
 			"issueCount",
@@ -741,7 +742,6 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 			"openIssueCount",
 			"owner",
 			"state",
-			"threadCount",
 			"updatedAt",
 		]);
 		// every Project, not only one the Admin takes part in
@@ -860,7 +860,7 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 			actorKind: "system",
 			actorId: "system",
 			kind: "run_started",
-			subjectKind: "thread",
+			subjectKind: "issue",
 			subjectId: crypto.randomUUID(),
 		});
 		expect(bare.payload).toEqual({});
@@ -873,7 +873,7 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 				actorKind: "user",
 				actorId: "owner",
 				kind: "made_up" as never,
-				subjectKind: "thread",
+				subjectKind: "issue",
 				subjectId: crypto.randomUUID(),
 			}),
 		).rejects.toMatchObject({ field: "kind", code: "invalid" });
@@ -881,7 +881,7 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 			recordEvent(id, {
 				actorKind: "user",
 				actorId: "owner",
-				kind: "thread_created",
+				kind: "issue_created",
 				subjectKind: "made_up" as never,
 				subjectId: crypto.randomUUID(),
 			}),
@@ -892,41 +892,40 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 		await addUser("ada", "ada@x.io");
 		const id = await createProject("owner", { name: "Paper" });
 		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
-		const threadId = crypto.randomUUID();
-		const issueId = crypto.randomUUID();
+		const firstIssueId = crypto.randomUUID();
+		const secondIssueId = crypto.randomUUID();
 		await recordEvent(id, {
 			actorKind: "user",
 			actorId: "owner",
-			kind: "thread_created",
-			subjectKind: "thread",
-			subjectId: threadId,
-			payload: { visibility: "project" },
+			kind: "issue_created",
+			subjectKind: "issue",
+			subjectId: firstIssueId,
 		});
 		await recordEvent(id, {
 			actorKind: "agent",
 			actorId: "helper",
 			kind: "issue_created",
 			subjectKind: "issue",
-			subjectId: issueId,
+			subjectId: secondIssueId,
 		});
 		await recordEvent(id, {
 			actorKind: "user",
 			actorId: "owner",
 			kind: "status_changed",
 			subjectKind: "issue",
-			subjectId: issueId,
+			subjectId: secondIssueId,
 		});
 
 		const all = await listActivity("user", "ada", id);
 		expect(all.events.map((event) => event.kind)).toEqual([
 			"status_changed",
 			"issue_created",
-			"thread_created",
+			"issue_created",
 			"member_added",
 		]);
 		const issues = await listActivity("user", "ada", id, {
 			subjectKind: "issue",
-			subjectId: issueId,
+			subjectId: secondIssueId,
 		});
 		expect(issues.events.map((event) => event.kind)).toEqual([
 			"status_changed",
@@ -942,7 +941,7 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 			cursor: first.next,
 		});
 		expect(second.events.map((event) => event.kind)).toEqual([
-			"thread_created",
+			"issue_created",
 			"member_added",
 		]);
 		expect(second.next).toBeUndefined();
@@ -953,78 +952,30 @@ describe.skipIf(!url)("Project Events (Postgres)", () => {
 		});
 	});
 
-	it("hides a private Thread's Events from Members who are not its Participants", async () => {
+	it("shows every Event to every Member", async () => {
 		await addUser("ada", "ada@x.io");
 		await addUser("bob", "bob@x.io");
-		await addAgent("helper", "Helper", "does helpful things");
 		const id = await createProject("owner", { name: "Paper" });
 		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
 		await addUserMember("owner", id, { email: "bob@x.io", role: "editor" });
-		const [thread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId: id, visibility: "private" })
-			.returning({ id: schema.conversation.id });
-		await db.insert(schema.threadParticipant).values({
-			conversationId: thread.id,
-			actorKind: "user",
-			actorId: "ada",
-			addedByKind: "user",
-			addedById: "owner",
-		});
+		const issueId = crypto.randomUUID();
 		await recordEvent(id, {
 			actorKind: "user",
 			actorId: "ada",
-			kind: "thread_created",
-			subjectKind: "thread",
-			subjectId: thread.id,
-			payload: { visibility: "private" },
-		});
-		await recordEvent(id, {
-			actorKind: "user",
-			actorId: "owner",
-			kind: "member_added",
-			subjectKind: "member",
-			subjectId: "bob",
+			kind: "issue_created",
+			subjectKind: "issue",
+			subjectId: issueId,
 		});
 
-		const participant = await listActivity("user", "ada", id, {
-			subjectKind: "thread",
-		});
-		expect(participant.events.map((event) => event.subjectId)).toEqual([
-			thread.id,
-		]);
-		const lurker = await listActivity("user", "bob", id, {
-			subjectKind: "thread",
-		});
-		expect(lurker.events).toEqual([]);
+		for (const userId of ["ada", "bob"]) {
+			const events = await listActivity("user", userId, id, {
+				subjectKind: "issue",
+			});
+			expect(events.events.map((event) => event.subjectId)).toEqual([issueId]);
+		}
 		// the Member events are visible to every Member
 		expect(
 			(await listActivity("user", "bob", id, { subjectKind: "member" })).events,
-		).toHaveLength(3);
-
-		// once a private Thread is deleted its participant list is gone, so its Events stay hidden
-		const [open] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId: id })
-			.returning({ id: schema.conversation.id });
-		await recordEvent(id, {
-			actorKind: "user",
-			actorId: "owner",
-			kind: "thread_created",
-			subjectKind: "thread",
-			subjectId: open.id,
-			payload: { visibility: "project" },
-		});
-		await db
-			.delete(schema.conversation)
-			.where(eq(schema.conversation.id, thread.id));
-		await db
-			.delete(schema.conversation)
-			.where(eq(schema.conversation.id, open.id));
-		expect(
-			(
-				await listActivity("user", "ada", id, { subjectKind: "thread" })
-			).events.map((event) => event.subjectId),
-		).toEqual([open.id]);
+		).toHaveLength(2);
 	});
 });

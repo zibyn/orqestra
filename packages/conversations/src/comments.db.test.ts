@@ -1,0 +1,625 @@
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import type { AgentDefinition } from "@orqestra/agents";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { RunHandle, Snapshots } from "./index.ts";
+
+// Needs a migrated, throwaway Postgres: TEST_DATABASE_URL is wiped before every test
+const url = process.env.TEST_DATABASE_URL;
+if (url) process.env.DATABASE_URL = url;
+const { db } = await import("@orqestra/db");
+const schema = await import("@orqestra/db/schema");
+const { and, eq, isNull, sql } = await import("drizzle-orm");
+const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
+const { noMcpServerDeletes } = await import("./testing.ts");
+const { memoryStore } = await import("@orqestra/db/store");
+const { addAgentMember, addUserMember, createIssue, createProject } =
+	await import("@orqestra/projects");
+
+const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+const agent = (id: string, pickable = true): AgentDefinition => ({
+	id,
+	name: id,
+	description: "test Agent",
+	instructions: "",
+	default: false,
+	pickable,
+	tools: [],
+	skills: [],
+});
+const config = {
+	agents: [agent("plain"), agent("other"), agent("retired", false)],
+	models: faux.models,
+	defaultAgent: agent("plain"),
+	skills: {},
+	tools: {},
+	mcpServers: {},
+	limits: { ...DEFAULT_LIMITS },
+} as unknown as Snapshots;
+
+const conversations = createConversations({
+	capabilities: {
+		...noMcpServerDeletes,
+		current: async () => config,
+		skillFiles: async () => [],
+	},
+	store: memoryStore().store,
+});
+
+/** A User who has signed in at least once, as the email lookup reads them. */
+const addUser = (id: string, email: string) =>
+	db
+		.insert(schema.user)
+		.values({ id, name: id, email, lastActiveAt: new Date() });
+
+/** A Project with `owner`, an editor `ada`, a Viewer `viewer`, and the `plain`/`other` Agent Members. */
+async function project() {
+	await addUser("owner", "owner@x.io");
+	await addUser("ada", "ada@x.io");
+	await addUser("viewer", "viewer@x.io");
+	const projectId = await createProject("owner", { name: "Paper" });
+	await addUserMember("owner", projectId, {
+		email: "ada@x.io",
+		role: "editor",
+	});
+	await addUserMember("owner", projectId, {
+		email: "viewer@x.io",
+		role: "viewer",
+	});
+	await addAgentMember("owner", projectId, {
+		agentId: "plain",
+		role: "editor",
+	});
+	await addAgentMember("owner", projectId, {
+		agentId: "other",
+		role: "editor",
+	});
+	return projectId;
+}
+
+const stream = (...chunks: string[]) =>
+	new ReadableStream<Uint8Array>({
+		start(c) {
+			for (const chunk of chunks) c.enqueue(new TextEncoder().encode(chunk));
+			c.close();
+		},
+	});
+
+async function waitFor<T>(read: () => Promise<T>, ok: (v: T) => boolean) {
+	for (let i = 0; i < 100; i++) {
+		const v = await read();
+		if (ok(v)) return v;
+		await new Promise((r) => setTimeout(r, 50));
+	}
+	throw new Error("timed out");
+}
+
+describe.skipIf(!url)("Issue comments (Postgres)", () => {
+	let stopWorker: (() => Promise<void>) | undefined;
+
+	beforeEach(async () => {
+		await db.execute(
+			sql`truncate project, conversation, usage, limits, "user" cascade`,
+		);
+	});
+	afterEach(async () => {
+		await stopWorker?.();
+		stopWorker = undefined;
+	});
+
+	it("ensures one conversation per Issue and creates nothing when reading", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Discuss",
+		});
+
+		// reading an Issue with no comments creates nothing
+		expect(
+			await conversations.listIssueComments(
+				"user",
+				"viewer",
+				projectId,
+				issue.id,
+			),
+		).toMatchObject({
+			conversationId: null,
+			agent: null,
+			comments: [],
+		});
+		expect(
+			await db
+				.select()
+				.from(schema.conversation)
+				.where(eq(schema.conversation.issueId, issue.id)),
+		).toHaveLength(0);
+
+		// ensuring twice reuses the one conversation
+		const first = await conversations.ensureIssueConversation(
+			"ada",
+			projectId,
+			issue.id,
+		);
+		const second = await conversations.ensureIssueConversation(
+			"ada",
+			projectId,
+			issue.id,
+		);
+		expect(second).toBe(first);
+		const rows = await db
+			.select()
+			.from(schema.conversation)
+			.where(
+				and(
+					eq(schema.conversation.issueId, issue.id),
+					isNull(schema.conversation.parentId),
+				),
+			);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ id: first, projectId });
+
+		// a Viewer may not ensure one; a non-Member reads as missing
+		await expect(
+			conversations.ensureIssueConversation("viewer", projectId, issue.id),
+		).rejects.toMatchObject({ code: "forbidden" });
+		await expect(
+			conversations.ensureIssueConversation("other", projectId, issue.id),
+		).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("returns only user and Agent comments, never tool results or notifications", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Discuss",
+		});
+		const conversationId = await conversations.ensureIssueConversation(
+			"ada",
+			projectId,
+			issue.id,
+		);
+		const comment = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{ text: "a comment" },
+		);
+		// a Run's tool result, and a Notification, carry no author and are not comments
+		const [tool] = await db
+			.insert(schema.message)
+			.values({
+				conversationId,
+				message: {
+					role: "toolResult",
+					toolCallId: "call-1",
+					toolName: "read",
+					content: [{ type: "text", text: "raw tool output" }],
+					isError: false,
+					timestamp: Date.now(),
+				},
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+		const [notification] = await db
+			.insert(schema.message)
+			.values({
+				conversationId,
+				message: {
+					role: "user",
+					content: "Subagent finished",
+					timestamp: Date.now(),
+				},
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+
+		const page = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			projectId,
+			issue.id,
+		);
+		expect(page.comments.map((c) => c.id)).toEqual([comment.id]);
+		expect(page.comments[0]).toMatchObject({
+			authorKind: "user",
+			authorId: "ada",
+			text: "a comment",
+		});
+
+		// neither is a reply target
+		for (const replyToId of [tool.id, notification.id])
+			await expect(
+				conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+					text: "reply",
+					replyToId,
+				}),
+			).rejects.toMatchObject({ code: "reply_not_found" });
+	});
+
+	it("posts and lists comments newest-first with authors, mentions, attachments and replyToId", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Discuss",
+		});
+		const conversationId = await conversations.ensureIssueConversation(
+			"ada",
+			projectId,
+			issue.id,
+		);
+		const upload = await conversations.upload(
+			"ada",
+			conversationId,
+			"report.txt",
+			stream("hello"),
+		);
+		const first = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{
+				text: "first @owner",
+				mentions: [{ actorKind: "user", actorId: "owner" }],
+				attachments: [upload?.name as string],
+			},
+		);
+		expect(first.conversationId).toBe(conversationId);
+		expect(typeof first.id).toBe("number");
+		const reply = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ text: "a reply", replyToId: first.id },
+		);
+		expect(reply.id).toBeGreaterThan(first.id as number);
+
+		const page = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			projectId,
+			issue.id,
+		);
+		expect(page.conversationId).toBe(conversationId);
+		expect(page.comments.map((c) => c.id)).toEqual([reply.id, first.id]);
+		expect(page.comments[1].text).toContain("first @owner");
+		expect(page.comments[0]).toMatchObject({
+			authorKind: "user",
+			authorId: "owner",
+			replyToId: first.id,
+			mentions: [],
+			attachments: [],
+		});
+		expect(page.comments[1]).toMatchObject({
+			id: first.id,
+			authorKind: "user",
+			authorId: "ada",
+			replyToId: null,
+			mentions: [{ actorKind: "user", actorId: "owner" }],
+			attachments: [
+				expect.objectContaining({
+					name: "report.txt",
+					path: "/workspace/uploads/report.txt",
+				}),
+			],
+		});
+		// a Viewer reads but does not write; a non-Member reads as missing
+		await expect(
+			conversations.sendIssueComment("user", "viewer", projectId, issue.id, {
+				text: "nope",
+			}),
+		).rejects.toMatchObject({ code: "forbidden" });
+		await expect(
+			conversations.listIssueComments("user", "other", projectId, issue.id),
+		).rejects.toMatchObject({ code: "not_found" });
+		await expect(
+			conversations.sendIssueComment("user", "other", projectId, issue.id, {
+				text: "nope",
+			}),
+		).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("refuses a reply to a reply and pages newest-first", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Discuss",
+		});
+		const root = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{ text: "root" },
+		);
+		const reply = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ text: "reply", replyToId: root.id },
+		);
+		await expect(
+			conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+				text: "reply to reply",
+				replyToId: reply.id,
+			}),
+		).rejects.toMatchObject({ code: "reply_depth" });
+		// a replyToId from another Issue's conversation is not this conversation's
+		const otherIssue = await createIssue("user", "owner", projectId, {
+			title: "Other",
+		});
+		const other = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			projectId,
+			otherIssue.id,
+			{ text: "elsewhere" },
+		);
+		await expect(
+			conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+				text: "wrong thread",
+				replyToId: other.id,
+			}),
+		).rejects.toMatchObject({ code: "reply_not_found" });
+
+		const third = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{ text: "third" },
+		);
+		const page = await conversations.listIssueComments(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{ limit: 2 },
+		);
+		expect(page.comments.map((c) => c.id)).toEqual([third.id, reply.id]);
+		expect(page.next).toBeTruthy();
+		const rest = await conversations.listIssueComments(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{ cursor: page.next, limit: 2 },
+		);
+		expect(rest.comments.map((c) => c.id)).toEqual([root.id]);
+	});
+
+	it("assigns an Agent to the hidden conversation and reassigns it", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Work",
+		});
+		const comment = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{ text: "before" },
+		);
+		const assigned = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		expect(assigned.conversationId).toBe(comment.conversationId);
+		let page = await conversations.listIssueComments(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+		);
+		expect(page.agent).toEqual({ id: "plain", name: "plain" });
+
+		// reassigning replaces the Agent; existing comments keep their author
+		const reassigned = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ agentId: "other" },
+		);
+		expect(reassigned.conversationId).toBe(comment.conversationId);
+		page = await conversations.listIssueComments(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+		);
+		expect(page.agent).toEqual({ id: "other", name: "other" });
+		expect(page.comments).toEqual([
+			expect.objectContaining({ authorKind: "user", authorId: "ada" }),
+		]);
+		const [row] = await db
+			.select({ userId: schema.conversation.userId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, comment.conversationId));
+		// the Sponsor owns the conversation, whichever Agent is assigned
+		expect(row.userId).toBe("owner");
+
+		// a non-Member is refused, and so is a non-pickable Agent
+		await expect(
+			conversations.setIssueAgent("user", "ada", projectId, issue.id, {
+				agentId: "stranger",
+			}),
+		).rejects.toMatchObject({ code: "agent_not_pickable" });
+		await expect(
+			conversations.setIssueAgent("user", "ada", projectId, issue.id, {
+				agentId: "retired",
+			}),
+		).rejects.toMatchObject({ code: "agent_not_pickable" });
+	});
+
+	it("wakes the assigned Agent on an @agent comment and lets a plain comment wait", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Work",
+		});
+		await conversations.setIssueAgent("user", "owner", projectId, issue.id, {
+			agentId: "plain",
+		});
+
+		const seen: RunHandle[] = [];
+		stopWorker = await conversations.serveRuns(async (run) => {
+			seen.push(run);
+			await run.save(fauxAssistantMessage("reply"));
+			await run.finish();
+		});
+		// a comment that does not mention the Agent starts no Run
+		await conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+			text: "just a comment",
+		});
+		await new Promise((r) => setTimeout(r, 200));
+		expect(seen).toHaveLength(0);
+
+		// @agent wakes the assigned Agent
+		await conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+			text: "@plain please look",
+			mentions: [{ actorKind: "agent", actorId: "plain" }],
+		});
+		const page = await waitFor(
+			() => conversations.listIssueComments("user", "ada", projectId, issue.id),
+			(p) => p.comments.some((c) => c.authorKind === "agent"),
+		);
+		expect(seen).toHaveLength(1);
+		expect(seen[0].conversationId).toBe(page.conversationId);
+		expect(page.comments[0]).toMatchObject({
+			authorKind: "agent",
+			authorId: "plain",
+			text: "reply",
+			// the web reads the Agent's content (Questions, tool calls) from the raw pi message
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "reply" }],
+			},
+		});
+	}, 15_000);
+
+	it("carries a reply target through the inbox while a Run is going", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Work",
+		});
+		await conversations.setIssueAgent("user", "owner", projectId, issue.id, {
+			agentId: "plain",
+		});
+		const root = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+			{ text: "root" },
+		);
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let started: () => void = () => {};
+		const begun = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			started();
+			await gate;
+			await run.deliver();
+			await run.save(fauxAssistantMessage("done"));
+			await run.finish();
+		});
+		await conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+			text: "@plain go",
+			mentions: [{ actorKind: "agent", actorId: "plain" }],
+		});
+		await begun;
+		// while the Run goes, the reply waits in the inbox
+		const staged = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ text: "while running", replyToId: root.id },
+		);
+		expect(staged.id).toBeUndefined();
+		release();
+		const page = await waitFor(
+			() => conversations.listIssueComments("user", "ada", projectId, issue.id),
+			(p) => p.comments.some((c) => c.text === "while running"),
+		);
+		expect(page.comments.find((c) => c.text === "while running")).toMatchObject(
+			{
+				replyToId: root.id,
+				authorKind: "user",
+				authorId: "owner",
+			},
+		);
+	}, 15_000);
+
+	it("wakes the Agent with the Issue title when assigning", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Start work",
+		});
+		const seen: RunHandle[] = [];
+		stopWorker = await conversations.serveRuns(async (run) => {
+			seen.push(run);
+			await run.save(fauxAssistantMessage("on it"));
+			await run.finish();
+		});
+		const assigned = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ agentId: "plain", wake: true },
+		);
+		expect(typeof assigned.runId).toBe("string");
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments("user", "owner", projectId, issue.id),
+			(p) => p.comments.some((c) => c.authorKind === "agent"),
+		);
+		expect(page.comments.find((c) => c.authorKind === "user")).toMatchObject({
+			authorKind: "user",
+			authorId: "owner",
+			text: "Start work",
+		});
+		expect(seen).toHaveLength(1);
+	}, 15_000);
+
+	it("detaches an Agent Member from its Issue comment Conversations", async () => {
+		const projectId = await project();
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Work",
+		});
+		await conversations.sendIssueComment("user", "ada", projectId, issue.id, {
+			text: "before",
+		});
+		const assigned = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		expect(await conversations.detachAgent(projectId, "plain")).toBe(1);
+		const [row] = await db
+			.select({ agentId: schema.conversation.agentId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, assigned.conversationId));
+		expect(row.agentId).toBeNull();
+		// the comments stay; detaching again finds nothing
+		const page = await conversations.listIssueComments(
+			"user",
+			"ada",
+			projectId,
+			issue.id,
+		);
+		expect(page.agent).toBeNull();
+		expect(page.comments).toHaveLength(1);
+		expect(await conversations.detachAgent(projectId, "plain")).toBe(0);
+	});
+});

@@ -218,8 +218,8 @@ function defaultStatusId(statuses: ProjectStatus[]) {
 /** The composer that creates an Issue: its Type, built-in fields, Participants and the Type's custom Fields. */
 export function IssueForm({
 	projectId,
-	threadId,
 	initialTitle,
+	initialBody,
 	types,
 	statuses,
 	typeFields,
@@ -229,8 +229,8 @@ export function IssueForm({
 	onCancel,
 }: {
 	projectId: string;
-	threadId?: string;
 	initialTitle?: string;
+	initialBody?: string;
 	types: IssueType[];
 	statuses: ProjectStatus[];
 	typeFields: TypeFields;
@@ -243,7 +243,7 @@ export function IssueForm({
 		types.find((type) => type.isDefault) ?? types[0] ?? undefined;
 	const [typeId, setTypeId] = useState(initialType?.id ?? "");
 	const [title, setTitle] = useState(initialTitle ?? "");
-	const [body, setBody] = useState("");
+	const [body, setBody] = useState(initialBody ?? "");
 	const [statusId, setStatusId] = useState(defaultStatusId(statuses));
 	const [priority, setPriority] = useState<IssuePriority>("normal");
 	const [due, setDue] = useState("");
@@ -295,7 +295,6 @@ export function IssueForm({
 						fields: fields.length
 							? issueFieldParams(fields, values)
 							: undefined,
-						threadId,
 					}),
 			);
 			onCreated(created.issue.id);
@@ -311,14 +310,7 @@ export function IssueForm({
 			onSubmit={create}
 			className="flex flex-col gap-3 rounded-xl border p-4"
 		>
-			<h2 className="font-medium">
-				{threadId ? m.issue_thread_create() : m.issue_new()}
-			</h2>
-			{threadId && (
-				<p className="text-sm text-muted-foreground">
-					{m.issue_thread_create_hint()}
-				</p>
-			)}
+			<h2 className="font-medium">{m.issue_new()}</h2>
 			<div className="flex flex-wrap gap-3">
 				<Field className="min-w-44">
 					<FieldLabel>{m.issue_type()}</FieldLabel>

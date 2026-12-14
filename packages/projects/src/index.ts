@@ -1,6 +1,7 @@
 import { db } from "@orqestra/db";
 import {
 	agent,
+	conversation,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
 	issueStatus,
@@ -44,8 +45,6 @@ export {
 	recordAttention,
 	recordMentionAttention,
 	recordReplyAttention,
-	recordThreadInviteAttention,
-	type ThreadAttentionContext,
 } from "./attention.ts";
 export {
 	type ActivityPage,
@@ -85,9 +84,11 @@ export {
 export {
 	addParticipant,
 	addParticipantIn,
+	type CreateIssueFromConversationInput,
 	type CreateIssueInput,
 	changeStatus,
 	createIssue,
+	createIssueFromConversation,
 	createIssueIn,
 	deleteIssue,
 	getIssue,
@@ -337,8 +338,8 @@ export type AdminProject = {
 	/** User and Agent Members alike. */
 	memberCount: number;
 	agentCount: number;
-	/** Project Threads: Conversations with a Project and no Subagent parent. */
-	threadCount: number;
+	/** Issue comment Conversations: top-level Conversations with a Project. */
+	conversationCount: number;
 	/** Every Issue, done and canceled included. */
 	issueCount: number;
 	/** Issues whose Status type is todo or active. */
@@ -370,7 +371,7 @@ export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 				select count(*) from project_member pm
 				where pm.project_id = ${project.id} and pm.actor_kind = 'agent'
 			)::int`,
-			threadCount: sql<number>`(
+			conversationCount: sql<number>`(
 				select count(*) from conversation c
 				where c.project_id = ${project.id} and c.parent_id is null
 			)::int`,
@@ -402,7 +403,7 @@ export async function listProjectsForAdmin(): Promise<AdminProject[]> {
 			: null,
 		memberCount: row.memberCount,
 		agentCount: row.agentCount,
-		threadCount: row.threadCount,
+		conversationCount: row.conversationCount,
 		issueCount: row.issueCount,
 		openIssueCount: row.openIssueCount,
 		state: row.state,
@@ -765,7 +766,7 @@ export type RemoveMemberInput = {
 /**
  * Removes a Member; the Owner must transfer first, so may not remove themselves, and a User who still sponsors an
  * Agent is refused. Only the Member row goes: the api calls `conversations.detachAgent` afterwards for an Agent, so
- * its Threads stop and become Discussion Threads.
+ * its comment conversations stop.
  */
 export async function removeMember(
 	ownerId: string,
@@ -814,6 +815,17 @@ export async function removeMember(
 				"actorId",
 				"not_found",
 			);
+		// a User's private Project Conversations lose their Project context; the transcript stays theirs
+		if (input.actorKind === "user")
+			await tx
+				.update(conversation)
+				.set({ contextProjectId: null })
+				.where(
+					and(
+						eq(conversation.contextProjectId, projectId),
+						eq(conversation.userId, input.actorId),
+					),
+				);
 		await recordMemberEvent(
 			tx,
 			projectId,

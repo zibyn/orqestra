@@ -18,10 +18,9 @@ import {
 	project,
 	projectEvent,
 	projectMember,
-	threadParticipant,
 	user,
 } from "@orqestra/db/schema";
-import { and, asc, desc, eq, isNull, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, type SQL, sql } from "drizzle-orm";
 import { resolveFieldValues } from "./fields.ts";
 import {
 	ProjectError,
@@ -49,7 +48,6 @@ export type CreateIssueInput = {
 	priority?: IssuePriority;
 	dueAt?: Date | null;
 	fields?: Record<string, unknown>;
-	threadId?: string;
 };
 
 export type UpdateIssueInput = {
@@ -151,7 +149,7 @@ async function recordIssueEvent(
 	actorKind: ProjectMemberKind,
 	actorId: string,
 	kind: ProjectEventKind,
-	subjectKind: "issue" | "thread" | "link",
+	subjectKind: "issue",
 	subjectId: string,
 	payload: Record<string, unknown> = {},
 ): Promise<void> {
@@ -488,59 +486,6 @@ export async function createIssueIn(
 			value: field.value,
 		}));
 	if (fieldValues.length) await tx.insert(issueFieldValue).values(fieldValues);
-	if (input.threadId) {
-		const [thread] = await tx
-			.select({
-				id: conversation.id,
-				issueId: conversation.issueId,
-				visibility: conversation.visibility,
-			})
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.id, input.threadId),
-					eq(conversation.projectId, projectId),
-					isNull(conversation.parentId),
-				),
-			);
-		if (!thread)
-			throw new ProjectError("Thread not found", "threadId", "not_found");
-		// a private Thread is linkable only by a participant; everyone else reads it as missing
-		if (thread.visibility === "private") {
-			const [participant] = await tx
-				.select({ actorId: threadParticipant.actorId })
-				.from(threadParticipant)
-				.where(
-					and(
-						eq(threadParticipant.conversationId, thread.id),
-						eq(threadParticipant.actorKind, actorKind),
-						eq(threadParticipant.actorId, actorId),
-					),
-				);
-			if (!participant)
-				throw new ProjectError("Thread not found", "threadId", "not_found");
-		}
-		if (thread.issueId)
-			throw new ProjectError(
-				"This Thread is already linked to an Issue",
-				"threadId",
-				"thread_in_use",
-			);
-		await tx
-			.update(conversation)
-			.set({ issueId: created.id })
-			.where(eq(conversation.id, thread.id));
-		await recordIssueEvent(
-			tx,
-			projectId,
-			actorKind,
-			actorId,
-			"thread_linked",
-			"thread",
-			thread.id,
-			{ issueId: created.id, visibility: thread.visibility },
-		);
-	}
 	return created;
 }
 
@@ -551,6 +496,43 @@ export async function createIssue(
 	projectId: string,
 	input: CreateIssueInput,
 ): Promise<ProjectIssue> {
+	return db.transaction((tx) =>
+		createIssueIn(tx, actorKind, actorId, projectId, input),
+	);
+}
+
+/** What an Issue created from a private Project Conversation takes: the user-approved fields, never a source Conversation. */
+export type CreateIssueFromConversationInput = CreateIssueInput;
+
+/**
+ * Creates an Issue from the caller's own top-level private Project Conversation. Only the user-approved title and body
+ * are copied: no source conversation is stored, no comments are copied and no comment conversation is created, so the
+ * Chat and the Issue stay independent.
+ */
+export async function createIssueFromConversation(
+	actorKind: ProjectMemberKind,
+	actorId: string,
+	projectId: string,
+	conversationId: string,
+	input: CreateIssueFromConversationInput,
+): Promise<ProjectIssue> {
+	const [chat] = await db
+		.select({ id: conversation.id })
+		.from(conversation)
+		.where(
+			and(
+				eq(conversation.id, conversationId),
+				isNull(conversation.parentId),
+				eq(conversation.contextProjectId, projectId),
+				eq(conversation.userId, actorId),
+			),
+		);
+	if (!chat)
+		throw new ProjectError(
+			"Conversation not found",
+			"conversationId",
+			"not_found",
+		);
 	return db.transaction((tx) =>
 		createIssueIn(tx, actorKind, actorId, projectId, input),
 	);
@@ -569,7 +551,7 @@ export async function addParticipant(
 	);
 }
 
-/** The Issue with its Type, Status, Participants, Fields, Activity, Links and linked Threads. */
+/** The Issue with its Type, Status, Participants, Fields, Activity and Links. */
 export async function getIssue(
 	actorKind: ProjectMemberKind,
 	actorId: string,
@@ -631,33 +613,6 @@ export async function getIssue(
 			),
 		)
 		.orderBy(desc(link.createdAt), desc(link.id));
-	const threads = await db
-		.select({
-			id: conversation.id,
-			title: conversation.title,
-			visibility: conversation.visibility,
-			agentId: conversation.agentId,
-			status: conversation.status,
-			createdAt: conversation.createdAt,
-			updatedAt: conversation.updatedAt,
-		})
-		.from(conversation)
-		.where(
-			and(
-				eq(conversation.issueId, issueId),
-				// the same predicate as `listThreads`: a private Thread shows only to its participants
-				or(
-					ne(conversation.visibility, "private"),
-					sql`exists (
-						select 1 from thread_participant tp
-						where tp.conversation_id = ${conversation.id}
-							and tp.actor_kind = ${actorKind}
-							and tp.actor_id = ${actorId}
-					)`,
-				),
-			),
-		)
-		.orderBy(desc(conversation.createdAt), desc(conversation.id));
 	return {
 		issue: found,
 		type,
@@ -666,7 +621,6 @@ export async function getIssue(
 		fields,
 		activity,
 		links,
-		threads,
 	};
 }
 
@@ -890,7 +844,7 @@ export async function changeStatus(
 
 /**
  * Deletes an Issue the Actor created or owns, with its Participants, Field values and Link rows, in one transaction.
- * Linked Threads stay (their `issue_id` becomes null) and Usage is untouched; Activity keeps `issue_deleted`.
+ * Its hidden comment Conversation and comments cascade with it; Usage is untouched and Activity keeps `issue_deleted`.
  */
 export async function deleteIssue(
 	actorKind: ProjectMemberKind,
@@ -944,7 +898,7 @@ export async function deleteIssue(
 					eq(attention.subjectId, issueId),
 				),
 			);
-		// conversation.issue_id is ON DELETE SET NULL: the Thread stays, unlinked
+		// its hidden comment Conversation and comments cascade with it
 		await tx.delete(issue).where(eq(issue.id, issueId));
 		await recordIssueEvent(
 			tx,

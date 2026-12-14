@@ -5,7 +5,7 @@ const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
-const { and, eq, sql } = await import("drizzle-orm");
+const { eq, sql } = await import("drizzle-orm");
 const {
 	addAgentMember,
 	addUserMember,
@@ -20,7 +20,7 @@ const { createModels, fauxProvider, fauxAssistantMessage, fauxToolCall } =
 	await import("@earendil-works/pi-ai");
 const { runAgent, titlesSettled } = await import("./index.ts");
 const { issueTools } = await import("./issue.ts");
-type ThreadsAccess = import("./thread.ts").ThreadsAccess;
+type IssueAssignments = import("./issue.ts").IssueAssignments;
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const models = createModels();
@@ -63,8 +63,8 @@ const addUser = (id: string) =>
 		.insert(schema.user)
 		.values({ id, name: id, email: `${id}@x.io`, lastActiveAt: new Date() });
 
-/** A Project, its Agent Member and a Thread as `serveRuns` would have written it. */
-async function project(visibility: "project" | "private" = "project") {
+/** A Project, its Agent Member and an Issue comment Conversation as `serveRuns` would have written it. */
+async function project() {
 	await addUser("owner");
 	await addUser("ada");
 	await addUser("viewer");
@@ -81,6 +81,9 @@ async function project(visibility: "project" | "private" = "project") {
 		agentId: "plain",
 		role: "editor",
 	});
+	const issue = await createIssue("user", "owner", projectId, {
+		title: "Work",
+	});
 	const [thread] = await db
 		.insert(schema.conversation)
 		.values({
@@ -88,18 +91,19 @@ async function project(visibility: "project" | "private" = "project") {
 			actorId: "ada",
 			projectId,
 			agentId: "plain",
-			visibility,
-			title: "Thread",
+			issueId: issue.id,
+			title: "Comments",
 		})
 		.returning();
-	return { projectId, thread };
+	return { projectId, thread, issue };
 }
 
-/** A top-level Thread Agent's RunHandle over `thread`, as `serve.ts` fills it in. */
-function runOf(
-	{ projectId, thread }: Awaited<ReturnType<typeof project>>,
-	issue?: { id: string; title: string },
-) {
+/** A top-level Issue comment Agent's RunHandle over `thread`, as `serve.ts` fills it in. */
+function runOf({
+	projectId,
+	thread,
+	issue,
+}: Awaited<ReturnType<typeof project>>) {
 	const m = memoryRun({
 		transcript: transcript("hi"),
 		turn,
@@ -118,9 +122,7 @@ function runOf(
 		thread: {
 			id: thread.id,
 			title: thread.title,
-			visibility: thread.visibility,
 			agentId: "plain",
-			participants: [],
 		},
 		agentMember: {
 			id: "plain",
@@ -128,12 +130,39 @@ function runOf(
 			role: "editor" as const,
 			sponsorUserId: "owner",
 		},
-		issue,
+		issue: { id: issue.id, title: issue.title },
 	});
 	return m;
 }
 
 const describeDb = url ? describe : describe.skip;
+
+/** A private Project Conversation's RunHandle, as `serve.ts` fills it in: a Project but no Issue comment Conversation. */
+async function chatRunOf(projectId: string, userId: string, canWrite = true) {
+	const [chat] = await db
+		.insert(schema.conversation)
+		.values({ userId, actorId: userId, contextProjectId: projectId })
+		.returning({ id: schema.conversation.id });
+	const m = memoryRun({
+		transcript: transcript("hi"),
+		turn,
+		titled: true,
+		streamSimple: models.streamSimple.bind(models),
+	});
+	Object.assign(m.run, {
+		conversationId: chat.id,
+		userId,
+		project: {
+			id: projectId,
+			name: "Paper",
+			brief: "",
+			canWrite,
+			readBrief: async () => "",
+			updateBrief: async (text: string) => text,
+		},
+	});
+	return { run: m.run, chatId: chat.id };
+}
 
 /** The Run's outside dependencies: no toolbox, whose Tools none of these Runs need. */
 const deps = {
@@ -163,8 +192,8 @@ describeDb("Project Runs (Postgres)", () => {
 		});
 		expect(sponsor.items).toHaveLength(1);
 		expect(sponsor.items[0]).toMatchObject({
-			subjectKind: "thread",
-			subjectId: context.thread.id,
+			subjectKind: "issue",
+			subjectId: context.issue.id,
 			conversationId: context.thread.id,
 			actorKind: "agent",
 			actorId: "plain",
@@ -198,74 +227,41 @@ describeDb("Project Runs (Postgres)", () => {
 		});
 		expect(sponsor.items).toHaveLength(1);
 		expect(sponsor.items[0]).toMatchObject({
-			subjectKind: "thread",
-			subjectId: context.thread.id,
-		});
-	});
-
-	it("subjects an Issue-linked Thread's Question to the Issue", async () => {
-		const context = await project();
-		const issue = await createIssue("user", "owner", context.projectId, {
-			title: "Work",
-		});
-		await db
-			.update(schema.conversation)
-			.set({ issueId: issue.id })
-			.where(eq(schema.conversation.id, context.thread.id));
-		faux.setResponses([
-			fauxAssistantMessage(fauxToolCall("ask_user", { question: "Which?" })),
-		]);
-		const m = runOf(context, { id: issue.id, title: issue.title });
-		await runAgent(m.run, deps);
-		await titlesSettled();
-
-		const sponsor = await listAttention("owner", {
-			reason: "question",
-			unread: true,
-		});
-		expect(sponsor.items[0]).toMatchObject({
 			subjectKind: "issue",
-			subjectId: issue.id,
+			subjectId: context.issue.id,
 		});
 	});
 
-	it("keeps a private Thread's Run Activity on the Thread alone", async () => {
-		const context = await project("private");
-		const issue = await createIssue("user", "owner", context.projectId, {
-			title: "Work",
-		});
-		await db
-			.update(schema.conversation)
-			.set({ issueId: issue.id })
-			.where(eq(schema.conversation.id, context.thread.id));
+	it("records the Run's Activity against the Issue", async () => {
+		const context = await project();
 		faux.setResponses([fauxAssistantMessage("done")]);
-		const m = runOf(context, { id: issue.id, title: issue.title });
+		const m = runOf(context);
 		await runAgent(m.run, deps);
 		await titlesSettled();
 
 		const events = await db
-			.select({
-				kind: schema.projectEvent.kind,
-				subjectKind: schema.projectEvent.subjectKind,
-			})
-			.from(schema.projectEvent)
-			.where(
-				and(
-					eq(schema.projectEvent.projectId, context.projectId),
-					eq(schema.projectEvent.subjectId, issue.id),
-				),
-			);
-		expect(
-			events.filter((e) => e.kind === "run_started" || e.kind === "run_ended"),
-		).toEqual([]);
-		// the Thread-subject Events stay
-		const threadEvents = await db
 			.select({ kind: schema.projectEvent.kind })
 			.from(schema.projectEvent)
-			.where(eq(schema.projectEvent.subjectId, context.thread.id));
-		expect(threadEvents.map((e) => e.kind)).toEqual(
+			.where(eq(schema.projectEvent.subjectId, context.issue.id));
+		expect(events.map((event) => event.kind)).toEqual(
 			expect.arrayContaining(["run_started", "run_ended"]),
 		);
+	});
+
+	it("records no Activity for a private Project Conversation", async () => {
+		await addUser("owner");
+		const projectId = await createProject("owner", { name: "Paper" });
+		const { run } = await chatRunOf(projectId, "owner");
+		faux.setResponses([fauxAssistantMessage("done")]);
+		await runAgent(run, deps);
+		await titlesSettled();
+
+		expect(
+			await db
+				.select()
+				.from(schema.projectEvent)
+				.where(eq(schema.projectEvent.projectId, projectId)),
+		).toEqual([]);
 	});
 
 	it("records assigned Attention for User Participants added by the Issue Tools", async () => {
@@ -273,11 +269,10 @@ describeDb("Project Runs (Postgres)", () => {
 		const tools = issueTools(
 			{
 				projectId: context.projectId,
-				threadId: context.thread.id,
 				agentId: "plain",
 				role: "editor",
 			},
-			{} as ThreadsAccess,
+			{} as IssueAssignments,
 			undefined,
 		);
 		const create = tools.find((tool) => tool.name === "issue_create");
@@ -302,5 +297,71 @@ describeDb("Project Runs (Postgres)", () => {
 			(await listAttention("viewer", { reason: "assigned", unread: true }))
 				.items,
 		).toHaveLength(1);
+	});
+
+	it("creates an Issue from a private Project Conversation with no comment feed", async () => {
+		await addUser("owner");
+		const projectId = await createProject("owner", { name: "Paper" });
+		const { run, chatId } = await chatRunOf(projectId, "owner");
+		faux.setResponses([
+			fauxAssistantMessage(
+				fauxToolCall("issue_create", {
+					title: "From chat",
+					body: "The body",
+				}),
+			),
+			fauxAssistantMessage("Done"),
+		]);
+
+		await runAgent(run, deps);
+		await titlesSettled();
+
+		const [issue] = await db
+			.select()
+			.from(schema.issue)
+			.where(eq(schema.issue.projectId, projectId));
+		expect(issue).toMatchObject({
+			title: "From chat",
+			body: "The body",
+			createdByKind: "user",
+			createdById: "owner",
+		});
+		// the Conversation stays independent: it links to no Issue and owns no comment feed
+		const [chat] = await db
+			.select({ issueId: schema.conversation.issueId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, chatId));
+		expect(chat.issueId).toBeNull();
+		expect(
+			await db
+				.select()
+				.from(schema.conversation)
+				.where(eq(schema.conversation.issueId, issue.id)),
+		).toEqual([]);
+	});
+
+	it("refuses a Viewer's Issue creation from a private Project Conversation", async () => {
+		await addUser("owner");
+		await addUser("viewer");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		const { run } = await chatRunOf(projectId, "viewer", false);
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("issue_create", { title: "Nope" })),
+			fauxAssistantMessage("Done"),
+		]);
+
+		await runAgent(run, deps);
+		await titlesSettled();
+
+		expect(
+			await db
+				.select()
+				.from(schema.issue)
+				.where(eq(schema.issue.projectId, projectId)),
+		).toEqual([]);
 	});
 });

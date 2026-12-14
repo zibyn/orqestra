@@ -82,69 +82,56 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 		).rejects.toMatchObject({ field: "kind", code: "invalid_link" });
 	});
 
-	it("attaches to a Thread or an Issue of the same Project, and only one subject each", async () => {
+	it("attaches to an Issue of the same Project, and only one subject each", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		const other = await createProject("owner", { name: "Other" });
 		const issue = await createIssue("user", "owner", projectId, {
 			title: "Issue",
 		});
-		const [thread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId })
-			.returning({ id: schema.conversation.id });
-		const [otherThread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId: other })
-			.returning({ id: schema.conversation.id });
-
-		const onThread = await addLink("user", "owner", projectId, {
-			subjectKind: "thread",
-			subjectId: thread.id,
-			url: "https://example.com/thread",
+		const secondIssue = await createIssue("user", "owner", projectId, {
+			title: "Second",
 		});
-		expect(onThread).toEqual(
-			expect.objectContaining({
-				subjectKind: "thread",
-				subjectId: thread.id,
-				kind: "url",
-			}),
-		);
+		const elsewhere = await createIssue("user", "owner", other, {
+			title: "Elsewhere",
+		});
+
 		const onIssue = await addLink("user", "owner", projectId, {
 			subjectKind: "issue",
 			subjectId: issue.id,
-			url: "https://example.com/thread",
+			url: "https://example.com/issue",
 		});
+		expect(onIssue).toEqual(
+			expect.objectContaining({
+				subjectKind: "issue",
+				subjectId: issue.id,
+				kind: "url",
+			}),
+		);
 		expect(
 			await listLinks("user", "owner", projectId, {
 				subjectKind: "issue",
 				subjectId: issue.id,
 			}),
 		).toEqual([onIssue]);
-		expect(
-			await listLinks("user", "owner", projectId, {
-				subjectKind: "thread",
-				subjectId: thread.id,
-			}),
-		).toEqual([onThread]);
 
 		await expect(
 			addLink("user", "owner", projectId, {
 				subjectKind: "issue",
-				subjectId: issue.id,
+				subjectId: secondIssue.id,
 				url: "https://example.com/other",
 			}),
 		).resolves.toBeTruthy();
 		await expect(
 			addLink("user", "owner", projectId, {
-				subjectKind: "thread",
-				subjectId: otherThread.id,
+				subjectKind: "issue",
+				subjectId: elsewhere.id,
 				url: "https://example.com/other",
 			}),
 		).rejects.toMatchObject({ field: "subjectId", code: "not_found" });
 		await expect(
 			listLinks("user", "owner", projectId, {
-				subjectKind: "thread",
-				subjectId: otherThread.id,
+				subjectKind: "issue",
+				subjectId: elsewhere.id,
 			}),
 		).rejects.toMatchObject({ field: "subjectId", code: "not_found" });
 	});
@@ -246,7 +233,7 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 		).toEqual(["link_removed", "link_added"]);
 	});
 
-	it("keeps a private Thread's Links and their Activity to its Participants", async () => {
+	it("shows an Issue's Links and their Activity to every Member", async () => {
 		await db.insert(schema.user).values([
 			{
 				id: "ada",
@@ -262,58 +249,32 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 			},
 		]);
 		const projectId = await createProject("owner", { name: "Paper" });
-		await addUserMember("owner", projectId, {
-			email: "ada@x.io",
-			role: "editor",
+		for (const email of ["ada@x.io", "bob@x.io"])
+			await addUserMember("owner", projectId, { email, role: "editor" });
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Shared",
 		});
-		await addUserMember("owner", projectId, {
-			email: "bob@x.io",
-			role: "editor",
-		});
-		const [thread] = await db
-			.insert(schema.conversation)
-			.values({ userId: "owner", projectId, visibility: "private" })
-			.returning({ id: schema.conversation.id });
-		await db.insert(schema.threadParticipant).values({
-			conversationId: thread.id,
-			actorKind: "user",
-			actorId: "ada",
-			addedByKind: "user",
-			addedById: "owner",
-		});
-		const query = { subjectKind: "thread" as const, subjectId: thread.id };
+		const query = { subjectKind: "issue" as const, subjectId: issue.id };
 
 		const link = await addLink("user", "ada", projectId, {
 			...query,
-			url: "https://example.com/private",
+			url: "https://example.com/shared",
 		});
-		await expect(listLinks("user", "ada", projectId, query)).resolves.toEqual([
+		await expect(listLinks("user", "bob", projectId, query)).resolves.toEqual([
 			link,
 		]);
-		// a non-participant cannot read, add to or remove from it, and its Activity stays hidden
-		await expect(
-			listLinks("user", "bob", projectId, query),
-		).rejects.toMatchObject({
-			field: "subjectId",
-			code: "not_found",
-		});
+		expect(
+			(
+				await listActivity("user", "bob", projectId, {
+					subjectKind: "link",
+				})
+			).events.map((event) => event.kind),
+		).toEqual(["link_added"]);
 		await expect(
 			addLink("user", "bob", projectId, {
 				...query,
-				url: "https://example.com/intruder",
+				url: "https://example.com/also",
 			}),
-		).rejects.toMatchObject({ field: "subjectId", code: "not_found" });
-		await expect(
-			removeLink("user", "bob", projectId, link.id),
-		).rejects.toMatchObject({ field: "subjectId", code: "not_found" });
-		expect(
-			(await listActivity("user", "bob", projectId, { subjectKind: "link" }))
-				.events,
-		).toEqual([]);
-		expect(
-			(
-				await listActivity("user", "ada", projectId, { subjectKind: "link" })
-			).events.map((event) => event.kind),
-		).toEqual(["link_added"]);
+		).resolves.toBeTruthy();
 	});
 });

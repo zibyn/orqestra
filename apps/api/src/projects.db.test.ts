@@ -339,19 +339,19 @@ describe.skipIf(!url)("Projects through the api", () => {
 			email: "bob@x.io",
 			role: "viewer",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
-			kind: "agent",
-			agentId: "faux",
-			role: "editor",
-		});
-		const id = (
-			await call("POST", "/api/conversations", {
-				agentId: "faux",
-				incognito: false,
-				projectId,
+		const issueId = (
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Discuss",
 			})
-		).body.id as string;
-		// the Viewer reads the Conversation
+		).body.issue.id as string;
+		const id = (
+			await call(
+				"POST",
+				`/api/projects/${projectId}/issues/${issueId}/comments`,
+				{ text: "first" },
+			)
+		).body.conversationId as string;
+		// the Viewer reads the Issue's comment Conversation
 		expect((await app(bob)("GET", `/api/conversations/${id}`)).status).toBe(
 			200,
 		);
@@ -392,7 +392,8 @@ describe.skipIf(!url)("Projects through the api", () => {
 		).toBe(403);
 	});
 
-	it("starts a Project Conversation and shows it to its Collaborator only", async () => {
+	it("starts a private Project Conversation and shows it to its User only", async () => {
+		await addUser(bob);
 		const projectId = (
 			await app(ada)("POST", "/api/projects", { name: "Paper" })
 		).body.id as string;
@@ -401,23 +402,29 @@ describe.skipIf(!url)("Projects through the api", () => {
 			agentId: "faux",
 			role: "editor",
 		});
-		const started = await app(ada)("POST", "/api/conversations", {
-			agentId: "faux",
-			incognito: false,
-			projectId,
-		});
+		const started = await app(ada)(
+			"POST",
+			`/api/projects/${projectId}/conversations`,
+			{ agentId: "faux" },
+		);
 		expect(started.status).toBe(200);
 		const id = started.body.id as string;
+		// the sidebar lists it as personal, with the Project it is about
 		expect(await app(ada)("GET", "/api/conversations")).toEqual({
 			status: 200,
 			body: [
 				expect.objectContaining({
 					id,
-					projectId,
-					projectName: "Paper",
+					contextProjectName: "Paper",
 				}),
 			],
 		});
+		// the Project page lists the caller's chats
+		expect(
+			(
+				await app(ada)("GET", `/api/projects/${projectId}/conversations`)
+			).body.map((c: { id: string }) => c.id),
+		).toEqual([id]);
 		expect((await app(ada)("GET", `/api/conversations/${id}`)).body).toEqual(
 			expect.objectContaining({
 				project: {
@@ -426,20 +433,10 @@ describe.skipIf(!url)("Projects through the api", () => {
 					role: "owner",
 					state: "active",
 				},
+				private: true,
+				contextProjectId: projectId,
 			}),
 		);
-		// a first message can start one too
-		const sent = await app(ada)("POST", "/api/messages", {
-			agentId: "faux",
-			text: "hi",
-			projectId,
-		});
-		expect(sent.status).toBe(200);
-		expect(
-			(
-				await app(ada)("GET", `/api/projects/${projectId}/conversations`)
-			).body.map((c: { id: string }) => c.id),
-		).toEqual(expect.arrayContaining([id, sent.body.conversationId]));
 		// a personal Conversation has no Project
 		const personal = await app(ada)("POST", "/api/conversations", {
 			agentId: "faux",
@@ -459,16 +456,15 @@ describe.skipIf(!url)("Projects through the api", () => {
 		);
 		expect(
 			await app(bob)("POST", "/api/messages", {
-				agentId: "faux",
+				conversationId: id,
 				text: "hi",
-				projectId,
 			}),
 		).toEqual({
 			status: 404,
 			body: { errors: { conversation: { code: "not_found" } } },
 		});
 		// let the Runs those messages started end before the next test truncates
-		for (const conversationId of [sent.body.conversationId, personal.body.id])
+		for (const conversationId of [id, personal.body.id])
 			for (let i = 0; i < 200; i++) {
 				const view = await conversations.get("ada", conversationId);
 				if (view?.status !== "running") break;
@@ -476,18 +472,27 @@ describe.skipIf(!url)("Projects through the api", () => {
 			}
 	});
 
-	it("refuses Incognito in a Project", async () => {
+	it("starts a private Project Conversation through its own route", async () => {
 		const projectId = (
 			await app(ada)("POST", "/api/projects", { name: "Paper" })
 		).body.id as string;
-		const { status, body } = await app(ada)("POST", "/api/conversations", {
+		await app(ada)("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
 			agentId: "faux",
-			incognito: true,
-			projectId,
+			role: "editor",
 		});
-		expect(status).toBe(422);
-		expect(body).toEqual({
-			errors: { incognito: { code: "incognito_project" } },
+		const started = await app(ada)(
+			"POST",
+			`/api/projects/${projectId}/conversations`,
+			{ agentId: "faux" },
+		);
+		expect(started.status).toBe(200);
+		expect(
+			(await app(ada)("GET", `/api/conversations/${started.body.id}`)).body,
+		).toMatchObject({
+			private: true,
+			contextProjectId: projectId,
+			project: { id: projectId, name: "Paper" },
 		});
 	});
 
@@ -569,26 +574,28 @@ describe.skipIf(!url)("Projects through the api", () => {
 			agentId: "faux",
 			role: "editor",
 		});
-		const id = (
-			await call("POST", "/api/conversations", {
-				agentId: "faux",
-				incognito: false,
-				projectId,
+		const issueId = (
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Work",
 			})
-		).body.id as string;
+		).body.issue.id as string;
+		await call("POST", `/api/projects/${projectId}/issues/${issueId}/assign`, {
+			agentId: "faux",
+		});
 		hang = true;
 		begun = new Promise<void>((resolve) => {
 			markBegun = resolve;
 		});
-		expect(
-			(
-				await call("POST", "/api/messages", {
-					conversationId: id,
+		const id = (
+			await call(
+				"POST",
+				`/api/projects/${projectId}/issues/${issueId}/comments`,
+				{
 					text: "hi",
-					wakeAgent: true,
-				})
-			).status,
-		).toBe(200);
+					mentions: [{ actorKind: "agent", actorId: "faux" }],
+				},
+			)
+		).body.conversationId as string;
 		// the worker really has the Run, not merely a queued job
 		await begun;
 		expect((await call("GET", `/api/conversations/${id}`)).body.status).toBe(
