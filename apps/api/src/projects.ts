@@ -9,12 +9,15 @@ import {
 	archiveProject,
 	createProject,
 	createProjectUpdate,
+	createProjectView,
+	deleteProjectView,
 	getProject,
 	getProjectAgentConfig,
 	getProjectIssueStats,
 	listMembers,
 	listProjects,
 	listProjectUpdates,
+	listProjectViews,
 	markDeleting,
 	ProjectError,
 	removeMember,
@@ -23,6 +26,7 @@ import {
 	updateMemberRole,
 	updateProject,
 	updateProjectAgentConfig,
+	updateProjectView,
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
@@ -31,6 +35,19 @@ import type { SignedIn } from "./app.ts";
 import { instant } from "./usage.ts";
 
 const idParams = z.object({ id: z.uuid() });
+const viewParams = idParams.extend({ viewId: z.uuid() });
+const viewInput = z.object({
+	name: z.string(),
+	scope: z.enum(["shared", "personal"]),
+	config: z.unknown(),
+	isDefault: z.boolean().optional(),
+});
+const viewPatch = z.object({
+	name: z.string().optional(),
+	config: z.unknown().optional(),
+	position: z.number().int().min(0).optional(),
+	isDefault: z.boolean().optional(),
+});
 const memberParams = idParams.extend({
 	kind: z.enum(["user", "agent"]),
 	actorId: z.string().min(1),
@@ -175,6 +192,30 @@ export const projectRoutes = (
 			"/projects/:id/updates",
 			({ user, params, body }) => createProjectUpdate(user.id, params.id, body),
 			{ params: idParams, body: updateInput },
+		)
+		/** The Project's shared views and the caller's personal ones; any Member may read them. */
+		.get(
+			"/projects/:id/views",
+			({ user, params }) => listProjectViews(user.id, params.id),
+			{ params: idParams },
+		)
+		/** Saves a shared view (Owner or Editor) or a personal one (any Member). */
+		.post(
+			"/projects/:id/views",
+			({ user, params, body }) => createProjectView(user.id, params.id, body),
+			{ params: idParams, body: viewInput },
+		)
+		.patch(
+			"/projects/:id/views/:viewId",
+			({ user, params, body }) =>
+				updateProjectView(user.id, params.id, params.viewId, body),
+			{ params: viewParams, body: viewPatch },
+		)
+		.delete(
+			"/projects/:id/views/:viewId",
+			({ user, params }) =>
+				deleteProjectView(user.id, params.id, params.viewId),
+			{ params: viewParams },
 		)
 		/** Exact Issue counts by Status type for the Overview; any Member may read them. */
 		.get(

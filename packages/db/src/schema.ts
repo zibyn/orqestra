@@ -477,6 +477,9 @@ export type ProjectAgentRunMode =
 	| "ask_sensitive"
 	| "auto_until_review";
 
+/** Who a saved Issue view is for: everyone in the Project, or just its owner. */
+export type ProjectViewScope = "shared" | "personal";
+
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
 	"conversation",
@@ -992,6 +995,56 @@ export const projectAgentConfig = pgTable(
 		check(
 			"project_agent_config_allowed_skill_ids",
 			sql`${table.allowedSkillIds} is null or jsonb_typeof(${table.allowedSkillIds}) = 'array'`,
+		),
+	],
+);
+
+// A named saved view of a Project's Issues: shared with every Member or personal to its owner
+export const projectView = pgTable(
+	"project_view",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		name: text("name").notNull(),
+		scope: text("scope").$type<ProjectViewScope>().notNull(),
+		// the owner of a personal view; null for a shared one
+		ownerUserId: text("owner_user_id"),
+		config: jsonb("config").$type<Record<string, unknown>>().notNull(),
+		position: integer("position").default(0).notNull(),
+		isDefault: boolean("is_default").default(false).notNull(),
+		createdByUserId: text("created_by_user_id").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"project_view_name_length",
+			sql`char_length(${table.name}) between 1 and 60`,
+		),
+		check("project_view_scope", sql`${table.scope} in ('shared', 'personal')`),
+		check(
+			"project_view_owner",
+			sql`(${table.scope} = 'personal' and ${table.ownerUserId} is not null) or (${table.scope} = 'shared' and ${table.ownerUserId} is null)`,
+		),
+		check(
+			"project_view_config_object",
+			sql`jsonb_typeof(${table.config}) = 'object'`,
+		),
+		// at most one default per Project for shared views, and one per User for personal ones
+		uniqueIndex("project_view_one_default")
+			.on(table.projectId, table.scope, sql`coalesce(${table.ownerUserId}, '')`)
+			.where(sql`${table.isDefault}`),
+		index("project_view_project_idx").on(
+			table.projectId,
+			table.scope,
+			table.ownerUserId,
+			table.position,
 		),
 	],
 );

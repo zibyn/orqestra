@@ -45,6 +45,7 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import { ViewTabs } from "#/components/ViewTabs";
 import { api, ok } from "#/lib/api";
 import type { IssueListSummary, TypeFields } from "#/lib/issues";
 import {
@@ -62,6 +63,7 @@ import {
 	moveHighlight,
 	orderIssues,
 	parseIssueView,
+	resolveIssueView,
 } from "#/lib/project-view";
 import { errorText } from "#/lib/save-errors";
 import { cn } from "#/lib/utils";
@@ -132,6 +134,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			fields,
 			updatePage,
 			stats,
+			views,
 		] = await Promise.all([
 			ok(api().api.projects({ id: params.projectId }).members.get()),
 			ok(
@@ -153,6 +156,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 					.updates.get({ query: { limit: 50 } }),
 			),
 			ok(api().api.projects({ id: params.projectId }).stats.get()),
+			ok(api().api.projects({ id: params.projectId }).views.get()),
 		]);
 		const typeFieldLists = await Promise.all(
 			types.map((type) =>
@@ -195,6 +199,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			typeFields,
 			updates: updatePage.updates,
 			issueStats: stats.issues,
+			views,
 		};
 	},
 	component: ProjectView,
@@ -222,6 +227,7 @@ function ProjectView() {
 		typeFields,
 		updates,
 		issueStats,
+		views,
 	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
 	const { agents } = app.useLoaderData();
@@ -235,7 +241,7 @@ function ProjectView() {
 	const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(
 		null,
 	);
-	const issueView = parseIssueView(search);
+	const issueView = resolveIssueView(search, views, user.id);
 	// the Issue overlay covers the list and owns j/k and Esc while it is open
 	const overlayOpen = useRouterState({
 		select: (state) =>
@@ -246,15 +252,48 @@ function ProjectView() {
 	const setIssueView = useCallback(
 		(patch: Partial<IssueView>) => {
 			setHighlightedIssueId(null);
+			const next = { ...issueView, ...patch };
+			if (!("savedViewId" in patch) || !next.savedViewId)
+				delete next.savedViewId;
+			if (next.statusTypes === undefined) delete next.statusTypes;
 			void routeNavigate({
 				search: (prev) => ({
 					tab: prev.tab,
 					section: prev.section,
-					...issueViewSearch({ ...parseIssueView(prev), ...patch }),
+					...issueViewSearch(next),
+				}),
+			});
+		},
+		[routeNavigate, issueView],
+	);
+	// selecting a built-in or saved view replaces the whole view rather than patching it
+	const selectIssueView = useCallback(
+		(next: IssueView) => {
+			setHighlightedIssueId(null);
+			const target = { ...next };
+			if (!target.savedViewId) delete target.savedViewId;
+			if (target.statusTypes === undefined) delete target.statusTypes;
+			void routeNavigate({
+				search: (prev) => ({
+					tab: prev.tab,
+					section: prev.section,
+					...issueViewSearch(target),
 				}),
 			});
 		},
 		[routeNavigate],
+	);
+	const clearFilters = useCallback(
+		() =>
+			setIssueView({
+				type: null,
+				status: null,
+				statusTypes: undefined,
+				priority: null,
+				person: "all",
+				q: "",
+			}),
+		[setIssueView],
 	);
 
 	const canWrite = project.state === "active" && project.myRole !== "viewer";
@@ -513,6 +552,7 @@ function ProjectView() {
 							types={types}
 							fields={fields}
 							typeFields={typeFields}
+							views={views}
 						/>
 					) : (
 						<>
@@ -583,6 +623,15 @@ function ProjectView() {
 
 								{tab === "issues" && (
 									<section className="flex flex-col gap-4">
+										<ViewTabs
+											projectId={project.id}
+											views={views}
+											view={issueView}
+											canWriteShared={canWrite}
+											canManagePersonal={project.state === "active"}
+											currentUserId={user.id}
+											onSelectView={selectIssueView}
+										/>
 										<div className="flex flex-wrap items-start gap-2">
 											<IssueFilters
 												view={issueView}
@@ -601,11 +650,22 @@ function ProjectView() {
 													<EmptyTitle>{m.issue_none()}</EmptyTitle>
 												</EmptyHeader>
 											</Empty>
-										) : orderedIssues.length === 0 ? (
+										) : filteredIssues.length === 0 ? (
 											<Empty>
 												<EmptyHeader>
-													<EmptyTitle>{m.issue_no_match()}</EmptyTitle>
+													<EmptyTitle>
+														{m.issue_hidden_by_display_options({
+															count: issues.length,
+														})}
+													</EmptyTitle>
 												</EmptyHeader>
+												<Button
+													variant="outline"
+													size="sm"
+													onClick={clearFilters}
+												>
+													{m.issue_show_options()}
+												</Button>
 											</Empty>
 										) : issueView.view === "board" ? (
 											<IssueBoard

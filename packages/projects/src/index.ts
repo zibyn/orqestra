@@ -104,6 +104,24 @@ export {
 	getProjectIssueStats,
 	listProjectUpdates,
 } from "./updates.ts";
+export type {
+	CreateProjectViewInput,
+	IssueDisplayProperty,
+	IssueGrouping,
+	IssueOrdering,
+	IssuePersonFilter,
+	IssueViewMode,
+	ProjectView,
+	ProjectViewConfig,
+	ProjectViewScope,
+	UpdateProjectViewInput,
+} from "./views.ts";
+export {
+	createProjectView,
+	deleteProjectView,
+	listProjectViews,
+	updateProjectView,
+} from "./views.ts";
 export type { ProjectMemberKind, ProjectRole };
 
 /** A request about a Project that may not be made as it stands; `field` and `code` say why, for the api's error body. */

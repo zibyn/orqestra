@@ -1407,4 +1407,277 @@ describe.skipIf(!url)("Projects through the api", () => {
 			body: { errors: { project: { code: "archived" } } },
 		});
 	});
+
+	it("creates and lists Project views through the api", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		const config = {
+			view: "list",
+			group: "priority",
+			order: "created",
+			typeId: null,
+			statusId: null,
+			statusTypes: ["todo", "active"],
+			priority: "high",
+			person: "me",
+			q: "crash",
+			display: ["status", "updated"],
+		};
+
+		const created = await call("POST", `/api/projects/${id}/views`, {
+			name: "Crash list",
+			scope: "shared",
+			config,
+		});
+		expect(created).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				projectId: id,
+				name: "Crash list",
+				scope: "shared",
+				ownerUserId: null,
+				config,
+				position: 0,
+				isDefault: false,
+				createdByUserId: "ada",
+			}),
+		});
+		expect(await call("GET", `/api/projects/${id}/views`)).toEqual({
+			status: 200,
+			body: [created.body],
+		});
+	});
+
+	it("enforces view permissions and maps view validation and archive errors", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const owner = app(ada);
+		const editor = app(bob);
+		const viewer = app(cara);
+		const id = (await owner("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "viewer",
+		});
+		const config = {
+			view: "board",
+			group: "status",
+			order: "updated",
+			typeId: null,
+			statusId: null,
+			priority: null,
+			person: "all",
+			q: "",
+			display: ["status", "priority", "participants", "links", "updated"],
+		};
+		const shared = await owner("POST", `/api/projects/${id}/views`, {
+			name: "Shared",
+			scope: "shared",
+			config,
+		});
+		expect(shared.status).toBe(200);
+
+		expect(
+			await editor("PATCH", `/api/projects/${id}/views/${shared.body.id}`, {
+				name: "Edited",
+				position: 2,
+				config: { ...config, view: "list", statusTypes: ["done"] },
+			}),
+		).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				name: "Edited",
+				position: 2,
+				config: expect.objectContaining({
+					view: "list",
+					statusTypes: ["done"],
+				}),
+			}),
+		});
+		expect(
+			await viewer("PATCH", `/api/projects/${id}/views/${shared.body.id}`, {
+				name: "Nope",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("DELETE", `/api/projects/${id}/views/${shared.body.id}`),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("POST", `/api/projects/${id}/views`, {
+				name: "Nope",
+				scope: "shared",
+				config,
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+
+		const viewerView = await viewer("POST", `/api/projects/${id}/views`, {
+			name: "Viewer mine",
+			scope: "personal",
+			config,
+		});
+		expect(viewerView).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				name: "Viewer mine",
+				scope: "personal",
+				ownerUserId: "cara",
+			}),
+		});
+		expect(
+			await viewer("PATCH", `/api/projects/${id}/views/${viewerView.body.id}`, {
+				name: "Viewer renamed",
+				isDefault: true,
+			}),
+		).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				name: "Viewer renamed",
+				isDefault: true,
+			}),
+		});
+		expect(
+			await owner("PATCH", `/api/projects/${id}/views/${viewerView.body.id}`, {
+				name: "Taken",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { viewId: { code: "not_found" } } },
+		});
+		expect(
+			(
+				await viewer(
+					"DELETE",
+					`/api/projects/${id}/views/${viewerView.body.id}`,
+				)
+			).status,
+		).toBe(200);
+
+		expect(
+			await owner("POST", `/api/projects/${id}/views`, {
+				name: "Bad",
+				scope: "team",
+				config,
+			}),
+		).toEqual({
+			status: 422,
+			body: {
+				errors: { scope: { code: "invalid", detail: expect.any(String) } },
+			},
+		});
+		expect(
+			await owner("POST", `/api/projects/${id}/views`, {
+				name: "   ",
+				scope: "shared",
+				config,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { name: { code: "required" } } },
+		});
+		expect(
+			await owner("POST", `/api/projects/${id}/views`, {
+				name: "Bad",
+				scope: "shared",
+				config: { ...config, extra: true },
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { config: { code: "invalid_config" } } },
+		});
+		const other = (await owner("POST", "/api/projects", { name: "Other" })).body
+			.id as string;
+		const otherType = (
+			await owner("POST", `/api/projects/${other}/issue-types`, {
+				name: "Other type",
+			})
+		).body.id as string;
+		const otherStatus = (
+			await owner("POST", `/api/projects/${other}/statuses`, {
+				name: "Other status",
+				type: "active",
+			})
+		).body.id as string;
+		for (const bad of [
+			{ ...config, typeId: otherType },
+			{ ...config, statusId: otherStatus },
+		]) {
+			expect(
+				await owner("POST", `/api/projects/${id}/views`, {
+					name: "Bad",
+					scope: "shared",
+					config: bad,
+				}),
+			).toEqual({
+				status: 422,
+				body: { errors: { config: { code: "invalid_reference" } } },
+			});
+		}
+
+		const eve = app({
+			id: "eve",
+			name: "Eve",
+			email: "eve@x.io",
+			admin: false,
+		});
+		expect(await eve("GET", `/api/projects/${id}/views`)).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect(
+			await eve("POST", `/api/projects/${id}/views`, {
+				name: "Eve",
+				scope: "personal",
+				config,
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+
+		await owner("POST", `/api/projects/${id}/archive`);
+		expect((await viewer("GET", `/api/projects/${id}/views`)).status).toBe(200);
+		expect(
+			await owner("PATCH", `/api/projects/${id}/views/${shared.body.id}`, {
+				name: "Too late",
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await owner("DELETE", `/api/projects/${id}/views/${shared.body.id}`),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await owner("POST", `/api/projects/${id}/views`, {
+				name: "Too late",
+				scope: "shared",
+				config,
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+	});
 });

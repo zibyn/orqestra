@@ -339,6 +339,11 @@ const texts: Record<string, () => string> = {
 	invalid_relation: m.issue_error_invalid_relation,
 	invalid_run_mode: m.project_agents_error_run_mode,
 	invalid_skills: m.project_agents_error_skills,
+	invalid_config: m.project_view_error_invalid_config,
+	invalid_reference: m.project_view_error_invalid_reference,
+	invalid_position: m.project_view_error_invalid_position,
+	invalid_default: m.project_view_error_invalid_default,
+	invalid_scope: m.project_view_error_invalid_scope,
 	reply_depth: m.comment_reply_depth,
 };
 

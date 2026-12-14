@@ -21,6 +21,7 @@ import {
 	type IssueType,
 	type ProjectStatus,
 	priorityLabels,
+	statusTypeLabels,
 	typeLabel,
 } from "#/lib/issues";
 import type { IssueView } from "#/lib/project-view";
@@ -83,6 +84,14 @@ export function IssueFilters({
 			key: "status",
 			label: statusName ?? view.status,
 			clear: () => onChange({ status: null }),
+		});
+	if (view.statusTypes !== undefined)
+		chips.push({
+			key: "statusTypes",
+			label: view.statusTypes.length
+				? view.statusTypes.map((type) => statusTypeLabels[type]()).join(", ")
+				: m.issue_filter_status_types(),
+			clear: () => onChange({ statusTypes: undefined }),
 		});
 	if (view.priority)
 		chips.push({

@@ -1,5 +1,12 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
-import { ChevronLeftIcon } from "lucide-react";
+import {
+	ChevronDownIcon,
+	ChevronLeftIcon,
+	ChevronUpIcon,
+	PencilIcon,
+	StarIcon,
+	Trash2Icon,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { FieldsSettings } from "#/components/FieldsSettings";
 import { IssueTypesSettings } from "#/components/IssueTypesSettings";
@@ -60,6 +67,7 @@ import {
 	type ProjectStatus,
 	type TypeFields,
 } from "#/lib/issues";
+import type { ProjectViewConfig } from "#/lib/project-view";
 import { errorText } from "#/lib/save-errors";
 import { type UsagePreset, usageRange } from "#/lib/usage";
 import { useDebouncedSave } from "#/lib/use-debounced-save";
@@ -74,6 +82,7 @@ export const settingsSections = [
 	"statuses",
 	"types",
 	"fields",
+	"views",
 	"usage",
 	"danger",
 ] as const;
@@ -109,8 +118,19 @@ const sectionLabels: Record<SettingsSection, () => string> = {
 	statuses: m.project_settings_statuses,
 	types: m.project_settings_types,
 	fields: m.project_settings_fields,
+	views: m.project_settings_views,
 	usage: m.project_settings_usage,
 	danger: m.project_settings_danger,
+};
+
+export type ProjectViewRecord = {
+	id: string;
+	name: string;
+	scope: "shared" | "personal";
+	ownerUserId: string | null;
+	isDefault: boolean;
+	position: number;
+	config: ProjectViewConfig;
 };
 
 const navGroups: {
@@ -128,6 +148,7 @@ const navGroups: {
 			"statuses",
 			"types",
 			"fields",
+			"views",
 			"usage",
 		],
 	},
@@ -155,6 +176,7 @@ export function ProjectSettings({
 	types,
 	fields,
 	typeFields,
+	views,
 }: {
 	project: SettingsProject;
 	section?: SettingsSection;
@@ -167,6 +189,7 @@ export function ProjectSettings({
 	types: IssueType[];
 	fields: FieldDefinition[];
 	typeFields: TypeFields;
+	views: ProjectViewRecord[];
 }) {
 	const navigate = useNavigate();
 	const owner = project.myRole === "owner";
@@ -388,6 +411,25 @@ export function ProjectSettings({
 											? m.project_archived_read_only()
 											: project.myRole === "viewer"
 												? m.field_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
+
+					{activeSection === "views" && (
+						<Card>
+							<CardContent>
+								<ProjectViewsSettings
+									projectId={project.id}
+									views={views}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.project_settings_views_read_only()
 												: undefined
 									}
 								/>
@@ -1395,5 +1437,301 @@ function ProjectUsage({ projectId }: { projectId: string }) {
 				</div>
 			</CardContent>
 		</Card>
+	);
+}
+
+/** Settings → Views: the Project's shared views, with rename, reorder, delete and default for writers. */
+function ProjectViewsSettings({
+	projectId,
+	views,
+	canWrite,
+	readOnlyNotice,
+}: {
+	projectId: string;
+	views: ProjectViewRecord[];
+	canWrite: boolean;
+	readOnlyNotice?: string;
+}) {
+	const router = useRouter();
+	const shared = useMemo(
+		() =>
+			views
+				.filter((view) => view.scope === "shared")
+				.sort((a, b) => a.position - b.position),
+		[views],
+	);
+	const [dialog, setDialog] = useState<{
+		kind: "rename" | "delete";
+		view: ProjectViewRecord;
+	} | null>(null);
+	const [name, setName] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [listError, setListError] = useState("");
+
+	function closeDialog() {
+		if (busy) return;
+		setDialog(null);
+		setError("");
+	}
+
+	async function setDefault(item: ProjectViewRecord) {
+		if (!canWrite || busy) return;
+		setBusy(true);
+		setListError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.views({ viewId: item.id })
+					.patch({ isDefault: !item.isDefault }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setListError(issueErrorText(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function move(index: number, delta: -1 | 1) {
+		const item = shared[index];
+		const neighbor = shared[index + delta];
+		if (!canWrite || busy || !item || !neighbor) return;
+		setBusy(true);
+		setListError("");
+		try {
+			let itemPosition = neighbor.position;
+			let neighborPosition = item.position;
+			if (itemPosition === neighborPosition) {
+				itemPosition = index + delta;
+				neighborPosition = index;
+			}
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.views({ viewId: item.id })
+					.patch({ position: itemPosition }),
+			);
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.views({ viewId: neighbor.id })
+					.patch({ position: neighborPosition }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setListError(issueErrorText(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function submit() {
+		if (!dialog || busy) return;
+		setBusy(true);
+		setError("");
+		try {
+			if (dialog.kind === "rename") {
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						.views({ viewId: dialog.view.id })
+						.patch({ name }),
+				);
+			} else {
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						.views({ viewId: dialog.view.id })
+						.delete(),
+				);
+			}
+			setBusy(false);
+			setDialog(null);
+			await router.invalidate();
+		} catch (e) {
+			setBusy(false);
+			setError(issueErrorText(e));
+		}
+	}
+
+	return (
+		<section className="flex flex-col gap-4">
+			<div className="min-w-0">
+				<h2 className="text-base font-medium">{m.project_settings_views()}</h2>
+				<p className="pt-1 text-sm text-muted-foreground">
+					{m.project_settings_views_hint()}
+				</p>
+			</div>
+			{readOnlyNotice && (
+				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
+					{readOnlyNotice}
+				</p>
+			)}
+			{listError && (
+				<p role="alert" className="text-sm text-destructive">
+					{listError}
+				</p>
+			)}
+			{shared.length === 0 ? (
+				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+					{m.project_settings_views_empty()}
+				</p>
+			) : (
+				<ul
+					aria-label={m.project_settings_views()}
+					className="flex flex-col divide-y rounded-xl border"
+				>
+					{shared.map((item, index) => (
+						<li
+							key={item.id}
+							className="flex flex-wrap items-center gap-2 px-3 py-2"
+						>
+							<span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+								<span className="truncate font-medium">{item.name}</span>
+								{item.isDefault && (
+									<Badge variant="secondary" className="gap-1">
+										<StarIcon aria-hidden className="size-3 fill-current" />
+										{m.project_view_default_badge()}
+									</Badge>
+								)}
+							</span>
+							{canWrite && (
+								<div className="flex items-center gap-0.5">
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy || index === 0}
+										aria-label={m.project_settings_views_move_up({
+											name: item.name,
+										})}
+										onClick={() => void move(index, -1)}
+									>
+										<ChevronUpIcon />
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy || index === shared.length - 1}
+										aria-label={m.project_settings_views_move_down({
+											name: item.name,
+										})}
+										onClick={() => void move(index, 1)}
+									>
+										<ChevronDownIcon />
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy}
+										aria-label={
+											item.isDefault
+												? m.project_settings_views_unset_default({
+														name: item.name,
+													})
+												: m.project_settings_views_set_default({
+														name: item.name,
+													})
+										}
+										onClick={() => void setDefault(item)}
+									>
+										<StarIcon
+											className={item.isDefault ? "fill-current" : undefined}
+										/>
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy}
+										aria-label={m.project_settings_views_rename({
+											name: item.name,
+										})}
+										onClick={() => {
+											setName(item.name);
+											setError("");
+											setDialog({ kind: "rename", view: item });
+										}}
+									>
+										<PencilIcon />
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy}
+										aria-label={m.project_settings_views_delete({
+											name: item.name,
+										})}
+										onClick={() => {
+											setError("");
+											setDialog({ kind: "delete", view: item });
+										}}
+									>
+										<Trash2Icon />
+									</Button>
+								</div>
+							)}
+						</li>
+					))}
+				</ul>
+			)}
+
+			<Dialog
+				open={dialog !== null}
+				onOpenChange={(open) => {
+					if (!open) closeDialog();
+				}}
+			>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>
+							{dialog?.kind === "rename"
+								? m.project_view_rename_title()
+								: m.project_view_delete_title()}
+						</DialogTitle>
+						{dialog?.kind === "delete" && (
+							<DialogDescription>
+								{m.project_view_delete_confirm({ name: dialog.view.name })}
+							</DialogDescription>
+						)}
+					</DialogHeader>
+					{dialog?.kind === "rename" && (
+						<Field>
+							<FieldLabel htmlFor="settings-view-rename">
+								{m.project_view_name()}
+							</FieldLabel>
+							<Input
+								id="settings-view-rename"
+								value={name}
+								maxLength={60}
+								onChange={(event) => setName(event.currentTarget.value)}
+							/>
+						</Field>
+					)}
+					{error && (
+						<p role="alert" className="text-sm text-destructive">
+							{error}
+						</p>
+					)}
+					<DialogFooter>
+						<Button variant="outline" disabled={busy} onClick={closeDialog}>
+							{m.cancel()}
+						</Button>
+						<Button
+							variant={dialog?.kind === "delete" ? "destructive" : "default"}
+							disabled={busy}
+							onClick={() => void submit()}
+						>
+							{dialog?.kind === "delete" ? m.delete() : m.save()}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+		</section>
 	);
 }
