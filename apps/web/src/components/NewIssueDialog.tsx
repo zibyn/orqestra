@@ -1,6 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
-import { createContext, type ReactNode, useContext } from "react";
 import { IssueForm } from "#/components/IssueForm";
 import { Button } from "#/components/ui/button";
 import type {
@@ -10,33 +9,6 @@ import type {
 	TypeFields,
 } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
-
-const CreateIssueContext = createContext<(() => void) | null>(null);
-
-/**
- * Exposes the Project's create action to every surface inside it, so the command menu can open the
- * same modal without owning its state.
- */
-export function CreateIssueProvider({
-	openCreateIssue,
-	children,
-}: {
-	openCreateIssue: () => void;
-	children: ReactNode;
-}) {
-	return (
-		<CreateIssueContext.Provider value={openCreateIssue}>
-			{children}
-		</CreateIssueContext.Provider>
-	);
-}
-
-export function useCreateIssue() {
-	const openCreateIssue = useContext(CreateIssueContext);
-	if (!openCreateIssue)
-		throw new Error("useCreateIssue must be used inside a Project");
-	return openCreateIssue;
-}
 
 /** The centered Create issue modal: the shared Issue form, with the title focused and no destination tabs. */
 export function NewIssueDialog({
