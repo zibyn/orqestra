@@ -119,6 +119,39 @@ describe("projectConversationIssueDraft", () => {
 		expect(draft.body).toBe("Plan the launch\n\nSure, here is a plan");
 	});
 
+	it("keeps only a User message's own text, not the Attachment and references parts the server appends", () => {
+		const draft = projectConversationIssueDraft({
+			title: null,
+			messages: [
+				{
+					message: {
+						role: "user",
+						content: [
+							{ type: "text", text: "Please plan the launch" },
+							{ type: "text", text: "attachment notes" },
+							{
+								type: "text",
+								text: '<references>\n<issue id="i" title="Discuss" status="Todo">\nbody\n</issue>\n</references>',
+							},
+						],
+					},
+				},
+				{
+					message: {
+						role: "assistant",
+						content: [
+							{ type: "text", text: "Here is " },
+							{ type: "toolCall", name: "search", arguments: {} },
+							{ type: "text", text: "the plan" },
+						],
+					},
+				},
+			],
+		});
+		expect(draft.title).toBe("Please plan the launch");
+		expect(draft.body).toBe("Please plan the launch\n\nHere is the plan");
+	});
+
 	it("uses the Conversation's title and truncates both to the form's limits", () => {
 		const draft = projectConversationIssueDraft({
 			title: `  ${"t".repeat(300)}  `,

@@ -210,9 +210,21 @@ export function CommentFeed({
 }) {
 	const router = useRouter();
 	const locale = getLocale();
-	const threads = groupComments(page.comments);
+	const [comments, setComments] = useState(page.comments);
+	const [next, setNext] = useState(page.next);
+	const [loadingMore, setLoadingMore] = useState(false);
+	const [moreError, setMoreError] = useState("");
+	const threads = groupComments(comments);
 	const status = commentStatus(page);
 	const [replyToId, setReplyToId] = useState<number | undefined>(undefined);
+
+	// a page from the loader (a new reply, or the feed reloaded) replaces the pages loaded so far
+	const pageRef = useRef(page);
+	useEffect(() => {
+		pageRef.current = page;
+		setComments(page.comments);
+		setNext(page.next);
+	}, [page]);
 
 	// the live Run: a reply landing reloads the feed, and a failure with it
 	useEffect(() => {
@@ -231,6 +243,29 @@ export function CommentFeed({
 		};
 		return () => source.close();
 	}, [page.conversationId, router]);
+
+	async function loadMore() {
+		if (!next || loadingMore) return;
+		const startedOn = pageRef.current;
+		setLoadingMore(true);
+		setMoreError("");
+		try {
+			const result = await ok(
+				api()
+					.api.projects({ id: projectId })
+					.issues({ issueId })
+					.comments.get({ query: { cursor: next, limit: 100 } }),
+			);
+			// the feed was reloaded while this page was in flight: it belongs to the old page
+			if (pageRef.current !== startedOn) return;
+			setComments((current) => [...current, ...result.comments]);
+			setNext(result.next);
+		} catch (e) {
+			setMoreError(issueErrorText(e));
+		} finally {
+			setLoadingMore(false);
+		}
+	}
 
 	return (
 		<section className="flex flex-col gap-4">
@@ -288,11 +323,27 @@ export function CommentFeed({
 					</div>
 				))}
 			</div>
+			{next && (
+				<div className="flex flex-col items-center gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						disabled={loadingMore}
+						onClick={() => void loadMore()}
+					>
+						{loadingMore && (
+							<Loader2Icon data-icon="inline-start" className="animate-spin" />
+						)}
+						{m.library_load_more()}
+					</Button>
+					{moreError && <p className="text-sm text-destructive">{moreError}</p>}
+				</div>
+			)}
 			{canWrite ? (
 				<CommentComposer
 					projectId={projectId}
 					issueId={issueId}
-					page={page}
+					page={{ ...page, comments }}
 					members={members}
 					replyToId={replyToId}
 					onCancelReply={() => setReplyToId(undefined)}

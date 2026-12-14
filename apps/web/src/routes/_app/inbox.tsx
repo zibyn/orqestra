@@ -39,7 +39,6 @@ export const Route = createFileRoute("/_app/inbox")({
 		const projects = await ok(api().api.projects.get());
 		// each row links to its Issue; the titles make the list readable
 		const titles: Record<string, string> = {};
-		const issueByConversation: Record<string, string> = {};
 		const projectIds = [
 			...new Set(
 				inbox.items.flatMap((item) => (item.projectId ? [item.projectId] : [])),
@@ -55,9 +54,6 @@ export const Route = createFileRoute("/_app/inbox")({
 					titles[`issue:${issue.id}`] = issue.title;
 			}),
 		);
-		for (const item of inbox.items)
-			if (item.conversationId && item.issueId)
-				issueByConversation[item.conversationId] = item.issueId;
 		return {
 			items: inbox.items as unknown as AttentionItem[],
 			projects: projects.map((project) => ({
@@ -65,15 +61,13 @@ export const Route = createFileRoute("/_app/inbox")({
 				name: project.name,
 			})),
 			titles,
-			issueByConversation,
 		};
 	},
 	component: InboxPage,
 });
 
 function InboxPage() {
-	const { items, projects, titles, issueByConversation } =
-		Route.useLoaderData();
+	const { items, projects, titles } = Route.useLoaderData();
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	return (
@@ -81,7 +75,6 @@ function InboxPage() {
 			items={items}
 			projects={projects}
 			titles={titles}
-			issueByConversation={issueByConversation}
 			filter={search}
 			onFilter={(filter) =>
 				void navigate({
