@@ -44,7 +44,7 @@ import {
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { api, ok } from "#/lib/api";
-import type { CommentPage } from "#/lib/comments";
+import { type CommentPage, questionAnswerMentions } from "#/lib/comments";
 import {
 	editorDraft,
 	fieldErrorKeys,
@@ -512,7 +512,12 @@ export function IssueDetailView({
 				api()
 					.api.projects({ id: project.id })
 					.issues({ issueId: issue.id })
-					.comments.post({ text }),
+					.comments.post({
+						text,
+						mentions: questionAnswerMentions(
+							detail.agentSummary?.agentId ?? comments.agent?.id,
+						),
+					}),
 			);
 			await router.invalidate();
 		} catch (e) {

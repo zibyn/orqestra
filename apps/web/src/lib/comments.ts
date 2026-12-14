@@ -144,6 +144,13 @@ export function commentActivity(comment: Comment): {
 export const mentionTargets = (text: string, members: ProjectMember[]) =>
 	parseMentions(text, members);
 
+/** The mention an answer to a Question carries, so posting it wakes the Issue's Agent. */
+export function questionAnswerMentions(
+	agentId: string | null | undefined,
+): ActorRef[] {
+	return agentId ? [{ actorKind: "agent", actorId: agentId }] : [];
+}
+
 /** A comment author's display name. */
 export const commentAuthor = (comment: Comment, members: ProjectMember[]) =>
 	comment.authorKind

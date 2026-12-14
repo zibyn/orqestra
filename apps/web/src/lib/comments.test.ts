@@ -6,6 +6,7 @@ import {
 	groupComments,
 	latestQuestionId,
 	mentionTargets,
+	questionAnswerMentions,
 	questionState,
 	replyTarget,
 } from "./comments";
@@ -145,6 +146,19 @@ describe("questionState", () => {
 		expect(questionState(older, 3, true)).toBe("answered");
 		expect(questionState(plain, 3, true)).toBeNull();
 		expect(questionState(comment(5), 5, true)).toBeNull();
+	});
+});
+
+describe("questionAnswerMentions", () => {
+	it("mentions the Issue's Agent so answering its Question wakes it", () => {
+		expect(questionAnswerMentions("plain")).toEqual([
+			{ actorKind: "agent", actorId: "plain" },
+		]);
+	});
+
+	it("carries no mention when the Issue has no Agent", () => {
+		expect(questionAnswerMentions(null)).toEqual([]);
+		expect(questionAnswerMentions(undefined)).toEqual([]);
 	});
 });
 
