@@ -72,6 +72,8 @@
   "project_tab_members_placeholder": "Member management (inviting Users and Agents, roles, the Owner) arrives with the Members work. For now every Member reads this list.",
   "issue_new": "New issue",
   "issue_create": "Create issue",
+  "issue_create_hint": "Create with Cmd/Ctrl+Enter",
+  "issue_more_fields": "More fields",
   "issue_title": "Title",
   "issue_title_required": "A title is required.",
   "issue_body": "Description",

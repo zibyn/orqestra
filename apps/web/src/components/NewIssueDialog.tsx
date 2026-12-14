@@ -16,7 +16,7 @@ import type {
 } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
-/** The centered Create issue modal: the shared Issue form, with the title focused and no destination tabs. */
+/** The compact centered Create issue modal: borderless title, Markdown description, property pills and Fields. */
 export function NewIssueDialog({
 	open,
 	onOpenChange,
@@ -43,20 +43,26 @@ export function NewIssueDialog({
 			<DialogContent
 				initialFocus={() => document.getElementById("new-issue-title")}
 				showCloseButton={false}
-				className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-y-auto p-4 sm:max-w-[42rem]"
+				className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 sm:max-w-[42rem]"
 			>
 				<DialogHeader className="flex-row items-center justify-between gap-2">
-					<DialogTitle>{m.issue_new()}</DialogTitle>
+					<DialogTitle className="text-sm font-medium text-muted-foreground">
+						{m.issue_new()}
+					</DialogTitle>
 					<DialogClose
 						render={
-							<Button variant="ghost" size="icon-sm" aria-label={m.close()} />
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon-sm"
+								aria-label={m.close()}
+							/>
 						}
 					>
 						<XIcon />
 					</DialogClose>
 				</DialogHeader>
 				<IssueForm
-					dialog
 					projectId={projectId}
 					types={types}
 					statuses={statuses}

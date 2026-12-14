@@ -72,6 +72,8 @@
   "project_tab_members_placeholder": "邀请成员、角色与 Owner 转让会在成员功能里到来；目前每位成员都可以查看这份名单。",
   "issue_new": "新建议题",
   "issue_create": "创建议题",
+  "issue_create_hint": "按 Cmd/Ctrl+Enter 创建",
+  "issue_more_fields": "更多字段",
   "issue_title": "标题",
   "issue_title_required": "必须填写标题。",
   "issue_body": "描述",
