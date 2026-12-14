@@ -8,6 +8,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { MessageResponse } from "#/components/ai-elements/message";
 import {
 	Attachment,
 	AttachmentContent,
@@ -36,7 +37,7 @@ import { api, ok } from "#/lib/api";
 import {
 	type Comment,
 	type CommentPage,
-	type CommentStatus,
+	commentActivity,
 	commentAuthor,
 	commentStatus,
 	groupComments,
@@ -48,6 +49,7 @@ import { errorText } from "#/lib/save-errors";
 import {
 	memberName,
 	mentionSegments,
+	messageText,
 	type ProjectMember,
 	threadTime,
 } from "#/lib/threads";
@@ -61,19 +63,19 @@ function CommentItem({
 	members,
 	locale,
 	conversationId,
-	status,
 	onReply,
 }: {
 	comment: Comment;
 	members: ProjectMember[];
 	locale: string;
 	conversationId: string | null;
-	status: CommentStatus;
 	onReply: (replyToId: number) => void;
 }) {
 	const name = commentAuthor(comment, members);
 	const time = threadTime(comment.createdAt, locale);
 	const agent = comment.authorKind === "agent";
+	const activity = agent ? commentActivity(comment) : undefined;
+	const replyText = agent ? messageText(comment.message) : "";
 	const segments = mentionSegments(comment.text, members, comment.mentions);
 	return (
 		<Message align={agent ? "start" : "end"}>
@@ -90,24 +92,63 @@ function CommentItem({
 					)}
 					<span>{time}</span>
 				</MessageHeader>
-				<Bubble
-					align={agent ? "start" : "end"}
-					variant={agent ? "default" : "muted"}
-				>
-					<BubbleContent className="rounded-2xl px-4 py-2.5 text-base whitespace-pre-wrap">
-						{segments.map((segment, i) =>
-							segment.mention ? (
-								// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
-								<mark key={i} className="rounded bg-signal/20 px-0.5">
-									{segment.text}
-								</mark>
-							) : (
-								// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
-								<span key={i}>{segment.text}</span>
-							),
+				{agent ? (
+					<div className="flex w-full flex-col items-start gap-3">
+						{replyText && <MessageResponse>{replyText}</MessageResponse>}
+						{activity?.question && (
+							<div className="flex flex-col items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2">
+								<p className="text-xs font-medium text-muted-foreground">
+									{m.comment_question()}
+								</p>
+								<MessageResponse>{activity.question.question}</MessageResponse>
+								{(activity.question.suggestions?.length ?? 0) > 0 && (
+									<div className="flex flex-wrap items-center gap-2">
+										<span className="text-xs text-muted-foreground">
+											{m.comment_suggested_replies()}
+										</span>
+										{activity.question.suggestions?.map((suggestion, i) => (
+											// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+											<Badge key={`${suggestion}-${i}`} variant="outline">
+												{suggestion}
+											</Badge>
+										))}
+									</div>
+								)}
+							</div>
 						)}
-					</BubbleContent>
-				</Bubble>
+						{activity && activity.tools.length > 0 && (
+							<details className="text-xs text-muted-foreground">
+								<summary className="w-fit cursor-pointer">
+									{m.comment_agent_activity_show()}
+								</summary>
+								<ul className="mt-1 flex flex-col gap-0.5 pl-4">
+									{activity.tools.map((tool, i) => (
+										// biome-ignore lint/suspicious/noArrayIndexKey: a tool may run more than once
+										<li key={`${tool}-${i}`}>
+											<code className="font-mono">{tool}</code>
+										</li>
+									))}
+								</ul>
+							</details>
+						)}
+					</div>
+				) : (
+					<Bubble align="end" variant="muted">
+						<BubbleContent className="rounded-2xl px-4 py-2.5 text-base whitespace-pre-wrap">
+							{segments.map((segment, i) =>
+								segment.mention ? (
+									// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
+									<mark key={i} className="rounded bg-signal/20 px-0.5">
+										{segment.text}
+									</mark>
+								) : (
+									// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
+									<span key={i}>{segment.text}</span>
+								),
+							)}
+						</BubbleContent>
+					</Bubble>
+				)}
 				{comment.attachments.length > 0 && (
 					<AttachmentGroup aria-label={m.attachments()} role="list">
 						{comment.attachments.map((attachment) => (
@@ -145,22 +186,6 @@ function CommentItem({
 					<ReplyIcon data-icon="inline-start" />
 					{m.comment_reply()}
 				</Button>
-				{agent && status !== "idle" && (
-					<details className="text-xs text-muted-foreground">
-						<summary className="w-fit cursor-pointer">
-							{m.comment_agent_activity()}
-						</summary>
-						<p className="pl-4">
-							{status === "working"
-								? m.comment_agent_working({
-										name: name || m.thread_agent_none(),
-									})
-								: m.comment_agent_waiting({
-										name: name || m.thread_agent_none(),
-									})}
-						</p>
-					</details>
-				)}
 			</MessageContent>
 		</Message>
 	);
@@ -244,7 +269,6 @@ export function CommentFeed({
 							members={members}
 							locale={locale}
 							conversationId={page.conversationId}
-							status={status}
 							onReply={setReplyToId}
 						/>
 						{thread.replies.length > 0 && (
@@ -256,7 +280,6 @@ export function CommentFeed({
 										members={members}
 										locale={locale}
 										conversationId={page.conversationId}
-										status={status}
 										onReply={setReplyToId}
 									/>
 								))}

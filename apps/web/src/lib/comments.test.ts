@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	type Comment,
+	commentActivity,
 	commentStatus,
 	groupComments,
 	mentionTargets,
@@ -17,6 +18,7 @@ const comment = (
 	authorKind: "user",
 	authorId: "ada",
 	text,
+	message: { role: "user", content: text },
 	mentions: [],
 	attachments: [],
 	replyToId,
@@ -62,6 +64,54 @@ describe("commentStatus", () => {
 		expect(commentStatus({ status: "idle", awaitingReply: false })).toBe(
 			"idle",
 		);
+	});
+});
+
+describe("commentActivity", () => {
+	it("reads an ask_user Question and the other tool calls from an Agent comment", () => {
+		const agent: Comment = {
+			...comment(1),
+			authorKind: "agent",
+			authorId: "plain",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "text", text: "Let me look." },
+					{ type: "toolCall", name: "search", arguments: { query: "pi" } },
+					{
+						type: "toolCall",
+						name: "ask_user",
+						arguments: {
+							question: "Which one?",
+							suggestions: ["First", "Second"],
+						},
+					},
+				],
+			},
+		};
+		expect(commentActivity(agent)).toEqual({
+			tools: ["search"],
+			question: { question: "Which one?", suggestions: ["First", "Second"] },
+		});
+	});
+
+	it("collects the tool names without a Question when the Agent did not ask one", () => {
+		const agent: Comment = {
+			...comment(2),
+			authorKind: "agent",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "toolCall", name: "search", arguments: {} },
+					{ type: "toolCall", name: "read_file", arguments: {} },
+				],
+			},
+		};
+		expect(commentActivity(agent)).toEqual({ tools: ["search", "read_file"] });
+	});
+
+	it("produces no activity for a User comment", () => {
+		expect(commentActivity(comment(3))).toEqual({ tools: [] });
 	});
 });
 

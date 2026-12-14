@@ -2472,6 +2472,7 @@ export function createConversations({
 				authorKind: row.authorKind,
 				authorId: row.authorId,
 				text: commentText(row.message),
+				message: row.message,
 				mentions: mentionsOf.get(row.id) ?? [],
 				attachments: commentAttachments(row.message),
 				replyToId: row.replyToId,

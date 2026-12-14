@@ -421,6 +421,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			authorKind: "agent",
 			authorId: "plain",
 			text: "reply",
+			// the web reads the Agent's content (Questions, tool calls) from the raw pi message
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "reply" }],
+			},
 		});
 	}, 15_000);
 

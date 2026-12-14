@@ -15,6 +15,8 @@ export type Comment = {
 	authorKind: ActorRef["actorKind"] | null;
 	authorId: string | null;
 	text: string;
+	/** The raw pi message, so the feed can render an Agent reply's content and tool calls. */
+	message: unknown;
 	mentions: ActorRef[];
 	attachments: CommentAttachment[];
 	replyToId: number | null;
@@ -73,6 +75,51 @@ export function commentStatus(
 	if (page.status === "running") return "working";
 	if (page.awaitingReply) return "waiting";
 	return "idle";
+}
+
+/**
+ * What an Agent comment's raw pi message carries: the tools it ran and the Question it asked, if any. A User's
+ * comment has none.
+ */
+export function commentActivity(comment: Comment): {
+	tools: string[];
+	question?: { question: string; suggestions?: string[] };
+} {
+	if (comment.authorKind !== "agent") return { tools: [] };
+	const content = (comment.message as { content?: unknown }).content;
+	if (!Array.isArray(content)) return { tools: [] };
+	const tools: string[] = [];
+	let question: { question: string; suggestions?: string[] } | undefined;
+	for (const part of content) {
+		if (
+			!part ||
+			typeof part !== "object" ||
+			(part as { type?: string }).type !== "toolCall"
+		)
+			continue;
+		const call = part as { name?: unknown; arguments?: unknown };
+		if (call.name === "ask_user") {
+			const args = (call.arguments ?? {}) as {
+				question?: unknown;
+				suggestions?: unknown;
+			};
+			if (typeof args.question === "string")
+				question = {
+					question: args.question,
+					...(Array.isArray(args.suggestions)
+						? {
+								suggestions: args.suggestions.filter(
+									(suggestion): suggestion is string =>
+										typeof suggestion === "string",
+								),
+							}
+						: {}),
+				};
+		} else if (typeof call.name === "string") {
+			tools.push(call.name);
+		}
+	}
+	return question ? { tools, question } : { tools };
 }
 
 /** The Actors a comment's text names, for the composer's mention list. */
