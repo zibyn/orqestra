@@ -173,8 +173,8 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 		const issue = (title: string, priority: string, kind: string) =>
 			client.query(
 				`insert into issue
-				 (project_id, type_id, title, status_id, created_by_kind, created_by_id, priority)
-				 values ($1, $2, $3, $4, $5, 'user-1', $6)`,
+				 (project_id, number, type_id, title, status_id, created_by_kind, created_by_id, priority)
+				 values ($1, 1, $2, $3, $4, $5, 'user-1', $6)`,
 				[projectId, type.rows[0].id, title, status.rows[0].id, kind, priority],
 			);
 		await rejects(issue("", "normal", "user"));
@@ -183,8 +183,8 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 		await rejects(issue("ok", "normal", "robot"));
 		await rejects(
 			client.query(
-				`insert into issue (project_id, type_id, title, status_id, created_by_kind, created_by_id)
-				 values ($1, $2, null, $3, 'user', 'user-1')`,
+				`insert into issue (project_id, number, type_id, title, status_id, created_by_kind, created_by_id)
+				 values ($1, 1, $2, null, $3, 'user', 'user-1')`,
 				[projectId, type.rows[0].id, status.rows[0].id],
 			),
 			"23502",
@@ -204,8 +204,8 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 		);
 		const issue = await client.query<{ id: string }>(
 			`insert into issue
-			 (project_id, type_id, title, status_id, created_by_kind, created_by_id)
-			 values ($1, $2, 'Issue', $3, 'user', 'user-1') returning id`,
+			 (project_id, number, type_id, title, status_id, created_by_kind, created_by_id)
+			 values ($1, 1, $2, 'Issue', $3, 'user', 'user-1') returning id`,
 			[projectId, type.rows[0].id, status.rows[0].id],
 		);
 		const id = issue.rows[0].id;

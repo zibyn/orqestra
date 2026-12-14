@@ -49,6 +49,8 @@ export const project = pgTable(
 		description: text("description").default("").notNull(),
 		// Markdown, injected into a Project Conversation's Run (a later ticket)
 		brief: text("brief").default("").notNull(),
+		// the last Issue Number handed out in this Project; numbers start at 1 and are never reused
+		issueCounter: integer("issue_counter").default(0).notNull(),
 		// active: read and write; archived: read only; deleting: a purge is under way
 		state: text("state")
 			.$type<"active" | "archived" | "deleting">()
@@ -269,6 +271,8 @@ export const issue = pgTable(
 		projectId: uuid("project_id")
 			.notNull()
 			.references(() => project.id, { onDelete: "cascade" }),
+		// immutable, unique within its Project, shown as #N; never reused after deletion
+		number: integer("number").notNull(),
 		// no cascade: a Type in use cannot be deleted
 		typeId: uuid("type_id")
 			.notNull()
@@ -294,6 +298,7 @@ export const issue = pgTable(
 			.notNull(),
 	},
 	(table) => [
+		unique().on(table.projectId, table.number),
 		check(
 			"issue_created_by_kind",
 			sql`${table.createdByKind} in ('user', 'agent')`,

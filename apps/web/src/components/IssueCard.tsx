@@ -81,7 +81,12 @@ export function IssueCard({
 			>
 				<div className="flex items-start gap-2">
 					<TypeMark type={issue.type} />
-					<span className="min-w-0 flex-1 font-medium">{issue.title}</span>
+					<span className="min-w-0 flex-1 font-medium">
+						<span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
+							#{issue.number}
+						</span>
+						{issue.title}
+					</span>
 				</div>
 				<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 					{has("status") && (

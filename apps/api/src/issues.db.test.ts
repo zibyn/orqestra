@@ -505,6 +505,50 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toHaveLength(1);
 	});
 
+	it("refuses a client-supplied number on create and update, and returns the allocated number", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { projectId } = await project(call);
+
+		expect(
+			await call("POST", `/api/projects/${projectId}/issues`, {
+				title: "Numbered",
+				number: 99,
+			}),
+		).toMatchObject({
+			status: 422,
+			body: { errors: { number: { code: "invalid" } } },
+		});
+
+		const created = await call("POST", `/api/projects/${projectId}/issues`, {
+			title: "Numbered",
+		});
+		expect(created).toMatchObject({
+			status: 200,
+			body: { issue: { number: 1 } },
+		});
+		const issueId = created.body.issue.id as string;
+		expect(
+			await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+				number: 7,
+			}),
+		).toMatchObject({
+			status: 422,
+			body: { errors: { number: { code: "invalid" } } },
+		});
+		expect(
+			await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+				title: "Renamed",
+			}),
+		).toMatchObject({ status: 200, body: { issue: { number: 1 } } });
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues/${issueId}`)).body,
+		).toMatchObject({ issue: { number: 1 } });
+		expect(
+			(await call("GET", `/api/projects/${projectId}/issues`)).body,
+		).toMatchObject({ issues: [expect.objectContaining({ number: 1 })] });
+	});
+
 	it("creates an Issue with its Type, Status and custom Fields, and reads it back", async () => {
 		await addUser(ada);
 		const call = app(ada);

@@ -538,7 +538,7 @@ export function IssueDetailView({
 								<BreadcrumbSeparator />
 								<BreadcrumbItem className="min-w-0">
 									<BreadcrumbPage className="truncate">
-										{draft.title || issue.title}
+										#{issue.number} — {draft.title || issue.title}
 									</BreadcrumbPage>
 								</BreadcrumbItem>
 							</BreadcrumbList>
@@ -629,6 +629,9 @@ export function IssueDetailView({
 						<div className="flex items-start gap-2">
 							<span className="pt-1.5">
 								<TypeMark type={type} />
+							</span>
+							<span className="pt-1 text-3xl font-semibold tabular-nums text-muted-foreground">
+								#{issue.number}
 							</span>
 							{canWrite ? (
 								<Field

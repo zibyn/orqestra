@@ -174,6 +174,7 @@ describe.skipIf(!url)("Project Fields (Postgres)", () => {
 			.insert(schema.issue)
 			.values({
 				projectId,
+				number: 1,
 				typeId: task.id,
 				title: "With a value",
 				statusId: todo.id,
@@ -211,6 +212,7 @@ describe.skipIf(!url)("Project Fields (Postgres)", () => {
 			.insert(schema.issue)
 			.values({
 				projectId,
+				number: 1,
 				typeId: task.id,
 				title: "With a value",
 				statusId: todo.id,

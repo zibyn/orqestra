@@ -697,6 +697,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		await db.insert(schema.issue).values([
 			{
 				projectId: id,
+				number: 1,
 				typeId: type.id,
 				title: "Open one",
 				statusId: statusId("todo"),
@@ -705,6 +706,7 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 			},
 			{
 				projectId: id,
+				number: 2,
 				typeId: type.id,
 				title: "Done one",
 				statusId: statusId("done"),

@@ -58,6 +58,7 @@ const issue = (
 ): IssueListSummary => ({
 	id,
 	projectId: "project-1",
+	number: 1,
 	typeId: "type-1",
 	title: `Issue ${id}`,
 	body: "",

@@ -461,10 +461,21 @@ export async function createIssueIn(
 		participants.push(participant);
 	}
 
+	// the counter row update locks the Project, so concurrent creates take consecutive numbers; a rollback returns it
+	const [counter] = await tx
+		.update(project)
+		.set({
+			issueCounter: sql`${project.issueCounter} + 1`,
+			// creating an Issue does not touch the Project's own updated_at
+			updatedAt: project.updatedAt,
+		})
+		.where(eq(project.id, projectId))
+		.returning({ number: project.issueCounter });
 	const [created] = await tx
 		.insert(issue)
 		.values({
 			projectId,
+			number: counter.number,
 			typeId: type.id,
 			title,
 			body,
@@ -637,6 +648,7 @@ export async function listIssues(
 		.select({
 			id: issue.id,
 			projectId: issue.projectId,
+			number: issue.number,
 			typeId: issue.typeId,
 			title: issue.title,
 			body: issue.body,

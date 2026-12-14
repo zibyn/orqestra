@@ -101,6 +101,9 @@ export function IssueList({
 												search
 												className="hover:underline"
 											>
+												<span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
+													#{issue.number}
+												</span>
 												{issue.title}
 											</Link>
 										</TableCell>

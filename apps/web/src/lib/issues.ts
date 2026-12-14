@@ -68,6 +68,7 @@ export type IssueParticipant = ThreadParticipant & {
 export type IssueRecord = {
 	id: string;
 	projectId: string;
+	number: number;
 	typeId: string;
 	title: string;
 	body: string;

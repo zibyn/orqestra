@@ -32,7 +32,7 @@ const limitIssuesTo = (maxIssuesPerProject: number) =>
 			max_projects_per_user, max_collaborators_per_project, max_issues_per_project)
 			values (1, 10, 3600, 10, 50, 1800, 2, '{"mode":"unlimited"}', 'UTC', 20, 20, ${maxIssuesPerProject})`,
 	);
-const { createIssue, getIssue } = await import("./issues.ts");
+const { createIssue, createIssueIn, getIssue } = await import("./issues.ts");
 
 /** A User who has signed in at least once, as the email lookup reads them. */
 const addUser = (id: string, email: string | null) =>
@@ -96,6 +96,99 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 			"issue_created",
 			"issue_participant_added",
 		]);
+	});
+
+	it("numbers Issues sequentially from 1 within a Project and exposes number everywhere", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const first = await createIssue("user", "owner", projectId, {
+			title: "First",
+		});
+		const second = await createIssue("user", "owner", projectId, {
+			title: "Second",
+		});
+
+		expect(first.number).toBe(1);
+		expect(second.number).toBe(2);
+		expect(
+			(await getIssue("user", "owner", projectId, first.id)).issue.number,
+		).toBe(1);
+		expect(
+			Object.fromEntries(
+				(await listIssues("user", "owner", projectId)).issues.map((row) => [
+					row.title,
+					row.number,
+				]),
+			),
+		).toEqual({ First: 1, Second: 2 });
+	});
+
+	it("allocates distinct consecutive numbers to concurrent creates", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const created = await Promise.all(
+			Array.from({ length: 8 }, (_, index) =>
+				createIssue("user", "owner", projectId, { title: `Issue ${index}` }),
+			),
+		);
+		expect(created.map((issue) => issue.number).sort((a, b) => a - b)).toEqual([
+			1, 2, 3, 4, 5, 6, 7, 8,
+		]);
+	});
+
+	it("numbers independently per Project and never reuses a deleted number", async () => {
+		const paper = await createProject("owner", { name: "Paper" });
+		const other = await createProject("owner", { name: "Other" });
+		const first = await createIssue("user", "owner", paper, { title: "First" });
+		const second = await createIssue("user", "owner", paper, {
+			title: "Second",
+		});
+		const otherFirst = await createIssue("user", "owner", other, {
+			title: "Other first",
+		});
+
+		expect([first.number, second.number, otherFirst.number]).toEqual([1, 2, 1]);
+
+		await deleteIssue("user", "owner", paper, second.id);
+		const third = await createIssue("user", "owner", paper, { title: "Third" });
+		expect(third.number).toBe(3);
+	});
+
+	it("keeps the number immutable when an Issue is updated", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Original",
+		});
+		const updated = await updateIssue("user", "owner", projectId, issue.id, {
+			title: "Renamed",
+		});
+		expect(updated.title).toBe("Renamed");
+		expect(updated.number).toBe(1);
+		expect(
+			(await getIssue("user", "owner", projectId, issue.id)).issue.number,
+		).toBe(1);
+	});
+
+	it("consumes no number when a create fails or rolls back", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const first = await createIssue("user", "owner", projectId, {
+			title: "First",
+		});
+		await expect(
+			createIssue("user", "owner", projectId, { title: "" }),
+		).rejects.toMatchObject({ field: "title", code: "required" });
+		await expect(
+			db.transaction(async (tx) => {
+				await createIssueIn(tx, "user", "owner", projectId, {
+					title: "Rolled back",
+				});
+				throw new Error("boom");
+			}),
+		).rejects.toThrow("boom");
+
+		const second = await createIssue("user", "owner", projectId, {
+			title: "Second",
+		});
+		expect(first.number).toBe(1);
+		expect(second.number).toBe(2);
 	});
 
 	it("lets an Agent Editor create an Issue exactly as a User Editor does", async () => {

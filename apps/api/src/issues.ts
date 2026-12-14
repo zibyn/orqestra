@@ -69,6 +69,8 @@ const issueQuery = z.object({
 });
 
 const issueInput = z.object({
+	// allocated by the server; refused if supplied
+	number: z.never().optional(),
 	typeId: z.uuid().optional(),
 	title: z.string().trim().min(1).max(200),
 	body: z.string().max(20_000).optional(),
@@ -84,6 +86,8 @@ const issueInput = z.object({
 });
 
 const issuePatch = z.object({
+	// immutable; refused if supplied
+	number: z.never().optional(),
 	typeId: z.uuid().optional(),
 	title: z.string().trim().min(1).max(200).optional(),
 	body: z.string().max(20_000).optional(),
