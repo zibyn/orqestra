@@ -1,7 +1,8 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ChevronLeftIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { IssueTypeFieldsSettings } from "#/components/IssueTypeFieldsSettings";
+import { FieldsSettings } from "#/components/FieldsSettings";
+import { IssueTypesSettings } from "#/components/IssueTypesSettings";
 import { ProjectMembers } from "#/components/ProjectMembers";
 import { ProjectStatuses } from "#/components/ProjectStatuses";
 import { Button } from "#/components/ui/button";
@@ -60,6 +61,7 @@ export const settingsSections = [
 	"members",
 	"statuses",
 	"types",
+	"fields",
 	"usage",
 	"danger",
 ] as const;
@@ -80,6 +82,7 @@ const sectionLabels: Record<SettingsSection, () => string> = {
 	members: m.project_settings_members,
 	statuses: m.project_settings_statuses,
 	types: m.project_settings_types,
+	fields: m.project_settings_fields,
 	usage: m.project_settings_usage,
 	danger: m.project_settings_danger,
 };
@@ -92,7 +95,7 @@ const navGroups: {
 	{
 		id: "project",
 		label: m.settings_group_project,
-		sections: ["general", "members", "statuses", "types", "usage"],
+		sections: ["general", "members", "statuses", "types", "fields", "usage"],
 	},
 	{
 		id: "danger",
@@ -297,12 +300,38 @@ export function ProjectSettings({
 					{activeSection === "types" && (
 						<Card>
 							<CardContent>
-								<IssueTypeFieldsSettings
+								<IssueTypesSettings
 									projectId={project.id}
 									types={types}
 									fields={fields}
 									typeFields={typeFields}
 									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.issue_type_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
+
+					{activeSection === "fields" && (
+						<Card>
+							<CardContent>
+								<FieldsSettings
+									projectId={project.id}
+									fields={fields}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.field_read_only()
+												: undefined
+									}
 								/>
 							</CardContent>
 						</Card>
