@@ -5,6 +5,7 @@ import {
 	Loader2Icon,
 	PlusIcon,
 	ReplyIcon,
+	WrenchIcon,
 	XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -18,7 +19,24 @@ import {
 } from "#/components/ui/attachment";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import { Marker, MarkerContent } from "#/components/ui/marker";
+import {
+	Message,
+	MessageContent,
+	MessageFooter,
+	MessageGroup,
+	MessageHeader,
+} from "#/components/ui/message";
 import { Textarea } from "#/components/ui/textarea";
+import {
+	Trace,
+	TraceCollapsible,
+	TraceCollapsibleContent,
+	TraceCollapsibleTrigger,
+	TraceIcon,
+	TraceLine,
+	TraceTitle,
+} from "#/components/ui/trace";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
@@ -83,112 +101,125 @@ function CommentItem({
 	const replyText = agent ? messageText(comment.message) : "";
 	const segments = mentionSegments(comment.text, members, comment.mentions);
 	return (
-		<div className="flex min-w-0 flex-col gap-2">
-			<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-				<span className="text-sm font-medium text-foreground">
-					{name || m.comment_author_unknown()}
-				</span>
-				{agent && (
-					<Badge variant="secondary">
-						<BotIcon />
-						{m.comment_agent_badge()}
-					</Badge>
+		<Message align="start">
+			<MessageContent>
+				<MessageHeader className="flex-wrap gap-2 px-0">
+					<span className="text-sm font-medium text-foreground">
+						{name || m.comment_author_unknown()}
+					</span>
+					{agent && (
+						<Badge variant="secondary">
+							<BotIcon />
+							{m.comment_agent_badge()}
+						</Badge>
+					)}
+					<time>{time}</time>
+				</MessageHeader>
+				{agent ? (
+					<div className="flex w-full flex-col items-start gap-3">
+						{replyText && <MessageResponse>{replyText}</MessageResponse>}
+						{activity?.question && (
+							<div className="flex flex-col items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2">
+								<p className="text-xs font-medium text-muted-foreground">
+									{m.comment_question()}
+								</p>
+								<MessageResponse>{activity.question.question}</MessageResponse>
+								{(activity.question.suggestions?.length ?? 0) > 0 && (
+									<div className="flex flex-wrap items-center gap-2">
+										<span className="text-xs text-muted-foreground">
+											{m.comment_suggested_replies()}
+										</span>
+										{activity.question.suggestions?.map((suggestion, i) => (
+											// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+											<Badge key={`${suggestion}-${i}`} variant="outline">
+												{suggestion}
+											</Badge>
+										))}
+									</div>
+								)}
+							</div>
+						)}
+						{activity && activity.tools.length > 0 && (
+							<Trace>
+								<TraceCollapsible>
+									<TraceCollapsibleTrigger>
+										<TraceLine>
+											<TraceIcon>
+												<WrenchIcon />
+											</TraceIcon>
+											<TraceTitle>{m.comment_agent_activity_show()}</TraceTitle>
+										</TraceLine>
+									</TraceCollapsibleTrigger>
+									<TraceCollapsibleContent>
+										<ul className="flex flex-col gap-0.5">
+											{activity.tools.map((tool, i) => (
+												// biome-ignore lint/suspicious/noArrayIndexKey: a tool may run more than once
+												<li key={`${tool}-${i}`}>
+													<code className="font-mono">{tool}</code>
+												</li>
+											))}
+										</ul>
+									</TraceCollapsibleContent>
+								</TraceCollapsible>
+							</Trace>
+						)}
+					</div>
+				) : (
+					<p className="text-sm leading-relaxed whitespace-pre-wrap">
+						{segments.map((segment, i) =>
+							segment.mention ? (
+								// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
+								<mark key={i} className="rounded bg-signal/20 px-0.5">
+									{segment.text}
+								</mark>
+							) : (
+								// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
+								<span key={i}>{segment.text}</span>
+							),
+						)}
+					</p>
 				)}
-				<time>{time}</time>
-			</div>
-			{agent ? (
-				<div className="flex w-full flex-col items-start gap-3">
-					{replyText && <MessageResponse>{replyText}</MessageResponse>}
-					{activity?.question && (
-						<div className="flex flex-col items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2">
-							<p className="text-xs font-medium text-muted-foreground">
-								{m.comment_question()}
-							</p>
-							<MessageResponse>{activity.question.question}</MessageResponse>
-							{(activity.question.suggestions?.length ?? 0) > 0 && (
-								<div className="flex flex-wrap items-center gap-2">
-									<span className="text-xs text-muted-foreground">
-										{m.comment_suggested_replies()}
-									</span>
-									{activity.question.suggestions?.map((suggestion, i) => (
-										// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
-										<Badge key={`${suggestion}-${i}`} variant="outline">
-											{suggestion}
-										</Badge>
-									))}
-								</div>
-							)}
-						</div>
-					)}
-					{activity && activity.tools.length > 0 && (
-						<details className="text-xs text-muted-foreground">
-							<summary className="w-fit cursor-pointer">
-								{m.comment_agent_activity_show()}
-							</summary>
-							<ul className="mt-1 flex flex-col gap-0.5 pl-4">
-								{activity.tools.map((tool, i) => (
-									// biome-ignore lint/suspicious/noArrayIndexKey: a tool may run more than once
-									<li key={`${tool}-${i}`}>
-										<code className="font-mono">{tool}</code>
-									</li>
-								))}
-							</ul>
-						</details>
-					)}
-				</div>
-			) : (
-				<p className="text-sm leading-relaxed whitespace-pre-wrap">
-					{segments.map((segment, i) =>
-						segment.mention ? (
-							// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
-							<mark key={i} className="rounded bg-signal/20 px-0.5">
-								{segment.text}
-							</mark>
-						) : (
-							// biome-ignore lint/suspicious/noArrayIndexKey: the segments are in order
-							<span key={i}>{segment.text}</span>
-						),
-					)}
-				</p>
-			)}
-			{comment.attachments.length > 0 && (
-				<AttachmentGroup aria-label={m.attachments()} role="list">
-					{comment.attachments.map((attachment) => (
-						<Attachment key={attachment.path} size="xs" role="listitem">
-							<AttachmentMedia>
-								<FileIcon />
-							</AttachmentMedia>
-							<AttachmentContent>
-								<AttachmentTitle>
-									{conversationId ? (
-										<a
-											href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
-												{ name: attachment.name },
-											)}`}
-											className="hover:underline"
-										>
-											{attachment.name}
-										</a>
-									) : (
-										attachment.name
-									)}
-								</AttachmentTitle>
-							</AttachmentContent>
-						</Attachment>
-					))}
-				</AttachmentGroup>
-			)}
-			<Button
-				type="button"
-				variant="ghost"
-				size="sm"
-				className="w-fit"
-				onClick={() => onReply(replyTarget(comment))}
-			>
-				<ReplyIcon data-icon="inline-start" />
-				{m.comment_reply()}
-			</Button>
-		</div>
+				{comment.attachments.length > 0 && (
+					<AttachmentGroup aria-label={m.attachments()} role="list">
+						{comment.attachments.map((attachment) => (
+							<Attachment key={attachment.path} size="xs" role="listitem">
+								<AttachmentMedia>
+									<FileIcon />
+								</AttachmentMedia>
+								<AttachmentContent>
+									<AttachmentTitle>
+										{conversationId ? (
+											<a
+												href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
+													{ name: attachment.name },
+												)}`}
+												className="hover:underline"
+											>
+												{attachment.name}
+											</a>
+										) : (
+											attachment.name
+										)}
+									</AttachmentTitle>
+								</AttachmentContent>
+							</Attachment>
+						))}
+					</AttachmentGroup>
+				)}
+				<MessageFooter className="px-0">
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						className="w-fit"
+						onClick={() => onReply(replyTarget(comment))}
+					>
+						<ReplyIcon data-icon="inline-start" />
+						{m.comment_reply()}
+					</Button>
+				</MessageFooter>
+			</MessageContent>
+		</Message>
 	);
 }
 
@@ -303,31 +334,34 @@ export function IssueTimeline({
 					{m.issue_activity_none()}
 				</p>
 			)}
-			<ol className="flex flex-col gap-6">
+			<MessageGroup className="gap-6">
 				{timeline.map((item) =>
 					item.kind === "activity" ? (
-						<li
+						<Marker
 							key={`event-${item.event.id}`}
-							className="flex flex-wrap items-baseline gap-x-2 border-b pb-3 text-sm last:border-b-0"
+							variant="border"
+							className="items-baseline pb-3 last:border-b-0"
 						>
-							<span className="font-medium">
-								{item.event.actorKind === "system"
-									? m.activity_system()
-									: memberName(
-											members,
-											item.event.actorKind,
-											item.event.actorId,
-										)}
-							</span>
-							<span className="text-muted-foreground">
-								{(eventLabels[item.event.kind] ?? (() => item.event.kind))()}
-							</span>
-							<time className="ml-auto text-xs text-muted-foreground">
-								{threadTime(item.event.createdAt, locale)}
-							</time>
-						</li>
+							<MarkerContent className="flex flex-wrap items-baseline gap-x-2">
+								<span className="font-medium">
+									{item.event.actorKind === "system"
+										? m.activity_system()
+										: memberName(
+												members,
+												item.event.actorKind,
+												item.event.actorId,
+											)}
+								</span>
+								<span className="text-muted-foreground">
+									{(eventLabels[item.event.kind] ?? (() => item.event.kind))()}
+								</span>
+								<time className="ml-auto text-xs text-muted-foreground">
+									{threadTime(item.event.createdAt, locale)}
+								</time>
+							</MarkerContent>
+						</Marker>
 					) : (
-						<li
+						<div
 							key={`comment-${item.comment.id}`}
 							className="flex flex-col gap-4"
 						>
@@ -352,10 +386,10 @@ export function IssueTimeline({
 									))}
 								</div>
 							) : null}
-						</li>
+						</div>
 					),
 				)}
-			</ol>
+			</MessageGroup>
 			{(status === "working" || status === "waiting") && (
 				<p className="flex items-center gap-2 text-sm text-muted-foreground">
 					{status === "working" ? (
