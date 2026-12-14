@@ -4,7 +4,7 @@ import { api, ok } from "#/lib/api";
 import type { TypeFields } from "#/lib/issues";
 
 export const Route = createFileRoute(
-	"/_app/projects_/$projectId_/issues/$issueId",
+	"/_app/projects_/$projectId/issues/$issueId",
 )({
 	loader: async ({ params }) => {
 		const project = await api().api.projects({ id: params.projectId }).get();
@@ -65,16 +65,18 @@ function IssuePage() {
 		Route.useLoaderData();
 	const { user } = app.useRouteContext();
 	return (
-		<IssueDetailView
-			project={project}
-			detail={detail}
-			statuses={statuses}
-			types={types}
-			typeFields={typeFields}
-			members={members}
-			comments={comments}
-			currentUserId={user.id}
-			canWrite={project.state === "active" && project.myRole !== "viewer"}
-		/>
+		<div className="absolute inset-0 flex flex-col bg-background">
+			<IssueDetailView
+				project={project}
+				detail={detail}
+				statuses={statuses}
+				types={types}
+				typeFields={typeFields}
+				members={members}
+				comments={comments}
+				currentUserId={user.id}
+				canWrite={project.state === "active" && project.myRole !== "viewer"}
+			/>
+		</div>
 	);
 }

@@ -2,6 +2,7 @@ import {
 	createFileRoute,
 	getRouteApi,
 	notFound,
+	Outlet,
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
@@ -277,350 +278,361 @@ function ProjectView() {
 	}
 
 	return (
-		<div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col overflow-y-auto px-4 py-8">
-			<div className="flex flex-wrap items-center gap-3 pb-2">
-				<h1 className="text-2xl font-semibold">{project.name}</h1>
-				<Badge variant="outline">{roleLabels[project.myRole]()}</Badge>
-				{project.state !== "active" && (
-					<Badge variant="outline">{project.state}</Badge>
-				)}
-				<div className="ml-auto flex items-center gap-2">
-					{canWrite && (
-						<Button
-							variant="outline"
-							onClick={() => {
-								setTab("issues");
-								setNewIssue(true);
-							}}
-						>
-							<ClipboardListIcon data-icon="inline-start" />
-							{m.issue_new()}
-						</Button>
+		<div className="relative flex min-h-0 w-full flex-1 flex-col">
+			<div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col overflow-y-auto px-4 py-8">
+				<div className="flex flex-wrap items-center gap-3 pb-2">
+					<h1 className="text-2xl font-semibold">{project.name}</h1>
+					<Badge variant="outline">{roleLabels[project.myRole]()}</Badge>
+					{project.state !== "active" && (
+						<Badge variant="outline">{project.state}</Badge>
 					)}
-				</div>
-			</div>
-			{project.description && (
-				<p className="pb-3 text-sm text-muted-foreground">
-					{project.description}
-				</p>
-			)}
-			<div className="pb-6">
-				<ToggleGroup
-					variant="outline"
-					spacing={0}
-					value={[tab]}
-					onValueChange={([value]) => value && setTab(value as Tab)}
-				>
-					{tabs.map((item) => (
-						<ToggleGroupItem key={item.value} value={item.value}>
-							{item.label()}
-						</ToggleGroupItem>
-					))}
-				</ToggleGroup>
-			</div>
-
-			{tab === "conversations" && (
-				<ProjectChats
-					projectId={project.id}
-					conversations={projectConversations}
-					agents={chatAgents}
-					canChat={project.state === "active"}
-				/>
-			)}
-
-			{tab === "issues" && (
-				<section className="flex flex-col gap-4">
-					{canWrite && newIssue && (
-						<IssueForm
-							projectId={project.id}
-							types={types}
-							statuses={statuses}
-							typeFields={typeFields}
-							members={members}
-							currentUserId={user.id}
-							onCreated={(issueId) => {
-								setNewIssue(false);
-								void navigate({
-									to: "/projects/$projectId/issues/$issueId",
-									params: { projectId: project.id, issueId },
-								});
-							}}
-							onCancel={() => setNewIssue(false)}
-						/>
-					)}
-					<div className="flex flex-wrap items-center gap-2">
-						<ToggleGroup
-							variant="outline"
-							size="sm"
-							spacing={0}
-							value={[issueFilter]}
-							onValueChange={([value]) =>
-								value && setIssueFilter(value as typeof issueFilter)
-							}
-						>
-							<ToggleGroupItem value="all">
-								{m.issue_filter_all()}
-							</ToggleGroupItem>
-							<ToggleGroupItem value="mine">
-								{m.issue_filter_mine()}
-							</ToggleGroupItem>
-							<ToggleGroupItem value="agents">
-								{m.issue_filter_my_agents()}
-							</ToggleGroupItem>
-						</ToggleGroup>
-						<Select
-							items={[
-								{ value: "all", label: m.issue_filter_all_types() },
-								...types.map((type) => ({
-									value: type.id,
-									label: type.name,
-								})),
-							]}
-							value={issueType}
-							onValueChange={(value) => value && setIssueType(value)}
-						>
-							<SelectTrigger
-								className="w-44"
-								aria-label={m.issue_filter_type()}
-							>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectGroup>
-									<SelectItem value="all">
-										{m.issue_filter_all_types()}
-									</SelectItem>
-									{types.map((type) => (
-										<SelectItem key={type.id} value={type.id}>
-											{type.name}
-										</SelectItem>
-									))}
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-						<div className="flex min-w-48 items-center gap-2 rounded-md border px-2">
-							<SearchIcon className="size-4 text-muted-foreground" />
-							<Input
-								type="search"
-								className="border-0 px-0 shadow-none focus-visible:ring-0"
-								aria-label={m.issue_search()}
-								placeholder={m.issue_search()}
-								value={issueSearch}
-								onChange={(event) => setIssueSearch(event.currentTarget.value)}
-							/>
-						</div>
-						<ToggleGroup
-							variant="outline"
-							size="sm"
-							spacing={0}
-							value={[issueView]}
-							onValueChange={([value]) =>
-								value && setIssueView(value as typeof issueView)
-							}
-						>
-							<ToggleGroupItem value="board">{m.board_board()}</ToggleGroupItem>
-							<ToggleGroupItem value="list">{m.board_list()}</ToggleGroupItem>
-						</ToggleGroup>
-						{canWrite && !newIssue && (
+					<div className="ml-auto flex items-center gap-2">
+						{canWrite && (
 							<Button
-								size="sm"
-								className="ml-auto"
-								onClick={() => setNewIssue(true)}
+								variant="outline"
+								onClick={() => {
+									setTab("issues");
+									setNewIssue(true);
+								}}
 							>
-								<PlusIcon data-icon="inline-start" />
+								<ClipboardListIcon data-icon="inline-start" />
 								{m.issue_new()}
 							</Button>
 						)}
 					</div>
-					{issueViews.length === 0 ? (
-						<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-							{m.issue_none()}
-						</p>
-					) : visibleIssues.length === 0 ? (
-						<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-							{m.issue_no_match()}
-						</p>
-					) : issueView === "board" ? (
-						<IssueBoard
-							projectId={project.id}
-							statuses={statuses}
-							issues={visibleIssues}
-							members={members}
-							canWrite={canWrite}
-						/>
-					) : (
-						<IssueList
-							projectId={project.id}
-							issues={visibleIssues}
-							members={members}
-						/>
-					)}
-				</section>
-			)}
+				</div>
+				{project.description && (
+					<p className="pb-3 text-sm text-muted-foreground">
+						{project.description}
+					</p>
+				)}
+				<div className="pb-6">
+					<ToggleGroup
+						variant="outline"
+						spacing={0}
+						value={[tab]}
+						onValueChange={([value]) => value && setTab(value as Tab)}
+					>
+						{tabs.map((item) => (
+							<ToggleGroupItem key={item.value} value={item.value}>
+								{item.label()}
+							</ToggleGroupItem>
+						))}
+					</ToggleGroup>
+				</div>
 
-			{tab === "activity" && (
-				<ProjectActivity events={activity} members={members} issues={issues} />
-			)}
-
-			{tab === "files" && (
-				<section className="flex flex-col gap-3">
-					<div>
-						<h2 className="text-sm font-medium text-muted-foreground">
-							{m.project_files()}
-						</h2>
-						<p className="text-sm text-muted-foreground">
-							{m.project_files_hint()}
-						</p>
-					</div>
-					<LibraryFiles projectId={project.id} canDelete={canWrite} />
-				</section>
-			)}
-
-			{tab === "members" && (
-				<ProjectMembers
-					projectId={project.id}
-					members={members}
-					agents={agents}
-					currentUserId={user.id}
-					isOwner={owner}
-					canWrite={canWrite}
-					readOnlyNotice={
-						project.state !== "active"
-							? m.project_archived_read_only()
-							: project.myRole !== "owner"
-								? m.member_read_only()
-								: undefined
-					}
-				/>
-			)}
-
-			{tab === "statuses" && (
-				<ProjectStatuses
-					projectId={project.id}
-					statuses={statuses}
-					canWrite={canWrite}
-					readOnlyNotice={
-						project.state !== "active"
-							? m.project_archived_read_only()
-							: project.myRole === "viewer"
-								? m.status_read_only()
-								: undefined
-					}
-				/>
-			)}
-
-			{tab === "settings" && (
-				<section className="flex flex-col gap-6">
-					<ProjectDetails project={project} canWrite={canWrite} />
-					<div className="rounded-lg border p-4">
-						<h2 className="pb-2 text-sm font-medium">{m.project_brief()}</h2>
-						{canWrite ? (
-							<form onSubmit={saveBrief} className="flex flex-col gap-3">
-								<Textarea
-									id="project-brief"
-									aria-label={m.project_brief()}
-									value={brief}
-									maxLength={20_000}
-									rows={10}
-									placeholder={m.project_brief_placeholder()}
-									onChange={(event) => {
-										setBrief(event.currentTarget.value);
-										setBriefStatus(undefined);
-									}}
-								/>
-								<div className="flex items-center gap-3">
-									<Button
-										type="submit"
-										disabled={savingBrief || brief === project.brief}
-									>
-										{m.project_brief_save()}
-									</Button>
-									{briefStatus === "saved" && (
-										<p className="text-sm text-muted-foreground">
-											{m.project_brief_saved()}
-										</p>
-									)}
-									{briefStatus === "failed" && (
-										<p className="text-sm text-destructive">
-											{m.project_brief_failed()}
-										</p>
-									)}
-								</div>
-							</form>
-						) : (
-							<p className="whitespace-pre-wrap text-sm">
-								{project.brief || m.project_brief_empty()}
-							</p>
-						)}
-						<p className="pt-2 text-xs text-muted-foreground">
-							{m.project_brief_hint()}
-						</p>
-					</div>
-
-					<IssueTypeFieldsSettings
+				{tab === "conversations" && (
+					<ProjectChats
 						projectId={project.id}
-						types={types}
-						fields={fields}
-						typeFields={typeFields}
-						canWrite={canWrite}
+						conversations={projectConversations}
+						agents={chatAgents}
+						canChat={project.state === "active"}
 					/>
+				)}
 
-					<ProjectUsage projectId={project.id} />
-
-					{owner && project.state !== "deleting" && (
-						<div className="flex flex-col gap-3">
-							<h2 className="text-sm font-medium text-muted-foreground">
-								{m.project_settings()}
-							</h2>
-							{project.state === "active" ? (
-								<Button variant="outline" onClick={archive}>
-									{m.project_archive()}
+				{tab === "issues" && (
+					<section className="flex flex-col gap-4">
+						{canWrite && newIssue && (
+							<IssueForm
+								projectId={project.id}
+								types={types}
+								statuses={statuses}
+								typeFields={typeFields}
+								members={members}
+								currentUserId={user.id}
+								onCreated={(issueId) => {
+									setNewIssue(false);
+									void navigate({
+										to: "/projects/$projectId/issues/$issueId",
+										params: { projectId: project.id, issueId },
+									});
+								}}
+								onCancel={() => setNewIssue(false)}
+							/>
+						)}
+						<div className="flex flex-wrap items-center gap-2">
+							<ToggleGroup
+								variant="outline"
+								size="sm"
+								spacing={0}
+								value={[issueFilter]}
+								onValueChange={([value]) =>
+									value && setIssueFilter(value as typeof issueFilter)
+								}
+							>
+								<ToggleGroupItem value="all">
+									{m.issue_filter_all()}
+								</ToggleGroupItem>
+								<ToggleGroupItem value="mine">
+									{m.issue_filter_mine()}
+								</ToggleGroupItem>
+								<ToggleGroupItem value="agents">
+									{m.issue_filter_my_agents()}
+								</ToggleGroupItem>
+							</ToggleGroup>
+							<Select
+								items={[
+									{ value: "all", label: m.issue_filter_all_types() },
+									...types.map((type) => ({
+										value: type.id,
+										label: type.name,
+									})),
+								]}
+								value={issueType}
+								onValueChange={(value) => value && setIssueType(value)}
+							>
+								<SelectTrigger
+									className="w-44"
+									aria-label={m.issue_filter_type()}
+								>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value="all">
+											{m.issue_filter_all_types()}
+										</SelectItem>
+										{types.map((type) => (
+											<SelectItem key={type.id} value={type.id}>
+												{type.name}
+											</SelectItem>
+										))}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+							<div className="flex min-w-48 items-center gap-2 rounded-md border px-2">
+								<SearchIcon className="size-4 text-muted-foreground" />
+								<Input
+									type="search"
+									className="border-0 px-0 shadow-none focus-visible:ring-0"
+									aria-label={m.issue_search()}
+									placeholder={m.issue_search()}
+									value={issueSearch}
+									onChange={(event) =>
+										setIssueSearch(event.currentTarget.value)
+									}
+								/>
+							</div>
+							<ToggleGroup
+								variant="outline"
+								size="sm"
+								spacing={0}
+								value={[issueView]}
+								onValueChange={([value]) =>
+									value && setIssueView(value as typeof issueView)
+								}
+							>
+								<ToggleGroupItem value="board">
+									{m.board_board()}
+								</ToggleGroupItem>
+								<ToggleGroupItem value="list">{m.board_list()}</ToggleGroupItem>
+							</ToggleGroup>
+							{canWrite && !newIssue && (
+								<Button
+									size="sm"
+									className="ml-auto"
+									onClick={() => setNewIssue(true)}
+								>
+									<PlusIcon data-icon="inline-start" />
+									{m.issue_new()}
 								</Button>
-							) : (
-								<>
-									<Button variant="outline" onClick={unarchive}>
-										{m.project_unarchive()}
-									</Button>
-									<div className="flex flex-col gap-3 rounded-lg border border-destructive/40 p-4">
-										<p className="text-sm text-muted-foreground">
-											{m.project_delete_hint()}
-										</p>
-										<Field>
-											<FieldLabel htmlFor="delete-project-name">
-												{m.project_delete_confirm_label()}
-											</FieldLabel>
-											<Input
-												id="delete-project-name"
-												value={deleteName}
-												onChange={(event) =>
-													setDeleteName(event.currentTarget.value)
-												}
-											/>
-										</Field>
-										<Button
-											variant="destructive"
-											disabled={deleteName !== project.name}
-											onClick={destroy}
-										>
-											{m.project_delete()}
-										</Button>
-									</div>
-								</>
 							)}
 						</div>
-					)}
-				</section>
-			)}
+						{issueViews.length === 0 ? (
+							<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+								{m.issue_none()}
+							</p>
+						) : visibleIssues.length === 0 ? (
+							<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+								{m.issue_no_match()}
+							</p>
+						) : issueView === "board" ? (
+							<IssueBoard
+								projectId={project.id}
+								statuses={statuses}
+								issues={visibleIssues}
+								members={members}
+								canWrite={canWrite}
+							/>
+						) : (
+							<IssueList
+								projectId={project.id}
+								issues={visibleIssues}
+								members={members}
+							/>
+						)}
+					</section>
+				)}
 
-			{project.state !== "active" ? (
-				<p className="mt-auto pt-6 text-center text-sm text-muted-foreground">
-					{m.project_archived_read_only()}
-				</p>
-			) : project.myRole === "viewer" ? (
-				<p className="mt-auto pt-6 text-center text-sm text-muted-foreground">
-					{m.project_viewer_read_only()}
-				</p>
-			) : null}
+				{tab === "activity" && (
+					<ProjectActivity
+						events={activity}
+						members={members}
+						issues={issues}
+					/>
+				)}
+
+				{tab === "files" && (
+					<section className="flex flex-col gap-3">
+						<div>
+							<h2 className="text-sm font-medium text-muted-foreground">
+								{m.project_files()}
+							</h2>
+							<p className="text-sm text-muted-foreground">
+								{m.project_files_hint()}
+							</p>
+						</div>
+						<LibraryFiles projectId={project.id} canDelete={canWrite} />
+					</section>
+				)}
+
+				{tab === "members" && (
+					<ProjectMembers
+						projectId={project.id}
+						members={members}
+						agents={agents}
+						currentUserId={user.id}
+						isOwner={owner}
+						canWrite={canWrite}
+						readOnlyNotice={
+							project.state !== "active"
+								? m.project_archived_read_only()
+								: project.myRole !== "owner"
+									? m.member_read_only()
+									: undefined
+						}
+					/>
+				)}
+
+				{tab === "statuses" && (
+					<ProjectStatuses
+						projectId={project.id}
+						statuses={statuses}
+						canWrite={canWrite}
+						readOnlyNotice={
+							project.state !== "active"
+								? m.project_archived_read_only()
+								: project.myRole === "viewer"
+									? m.status_read_only()
+									: undefined
+						}
+					/>
+				)}
+
+				{tab === "settings" && (
+					<section className="flex flex-col gap-6">
+						<ProjectDetails project={project} canWrite={canWrite} />
+						<div className="rounded-lg border p-4">
+							<h2 className="pb-2 text-sm font-medium">{m.project_brief()}</h2>
+							{canWrite ? (
+								<form onSubmit={saveBrief} className="flex flex-col gap-3">
+									<Textarea
+										id="project-brief"
+										aria-label={m.project_brief()}
+										value={brief}
+										maxLength={20_000}
+										rows={10}
+										placeholder={m.project_brief_placeholder()}
+										onChange={(event) => {
+											setBrief(event.currentTarget.value);
+											setBriefStatus(undefined);
+										}}
+									/>
+									<div className="flex items-center gap-3">
+										<Button
+											type="submit"
+											disabled={savingBrief || brief === project.brief}
+										>
+											{m.project_brief_save()}
+										</Button>
+										{briefStatus === "saved" && (
+											<p className="text-sm text-muted-foreground">
+												{m.project_brief_saved()}
+											</p>
+										)}
+										{briefStatus === "failed" && (
+											<p className="text-sm text-destructive">
+												{m.project_brief_failed()}
+											</p>
+										)}
+									</div>
+								</form>
+							) : (
+								<p className="whitespace-pre-wrap text-sm">
+									{project.brief || m.project_brief_empty()}
+								</p>
+							)}
+							<p className="pt-2 text-xs text-muted-foreground">
+								{m.project_brief_hint()}
+							</p>
+						</div>
+
+						<IssueTypeFieldsSettings
+							projectId={project.id}
+							types={types}
+							fields={fields}
+							typeFields={typeFields}
+							canWrite={canWrite}
+						/>
+
+						<ProjectUsage projectId={project.id} />
+
+						{owner && project.state !== "deleting" && (
+							<div className="flex flex-col gap-3">
+								<h2 className="text-sm font-medium text-muted-foreground">
+									{m.project_settings()}
+								</h2>
+								{project.state === "active" ? (
+									<Button variant="outline" onClick={archive}>
+										{m.project_archive()}
+									</Button>
+								) : (
+									<>
+										<Button variant="outline" onClick={unarchive}>
+											{m.project_unarchive()}
+										</Button>
+										<div className="flex flex-col gap-3 rounded-lg border border-destructive/40 p-4">
+											<p className="text-sm text-muted-foreground">
+												{m.project_delete_hint()}
+											</p>
+											<Field>
+												<FieldLabel htmlFor="delete-project-name">
+													{m.project_delete_confirm_label()}
+												</FieldLabel>
+												<Input
+													id="delete-project-name"
+													value={deleteName}
+													onChange={(event) =>
+														setDeleteName(event.currentTarget.value)
+													}
+												/>
+											</Field>
+											<Button
+												variant="destructive"
+												disabled={deleteName !== project.name}
+												onClick={destroy}
+											>
+												{m.project_delete()}
+											</Button>
+										</div>
+									</>
+								)}
+							</div>
+						)}
+					</section>
+				)}
+
+				{project.state !== "active" ? (
+					<p className="mt-auto pt-6 text-center text-sm text-muted-foreground">
+						{m.project_archived_read_only()}
+					</p>
+				) : project.myRole === "viewer" ? (
+					<p className="mt-auto pt-6 text-center text-sm text-muted-foreground">
+						{m.project_viewer_read_only()}
+					</p>
+				) : null}
+			</div>
+			<Outlet />
 		</div>
 	);
 }

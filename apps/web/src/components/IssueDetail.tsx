@@ -113,6 +113,20 @@ export function IssueDetailView({
 		setValues(valuesByKey(detail.fields));
 	}, [issue.id, issue.updatedAt]);
 
+	// Esc closes the overlay and returns to the Project with the current search params
+	useEffect(() => {
+		function onKeyDown(event: KeyboardEvent) {
+			if (event.key !== "Escape" || event.defaultPrevented) return;
+			void navigate({
+				to: "/projects/$projectId",
+				params: { projectId: project.id },
+				search: true,
+			});
+		}
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [navigate, project.id]);
+
 	const canDelete =
 		canWrite &&
 		(project.myRole === "owner" ||
@@ -243,6 +257,7 @@ export function IssueDetailView({
 						<Link
 							to="/projects/$projectId"
 							params={{ projectId: project.id }}
+							search
 						/>
 					}
 				>
