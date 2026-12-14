@@ -13,9 +13,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { IssueBoard } from "#/components/IssueBoard";
 import { IssueDisplayOptions } from "#/components/IssueDisplayOptions";
 import { IssueFilters } from "#/components/IssueFilters";
-import { IssueForm } from "#/components/IssueForm";
 import { IssueList } from "#/components/IssueList";
 import { LibraryFiles } from "#/components/LibraryFiles";
+import {
+	CreateIssueProvider,
+	NewIssueDialog,
+} from "#/components/NewIssueDialog";
 import { ProjectActivity } from "#/components/ProjectActivity";
 import {
 	ProjectSettings,
@@ -193,11 +196,6 @@ function ProjectView() {
 	const search = Route.useSearch();
 	const { tab: tabParam, section } = search;
 	const tab = tabParam ?? "issues";
-	const setTab = (value: Tab) =>
-		void routeNavigate({
-			search: (prev) => ({ ...prev, tab: value, section: undefined }),
-			replace: true,
-		});
 	const [newIssue, setNewIssue] = useState(false);
 	const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(
 		null,
@@ -225,6 +223,11 @@ function ProjectView() {
 	);
 
 	const canWrite = project.state === "active" && project.myRole !== "viewer";
+	// one create path for the header button, `C` and the command menu
+	const openCreateIssue = useCallback(() => {
+		if (!canWrite) return;
+		setNewIssue(true);
+	}, [canWrite]);
 	const myAgentIds = useMemo(
 		() =>
 			members
@@ -345,236 +348,264 @@ function ProjectView() {
 		project.id,
 	]);
 
+	// C opens Create issue from anywhere in the Project; typing and other surfaces keep the key
+	useEffect(() => {
+		if (!canWrite) return;
+		function onKeyDown(event: KeyboardEvent) {
+			if (
+				event.defaultPrevented ||
+				event.metaKey ||
+				event.ctrlKey ||
+				event.altKey ||
+				event.isComposing ||
+				newIssue ||
+				overlayOpen
+			)
+				return;
+			if (event.key !== "c" && event.key !== "C") return;
+			const target = event.target as HTMLElement | null;
+			if (
+				target?.closest("input, textarea, select") ||
+				target?.isContentEditable
+			)
+				return;
+			if (document.querySelector('[role="dialog"]')) return;
+			event.preventDefault();
+			openCreateIssue();
+		}
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [canWrite, newIssue, overlayOpen, openCreateIssue]);
+
 	return (
-		<div className="relative flex min-h-0 w-full flex-1 flex-col">
-			<div className="min-h-0 w-full flex-1 overflow-y-auto">
-				<div className="flex flex-col gap-6 px-4 py-8">
-					<header className="flex flex-col gap-3">
-						<Breadcrumb>
-							<BreadcrumbList>
-								<BreadcrumbItem>
-									<BreadcrumbLink render={<Link to="/projects" />}>
-										{m.projects()}
-									</BreadcrumbLink>
-								</BreadcrumbItem>
-								<BreadcrumbSeparator />
-								<BreadcrumbItem>
-									<BreadcrumbPage>{project.name}</BreadcrumbPage>
-								</BreadcrumbItem>
-							</BreadcrumbList>
-						</Breadcrumb>
-						<div className="flex flex-wrap items-start justify-between gap-3">
-							<div className="flex min-w-0 flex-col gap-1">
-								<div className="flex flex-wrap items-center gap-2">
-									<h1 className="text-2xl font-semibold">{project.name}</h1>
-									<Badge variant="outline">
-										{roleLabels[project.myRole]()}
-									</Badge>
-									{project.state !== "active" && (
+		<CreateIssueProvider openCreateIssue={openCreateIssue}>
+			<div className="relative flex min-h-0 w-full flex-1 flex-col">
+				<div className="min-h-0 w-full flex-1 overflow-y-auto">
+					<div className="flex flex-col gap-6 px-4 py-8">
+						<header className="flex flex-col gap-3">
+							<Breadcrumb>
+								<BreadcrumbList>
+									<BreadcrumbItem>
+										<BreadcrumbLink render={<Link to="/projects" />}>
+											{m.projects()}
+										</BreadcrumbLink>
+									</BreadcrumbItem>
+									<BreadcrumbSeparator />
+									<BreadcrumbItem>
+										<BreadcrumbPage>{project.name}</BreadcrumbPage>
+									</BreadcrumbItem>
+								</BreadcrumbList>
+							</Breadcrumb>
+							<div className="flex flex-wrap items-start justify-between gap-3">
+								<div className="flex min-w-0 flex-col gap-1">
+									<div className="flex flex-wrap items-center gap-2">
+										<h1 className="text-2xl font-semibold">{project.name}</h1>
 										<Badge variant="outline">
-											{project.state === "archived"
-												? m.project_archived()
-												: project.state}
+											{roleLabels[project.myRole]()}
 										</Badge>
+										{project.state !== "active" && (
+											<Badge variant="outline">
+												{project.state === "archived"
+													? m.project_archived()
+													: project.state}
+											</Badge>
+										)}
+									</div>
+									{project.description && (
+										<p className="text-sm text-muted-foreground">
+											{project.description}
+										</p>
 									)}
 								</div>
-								{project.description && (
-									<p className="text-sm text-muted-foreground">
-										{project.description}
-									</p>
-								)}
-							</div>
-							<div className="flex items-center gap-2">
-								{canWrite && (
+								<div className="flex items-center gap-2">
+									{canWrite && (
+										<Button onClick={openCreateIssue}>
+											<ClipboardListIcon data-icon="inline-start" />
+											{m.issue_new()}
+										</Button>
+									)}
 									<Button
-										onClick={() => {
-											setTab("issues");
-											setNewIssue(true);
-										}}
+										variant="outline"
+										size="icon"
+										aria-label={m.project_settings()}
+										render={
+											<Link
+												to="/projects/$projectId"
+												params={{ projectId: project.id }}
+												search={{ tab: "settings" }}
+											/>
+										}
 									>
-										<ClipboardListIcon data-icon="inline-start" />
-										{m.issue_new()}
+										<SettingsIcon />
 									</Button>
-								)}
-								<Button
-									variant="outline"
-									size="icon"
-									aria-label={m.project_settings()}
-									render={
+								</div>
+							</div>
+						</header>
+
+						{tab === "settings" ? (
+							<ProjectSettings
+								project={project}
+								section={section}
+								canWrite={canWrite}
+								agents={agents}
+								currentUserId={user.id}
+								members={members}
+								statuses={statuses}
+								types={types}
+								fields={fields}
+								typeFields={typeFields}
+							/>
+						) : (
+							<>
+								<nav
+									aria-label={m.project_tabs()}
+									className="flex flex-wrap gap-1 border-b"
+								>
+									{contentTabs.map((item) => (
 										<Link
+											key={item.value}
 											to="/projects/$projectId"
 											params={{ projectId: project.id }}
-											search={{ tab: "settings" }}
-										/>
-									}
+											search={(prev) => ({
+												...prev,
+												tab: item.value,
+												section: undefined,
+											})}
+											aria-current={tab === item.value ? "page" : undefined}
+											className={cn(
+												"-mb-px border-b-2 px-3 py-2 text-sm transition-colors",
+												tab === item.value
+													? "border-foreground font-medium text-foreground"
+													: "border-transparent text-muted-foreground hover:text-foreground",
+											)}
+										>
+											{item.label()}
+										</Link>
+									))}
+								</nav>
+								<div
+									className={cn(
+										tab === "issues" || tab === "files"
+											? "w-full"
+											: "mx-auto w-full max-w-4xl",
+									)}
 								>
-									<SettingsIcon />
-								</Button>
-							</div>
-						</div>
-					</header>
+									{tab === "chats" && (
+										<ProjectChats
+											projectId={project.id}
+											conversations={projectConversations}
+											agents={chatAgents}
+											canChat={project.state === "active"}
+										/>
+									)}
 
-					{tab === "settings" ? (
-						<ProjectSettings
-							project={project}
-							section={section}
-							canWrite={canWrite}
-							agents={agents}
-							currentUserId={user.id}
-							members={members}
-							statuses={statuses}
-							types={types}
-							fields={fields}
-							typeFields={typeFields}
-						/>
-					) : (
-						<>
-							<nav
-								aria-label={m.project_tabs()}
-								className="flex flex-wrap gap-1 border-b"
-							>
-								{contentTabs.map((item) => (
-									<Link
-										key={item.value}
-										to="/projects/$projectId"
-										params={{ projectId: project.id }}
-										search={(prev) => ({
-											...prev,
-											tab: item.value,
-											section: undefined,
-										})}
-										aria-current={tab === item.value ? "page" : undefined}
-										className={cn(
-											"-mb-px border-b-2 px-3 py-2 text-sm transition-colors",
-											tab === item.value
-												? "border-foreground font-medium text-foreground"
-												: "border-transparent text-muted-foreground hover:text-foreground",
-										)}
-									>
-										{item.label()}
-									</Link>
-								))}
-							</nav>
-							<div
-								className={cn(
-									tab === "issues" || tab === "files"
-										? "w-full"
-										: "mx-auto w-full max-w-4xl",
-								)}
-							>
-								{tab === "chats" && (
-									<ProjectChats
-										projectId={project.id}
-										conversations={projectConversations}
-										agents={chatAgents}
-										canChat={project.state === "active"}
-									/>
-								)}
+									{tab === "issues" && (
+										<section className="flex flex-col gap-4">
+											<div className="flex flex-wrap items-start gap-2">
+												<IssueFilters
+													view={issueView}
+													types={types}
+													statuses={statuses}
+													onChange={setIssueView}
+												/>
+												<IssueDisplayOptions
+													view={issueView}
+													onChange={setIssueView}
+												/>
+											</div>
+											{issues.length === 0 ? (
+												<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+													{m.issue_none()}
+												</p>
+											) : orderedIssues.length === 0 ? (
+												<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+													{m.issue_no_match()}
+												</p>
+											) : issueView.view === "board" ? (
+												<IssueBoard
+													projectId={project.id}
+													statuses={statusColumns}
+													issues={orderedIssues}
+													members={members}
+													display={issueView.display}
+													highlightedId={highlightedIssueId}
+													onHighlight={setHighlightedIssueId}
+													canWrite={canWrite}
+												/>
+											) : (
+												<IssueList
+													projectId={project.id}
+													groups={issueGroups}
+													members={members}
+													display={issueView.display}
+													highlightedId={highlightedIssueId}
+													onHighlight={setHighlightedIssueId}
+												/>
+											)}
+										</section>
+									)}
 
-								{tab === "issues" && (
-									<section className="flex flex-col gap-4">
-										{canWrite && newIssue && (
-											<IssueForm
+									{tab === "activity" && (
+										<ProjectActivity
+											events={activity}
+											members={members}
+											issues={issues}
+										/>
+									)}
+
+									{tab === "files" && (
+										<section className="flex flex-col gap-3">
+											<div>
+												<h2 className="text-sm font-medium text-muted-foreground">
+													{m.project_files()}
+												</h2>
+												<p className="text-sm text-muted-foreground">
+													{m.project_files_hint()}
+												</p>
+											</div>
+											<LibraryFiles
 												projectId={project.id}
-												types={types}
-												statuses={statuses}
-												typeFields={typeFields}
-												members={members}
-												currentUserId={user.id}
-												onCreated={(issueId) => {
-													setNewIssue(false);
-													// the overlay reads the list from this layout, so refresh it for the new Issue's position
-													void router.invalidate();
-													void navigate({
-														to: "/projects/$projectId/issues/$issueId",
-														params: { projectId: project.id, issueId },
-													});
-												}}
-												onCancel={() => setNewIssue(false)}
+												canDelete={canWrite}
 											/>
-										)}
-										<div className="flex flex-wrap items-start gap-2">
-											<IssueFilters
-												view={issueView}
-												types={types}
-												statuses={statuses}
-												onChange={setIssueView}
-											/>
-											<IssueDisplayOptions
-												view={issueView}
-												onChange={setIssueView}
-											/>
-										</div>
-										{issues.length === 0 ? (
-											<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-												{m.issue_none()}
-											</p>
-										) : orderedIssues.length === 0 ? (
-											<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-												{m.issue_no_match()}
-											</p>
-										) : issueView.view === "board" ? (
-											<IssueBoard
-												projectId={project.id}
-												statuses={statusColumns}
-												issues={orderedIssues}
-												members={members}
-												display={issueView.display}
-												highlightedId={highlightedIssueId}
-												onHighlight={setHighlightedIssueId}
-												canWrite={canWrite}
-											/>
-										) : (
-											<IssueList
-												projectId={project.id}
-												groups={issueGroups}
-												members={members}
-												display={issueView.display}
-												highlightedId={highlightedIssueId}
-												onHighlight={setHighlightedIssueId}
-											/>
-										)}
-									</section>
-								)}
+										</section>
+									)}
+								</div>
+							</>
+						)}
 
-								{tab === "activity" && (
-									<ProjectActivity
-										events={activity}
-										members={members}
-										issues={issues}
-									/>
-								)}
-
-								{tab === "files" && (
-									<section className="flex flex-col gap-3">
-										<div>
-											<h2 className="text-sm font-medium text-muted-foreground">
-												{m.project_files()}
-											</h2>
-											<p className="text-sm text-muted-foreground">
-												{m.project_files_hint()}
-											</p>
-										</div>
-										<LibraryFiles projectId={project.id} canDelete={canWrite} />
-									</section>
-								)}
-							</div>
-						</>
-					)}
-
-					{project.state !== "active" ? (
-						<p className="pt-2 text-center text-sm text-muted-foreground">
-							{m.project_archived_read_only()}
-						</p>
-					) : project.myRole === "viewer" ? (
-						<p className="pt-2 text-center text-sm text-muted-foreground">
-							{m.project_viewer_read_only()}
-						</p>
-					) : null}
+						{project.state !== "active" ? (
+							<p className="pt-2 text-center text-sm text-muted-foreground">
+								{m.project_archived_read_only()}
+							</p>
+						) : project.myRole === "viewer" ? (
+							<p className="pt-2 text-center text-sm text-muted-foreground">
+								{m.project_viewer_read_only()}
+							</p>
+						) : null}
+					</div>
 				</div>
+				<NewIssueDialog
+					open={canWrite && newIssue}
+					onOpenChange={setNewIssue}
+					projectId={project.id}
+					types={types}
+					statuses={statuses}
+					typeFields={typeFields}
+					members={members}
+					currentUserId={user.id}
+					onCreated={(issueId) => {
+						setNewIssue(false);
+						// the overlay reads the list from this layout, so refresh it for the new Issue's position
+						void router.invalidate();
+						void navigate({
+							to: "/projects/$projectId/issues/$issueId",
+							params: { projectId: project.id, issueId },
+						});
+					}}
+				/>
+				<Outlet />
 			</div>
-			<Outlet />
-		</div>
+		</CreateIssueProvider>
 	);
 }
 
