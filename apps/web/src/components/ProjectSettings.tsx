@@ -58,6 +58,7 @@ import {
 	agentRunModes,
 	type ProjectAgentConfig,
 	type ProjectAgentRunMode,
+	projectAgentConfigInput,
 } from "#/lib/agent-config";
 import { api, ok } from "#/lib/api";
 import {
@@ -108,17 +109,11 @@ type SettingsProject = {
 	state: "active" | "archived" | "deleting";
 };
 
-/** The Agent options the app layout loads, narrowed to what the Agents settings reads. */
+/** The Agent options the app layout loads, narrowed to what the Members section reads. */
 type AgentOption = {
 	id: string;
 	name: string;
-	description: string;
-	instructions: string;
 	pickable: boolean;
-	skills: { name: string; description: string }[];
-	allowedSkills: string[];
-	tools: string[];
-	mcpServers: string[];
 };
 
 const sectionLabels: Record<SettingsSection, () => string> = {
@@ -359,7 +354,6 @@ export function ProjectSettings({
 									projectId={project.id}
 									brief={project.brief}
 									members={members}
-									agents={agents}
 									configs={agentConfigs}
 									canWrite={canWrite}
 									readOnlyNotice={
@@ -510,7 +504,6 @@ function ProjectAgentsSettings({
 	projectId,
 	brief,
 	members,
-	agents,
 	configs,
 	canWrite,
 	readOnlyNotice,
@@ -518,7 +511,6 @@ function ProjectAgentsSettings({
 	projectId: string;
 	brief: string;
 	members: ProjectMember[];
-	agents: AgentOption[];
 	configs: Record<string, ProjectAgentConfig>;
 	canWrite: boolean;
 	readOnlyNotice?: string;
@@ -605,7 +597,6 @@ function ProjectAgentsSettings({
 							projectId={projectId}
 							member={selected}
 							config={configs[selected.actorId]}
-							agent={agents.find((option) => option.id === selected.actorId)}
 							brief={brief}
 							canWrite={canWrite}
 						/>
@@ -621,14 +612,12 @@ function AgentConfigEditor({
 	projectId,
 	member,
 	config,
-	agent,
 	brief,
 	canWrite,
 }: {
 	projectId: string;
 	member: ProjectMember;
 	config?: ProjectAgentConfig;
-	agent?: AgentOption;
 	brief: string;
 	canWrite: boolean;
 }) {
@@ -642,7 +631,9 @@ function AgentConfigEditor({
 		configured: false,
 		updatedByUserId: null,
 		updatedAt: null,
+		definition: null,
 	};
+	const definition = config?.definition ?? null;
 	const [guidance, setGuidance] = useState(initial.guidance);
 	const [runMode, setRunMode] = useState<ProjectAgentRunMode>(initial.runMode);
 	const [inherit, setInherit] = useState(initial.allowedSkillIds === null);
@@ -653,12 +644,12 @@ function AgentConfigEditor({
 		"idle",
 	);
 	const [error, setError] = useState("");
-	const parentSkills = agent?.allowedSkills ?? [];
+	const parentSkills = definition?.allowedSkills ?? [];
 	const skillDescriptions = new Map(
-		(agent?.skills ?? []).map((skill) => [skill.name, skill.description]),
+		(definition?.skills ?? []).map((skill) => [skill.name, skill.description]),
 	);
-	const toolNames = agent?.tools ?? [];
-	const connectionNames = agent?.mcpServers ?? [];
+	const toolNames = definition?.tools ?? [];
+	const connectionNames = definition?.mcpServers ?? [];
 
 	function touch() {
 		setStatus("idle");
@@ -691,13 +682,12 @@ function AgentConfigEditor({
 				api()
 					.api.projects({ id: projectId })
 					.agents({ agentId: member.actorId })
-					.config.put({
-						guidance,
-						runMode,
-						allowedSkillIds: inherit
-							? null
-							: parentSkills.filter((name) => selectedSkills.includes(name)),
-					}),
+					.config.put(
+						projectAgentConfigInput(
+							{ guidance, runMode, inherit, selectedSkills },
+							definition,
+						),
+					),
 			);
 			setStatus("saved");
 			await router.invalidate();
@@ -785,7 +775,11 @@ function AgentConfigEditor({
 			<Field>
 				<FieldLabel>{m.project_agents_skills()}</FieldLabel>
 				<FieldDescription>{m.project_agents_skills_hint()}</FieldDescription>
-				{parentSkills.length === 0 ? (
+				{!definition ? (
+					<p className="text-sm text-muted-foreground">
+						{m.project_agents_skills_unavailable()}
+					</p>
+				) : parentSkills.length === 0 ? (
 					<p className="text-sm text-muted-foreground">
 						{m.project_agents_skills_none()}
 					</p>
@@ -886,7 +880,7 @@ function AgentConfigEditor({
 				<dl className="flex flex-col gap-3">
 					<PreviewBlock
 						label={m.project_agents_preview_instructions()}
-						text={agent?.instructions ?? ""}
+						text={definition?.instructions ?? ""}
 					/>
 					<PreviewBlock label={m.project_agents_preview_brief()} text={brief} />
 					<PreviewBlock

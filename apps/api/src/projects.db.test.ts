@@ -55,6 +55,23 @@ const conversations = createConversations({
 	},
 });
 
+/** Runs `fn` with the shared capabilities snapshot patched, restoring it afterwards. */
+async function withSnapshot<T>(
+	patch: Partial<Record<keyof Snapshots, unknown>>,
+	fn: () => Promise<T>,
+) {
+	const snapshot = config as unknown as Record<string, unknown>;
+	const before = Object.fromEntries(
+		Object.keys(patch).map((key) => [key, snapshot[key]]),
+	);
+	Object.assign(snapshot, patch);
+	try {
+		return await fn();
+	} finally {
+		Object.assign(snapshot, before);
+	}
+}
+
 const ada: User = { id: "ada", name: "Ada", email: "ada@x.io", admin: false };
 const bob: User = { id: "bob", name: "Bob", email: "bob@x.io", admin: false };
 const cara: User = {
@@ -1247,6 +1264,112 @@ describe.skipIf(!url)("Projects through the api", () => {
 		});
 	});
 
+	it("keeps Agent instructions and preview details out of the global agent options", async () => {
+		const definition = {
+			...agent("faux"),
+			instructions: "Private instructions.",
+			skills: ["pdf"],
+			tools: ["search"],
+		};
+		await withSnapshot({ agents: [definition] }, async () => {
+			const { status, body } = await app(ada)("GET", "/api/agent-options");
+			expect(status).toBe(200);
+			expect(body).toEqual([
+				expect.objectContaining({
+					id: "faux",
+					name: "faux",
+					description: "test Agent",
+					skills: [],
+					tools: ["search"],
+				}),
+			]);
+			for (const field of ["instructions", "allowedSkills", "mcpServers"])
+				expect(body[0]).not.toHaveProperty(field);
+		});
+	});
+
+	it("serves the Agent Definition preview only to Project Members, even while no Model is enabled", async () => {
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const path = `/api/projects/${id}/agents/faux/config`;
+		const definition = {
+			...agent("faux"),
+			instructions: "You are Faux.",
+			skills: ["pdf", "doc"],
+			tools: undefined,
+		};
+		await withSnapshot(
+			{
+				agents: [definition],
+				models: [],
+				skills: {
+					pdf: {
+						versionId: 1,
+						description: "PDFs",
+						disableModelInvocation: false,
+					},
+					doc: {
+						versionId: 2,
+						description: "Docs",
+						disableModelInvocation: false,
+					},
+				},
+				sandboxProvider: {
+					url: "http://o",
+					token: "t",
+					cpu: 2,
+					memory: 2 ** 31,
+				},
+				tools: { search: {} },
+				mcpServers: { github: { name: "GitHub" } },
+				allMcpServers: { github: { name: "GitHub" } },
+			},
+			async () => {
+				// no Model: the global options are empty and offer no Definition preview
+				expect(await app(ada)("GET", "/api/agent-options")).toEqual({
+					status: 200,
+					body: [],
+				});
+				// a non-Member cannot read the preview through the Project route
+				expect(
+					await app({
+						id: "eve",
+						name: "Eve",
+						email: "eve@x.io",
+						admin: false,
+					})("GET", path),
+				).toEqual({
+					status: 404,
+					body: { errors: { project: { code: "not_found" } } },
+				});
+				// a Project Member gets the preview, including the Definition's instructions and allowed Skills
+				expect(await app(ada)("GET", path)).toEqual({
+					status: 200,
+					body: expect.objectContaining({
+						projectId: id,
+						agentId: "faux",
+						definition: {
+							instructions: "You are Faux.",
+							allowedSkills: ["pdf", "doc"],
+							skills: [
+								{ name: "pdf", description: "PDFs" },
+								{ name: "doc", description: "Docs" },
+							],
+							tools: ["search", "GitHub"],
+							mcpServers: ["GitHub"],
+						},
+					}),
+				});
+			},
+		);
+	});
+
 	it("reads and saves an Agent Member's config through the api and records Activity", async () => {
 		const call = app(ada);
 		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
@@ -1257,6 +1380,13 @@ describe.skipIf(!url)("Projects through the api", () => {
 			role: "editor",
 		});
 		await addAgentRow("faux", "Faux", "test Agent", ["pdf", "doc"]);
+		const definition = {
+			instructions: "",
+			allowedSkills: [],
+			skills: [],
+			tools: [],
+			mcpServers: [],
+		};
 
 		expect(await call("GET", `/api/projects/${id}/agents/faux/config`)).toEqual(
 			{
@@ -1270,6 +1400,7 @@ describe.skipIf(!url)("Projects through the api", () => {
 					configured: false,
 					updatedByUserId: null,
 					updatedAt: null,
+					definition,
 				},
 			},
 		);
@@ -1292,7 +1423,7 @@ describe.skipIf(!url)("Projects through the api", () => {
 			},
 		});
 		expect(await call("GET", `/api/projects/${id}/agents/faux/config`)).toEqual(
-			{ status: 200, body: saved.body },
+			{ status: 200, body: { ...saved.body, definition } },
 		);
 		expect(await call("GET", `/api/projects/${id}/activity`)).toEqual({
 			status: 200,

@@ -1168,6 +1168,7 @@
   "project_agents_skills_custom": "Choose Skills",
   "project_agents_skills_restore": "Restore inheritance",
   "project_agents_skills_none": "This Agent Definition allows no Skills.",
+  "project_agents_skills_unavailable": "This Agent Definition cannot be read right now, so the saved Skill selection is kept when you save.",
   "project_agents_preview": "Effective context preview",
   "project_agents_preview_hint": "What the next Run's context will include (read-only).",
   "project_agents_preview_instructions": "Agent instructions",
