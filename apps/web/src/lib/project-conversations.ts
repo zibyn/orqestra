@@ -94,6 +94,22 @@ const MAX_ISSUE_TITLE = 200;
 const MAX_ISSUE_BODY = 20_000;
 
 /**
+ * A User message's own words: its first text part, because the server appends Attachment text and the injected
+ * `<references>` block as further text parts that are not what the User wrote.
+ */
+function userMessageText(message: Message): string {
+	const content = (message as { content?: unknown }).content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	const [first] = content;
+	return first &&
+		typeof first === "object" &&
+		(first as { type?: string }).type === "text"
+		? String((first as { text?: unknown }).text ?? "")
+		: "";
+}
+
+/**
  * The title and body an Issue created from a private Project Conversation starts with: the Conversation's title, or
  * its first User message, and every text message joined with blank lines. Both are truncated to the form's limits and
  * stay editable before the User submits.
@@ -107,12 +123,17 @@ export function projectConversationIssueDraft(conversation: {
 		.filter(
 			(message) => message.role === "user" || message.role === "assistant",
 		)
-		.map((message) => messageText(message).trim())
+		.map((message) =>
+			(message.role === "user"
+				? userMessageText(message)
+				: messageText(message)
+			).trim(),
+		)
 		.filter(Boolean);
 	const firstUser = messages.find((message) => message.role === "user");
 	const title =
 		conversation.title?.trim() ||
-		(firstUser ? messageText(firstUser).trim() : "");
+		(firstUser ? userMessageText(firstUser).trim() : "");
 	return {
 		title: title.slice(0, MAX_ISSUE_TITLE),
 		body: text.join("\n\n").slice(0, MAX_ISSUE_BODY),

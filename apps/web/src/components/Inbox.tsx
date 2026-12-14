@@ -41,14 +41,12 @@ export function InboxView({
 	items,
 	projects,
 	titles,
-	issueByConversation,
 	filter,
 	onFilter,
 }: {
 	items: AttentionItem[];
 	projects: { id: string; name: string }[];
 	titles: Record<string, string>;
-	issueByConversation: Record<string, string>;
 	filter: InboxFilter;
 	onFilter: (filter: InboxFilter) => void;
 }) {
@@ -210,29 +208,20 @@ export function InboxView({
 
 				{items.length ? (
 					<ul className="flex flex-col divide-y rounded-xl border">
-						{items.map((item) => {
-							const issueId =
-								item.subjectKind === "issue"
-									? item.subjectId
-									: item.conversationId
-										? issueByConversation[item.conversationId]
-										: undefined;
-							return (
-								<li key={item.id}>
-									<InboxRow
-										item={item}
-										projectName={
-											item.projectId
-												? projectNames.get(item.projectId)
-												: undefined
-										}
-										title={inboxTitle(item, titles, issueId)}
-										issueId={issueId}
-										locale={locale}
-									/>
-								</li>
-							);
-						})}
+						{items.map((item) => (
+							<li key={item.id}>
+								<InboxRow
+									item={item}
+									projectName={
+										item.projectId
+											? projectNames.get(item.projectId)
+											: undefined
+									}
+									title={inboxTitle(item, titles)}
+									locale={locale}
+								/>
+							</li>
+						))}
 					</ul>
 				) : (
 					<div className="flex flex-col items-center gap-2 rounded-xl border border-dashed py-12 text-center">
@@ -249,13 +238,9 @@ export function InboxView({
 }
 
 /** The Issue or Conversation title an Attention is about, when the loader found it. */
-function inboxTitle(
-	item: AttentionItem,
-	titles: Record<string, string>,
-	issueId?: string,
-) {
+function inboxTitle(item: AttentionItem, titles: Record<string, string>) {
 	if (item.subjectKind === "issue") return titles[`issue:${item.subjectId}`];
-	if (issueId) return titles[`issue:${issueId}`];
+	if (item.issueId) return titles[`issue:${item.issueId}`];
 	if (item.conversationId) return titles[`conversation:${item.conversationId}`];
 	return titles[`${item.subjectKind}:${item.subjectId}`];
 }
@@ -265,14 +250,11 @@ function InboxRow({
 	item,
 	projectName,
 	title,
-	issueId,
 	locale,
 }: {
 	item: AttentionItem;
 	projectName?: string;
 	title?: string;
-	/** The Issue an Issue comment's hidden Conversation belongs to. */
-	issueId?: string;
 	locale: string;
 }) {
 	const router = useRouter();
@@ -315,11 +297,11 @@ function InboxRow({
 	);
 
 	// an Issue subject opens by the Issue, even when the Conversation it sits in is not readable
-	if (item.projectId && issueId)
+	if (item.projectId && item.issueId)
 		return (
 			<Link
 				to="/projects/$projectId/issues/$issueId"
-				params={{ projectId: item.projectId, issueId }}
+				params={{ projectId: item.projectId, issueId: item.issueId }}
 				className={className}
 				onClick={markRead}
 			>

@@ -92,15 +92,13 @@ type SidebarConversation = {
 	unread: boolean;
 	awaitingReply: boolean;
 	background: boolean;
-	/** Set on the old Project Threads, which the sidebar hides as Conversations. */
-	projectId: string | null;
 	/** The Project a private Project Conversation is about; null for a personal Conversation. */
 	contextProjectName: string | null;
 };
 
 /**
- * The row the api returns, narrowed for the sidebar: old Project Threads come back as loose records, personal
- * Conversations with `unread` and `awaitingReply`.
+ * The row the api returns, narrowed for the sidebar: a personal Conversation or a private Project Conversation,
+ * with `unread` and `awaitingReply`.
  */
 function sidebarConversation(value: Listed): SidebarConversation {
 	const row = value as Partial<SidebarConversation>;
@@ -111,7 +109,6 @@ function sidebarConversation(value: Listed): SidebarConversation {
 		unread: row.unread === true,
 		awaitingReply: row.awaitingReply === true,
 		background: row.background === true,
-		projectId: typeof row.projectId === "string" ? row.projectId : null,
 		contextProjectName:
 			typeof row.contextProjectName === "string"
 				? row.contextProjectName
@@ -215,12 +212,9 @@ export function AppSidebar({
 				<SidebarGroup>
 					<SidebarGroupLabel>{m.conversations()}</SidebarGroupLabel>
 					<SidebarMenu>
-						{/* old Project Threads have a projectId; private Project Conversations do not */}
-						{rows
-							.filter((row) => row.projectId === null)
-							.map((row) => (
-								<ConversationItem key={row.id} conversation={row} />
-							))}
+						{rows.map((row) => (
+							<ConversationItem key={row.id} conversation={row} />
+						))}
 					</SidebarMenu>
 				</SidebarGroup>
 			</SidebarContent>
