@@ -1046,6 +1046,8 @@
   "my_work_empty_created": "你创建的议题会出现在这里。",
   "my_work_empty_sponsored": "你赞助的智能体参与的议题会出现在这里。",
   "my_work_last_activity": "最近活动 {time}",
+  "my_work_load_more": "加载更多",
+  "my_work_load_failed": "无法加载更多议题。",
   "member_hint": "项目里的用户和智能体，含角色；智能体还显示赞助人。只有 Owner 能更改成员。",
   "member_add_user": "添加用户",
   "member_email": "邮箱",
@@ -1266,5 +1268,7 @@
   "agents_load_failed_hint": "请检查连接后重试。",
   "agents_loading": "加载中…",
   "agents_retry": "重试",
-  "agents_archived": "已归档"
+  "agents_archived": "已归档",
+  "agents_load_more": "加载更多",
+  "agents_load_more_failed": "无法加载更多智能体会话。"
 }

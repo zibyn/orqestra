@@ -43,6 +43,19 @@ type AgentsSearch = {
 	status?: AgentRunStatus;
 };
 
+type AgentsData = {
+	items: AgentRun[];
+	next?: string;
+};
+
+type AgentsLoad = {
+	base: AgentsData;
+	items: AgentRun[];
+	next?: string;
+	loading: boolean;
+	error: string;
+};
+
 const all = "all";
 
 export const Route = createFileRoute("/_app/agents")({
@@ -73,7 +86,10 @@ export const Route = createFileRoute("/_app/agents")({
 				},
 			}),
 		);
-		return { items: page.items as unknown as AgentRun[] };
+		return {
+			items: page.items as unknown as AgentRun[],
+			next: page.next,
+		};
 	},
 	pendingComponent: AgentsPending,
 	errorComponent: AgentsError,
@@ -107,11 +123,66 @@ function AgentsError({ reset }: { error: unknown; reset: () => void }) {
 const app = getRouteApi("/_app");
 
 function AgentsPage() {
-	const { items } = Route.useLoaderData();
+	const data = Route.useLoaderData();
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	const { projects, agents } = app.useLoaderData();
 	const locale = getLocale();
+	const [more, setMore] = useState<AgentsLoad | null>(null);
+	const active = more && more.base === data ? more : null;
+	const items = active ? [...data.items, ...active.items] : data.items;
+	const next = active ? active.next : data.next;
+
+	const loadMore = async () => {
+		if (!next || active?.loading) return;
+		const base = data;
+		const cursor = next;
+		const loaded = active?.items ?? [];
+		setMore({
+			base,
+			items: loaded,
+			next: cursor,
+			loading: true,
+			error: "",
+		});
+		try {
+			const page = await ok(
+				api().api.agents.runs.get({
+					query: {
+						...(search.projectId ? { projectId: search.projectId } : {}),
+						...(search.agentId ? { agentId: search.agentId } : {}),
+						...(search.status ? { status: search.status } : {}),
+						cursor,
+						limit: 100,
+					},
+				}),
+			);
+			setMore((current) =>
+				current?.base === base
+					? {
+							base,
+							items: [
+								...current.items,
+								...(page.items as unknown as AgentRun[]),
+							],
+							next: page.next,
+							loading: false,
+							error: "",
+						}
+					: current,
+			);
+		} catch {
+			setMore((current) =>
+				current?.base === base
+					? {
+							...current,
+							loading: false,
+							error: m.agents_load_more_failed(),
+						}
+					: current,
+			);
+		}
+	};
 
 	// Every Agent either an Agent Definition offers or a loaded session names, so the filter still
 	// knows names while offline or after an Agent Definition is gone.
@@ -275,6 +346,27 @@ function AgentsPage() {
 						<p className="max-w-md text-sm text-muted-foreground">
 							{m.agents_empty_hint()}
 						</p>
+					</div>
+				)}
+
+				{next && (
+					<div className="flex flex-col items-center gap-2">
+						<Button
+							variant="outline"
+							disabled={active?.loading ?? false}
+							onClick={() => void loadMore()}
+						>
+							{active?.loading && (
+								<Loader2Icon
+									data-icon="inline-start"
+									className="animate-spin"
+								/>
+							)}
+							{m.agents_load_more()}
+						</Button>
+						{active?.error && (
+							<p className="text-sm text-destructive">{active.error}</p>
+						)}
 					</div>
 				)}
 			</div>

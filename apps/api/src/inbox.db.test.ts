@@ -423,4 +423,133 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		expect(byId.get(agentParticipantIssue)?.roles).toEqual(["sponsored"]);
 		expect(byId.get(agentCommentIssue)?.roles).toEqual(["sponsored"]);
 	});
+
+	it("counts My Work roles across the full result and pages every matching Issue", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		await addAgentRow("faux", "Faux");
+		await addAgentRow("other", "Other");
+		const call = app(ada);
+		const projectId = await createProject(call, "Roles");
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+			sponsorUserId: "bob",
+		});
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "other",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		const issues = `/api/projects/${projectId}/issues`;
+
+		// sponsored only through the Issue comment conversation's Agent, with no Agent comment yet
+		const conversationAgentIssue = (
+			await call("POST", issues, { title: "Conversation Agent" })
+		).body.issue.id as string;
+		const assigned = await call(
+			"POST",
+			`${issues}/${conversationAgentIssue}/assign`,
+			{ agentId: "faux", wake: false },
+		);
+		expect(assigned.status).toBe(200);
+
+		const leadIssue = (
+			await call("POST", issues, { title: "Lead only", leadUserId: "bob" })
+		).body.issue.id as string;
+		const participantIssue = (
+			await call("POST", issues, { title: "Participant only" })
+		).body.issue.id as string;
+		await call("POST", `${issues}/${participantIssue}/participants`, {
+			actorKind: "user",
+			actorId: "bob",
+		});
+		const createdParticipantIssue = (
+			await app(bob)("POST", issues, { title: "Created and participating" })
+		).body.issue.id as string;
+		const commentAgentIssue = (
+			await call("POST", issues, { title: "Comment Agent" })
+		).body.issue.id as string;
+		await call("POST", `${issues}/${commentAgentIssue}/assign`, {
+			agentId: "faux",
+			wake: true,
+		});
+		await waitFor(
+			async () =>
+				(await call("GET", `${issues}/${commentAgentIssue}/comments`)).body,
+			(body) =>
+				body.comments.some(
+					(comment: { authorKind: string | null }) =>
+						comment.authorKind === "agent",
+				),
+		);
+		// the Issue's current Agent is no longer the sponsored one; its comment still counts
+		await call("POST", `${issues}/${commentAgentIssue}/assign`, {
+			agentId: "other",
+		});
+
+		const expected = {
+			leading: 1,
+			participating: 2,
+			created: 1,
+			sponsored: 2,
+		};
+		const collected: string[] = [];
+		let cursor: string | undefined;
+		for (let page = 0; page < 3; page++) {
+			const response = await app(bob)(
+				"GET",
+				`/api/my-work?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+			);
+			expect(response.status).toBe(200);
+			expect(response.body.counts).toEqual(expected);
+			collected.push(
+				...(response.body.items as { id: string }[]).map((item) => item.id),
+			);
+			cursor = response.body.next as string | undefined;
+			if (!cursor) break;
+		}
+		expect(cursor).toBeUndefined();
+		expect(collected.sort()).toEqual(
+			[
+				conversationAgentIssue,
+				leadIssue,
+				participantIssue,
+				createdParticipantIssue,
+				commentAgentIssue,
+			].sort(),
+		);
+		const all = await app(bob)("GET", "/api/my-work?limit=100");
+		const byId = new Map(
+			(all.body.items as { id: string; roles: string[] }[]).map((item) => [
+				item.id,
+				item,
+			]),
+		);
+		expect(byId.get(conversationAgentIssue)?.roles).toEqual(["sponsored"]);
+		expect(byId.get(commentAgentIssue)?.roles).toEqual(["sponsored"]);
+		expect(byId.get(leadIssue)?.roles).toEqual(["leading"]);
+		expect(byId.get(participantIssue)?.roles).toEqual(["participating"]);
+		expect(byId.get(createdParticipantIssue)?.roles).toEqual([
+			"participating",
+			"created",
+		]);
+		// a non-Member still sees nothing at all
+		const none = await app(cara)("GET", "/api/my-work");
+		expect(none.body.items).toEqual([]);
+		expect(none.body.counts).toEqual({
+			leading: 0,
+			participating: 0,
+			created: 0,
+			sponsored: 0,
+		});
+	});
 });
