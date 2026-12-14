@@ -1,6 +1,8 @@
+import type { Conversations } from "@orqestra/conversations";
 import {
 	listAttention,
 	listIssues,
+	listMembers,
 	listProjects,
 	markAllAttentionRead,
 	markAttentionRead,
@@ -26,8 +28,17 @@ const filter = z.object({
 	reason: reason.optional(),
 });
 
+type MyWorkRole = "leading" | "participating" | "created" | "sponsored";
+
+const MY_WORK_ROLES: MyWorkRole[] = [
+	"leading",
+	"participating",
+	"created",
+	"sponsored",
+];
+
 /** One User's Attention, and the aggregate of the Issues they are in. */
-export const inboxRoutes = (signedIn: SignedIn) =>
+export const inboxRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 	new Elysia()
 		.use(signedIn)
 		.derive(signedInOnly)
@@ -75,19 +86,59 @@ export const inboxRoutes = (signedIn: SignedIn) =>
 					kind: "issue";
 					id: string;
 					updatedAt: Date;
+					roles: MyWorkRole[];
 				} & Record<string, unknown>)[] = [];
 				for (const project of projects) {
-					const page = await listIssues("user", user.id, project.id, {
-						participantKind: "user",
-						participantId: user.id,
-						limit: 100,
-					});
-					for (const issue of page.issues)
-						items.push({
-							kind: "issue",
-							...issue,
-							projectName: project.name,
+					const members = await listMembers(project.id);
+					const sponsoredAgentIds = new Set(
+						members
+							.filter(
+								(member) =>
+									member.actorKind === "agent" &&
+									member.sponsorUserId === user.id,
+							)
+							.map((member) => member.actorId),
+					);
+					let cursor: string | undefined;
+					for (;;) {
+						const page = await listIssues("user", user.id, project.id, {
+							limit: 100,
+							...(cursor ? { cursor } : {}),
 						});
+						for (const issue of page.issues) {
+							const sponsored = sponsoredAgentIds.size
+								? await sponsoredByAgent(
+										conversations,
+										user.id,
+										project.id,
+										issue,
+										sponsoredAgentIds,
+									)
+								: false;
+							const signals: Record<MyWorkRole, boolean> = {
+								leading: issue.leadUserId === user.id,
+								participating: issue.participants.some(
+									(participant) =>
+										participant.actorKind === "user" &&
+										participant.actorId === user.id,
+								),
+								created:
+									issue.createdByKind === "user" &&
+									issue.createdById === user.id,
+								sponsored,
+							};
+							const roles = MY_WORK_ROLES.filter((role) => signals[role]);
+							if (!roles.length) continue;
+							items.push({
+								kind: "issue",
+								...issue,
+								projectName: project.name,
+								roles,
+							});
+						}
+						if (!page.next) break;
+						cursor = page.next;
+					}
 				}
 				items.sort(
 					(a, b) =>
@@ -113,6 +164,55 @@ export const inboxRoutes = (signedIn: SignedIn) =>
 				}),
 			},
 		);
+
+/** Whether an Issue a User's sponsored Agent takes part in: as creator, Participant, assigned Agent or comment Author. */
+async function sponsoredByAgent(
+	conversations: Conversations,
+	userId: string,
+	projectId: string,
+	issue: {
+		id: string;
+		createdByKind: "user" | "agent";
+		createdById: string;
+		participants: {
+			actorKind: "user" | "agent";
+			actorId: string;
+		}[];
+	},
+	agentIds: Set<string>,
+) {
+	if (issue.createdByKind === "agent" && agentIds.has(issue.createdById))
+		return true;
+	if (
+		issue.participants.some(
+			(participant) =>
+				participant.actorKind === "agent" && agentIds.has(participant.actorId),
+		)
+	)
+		return true;
+	let cursor: string | undefined;
+	for (;;) {
+		const page = await conversations.listIssueComments(
+			"user",
+			userId,
+			projectId,
+			issue.id,
+			{ limit: 100, ...(cursor ? { cursor } : {}) },
+		);
+		if (page.agent && agentIds.has(page.agent.id)) return true;
+		if (
+			page.comments.some(
+				(comment) =>
+					comment.authorKind === "agent" &&
+					comment.authorId !== null &&
+					agentIds.has(comment.authorId),
+			)
+		)
+			return true;
+		if (!page.next) return false;
+		cursor = page.next;
+	}
+}
 
 /** An offset into the merged My Work list, opaque to the browser. */
 const encodeCursor = (offset: number) =>

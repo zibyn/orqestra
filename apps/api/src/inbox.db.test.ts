@@ -6,7 +6,7 @@ import {
 	expect,
 	it,
 } from "bun:test";
-import { fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
 import {
 	createConversations,
@@ -35,7 +35,7 @@ const agent = (id: string): AgentDefinition => ({
 	skills: [],
 });
 const config = {
-	agents: [agent("faux")],
+	agents: [agent("faux"), agent("other")],
 	models: faux.models,
 	defaultAgent: agent("faux"),
 	skills: {},
@@ -65,6 +65,27 @@ const addUser = (user: User) =>
 	db.execute(`insert into "user" (id, name, email, last_active_at)
 		values ('${user.id}', '${user.name}', '${user.email}', now())
 		on conflict (id) do update set email = excluded.email`);
+
+const addAgentRow = (id: string, name: string) =>
+	db.execute(
+		`insert into agent (id, definition) values ('${id}', '${JSON.stringify({
+			name,
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: [],
+		})}'::jsonb)`,
+	);
+
+async function waitFor<T>(read: () => Promise<T>, ok: (value: T) => boolean) {
+	for (let i = 0; i < 100; i++) {
+		const value = await read();
+		if (ok(value)) return value;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+	throw new Error("timed out");
+}
 
 /** A JSON body, or the raw text when the API answered with something else. */
 function parse(text: string) {
@@ -104,7 +125,10 @@ const createProject = async (call: ReturnType<typeof app>, name: string) =>
 describe.skipIf(!url)("Inbox and My Work through the api", () => {
 	let stopWorker: () => Promise<void>;
 	beforeAll(async () => {
-		stopWorker = await conversations.serveRuns(async () => {});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("on it"));
+			await run.finish();
+		});
 	});
 	afterAll(() => stopWorker?.());
 	beforeEach(async () => {
@@ -296,5 +320,107 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		expect(
 			(await app(cara)("GET", `/api/my-work?projectId=${first}`)).status,
 		).toBe(404);
+	});
+
+	it("returns Lead, Participating, Created and Sponsored agent roles in My Work", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		await addAgentRow("other", "Other");
+		const call = app(ada);
+		const projectId = await createProject(call, "Roles");
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+			sponsorUserId: "bob",
+		});
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "agent",
+			agentId: "other",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		const issues = `/api/projects/${projectId}/issues`;
+
+		const leadIssue = (
+			await call("POST", issues, { title: "Lead only", leadUserId: "bob" })
+		).body.issue.id as string;
+		const participatingIssue = (
+			await call("POST", issues, { title: "Participating" })
+		).body.issue.id as string;
+		await call("POST", `${issues}/${participatingIssue}/participants`, {
+			actorKind: "user",
+			actorId: "bob",
+		});
+		const createdIssue = (await app(bob)("POST", issues, { title: "Created" }))
+			.body.issue.id as string;
+		await app(bob)("DELETE", `${issues}/${createdIssue}/participants/user/bob`);
+		const agentParticipantIssue = (
+			await call("POST", issues, { title: "Agent participant" })
+		).body.issue.id as string;
+		await call("POST", `${issues}/${agentParticipantIssue}/participants`, {
+			actorKind: "agent",
+			actorId: "faux",
+		});
+		const agentCommentIssue = (
+			await call("POST", issues, { title: "Agent comment" })
+		).body.issue.id as string;
+		await call("POST", `${issues}/${agentCommentIssue}/assign`, {
+			agentId: "faux",
+			wake: true,
+		});
+		await waitFor(
+			async () =>
+				(await call("GET", `${issues}/${agentCommentIssue}/comments`)).body,
+			(body) =>
+				body.comments.some(
+					(comment: { authorKind: string | null }) =>
+						comment.authorKind === "agent",
+				),
+		);
+		// reassigning replaces the conversation's Agent; the old Agent's comment still counts as its work
+		await call("POST", `${issues}/${agentCommentIssue}/assign`, {
+			agentId: "other",
+		});
+
+		const work = await app(bob)("GET", "/api/my-work");
+		expect(work.status).toBe(200);
+		const items = work.body.items as {
+			id: string;
+			roles: string[];
+			leadUserId: string | null;
+			lead: { id: string } | null;
+			createdByKind: string;
+			createdById: string;
+		}[];
+		expect(items.map((item) => item.id).sort()).toEqual(
+			[
+				leadIssue,
+				participatingIssue,
+				createdIssue,
+				agentParticipantIssue,
+				agentCommentIssue,
+			].sort(),
+		);
+		const byId = new Map(items.map((item) => [item.id, item]));
+		expect(byId.get(leadIssue)).toMatchObject({
+			roles: ["leading"],
+			leadUserId: "bob",
+			lead: expect.objectContaining({ id: "bob" }),
+		});
+		expect(byId.get(participatingIssue)?.roles).toEqual(["participating"]);
+		expect(byId.get(createdIssue)).toMatchObject({
+			roles: ["created"],
+			createdByKind: "user",
+			createdById: "bob",
+		});
+		expect(byId.get(agentParticipantIssue)?.roles).toEqual(["sponsored"]);
+		expect(byId.get(agentCommentIssue)?.roles).toEqual(["sponsored"]);
 	});
 });

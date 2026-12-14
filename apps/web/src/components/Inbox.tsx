@@ -22,6 +22,8 @@ import {
 	type AttentionItem,
 	type AttentionReason,
 	attentionReasonLabels,
+	filterInbox,
+	type InboxGroup,
 } from "#/lib/collaboration";
 import { threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
@@ -52,8 +54,23 @@ export function InboxView({
 }) {
 	const router = useRouter();
 	const [busy, setBusy] = useState(false);
+	const [group, setGroup] = useState<InboxGroup>("priority");
 	const locale = getLocale();
 	const projectNames = new Map(projects.map((p) => [p.id, p.name]));
+	const visible = filterInbox(items, group);
+	const empty =
+		items.length > 0
+			? {
+					title:
+						group === "priority"
+							? m.inbox_empty_priority_title()
+							: m.inbox_empty_other_title(),
+					hint:
+						group === "priority"
+							? m.inbox_empty_priority_hint()
+							: m.inbox_empty_other_hint(),
+				}
+			: { title: m.inbox_empty_title(), hint: m.inbox_empty_hint() };
 
 	async function markAllRead() {
 		setBusy(true);
@@ -111,6 +128,23 @@ export function InboxView({
 				</header>
 
 				<div className="flex flex-wrap items-center gap-2">
+					<ToggleGroup
+						variant="outline"
+						size="sm"
+						spacing={0}
+						aria-label={m.inbox_group_label()}
+						value={[group]}
+						onValueChange={([value]) => {
+							if (value === "priority" || value === "other") setGroup(value);
+						}}
+					>
+						<ToggleGroupItem value="priority">
+							{m.inbox_group_priority()}
+						</ToggleGroupItem>
+						<ToggleGroupItem value="other">
+							{m.inbox_group_other()}
+						</ToggleGroupItem>
+					</ToggleGroup>
 					<Select
 						items={[
 							{ value: all, label: m.inbox_filter_all_projects() },
@@ -206,9 +240,9 @@ export function InboxView({
 					</ToggleGroup>
 				</div>
 
-				{items.length ? (
+				{visible.length ? (
 					<ul className="flex flex-col divide-y rounded-xl border">
-						{items.map((item) => (
+						{visible.map((item) => (
 							<li key={item.id}>
 								<InboxRow
 									item={item}
@@ -226,9 +260,9 @@ export function InboxView({
 				) : (
 					<div className="flex flex-col items-center gap-2 rounded-xl border border-dashed py-12 text-center">
 						<InboxIcon className="size-8 text-muted-foreground" />
-						<p className="text-lg font-medium">{m.inbox_empty_title()}</p>
+						<p className="text-lg font-medium">{empty.title}</p>
 						<p className="max-w-md text-sm text-muted-foreground">
-							{m.inbox_empty_hint()}
+							{empty.hint}
 						</p>
 					</div>
 				)}
@@ -268,7 +302,16 @@ function InboxRow({
 				)}
 			/>
 			<div className="min-w-0 flex-1">
-				<p className="font-medium">{attentionReasonLabels[item.reason]()}</p>
+				<div className="flex flex-wrap items-center gap-2">
+					<p className="font-medium">{attentionReasonLabels[item.reason]()}</p>
+					<Badge variant="outline" title={item.actorId}>
+						{item.actorKind === "agent"
+							? m.inbox_actor_agent()
+							: item.actorKind === "user"
+								? m.inbox_actor_user()
+								: m.inbox_actor_system()}
+					</Badge>
+				</div>
 				<p className="truncate text-sm text-muted-foreground">
 					{title ?? m.untitled_conversation()}
 					{projectName ? ` · ${projectName}` : ""}
@@ -297,11 +340,13 @@ function InboxRow({
 	);
 
 	// an Issue subject opens by the Issue, even when the Conversation it sits in is not readable
-	if (item.projectId && item.issueId)
+	const issueId =
+		item.issueId ?? (item.subjectKind === "issue" ? item.subjectId : null);
+	if (item.projectId && issueId)
 		return (
 			<Link
 				to="/projects/$projectId/issues/$issueId"
-				params={{ projectId: item.projectId, issueId: item.issueId }}
+				params={{ projectId: item.projectId, issueId }}
 				hash={item.reason === "question" ? "issue-question" : undefined}
 				className={className}
 				onClick={markRead}
