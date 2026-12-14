@@ -1,11 +1,6 @@
 /** The Inbox and My Work shapes, and the error texts of Members and Statuses. */
 
-import type {
-	ActorKind,
-	IssueSummary,
-	ThreadAgent,
-	ThreadParticipant,
-} from "#/lib/threads";
+import type { ActorKind, ThreadParticipant } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
 export type AttentionReason =
@@ -13,8 +8,7 @@ export type AttentionReason =
 	| "reply"
 	| "assigned"
 	| "question"
-	| "run_failed"
-	| "thread_invite";
+	| "run_failed";
 
 /** One row of the User's Inbox: what happened, where, and whether it was read. */
 export type AttentionItem = {
@@ -54,24 +48,7 @@ export type MyWorkIssue = {
 	participants?: MyWorkParticipant[];
 };
 
-export type MyWorkThread = {
-	kind: "thread" | "agent_thread";
-	id: string;
-	projectId: string;
-	projectName: string;
-	title: string | null;
-	visibility: "project" | "private";
-	agentId: string | null;
-	agent: ThreadAgent | null;
-	issueId: string | null;
-	issue: IssueSummary | null;
-	participants?: MyWorkParticipant[];
-	unreadCount: number;
-	updatedAt: Date | string;
-	lastMessageAt?: Date | string | null;
-};
-
-export type MyWorkItem = MyWorkIssue | MyWorkThread;
+export type MyWorkItem = MyWorkIssue;
 
 export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	mention: m.attention_mention,
@@ -79,7 +56,6 @@ export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	assigned: m.attention_assigned,
 	question: m.attention_question,
 	run_failed: m.attention_run_failed,
-	thread_invite: m.attention_thread_invite,
 };
 
 const reasonNames = Object.keys(attentionReasonLabels) as AttentionReason[];

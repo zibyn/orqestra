@@ -7,7 +7,7 @@ import type {
 } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
-export type { ProjectMember, ThreadItem } from "#/lib/threads";
+export type { ProjectMember } from "#/lib/threads";
 
 export type StatusType = "todo" | "active" | "done" | "canceled";
 export type IssuePriority = "low" | "normal" | "high" | "urgent";
@@ -93,16 +93,6 @@ export type IssueLink = {
 	createdAt: Date | string;
 };
 
-export type IssueThreadRef = {
-	id: string;
-	title: string | null;
-	visibility: "project" | "private";
-	agentId: string | null;
-	status: string;
-	createdAt: Date | string;
-	updatedAt: Date | string;
-};
-
 export type IssueFieldValue = {
 	id: string;
 	key: string;
@@ -131,11 +121,7 @@ export type IssueDetail = {
 	fields: IssueFieldValue[];
 	activity: IssueEvent[];
 	links: IssueLink[];
-	threads: IssueThreadRef[];
 };
-
-/** The files one linked Thread's messages carry. */
-export type IssueAttachment = { name: string; path: string; threadId: string };
 
 /** The Field attachments of every Type of a Project, by Type id. */
 export type TypeFields = Record<string, TypeField[]>;
@@ -317,7 +303,6 @@ const texts: Record<string, () => string> = {
 	invalid_priority: m.issue_error_invalid_priority,
 	invalid_due_at: m.issue_error_invalid_due_at,
 	participant_invalid: m.issue_error_participant_invalid,
-	thread_in_use: m.issue_error_thread_in_use,
 	invalid_status: m.issue_error_invalid_status,
 	agent_not_pickable: m.issue_error_agent_not_pickable,
 	issue_type_in_use: m.issue_type_error_in_use,

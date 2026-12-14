@@ -82,12 +82,12 @@ function CommentItem({
 			<MessageContent>
 				<MessageHeader className="flex-wrap gap-2">
 					<span className="font-medium text-foreground">
-						{name || m.thread_author_unknown()}
+						{name || m.comment_author_unknown()}
 					</span>
 					{agent && (
 						<Badge variant="secondary">
 							<BotIcon />
-							{m.thread_agent_badge()}
+							{m.comment_agent_badge()}
 						</Badge>
 					)}
 					<span>{time}</span>
@@ -243,14 +243,14 @@ export function CommentFeed({
 						<>
 							<Loader2Icon className="size-4 animate-spin text-signal" />
 							{m.comment_agent_working({
-								name: page.agent?.name ?? m.thread_agent_none(),
+								name: page.agent?.name ?? m.comment_agent_none(),
 							})}
 						</>
 					) : (
 						<>
 							<BotIcon className="size-4" />
 							{m.comment_agent_waiting({
-								name: page.agent?.name ?? m.thread_agent_none(),
+								name: page.agent?.name ?? m.comment_agent_none(),
 							})}
 						</>
 					)}

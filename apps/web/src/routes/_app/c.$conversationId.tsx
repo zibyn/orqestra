@@ -16,7 +16,6 @@ import {
 	createFileRoute,
 	getRouteApi,
 	notFound,
-	redirect,
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
@@ -134,19 +133,9 @@ export const Route = createFileRoute("/_app/c/$conversationId")({
 		// another User's, or no Conversation's id at all
 		if (error?.status === 404 || error?.status === 422) throw notFound();
 		if (error) throw error;
-		// a Project Thread has its own page: visibility, Participants, Issue, and Comment vs Ask-agent.
-		// A Subagent's Conversation has a Project too but no Thread shape (no `visibility`), so it stays here.
-		const view = data as typeof data & {
-			visibility?: "project" | "private";
-		};
-		if (view.project && view.visibility)
-			throw redirect({
-				to: "/projects/$projectId/threads/$threadId",
-				params: { projectId: view.project.id, threadId: view.id },
-			});
 		// a private Project Conversation can create an Issue from its Chat: the form needs the Project's Types,
 		// their Fields, its Statuses and its Members
-		const projectId = view.private ? view.contextProjectId : undefined;
+		const projectId = data.private ? data.contextProjectId : undefined;
 		if (!projectId) return { ...data, issueForm: undefined };
 		const [members, statuses, types] = await Promise.all([
 			ok(api().api.projects({ id: projectId }).members.get()),
@@ -239,7 +228,7 @@ function useLiveReplies(conversationId: string) {
 	return live;
 }
 
-/** A Conversation's or a Subagent's thread: follows the reply while it streams, and opens on the last question. */
+/** A Conversation's or a Subagent's transcript: follows the reply while it streams, and opens on the last question. */
 function Thread({
 	busy,
 	className,
@@ -432,7 +421,7 @@ function ConversationView() {
 								onClick={() => setCreatingIssue(true)}
 							>
 								<PlusIcon data-icon="inline-start" />
-								{m.issue_thread_create()}
+								{m.issue_create_from_chat()}
 							</Button>
 						)}
 					</div>

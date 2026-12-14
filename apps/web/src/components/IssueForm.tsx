@@ -314,11 +314,11 @@ export function IssueForm({
 			className="flex flex-col gap-3 rounded-xl border p-4"
 		>
 			<h2 className="font-medium">
-				{threadId ? m.issue_thread_create() : m.issue_new()}
+				{threadId ? m.issue_create_from_chat() : m.issue_new()}
 			</h2>
 			{threadId && (
 				<p className="text-sm text-muted-foreground">
-					{m.issue_thread_create_hint()}
+					{m.issue_create_from_chat_hint()}
 				</p>
 			)}
 			<div className="flex flex-wrap gap-3">

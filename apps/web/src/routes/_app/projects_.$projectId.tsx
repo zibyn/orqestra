@@ -15,7 +15,6 @@ import { LibraryFiles } from "#/components/LibraryFiles";
 import { ProjectActivity } from "#/components/ProjectActivity";
 import { ProjectMembers } from "#/components/ProjectMembers";
 import { ProjectStatuses } from "#/components/ProjectStatuses";
-import { ThreadsList } from "#/components/ThreadsList";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -61,7 +60,6 @@ import { getLocale } from "#/paraglide/runtime";
 
 type Tab =
 	| "conversations"
-	| "threads"
 	| "issues"
 	| "activity"
 	| "files"
@@ -71,7 +69,6 @@ type Tab =
 
 const tabs: { value: Tab; label: () => string }[] = [
 	{ value: "conversations", label: m.project_tab_conversations },
-	{ value: "threads", label: m.project_tab_threads },
 	{ value: "issues", label: m.project_tab_issues },
 	{ value: "activity", label: m.project_tab_activity },
 	{ value: "files", label: m.project_tab_files },
@@ -81,7 +78,7 @@ const tabs: { value: Tab; label: () => string }[] = [
 ];
 
 export const Route = createFileRoute("/_app/projects_/$projectId")({
-	// the sidebar links to a tab; the default is Threads
+	// the sidebar links to a tab; the default is Issues
 	validateSearch: (search): { tab?: Tab } =>
 		tabs.some((tab) => tab.value === search.tab)
 			? { tab: search.tab as Tab }
@@ -94,11 +91,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			throw project.error;
 		}
 		if (!project.data) throw notFound();
-		const threads = await ok(
-			api()
-				.api.projects({ id: params.projectId })
-				.threads.get({ query: { limit: 100 } }),
-		);
 		const projectConversations = await ok(
 			api().api.projects({ id: params.projectId }).conversations.get(),
 		);
@@ -119,7 +111,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 				ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
 				ok(api().api.projects({ id: params.projectId }).fields.get()),
 			]);
-		// the cards need Participants, Links and linked Threads, which the detail carries
+		// the cards need Participants and Links, which the detail carries
 		const issueViews = await Promise.all(
 			issuePage.issues.map((issue) =>
 				ok(
@@ -145,7 +137,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		);
 		return {
 			project: project.data,
-			threads: threads.items,
 			projectConversations,
 			members,
 			issues: issuePage.issues,
@@ -171,7 +162,6 @@ const roleLabels = {
 function ProjectView() {
 	const {
 		project,
-		threads,
 		projectConversations,
 		members,
 		issues,
@@ -188,13 +178,12 @@ function ProjectView() {
 	const routeNavigate = Route.useNavigate();
 	const router = useRouter();
 	const { tab: tabParam } = Route.useSearch();
-	const tab = tabParam ?? "threads";
+	const tab = tabParam ?? "issues";
 	const setTab = (value: Tab) =>
 		void routeNavigate({
 			search: (prev) => ({ ...prev, tab: value }),
 			replace: true,
 		});
-	const [newThread, setNewThread] = useState(false);
 	const [newIssue, setNewIssue] = useState(false);
 	const [issueView, setIssueView] = useState<"board" | "list">("board");
 	const [issueFilter, setIssueFilter] = useState<"all" | "mine" | "agents">(
@@ -297,17 +286,6 @@ function ProjectView() {
 				<div className="ml-auto flex items-center gap-2">
 					{canWrite && (
 						<Button
-							onClick={() => {
-								setTab("threads");
-								setNewThread(true);
-							}}
-						>
-							<PlusIcon data-icon="inline-start" />
-							{m.thread_new()}
-						</Button>
-					)}
-					{canWrite && (
-						<Button
 							variant="outline"
 							onClick={() => {
 								setTab("issues");
@@ -346,20 +324,6 @@ function ProjectView() {
 					conversations={projectConversations}
 					agents={chatAgents}
 					canChat={project.state === "active"}
-				/>
-			)}
-
-			{tab === "threads" && (
-				<ThreadsList
-					projectId={project.id}
-					threads={threads}
-					members={members}
-					issues={issues}
-					currentUserId={user.id}
-					myAgentIds={myAgentIds}
-					canWrite={canWrite}
-					newOpen={newThread}
-					onNewOpen={setNewThread}
 				/>
 			)}
 
@@ -494,12 +458,7 @@ function ProjectView() {
 			)}
 
 			{tab === "activity" && (
-				<ProjectActivity
-					events={activity}
-					members={members}
-					threads={threads}
-					issues={issues}
-				/>
+				<ProjectActivity events={activity} members={members} issues={issues} />
 			)}
 
 			{tab === "files" && (

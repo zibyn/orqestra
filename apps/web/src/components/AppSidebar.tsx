@@ -84,7 +84,7 @@ type NavItem = {
 	badge?: number;
 };
 
-/** A Conversation-list row as the sidebar reads it: a personal Conversation, or a Project Thread. */
+/** A Conversation-list row as the sidebar reads it: a personal Conversation or a private Project Conversation. */
 type SidebarConversation = {
 	id: string;
 	title: string | null;
@@ -92,14 +92,14 @@ type SidebarConversation = {
 	unread: boolean;
 	awaitingReply: boolean;
 	background: boolean;
+	/** Set on the old Project Threads, which the sidebar hides as Conversations. */
 	projectId: string | null;
 	/** The Project a private Project Conversation is about; null for a personal Conversation. */
 	contextProjectName: string | null;
-	unreadCount: number;
 };
 
 /**
- * The row the api returns, narrowed for the sidebar: Project Threads come back as loose records, personal
+ * The row the api returns, narrowed for the sidebar: old Project Threads come back as loose records, personal
  * Conversations with `unread` and `awaitingReply`.
  */
 function sidebarConversation(value: Listed): SidebarConversation {
@@ -116,7 +116,6 @@ function sidebarConversation(value: Listed): SidebarConversation {
 			typeof row.contextProjectName === "string"
 				? row.contextProjectName
 				: null,
-		unreadCount: typeof row.unreadCount === "number" ? row.unreadCount : 0,
 	};
 }
 
@@ -199,11 +198,7 @@ export function AppSidebar({
 							</SidebarMenuButton>
 						</SidebarMenuItem>
 						{activeProjects.map((project) => (
-							<ProjectItem
-								key={project.id}
-								project={project}
-								threads={rows.filter((row) => row.projectId === project.id)}
-							/>
+							<ProjectItem key={project.id} project={project} />
 						))}
 					</SidebarMenu>
 				</SidebarGroup>
@@ -212,11 +207,7 @@ export function AppSidebar({
 						<SidebarGroupLabel>{m.project_archived()}</SidebarGroupLabel>
 						<SidebarMenu>
 							{archivedProjects.map((project) => (
-								<ProjectItem
-									key={project.id}
-									project={project}
-									threads={rows.filter((row) => row.projectId === project.id)}
-								/>
+								<ProjectItem key={project.id} project={project} />
 							))}
 						</SidebarMenu>
 					</SidebarGroup>
@@ -224,6 +215,7 @@ export function AppSidebar({
 				<SidebarGroup>
 					<SidebarGroupLabel>{m.conversations()}</SidebarGroupLabel>
 					<SidebarMenu>
+						{/* old Project Threads have a projectId; private Project Conversations do not */}
 						{rows
 							.filter((row) => row.projectId === null)
 							.map((row) => (
@@ -239,19 +231,12 @@ export function AppSidebar({
 	);
 }
 
-/** A Project in the sidebar: its Threads, Issues and Activity, rather than every Conversation it holds. */
-function ProjectItem({
-	project,
-	threads,
-}: {
-	project: Project;
-	threads: SidebarConversation[];
-}) {
+/** A Project in the sidebar: its Issues and Activity. */
+function ProjectItem({ project }: { project: Project }) {
 	const params = useParams({ strict: false });
 	const { searchStr } = useLocation();
 	const active = params.projectId === project.id;
 	const tab = active ? new URLSearchParams(searchStr).get("tab") : null;
-	const unread = threads.reduce((sum, thread) => sum + thread.unreadCount, 0);
 	// controlled: opening the Project's page expands it without changing an uncontrolled default
 	const [open, setOpen] = useState(active);
 	useEffect(() => {
@@ -266,30 +251,12 @@ function ProjectItem({
 			<CollapsibleTrigger render={<SidebarMenuButton isActive={active} />}>
 				<FolderKanbanIcon className="text-muted-foreground" />
 				<span className="truncate">{project.name}</span>
-				<UnreadMark unread={unread > 0} awaitingReply={false} />
 			</CollapsibleTrigger>
 			<CollapsibleContent>
 				<SidebarMenuSub>
 					<SidebarMenuSubItem>
 						<SidebarMenuSubButton
-							isActive={active && (tab === null || tab === "threads")}
-							render={
-								<Link
-									to="/projects/$projectId"
-									params={{ projectId: project.id }}
-									search={{ tab: "threads" }}
-								/>
-							}
-						>
-							<span className="truncate">{m.project_tab_threads()}</span>
-							{unread > 0 && (
-								<span className="ml-auto size-2 shrink-0 rounded-full bg-foreground" />
-							)}
-						</SidebarMenuSubButton>
-					</SidebarMenuSubItem>
-					<SidebarMenuSubItem>
-						<SidebarMenuSubButton
-							isActive={active && tab === "issues"}
+							isActive={active && (tab === null || tab === "issues")}
 							render={
 								<Link
 									to="/projects/$projectId"

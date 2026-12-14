@@ -47,7 +47,6 @@ export function IssueList({
 						<TableHead>{m.issue_priority()}</TableHead>
 						<TableHead>{m.issue_participants()}</TableHead>
 						<TableHead className="text-right">{m.board_links()}</TableHead>
-						<TableHead className="text-right">{m.board_threads()}</TableHead>
 						<TableHead className="text-right">{m.board_updated()}</TableHead>
 					</TableRow>
 				</TableHeader>
@@ -77,9 +76,6 @@ export function IssueList({
 								{names(issue) || m.issue_participants_none()}
 							</TableCell>
 							<TableCell className="text-right">{issue.links.length}</TableCell>
-							<TableCell className="text-right">
-								{issue.threads.length}
-							</TableCell>
 							<TableCell className="text-right text-xs text-muted-foreground">
 								{threadTime(issue.issue.updatedAt, locale)}
 							</TableCell>

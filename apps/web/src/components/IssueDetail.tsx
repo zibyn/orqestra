@@ -56,7 +56,6 @@ const eventLabels: Record<string, () => string> = {
 	status_changed: m.activity_status_changed,
 	issue_participant_added: m.activity_issue_participant_added,
 	issue_participant_removed: m.activity_issue_participant_removed,
-	thread_linked: m.activity_thread_linked,
 };
 
 /** An Issue's page: its fields, Participants, Assign to Agent, comments, Links and Activity. */
@@ -534,7 +533,7 @@ export function IssueDetailView({
 								);
 							}}
 						>
-							{m.thread_participants_add_button()}
+							{m.issue_participants_add_button()}
 						</Button>
 					</div>
 				)}

@@ -41,12 +41,14 @@ export function InboxView({
 	items,
 	projects,
 	titles,
+	issueByConversation,
 	filter,
 	onFilter,
 }: {
 	items: AttentionItem[];
 	projects: { id: string; name: string }[];
 	titles: Record<string, string>;
+	issueByConversation: Record<string, string>;
 	filter: InboxFilter;
 	onFilter: (filter: InboxFilter) => void;
 }) {
@@ -218,6 +220,13 @@ export function InboxView({
 											: undefined
 									}
 									title={inboxTitle(item, titles)}
+									issueId={
+										item.subjectKind === "issue"
+											? item.subjectId
+											: item.conversationId
+												? issueByConversation[item.conversationId]
+												: undefined
+									}
 									locale={locale}
 								/>
 							</li>
@@ -237,11 +246,10 @@ export function InboxView({
 	);
 }
 
-/** The Thread or Issue title an Attention is about, when the loader found it. */
+/** The Issue or Conversation title an Attention is about, when the loader found it. */
 function inboxTitle(item: AttentionItem, titles: Record<string, string>) {
-	// an Issue subject opens (and reads) by the Issue, even when the Thread it sits in is not readable
 	if (item.subjectKind === "issue") return titles[`issue:${item.subjectId}`];
-	if (item.conversationId) return titles[`thread:${item.conversationId}`];
+	if (item.conversationId) return titles[`conversation:${item.conversationId}`];
 	return titles[`${item.subjectKind}:${item.subjectId}`];
 }
 
@@ -250,11 +258,14 @@ function InboxRow({
 	item,
 	projectName,
 	title,
+	issueId,
 	locale,
 }: {
 	item: AttentionItem;
 	projectName?: string;
 	title?: string;
+	/** The Issue an Issue comment's hidden Conversation belongs to. */
+	issueId?: string;
 	locale: string;
 }) {
 	const router = useRouter();
@@ -296,23 +307,23 @@ function InboxRow({
 		unread && "bg-muted/40",
 	);
 
-	// an Issue subject goes to the Issue: an Issue Participant need not be a Thread participant
-	if (item.projectId && item.subjectKind === "issue")
+	// an Issue subject opens by the Issue, even when the Conversation it sits in is not readable
+	if (item.projectId && issueId)
 		return (
 			<Link
 				to="/projects/$projectId/issues/$issueId"
-				params={{ projectId: item.projectId, issueId: item.subjectId }}
+				params={{ projectId: item.projectId, issueId }}
 				className={className}
 				onClick={markRead}
 			>
 				{body}
 			</Link>
 		);
-	if (item.projectId && item.conversationId)
+	if (item.conversationId)
 		return (
 			<Link
-				to="/projects/$projectId/threads/$threadId"
-				params={{ projectId: item.projectId, threadId: item.conversationId }}
+				to="/c/$conversationId"
+				params={{ conversationId: item.conversationId }}
 				className={className}
 				onClick={markRead}
 			>

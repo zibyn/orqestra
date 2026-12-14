@@ -37,7 +37,6 @@ import { Route as ConsoleUsersRouteImport } from './routes/console/users'
 import { Route as AppCConversationIdRouteImport } from './routes/_app/c.$conversationId'
 import { Route as AppProjectsProjectIdRouteImport } from './routes/_app/projects_.$projectId'
 import { Route as AppProjectsProjectIdIssuesIssueIdRouteImport } from './routes/_app/projects_.$projectId_.issues.$issueId'
-import { Route as AppProjectsProjectIdThreadsThreadIdRouteImport } from './routes/_app/projects_.$projectId_.threads.$threadId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -179,12 +178,6 @@ const AppProjectsProjectIdIssuesIssueIdRoute =
     path: '/projects/$projectId/issues/$issueId',
     getParentRoute: () => AppRoute,
   } as any)
-const AppProjectsProjectIdThreadsThreadIdRoute =
-  AppProjectsProjectIdThreadsThreadIdRouteImport.update({
-    id: '/projects_/$projectId_/threads/$threadId',
-    path: '/projects/$projectId/threads/$threadId',
-    getParentRoute: () => AppRoute,
-  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -214,7 +207,6 @@ export interface FileRoutesByFullPath {
   '/c/$conversationId': typeof AppCConversationIdRoute
   '/projects/$projectId': typeof AppProjectsProjectIdRoute
   '/projects/$projectId/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
-  '/projects/$projectId/threads/$threadId': typeof AppProjectsProjectIdThreadsThreadIdRoute
 }
 export interface FileRoutesByTo {
   '/connections': typeof AppConnectionsRoute
@@ -243,7 +235,6 @@ export interface FileRoutesByTo {
   '/c/$conversationId': typeof AppCConversationIdRoute
   '/projects/$projectId': typeof AppProjectsProjectIdRoute
   '/projects/$projectId/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
-  '/projects/$projectId/threads/$threadId': typeof AppProjectsProjectIdThreadsThreadIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -275,7 +266,6 @@ export interface FileRoutesById {
   '/_app/c/$conversationId': typeof AppCConversationIdRoute
   '/_app/projects_/$projectId': typeof AppProjectsProjectIdRoute
   '/_app/projects_/$projectId_/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
-  '/_app/projects_/$projectId_/threads/$threadId': typeof AppProjectsProjectIdThreadsThreadIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -307,7 +297,6 @@ export interface FileRouteTypes {
     | '/c/$conversationId'
     | '/projects/$projectId'
     | '/projects/$projectId/issues/$issueId'
-    | '/projects/$projectId/threads/$threadId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/connections'
@@ -336,7 +325,6 @@ export interface FileRouteTypes {
     | '/c/$conversationId'
     | '/projects/$projectId'
     | '/projects/$projectId/issues/$issueId'
-    | '/projects/$projectId/threads/$threadId'
   id:
     | '__root__'
     | '/_app'
@@ -367,7 +355,6 @@ export interface FileRouteTypes {
     | '/_app/c/$conversationId'
     | '/_app/projects_/$projectId'
     | '/_app/projects_/$projectId_/issues/$issueId'
-    | '/_app/projects_/$projectId_/threads/$threadId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -573,13 +560,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppProjectsProjectIdIssuesIssueIdRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/projects_/$projectId_/threads/$threadId': {
-      id: '/_app/projects_/$projectId_/threads/$threadId'
-      path: '/projects/$projectId/threads/$threadId'
-      fullPath: '/projects/$projectId/threads/$threadId'
-      preLoaderRoute: typeof AppProjectsProjectIdThreadsThreadIdRouteImport
-      parentRoute: typeof AppRoute
-    }
   }
 }
 
@@ -596,7 +576,6 @@ interface AppRouteChildren {
   AppCConversationIdRoute: typeof AppCConversationIdRoute
   AppProjectsProjectIdRoute: typeof AppProjectsProjectIdRoute
   AppProjectsProjectIdIssuesIssueIdRoute: typeof AppProjectsProjectIdIssuesIssueIdRoute
-  AppProjectsProjectIdThreadsThreadIdRoute: typeof AppProjectsProjectIdThreadsThreadIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -613,8 +592,6 @@ const AppRouteChildren: AppRouteChildren = {
   AppProjectsProjectIdRoute: AppProjectsProjectIdRoute,
   AppProjectsProjectIdIssuesIssueIdRoute:
     AppProjectsProjectIdIssuesIssueIdRoute,
-  AppProjectsProjectIdThreadsThreadIdRoute:
-    AppProjectsProjectIdThreadsThreadIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
@@ -663,12 +640,3 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-  }
-}
