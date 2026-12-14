@@ -408,11 +408,10 @@ export const issueRelation = pgTable(
 			"issue_relation_created_by_kind",
 			sql`${table.createdByKind} in ('user', 'agent')`,
 		),
-		uniqueIndex("issue_relation_pair_kind_unique").on(
+		uniqueIndex("issue_relation_pair_unique").on(
 			table.projectId,
 			sql`least(${table.issueId}, ${table.relatedIssueId})`,
 			sql`greatest(${table.issueId}, ${table.relatedIssueId})`,
-			table.kind,
 		),
 		index("issue_relation_issue_idx").on(table.issueId),
 		index("issue_relation_related_issue_idx").on(table.relatedIssueId),

@@ -16,7 +16,6 @@ const {
 	listActivity,
 	listIssueTypes,
 	listIssues,
-	listParticipants,
 	listStatuses,
 	removeParticipant,
 	addParticipant,
@@ -32,7 +31,9 @@ const limitIssuesTo = (maxIssuesPerProject: number) =>
 			max_projects_per_user, max_collaborators_per_project, max_issues_per_project)
 			values (1, 10, 3600, 10, 50, 1800, 2, '{"mode":"unlimited"}', 'UTC', 20, 20, ${maxIssuesPerProject})`,
 	);
-const { createIssue, createIssueIn, getIssue } = await import("./issues.ts");
+const { createIssue, createIssueIn, getIssue, listParticipants } = await import(
+	"./issues.ts"
+);
 
 /** A User who has signed in at least once, as the email lookup reads them. */
 const addUser = (id: string, email: string | null) =>
@@ -886,6 +887,84 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				parentId: parent.id,
 			}),
 		).rejects.toMatchObject({ field: "parentId", code: "parent_limit" });
+	});
+
+	it("rejects a cycle and writes canonical parent ids when ids are given in uppercase", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const root = await createIssue("user", "owner", projectId, {
+			title: "Root",
+		});
+		const child = await createIssue("user", "owner", projectId, {
+			title: "Child",
+			parentId: root.id,
+		});
+		const grandchild = await createIssue("user", "owner", projectId, {
+			title: "Grandchild",
+			parentId: child.id,
+		});
+		const other = await createIssue("user", "owner", projectId, {
+			title: "Other",
+		});
+
+		await expect(
+			updateIssue("user", "owner", projectId, root.id.toUpperCase(), {
+				parentId: grandchild.id.toUpperCase(),
+			}),
+		).rejects.toMatchObject({ field: "parentId", code: "parent_cycle" });
+
+		const attached = await updateIssue(
+			"user",
+			"owner",
+			projectId,
+			child.id.toUpperCase(),
+			{ parentId: other.id.toUpperCase() },
+		);
+		expect(attached).toEqual(
+			expect.objectContaining({ id: child.id, parentId: other.id }),
+		);
+		let events = (await getIssue("user", "owner", projectId, child.id)).activity
+			.filter((event) => event.kind === "issue_parent_changed")
+			.map((event) => event.payload);
+		expect(events).toEqual([{ from: root.id, to: other.id }]);
+
+		// setting the same parent with a different spelling is not a change
+		await updateIssue("user", "owner", projectId, child.id.toUpperCase(), {
+			parentId: other.id.toUpperCase(),
+		});
+		events = (await getIssue("user", "owner", projectId, child.id)).activity
+			.filter((event) => event.kind === "issue_parent_changed")
+			.map((event) => event.payload);
+		expect(events).toEqual([{ from: root.id, to: other.id }]);
+	});
+
+	it("rejects a cycle under concurrent opposite-direction parent moves", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		const a = await createIssue("user", "owner", projectId, { title: "A" });
+		const b = await createIssue("user", "owner", projectId, { title: "B" });
+
+		const outcomes = await Promise.all([
+			updateIssue("user", "owner", projectId, a.id, { parentId: b.id }).then(
+				() => "ok" as const,
+				(error: unknown) => error,
+			),
+			updateIssue("user", "owner", projectId, b.id, { parentId: a.id }).then(
+				() => "ok" as const,
+				(error: unknown) => error,
+			),
+		]);
+		expect(outcomes.filter((outcome) => outcome === "ok")).toHaveLength(1);
+		const failure = outcomes.find((outcome) => outcome !== "ok");
+		expect(failure).toMatchObject({ field: "parentId", code: "parent_cycle" });
+
+		const [savedA, savedB] = await Promise.all([
+			getIssue("user", "owner", projectId, a.id),
+			getIssue("user", "owner", projectId, b.id),
+		]);
+		const parents = [
+			[savedA.issue.id, savedA.issue.parentId],
+			[savedB.issue.id, savedB.issue.parentId],
+		];
+		expect(parents.filter(([, parentId]) => parentId !== null)).toHaveLength(1);
 	});
 
 	it("writes status_changed only when the Status actually moves", async () => {
