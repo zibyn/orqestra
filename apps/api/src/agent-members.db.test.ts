@@ -8,6 +8,7 @@ import {
 } from "@orqestra/conversations";
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
+import * as schema from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
 import { createApp, type User } from "./app.ts";
 import { type Capabilities, createCapabilities } from "./capabilities.ts";
@@ -194,6 +195,9 @@ describe.skipIf(!url)("Agent members through the api", () => {
 				role: "editor",
 				sponsorUserId: "ada",
 				sponsorName: "Ada",
+				status: "idle",
+				activeCount: 0,
+				totalCount: 0,
 			},
 			{
 				projectId: paper,
@@ -205,6 +209,9 @@ describe.skipIf(!url)("Agent members through the api", () => {
 				role: "viewer",
 				sponsorUserId: "owner",
 				sponsorName: "Owner",
+				status: "idle",
+				activeCount: 0,
+				totalCount: 0,
 			},
 		]);
 	});
@@ -239,8 +246,74 @@ describe.skipIf(!url)("Agent members through the api", () => {
 				role: "viewer",
 				sponsorUserId: "owner",
 				sponsorName: "Owner",
+				status: "idle",
+				activeCount: 0,
+				totalCount: 0,
 			},
 		]);
+	});
+
+	it("includes each Member's aggregated status and counts across more than 100 sessions, defaulting to idle", async () => {
+		await addUser(owner);
+		expect(
+			await config.agents.save({
+				id: "zeta",
+				create: true,
+				definition: definition("Zeta Agent", "Zeta"),
+			}),
+		).toEqual({ errors: {} });
+		expect(
+			await config.agents.save({
+				id: "alpha",
+				create: true,
+				definition: definition("Alpha Agent", "Alpha"),
+			}),
+		).toEqual({ errors: {} });
+		const ownerCall = app(owner);
+		const paper = (await ownerCall("POST", "/api/projects", { name: "Paper" }))
+			.body.id as string;
+		for (const [agentId, role] of [
+			["zeta", "editor"],
+			["alpha", "viewer"],
+		] as const)
+			await ownerCall("POST", `/api/projects/${paper}/members`, {
+				kind: "agent",
+				agentId,
+				role,
+			});
+		await db.insert(schema.conversation).values(
+			Array.from({ length: 101 }, (_, index) => ({
+				userId: "owner",
+				actorId: "owner",
+				contextProjectId: paper,
+				agentId: "zeta",
+				title: `idle ${index}`,
+				updatedAt: new Date(Date.UTC(2026, 0, 2, 0, 0, index)),
+			})),
+		);
+		await db.insert(schema.conversation).values({
+			userId: "owner",
+			actorId: "owner",
+			contextProjectId: paper,
+			agentId: "zeta",
+			title: "older waiting",
+			awaitingReply: true,
+			updatedAt: new Date("2026-01-01T00:00:00Z"),
+		});
+
+		const listed = await ownerCall("GET", "/api/agents/members");
+		expect(listed.status).toBe(200);
+		const rows = listed.body as Array<Record<string, unknown>>;
+		expect(rows.find((row) => row.agentId === "zeta")).toMatchObject({
+			status: "waiting",
+			activeCount: 1,
+			totalCount: 102,
+		});
+		expect(rows.find((row) => row.agentId === "alpha")).toMatchObject({
+			status: "idle",
+			activeCount: 0,
+			totalCount: 0,
+		});
 	});
 
 	it("is 401 signed out", async () => {

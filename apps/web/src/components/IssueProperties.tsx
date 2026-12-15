@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { BotIcon, ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
 import { Fragment, useState } from "react";
+import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { IssueFieldInputs, IssuePicker } from "#/components/IssueForm";
 import { IssueRelations } from "#/components/IssueRelations";
 import { Links } from "#/components/Links";
@@ -35,11 +36,9 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { Separator } from "#/components/ui/separator";
-import { Spinner } from "#/components/ui/spinner";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
-	agentStatusLabels,
 	type IssueAgentStatus,
 	type IssueDetail,
 	type IssueFieldValue,
@@ -56,7 +55,6 @@ import {
 	typeLabel,
 } from "#/lib/issues";
 import { type ActorKind, memberName, threadTime } from "#/lib/threads";
-import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -545,27 +543,10 @@ export function IssueProperties({
 								<span className="min-w-0 truncate text-sm">
 									{assignedAgentName}
 								</span>
-								<Badge
-									variant="outline"
+								<AgentStatusBadge
+									status={agentStatus}
 									title={m.issue_agent_status_title()}
-									className="gap-1.5"
-								>
-									{agentStatus === "running" ? (
-										<Spinner className="text-signal" />
-									) : (
-										<span
-											className={cn(
-												"size-1.5 rounded-full",
-												agentStatus === "failed"
-													? "bg-destructive"
-													: agentStatus === "waiting"
-														? "bg-warning"
-														: "bg-muted-foreground/50",
-											)}
-										/>
-									)}
-									{agentStatusLabels[agentStatus]()}
-								</Badge>
+								/>
 								{agentSponsor && (
 									<span className="text-xs text-muted-foreground">
 										{m.issue_agent_sponsor({ name: agentSponsor })}

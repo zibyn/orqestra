@@ -17,6 +17,7 @@ import {
 	PopoverTrigger,
 } from "#/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
+import { issuePropertyLabels } from "#/lib/labels";
 import {
 	type IssueDisplayProperty,
 	type IssueGrouping,
@@ -43,14 +44,6 @@ const orderings: { value: IssueOrdering; label: () => string }[] = [
 	{ value: "created", label: m.issue_order_created },
 	{ value: "priority", label: m.issue_order_priority },
 ];
-
-const propertyLabels: Record<IssueDisplayProperty, () => string> = {
-	status: m.issue_status,
-	priority: m.issue_priority,
-	participants: m.issue_participants,
-	links: m.board_links,
-	updated: m.board_updated,
-};
 
 /** The Display options popover: layout, grouping, ordering and which row properties show. */
 export function IssueDisplayOptions({
@@ -158,7 +151,7 @@ export function IssueDisplayOptions({
 									htmlFor={`display-property-${property}`}
 									className="font-normal"
 								>
-									{propertyLabels[property]()}
+									{issuePropertyLabels[property]()}
 								</FieldLabel>
 							</Field>
 						))}

@@ -11,6 +11,7 @@ import {
 	InboxIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { PageFrame } from "#/components/PageFrame";
 import { RouteError } from "#/components/RouteState";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -39,18 +40,14 @@ import {
 	type AgentMember,
 	type AgentRun,
 	type AgentRunStatus,
-	type AgentRunSummary,
 	agentRunStatuses,
 	agentRunStatusLabels,
-	agentRunSummaryKey,
 	agentRunTitle,
-	agentStatusDotClasses,
 	isAgentRunStatus,
-	summarizeAgentRuns,
 } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
+import { roleLabels } from "#/lib/labels";
 import { threadTime } from "#/lib/threads";
-import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -109,15 +106,11 @@ export const Route = createFileRoute("/_app/agents")({
 	}),
 	loader: async ({ deps }): Promise<AgentsData> => {
 		if (deps.tab === "team") {
-			const [members, page] = await Promise.all([
-				ok(api().api.agents.members.get()),
-				ok(api().api.agents.runs.get({ query: { limit: 100 } })),
-			]);
+			const members = await ok(api().api.agents.members.get());
 			return {
 				tab: "team",
 				members: members as unknown as AgentMember[],
-				items: page.items as unknown as AgentRun[],
-				next: page.next,
+				items: [],
 			};
 		}
 		const page = await ok(
@@ -157,7 +150,6 @@ function AgentsPage() {
 			? [...data.items, ...active.items]
 			: data.items;
 	const next = data.tab === "sessions" && active ? active.next : data.next;
-	const summaries = summarizeAgentRuns(data.items);
 
 	const loadMore = async () => {
 		if (!next || active?.loading) return;
@@ -272,20 +264,11 @@ function AgentsPage() {
 				<TabsContent value="team" className="flex flex-col gap-4">
 					{data.members.length ? (
 						<ul className="flex flex-col divide-y rounded-xl border">
-							{data.members.map((member) => {
-								const summary = summaries[
-									agentRunSummaryKey(member.projectId, member.agentId)
-								] ?? {
-									status: "idle",
-									activeCount: 0,
-									totalCount: 0,
-								};
-								return (
-									<li key={`${member.projectId}:${member.agentId}`}>
-										<AgentMemberRow member={member} summary={summary} />
-									</li>
-								);
-							})}
+							{data.members.map((member) => (
+								<li key={`${member.projectId}:${member.agentId}`}>
+									<AgentMemberRow member={member} />
+								</li>
+							))}
 						</ul>
 					) : (
 						<Empty className="border">
@@ -493,19 +476,8 @@ function AgentsPage() {
 	);
 }
 
-const memberRoleLabels: Record<AgentMember["role"], () => string> = {
-	editor: m.project_role_editor,
-	viewer: m.project_role_viewer,
-};
-
 /** One Agent teammate: who it is, where it works, who sponsors it, and what it is doing now. */
-function AgentMemberRow({
-	member,
-	summary,
-}: {
-	member: AgentMember;
-	summary: AgentRunSummary;
-}) {
+function AgentMemberRow({ member }: { member: AgentMember }) {
 	return (
 		<div className="flex flex-wrap items-start justify-between gap-2 px-4 py-3">
 			<div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -520,7 +492,7 @@ function AgentMemberRow({
 						<BotIcon className="size-4 shrink-0" />
 						<span className="truncate">{member.agentName}</span>
 					</Link>
-					<Badge variant="outline">{memberRoleLabels[member.role]()}</Badge>
+					<Badge variant="outline">{roleLabels[member.role]()}</Badge>
 					{member.projectState === "archived" && (
 						<Badge variant="secondary">{m.agents_archived()}</Badge>
 					)}
@@ -542,25 +514,16 @@ function AgentMemberRow({
 					<span>{m.member_sponsor_of({ name: member.sponsorName })}</span>
 					<span>
 						{m.agents_team_sessions({
-							active: summary.activeCount,
-							total: summary.totalCount,
+							active: member.activeCount,
+							total: member.totalCount,
 						})}
 					</span>
 				</div>
 			</div>
-			<Badge
-				variant="outline"
+			<AgentStatusBadge
+				status={member.status}
 				title={m.issue_agent_status_title()}
-				className="gap-1.5"
-			>
-				<span
-					className={cn(
-						"size-1.5 rounded-full",
-						agentStatusDotClasses[summary.status],
-					)}
-				/>
-				{agentRunStatusLabels[summary.status]()}
-			</Badge>
+			/>
 		</div>
 	);
 }
@@ -599,15 +562,7 @@ function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 				</span>
 			</div>
 			<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-				<Badge variant="outline" className="gap-1.5">
-					<span
-						className={cn(
-							"size-1.5 rounded-full",
-							agentStatusDotClasses[run.status],
-						)}
-					/>
-					{agentRunStatusLabels[run.status]()}
-				</Badge>
+				<AgentStatusBadge status={run.status} />
 				{run.status === "waiting" && <span>{m.agents_waiting_reason()}</span>}
 				{failure && <span className="text-destructive">{failure}</span>}
 			</div>

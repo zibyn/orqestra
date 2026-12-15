@@ -11,6 +11,7 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import { healthLabels, type ProjectUpdateHealth } from "#/lib/labels";
 import {
 	type ActivityEvent,
 	type IssueSummary,
@@ -47,12 +48,6 @@ const kindLabels: Record<string, () => string> = {
 	agent_config_changed: m.activity_agent_config_changed,
 };
 
-const healthLabels: Record<string, () => string> = {
-	on_track: m.project_update_health_on_track,
-	at_risk: m.project_update_health_at_risk,
-	off_track: m.project_update_health_off_track,
-};
-
 export const activityKindLabel = (kind: string) =>
 	(kindLabels[kind] ?? (() => kind))();
 
@@ -85,7 +80,7 @@ export function activitySubjectTitle(
 	if (event.subjectKind === "project_update") {
 		const health = payload.health;
 		return typeof health === "string" && health in healthLabels
-			? healthLabels[health]()
+			? healthLabels[health as ProjectUpdateHealth]()
 			: m.project_update_label();
 	}
 	return (

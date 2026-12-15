@@ -72,6 +72,7 @@ import {
 	formErrorMessage,
 } from "#/lib/form-errors";
 import { memberLabel, type ProjectMember, throwEdenError } from "#/lib/issues";
+import { roleLabels } from "#/lib/labels";
 import { m } from "#/paraglide/messages";
 
 type MemberRole = "editor" | "viewer";
@@ -79,15 +80,9 @@ type AddMode = "user" | "agent";
 type AgentOption = { id: string; name: string; pickable: boolean };
 type MemberDialog = { kind: "transfer" | "remove"; member: ProjectMember };
 
-const roleLabels: Record<ProjectMember["role"], () => string> = {
-	owner: m.project_role_owner,
-	editor: m.project_role_editor,
-	viewer: m.project_role_viewer,
-};
-
 const roles: { value: MemberRole; label: () => string }[] = [
-	{ value: "editor", label: m.project_role_editor },
-	{ value: "viewer", label: m.project_role_viewer },
+	{ value: "editor", label: roleLabels.editor },
+	{ value: "viewer", label: roleLabels.viewer },
 ];
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

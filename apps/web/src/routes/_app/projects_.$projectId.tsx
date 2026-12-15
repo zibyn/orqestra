@@ -52,13 +52,10 @@ import {
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { ViewTabs } from "#/components/ViewTabs";
-import {
-	type AgentRun,
-	type AgentRunStatus,
-	summarizeAgentRuns,
-} from "#/lib/agents";
+import type { AgentMember, AgentRunStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import type { IssueListSummary, TypeFields } from "#/lib/issues";
+import { roleLabels } from "#/lib/labels";
 import {
 	contentTabs,
 	contextTabs,
@@ -133,13 +130,9 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			).then((agentConfigEntries) => Object.fromEntries(agentConfigEntries)),
 		);
 		// Agent status is presence only: a failed read leaves the Overview working, with every Agent idle
-		const agentRunsCall = ok(
-			api().api.agents.runs.get({
-				query: { projectId: params.projectId, limit: 100 },
-			}),
-		).then(
-			(page) => page.items as unknown as AgentRun[],
-			() => [] as AgentRun[],
+		const agentMembersCall = ok(api().api.agents.members.get()).then(
+			(rows) => rows as unknown as AgentMember[],
+			() => [] as AgentMember[],
 		);
 		void typeFieldsCall.catch(() => {});
 		void agentConfigsCall.catch(() => {});
@@ -156,7 +149,7 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			templates,
 			typeFields,
 			agentConfigs,
-			agentRuns,
+			agentMembers,
 		] = await Promise.all([
 			membersCall,
 			ok(projectApi.issues.get({ query: { limit: 100 } })),
@@ -170,12 +163,13 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			ok(projectApi["issue-templates"].get()),
 			typeFieldsCall,
 			agentConfigsCall,
-			agentRunsCall,
+			agentMembersCall,
 		]);
 		const issues: IssueListSummary[] = issuePage.issues;
 		const agentStatuses: Record<string, AgentRunStatus> = {};
-		for (const [key, summary] of Object.entries(summarizeAgentRuns(agentRuns)))
-			agentStatuses[key] = summary.status;
+		for (const member of agentMembers)
+			if (member.projectId === params.projectId)
+				agentStatuses[member.agentId] = member.status;
 		return {
 			project: project.data,
 			members,
@@ -198,12 +192,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 });
 
 const app = getRouteApi("/_app");
-
-const roleLabels = {
-	owner: m.project_role_owner,
-	editor: m.project_role_editor,
-	viewer: m.project_role_viewer,
-};
 
 function ProjectView() {
 	const {

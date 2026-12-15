@@ -47,6 +47,12 @@ import { Textarea } from "#/components/ui/textarea";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
+import {
+	healthClasses,
+	healthLabels,
+	type ProjectUpdateHealth,
+	roleLabels,
+} from "#/lib/labels";
 import { errorText } from "#/lib/save-errors";
 import { threadTime } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
@@ -57,8 +63,6 @@ export const Route = createFileRoute("/_app/projects")({
 });
 
 const app = getRouteApi("/_app");
-
-type Health = "on_track" | "at_risk" | "off_track";
 
 type ListedProject = {
 	id: string;
@@ -71,26 +75,8 @@ type ListedProject = {
 	agentMemberCount: number;
 	issueCount: number;
 	openIssueCount: number;
-	latestUpdateHealth: Health | null;
+	latestUpdateHealth: ProjectUpdateHealth | null;
 	latestUpdateAt: Date | string | null;
-};
-
-const roleLabels: Record<ListedProject["role"], () => string> = {
-	owner: m.project_role_owner,
-	editor: m.project_role_editor,
-	viewer: m.project_role_viewer,
-};
-
-const healthLabels: Record<Health, () => string> = {
-	on_track: m.project_update_health_on_track,
-	at_risk: m.project_update_health_at_risk,
-	off_track: m.project_update_health_off_track,
-};
-
-const healthClasses: Record<Health, string> = {
-	on_track: "border-success/40 text-success",
-	at_risk: "border-warning/40 text-warning",
-	off_track: "",
 };
 
 function HealthBadge({
@@ -99,7 +85,7 @@ function HealthBadge({
 	locale,
 	timeZone,
 }: {
-	health: Health | null;
+	health: ProjectUpdateHealth | null;
 	at: Date | string | null;
 	locale: string;
 	timeZone: string;

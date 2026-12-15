@@ -15,19 +15,14 @@ import {
 	type ProjectMember,
 	priorityLabels,
 } from "#/lib/issues";
+import { issuePropertyLabels } from "#/lib/labels";
 import type { IssueDisplayProperty, IssueGroup } from "#/lib/project-view";
 import { memberName, threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
-export const issuePropertyLabels: Record<IssueDisplayProperty, () => string> = {
-	status: m.issue_status,
-	priority: m.issue_priority,
-	participants: m.issue_participants,
-	links: m.board_links,
-	updated: m.board_updated,
-};
+export { issuePropertyLabels };
 
 /**
  * One Issue as a list row: its Type, number and title link, sub-issue progress and the Display properties it

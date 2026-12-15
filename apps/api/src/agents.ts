@@ -39,11 +39,18 @@ export const agentRuns = (
 		.use(signedIn)
 		.derive(signedInOnly)
 		.get("/members", async ({ user }) => {
-			const rows = await listAgentMembers(user.id);
+			const [rows, summaries, current] = await Promise.all([
+				listAgentMembers(user.id),
+				conversations.summarizeAgentRuns(user.id),
+				agents.current(),
+			]);
 			const definitions = new Map(
-				(await agents.current()).agents.map((definition) => [
-					definition.id,
-					definition,
+				current.agents.map((definition) => [definition.id, definition]),
+			);
+			const summaryOf = new Map(
+				summaries.map((summary) => [
+					`${summary.projectId}:${summary.agentId}`,
+					summary,
 				]),
 			);
 			// keep the Projects' order from the roster query; within a Project, sort by Agent name
@@ -54,10 +61,14 @@ export const agentRuns = (
 			return rows
 				.map((row) => {
 					const definition = definitions.get(row.agentId);
+					const summary = summaryOf.get(`${row.projectId}:${row.agentId}`);
 					return {
 						...row,
 						agentName: definition?.name ?? row.agentId,
 						agentDescription: definition?.description ?? "",
+						status: summary?.status ?? "idle",
+						activeCount: summary?.activeCount ?? 0,
+						totalCount: summary?.totalCount ?? 0,
 					};
 				})
 				.sort(

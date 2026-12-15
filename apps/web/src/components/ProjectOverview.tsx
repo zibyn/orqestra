@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { Fragment, useState } from "react";
 import { z } from "zod";
+import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import {
 	activityKindLabel,
@@ -70,14 +71,16 @@ import {
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { useTimeZone } from "#/hooks/use-time-zone";
-import {
-	type AgentRunStatus,
-	agentRunSummaryKey,
-	agentStatusDotClasses,
-} from "#/lib/agents";
+import type { AgentRunStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage } from "#/lib/form-errors";
-import { agentStatusLabels, memberLabel, statusTypeLabels } from "#/lib/issues";
+import { memberLabel, statusTypeLabels } from "#/lib/issues";
+import {
+	healthClasses,
+	healthLabels,
+	type ProjectUpdateHealth,
+	roleLabels,
+} from "#/lib/labels";
 import {
 	type ActivityEvent,
 	type IssueSummary,
@@ -85,11 +88,8 @@ import {
 	type ProjectMember,
 	threadTime,
 } from "#/lib/threads";
-import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-export type ProjectUpdateHealth = "on_track" | "at_risk" | "off_track";
 
 export type ProjectUpdate = {
 	id: string;
@@ -110,24 +110,6 @@ export type ProjectIssueStats = {
 };
 
 const healthOrder: ProjectUpdateHealth[] = ["on_track", "at_risk", "off_track"];
-
-const healthLabels: Record<ProjectUpdateHealth, () => string> = {
-	on_track: m.project_update_health_on_track,
-	at_risk: m.project_update_health_at_risk,
-	off_track: m.project_update_health_off_track,
-};
-
-const healthClasses: Record<ProjectUpdateHealth, string> = {
-	on_track: "border-success/40 text-success",
-	at_risk: "border-warning/40 text-warning",
-	off_track: "",
-};
-
-const roleLabels: Record<ProjectMember["role"], () => string> = {
-	owner: m.project_role_owner,
-	editor: m.project_role_editor,
-	viewer: m.project_role_viewer,
-};
 
 const updateErrorTexts: Record<string, () => string> = {
 	invalid: m.project_update_error_invalid,
@@ -286,7 +268,7 @@ export function ProjectOverview({
 		return member ? memberLabel(member) : id;
 	};
 	const agentStatusOf = (member: ProjectMember) =>
-		agentStatuses[agentRunSummaryKey(project.id, member.actorId)] ?? "idle";
+		agentStatuses[member.actorId] ?? "idle";
 
 	async function loadMore() {
 		if (!nextCursor || loadingMore) return;
@@ -687,19 +669,10 @@ export function ProjectOverview({
 															<BotIcon />
 															{m.member_agent_badge()}
 														</Badge>
-														<Badge
-															variant="outline"
+														<AgentStatusBadge
+															status={agentStatusOf(member)}
 															title={m.issue_agent_status_title()}
-															className="gap-1.5"
-														>
-															<span
-																className={cn(
-																	"size-1.5 rounded-full",
-																	agentStatusDotClasses[agentStatusOf(member)],
-																)}
-															/>
-															{agentStatusLabels[agentStatusOf(member)]()}
-														</Badge>
+														/>
 													</>
 												)}
 											</div>

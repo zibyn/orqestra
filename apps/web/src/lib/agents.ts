@@ -56,45 +56,11 @@ export type AgentMember = {
 	role: "editor" | "viewer";
 	sponsorUserId: string;
 	sponsorName: string;
-};
-
-/** What an Agent's visible sessions add up to on the roster. */
-export type AgentRunSummary = {
 	status: AgentRunStatus;
 	/** Sessions that are not idle. */
 	activeCount: number;
 	totalCount: number;
 };
-
-export type AgentRunSummaries = Record<string, AgentRunSummary>;
-
-export const agentRunSummaryKey = (projectId: string, agentId: string) =>
-	`${projectId}:${agentId}`;
-
-const statusPriority: Record<AgentRunStatus, number> = {
-	idle: 0,
-	running: 1,
-	failed: 2,
-	waiting: 3,
-};
-
-/** Aggregates sessions per Project and Agent: waiting > failed > running > idle. */
-export function summarizeAgentRuns(runs: AgentRun[]): AgentRunSummaries {
-	const summaries: AgentRunSummaries = {};
-	for (const run of runs) {
-		const key = agentRunSummaryKey(run.projectId, run.agentId);
-		let summary = summaries[key];
-		if (!summary) {
-			summary = { status: "idle", activeCount: 0, totalCount: 0 };
-			summaries[key] = summary;
-		}
-		summary.totalCount += 1;
-		if (run.status !== "idle") summary.activeCount += 1;
-		if (statusPriority[run.status] > statusPriority[summary.status])
-			summary.status = run.status;
-	}
-	return summaries;
-}
 
 /** What a row names: `#N title` for an Issue comment session, else the private Project chat's title. */
 export const agentRunTitle = (run: AgentRun) =>
