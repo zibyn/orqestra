@@ -1,14 +1,6 @@
-import { SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { SlidersHorizontalIcon } from "lucide-react";
 import { Button } from "#/components/ui/button";
 import { Checkbox } from "#/components/ui/checkbox";
-import {
-	Dialog,
-	DialogClose,
-	DialogContent,
-	DialogHeader,
-	DialogTitle,
-	DialogTrigger,
-} from "#/components/ui/dialog";
 import {
 	Field,
 	FieldGroup,
@@ -17,6 +9,13 @@ import {
 	FieldSet,
 	FieldTitle,
 } from "#/components/ui/field";
+import {
+	Popover,
+	PopoverContent,
+	PopoverHeader,
+	PopoverTitle,
+	PopoverTrigger,
+} from "#/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import {
 	type IssueDisplayProperty,
@@ -53,7 +52,7 @@ const propertyLabels: Record<IssueDisplayProperty, () => string> = {
 	updated: m.board_updated,
 };
 
-/** The Display options dialog: layout, grouping, ordering and which row properties show. */
+/** The Display options popover: layout, grouping, ordering and which row properties show. */
 export function IssueDisplayOptions({
 	view,
 	onChange,
@@ -70,25 +69,18 @@ export function IssueDisplayOptions({
 	};
 
 	return (
-		<Dialog>
-			<DialogTrigger render={<Button variant="outline" size="sm" />}>
+		<Popover>
+			<PopoverTrigger render={<Button variant="outline" size="sm" />}>
 				<SlidersHorizontalIcon data-icon="inline-start" />
 				{m.issue_display_options()}
-			</DialogTrigger>
-			<DialogContent
-				showCloseButton={false}
-				className="flex flex-col gap-4 p-4 sm:max-w-[28rem]"
+			</PopoverTrigger>
+			<PopoverContent
+				align="end"
+				className="w-[28rem] max-w-[calc(100vw-2rem)]"
 			>
-				<DialogHeader className="flex-row items-center justify-between gap-2">
-					<DialogTitle>{m.issue_display_options()}</DialogTitle>
-					<DialogClose
-						render={
-							<Button variant="ghost" size="icon-sm" aria-label={m.close()} />
-						}
-					>
-						<XIcon />
-					</DialogClose>
-				</DialogHeader>
+				<PopoverHeader>
+					<PopoverTitle>{m.issue_display_options()}</PopoverTitle>
+				</PopoverHeader>
 				<Field className="gap-2">
 					<FieldTitle id="display-view">{m.issue_display_view()}</FieldTitle>
 					<ToggleGroup
@@ -172,7 +164,7 @@ export function IssueDisplayOptions({
 						))}
 					</FieldGroup>
 				</FieldSet>
-			</DialogContent>
-		</Dialog>
+			</PopoverContent>
+		</Popover>
 	);
 }
