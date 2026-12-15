@@ -1,3 +1,4 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { useRouter } from "@tanstack/react-router";
 import {
 	MoreHorizontalIcon,
@@ -7,6 +8,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { z } from "zod";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
 	AlertDialog,
@@ -64,6 +66,11 @@ import {
 import { api } from "#/lib/api";
 import { optionsToRows, rowsToOptions } from "#/lib/field-options";
 import {
+	type FormError,
+	type FormErrors,
+	formErrorMessage,
+} from "#/lib/form-errors";
+import {
 	type FieldDefinition,
 	type FieldOption,
 	type FieldType,
@@ -82,6 +89,60 @@ type OptionDraft = {
 	label: string;
 	color: string;
 };
+
+const fieldDialogSchema = (editing: boolean) =>
+	z
+		.object({
+			name: z.string().trim().min(1, m.issue_error_required()),
+			key: z.string(),
+			type: z.enum(fieldTypes as [FieldType, ...FieldType[]]),
+			options: z.array(
+				z.object({
+					key: z.number(),
+					id: z.string().optional(),
+					label: z.string(),
+					color: z.string(),
+				}),
+			),
+		})
+		.superRefine((value, ctx) => {
+			if (!editing && !value.key.trim())
+				ctx.addIssue({
+					code: "custom",
+					path: ["key"],
+					message: m.issue_error_required(),
+				});
+			if (
+				selectTypes.includes(value.type) &&
+				value.options.some((row) => !row.label.trim())
+			)
+				ctx.addIssue({
+					code: "custom",
+					path: ["options"],
+					message: m.field_option_label_required(),
+				});
+		});
+
+const fieldDialogFieldNames = new Set(["name", "key", "type", "options"]);
+
+/** A failed Field save as form errors, with known fields keyed by the form's fields. */
+function fieldDialogFormErrors(error: unknown): FormErrors {
+	const errors = (
+		error as { value?: { errors?: Record<string, unknown> } } | null
+	)?.value?.errors;
+	if (!errors || !Object.keys(errors).length)
+		return { form: { message: issueErrorText(error) }, fields: {} };
+	const fields: Record<string, FormError> = {};
+	let form: FormError | undefined;
+	for (const [field, value] of Object.entries(errors)) {
+		const fieldError = {
+			message: issueErrorText({ value: { errors: { [field]: value } } }),
+		};
+		if (fieldDialogFieldNames.has(field)) fields[field] = fieldError;
+		else form = fieldError;
+	}
+	return form ? { form, fields } : { fields };
+}
 
 /** The Settings tab's Fields: Field Definitions with create/edit dialogs and delete confirmation. */
 export function FieldsSettings({
@@ -305,121 +366,75 @@ function FieldDialog({
 	onOpenChange: (open: boolean) => void;
 }) {
 	const router = useRouter();
-	const [name, setName] = useState(field?.name ?? "");
-	const [key, setKey] = useState(field?.key ?? "");
-	const [type, setType] = useState<FieldType>(field?.type ?? "text");
 	const nextKeyRef = useRef(field?.options.length ?? 0);
-	const [rows, setRows] = useState<OptionDraft[]>(() =>
-		optionsToRows(field?.options ?? []).map((row, index) => ({
-			key: index + 1,
-			id: row.id,
-			label: row.label,
-			color: row.color ?? "",
-		})),
-	);
-	const [nameError, setNameError] = useState("");
-	const [keyError, setKeyError] = useState("");
-	const [optionsError, setOptionsError] = useState("");
-	const [error, setError] = useState("");
-	const [busy, setBusy] = useState(false);
 	const nameId = field ? `edit-field-${field.id}-name` : "new-field-name";
 	const keyId = field ? `edit-field-${field.id}-key` : "new-field-key";
-
-	function close() {
-		if (busy) return;
-		onOpenChange(false);
-	}
-
-	function updateRow(
-		rowKey: number,
-		patch: Partial<Pick<OptionDraft, "label" | "color">>,
-	) {
-		setRows((current) =>
-			current.map((row) => (row.key === rowKey ? { ...row, ...patch } : row)),
-		);
-		setOptionsError("");
-		if (error) setError("");
-	}
-
-	function addRow() {
-		setRows((current) => [
-			...current,
-			{ key: ++nextKeyRef.current, label: "", color: "" },
-		]);
-		setOptionsError("");
-	}
-
-	function removeRow(rowKey: number) {
-		setRows((current) => current.filter((row) => row.key !== rowKey));
-		setOptionsError("");
-	}
-
-	async function submit(event: React.FormEvent) {
-		event.preventDefault();
-		if (busy) return;
-		const trimmedName = name.trim();
-		const trimmedKey = key.trim();
-		let invalid = false;
-		if (!trimmedName) {
-			setNameError(m.issue_error_required());
-			invalid = true;
-		} else setNameError("");
-		if (!field && !trimmedKey) {
-			setKeyError(m.issue_error_required());
-			invalid = true;
-		} else setKeyError("");
-
-		let options: FieldOption[] = [];
-		if (selectTypes.includes(type)) {
-			if (rows.some((row) => !row.label.trim())) {
-				setOptionsError(m.field_option_label_required());
-				invalid = true;
-			} else {
-				setOptionsError("");
-				options = rowsToOptions(
-					rows.map((row) => ({
+	const form = useForm({
+		defaultValues: {
+			name: field?.name ?? "",
+			key: field?.key ?? "",
+			type: field?.type ?? ("text" as FieldType),
+			options: optionsToRows(field?.options ?? []).map(
+				(row, index) =>
+					({
+						key: index + 1,
 						id: row.id,
 						label: row.label,
-						color: row.color || undefined,
-					})),
-				);
-			}
-		} else {
-			setOptionsError("");
-		}
-		if (invalid) return;
-
-		setError("");
-		setBusy(true);
-		try {
-			if (field) {
-				throwEdenError(
-					await api()
-						.api.projects({ id: projectId })
-						.fields({ fieldId: field.id })
-						.patch({
+						color: row.color ?? "",
+					}) as OptionDraft,
+			),
+		},
+		validators: { onSubmit: fieldDialogSchema(!!field) },
+		onSubmit: async ({ value, formApi }) => {
+			const trimmedName = value.name.trim();
+			const options: FieldOption[] = selectTypes.includes(value.type)
+				? rowsToOptions(
+						value.options.map((row) => ({
+							id: row.id,
+							label: row.label,
+							color: row.color || undefined,
+						})),
+					)
+				: [];
+			try {
+				if (field) {
+					throwEdenError(
+						await api()
+							.api.projects({ id: projectId })
+							.fields({ fieldId: field.id })
+							.patch({
+								name: trimmedName,
+								type: value.type,
+								options,
+							}),
+					);
+				} else {
+					throwEdenError(
+						await api().api.projects({ id: projectId }).fields.post({
+							key: value.key.trim(),
 							name: trimmedName,
-							type,
+							type: value.type,
 							options,
 						}),
-				);
-			} else {
-				throwEdenError(
-					await api().api.projects({ id: projectId }).fields.post({
-						key: trimmedKey,
-						name: trimmedName,
-						type,
-						options,
-					}),
-				);
+					);
+				}
+			} catch (e) {
+				formApi.setErrorMap({ onSubmit: fieldDialogFormErrors(e) });
+				return;
 			}
 			await router.invalidate();
 			onOpenChange(false);
-		} catch (e) {
-			setError(issueErrorText(e));
-		} finally {
-			setBusy(false);
-		}
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const type = useSelector(form.store, (state) => state.values.type);
+	const error = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+
+	function close() {
+		if (isSubmitting) return;
+		onOpenChange(false);
 	}
 
 	return (
@@ -439,164 +454,240 @@ function FieldDialog({
 						{field ? m.field_edit_hint() : m.field_new_hint()}
 					</DialogDescription>
 				</DialogHeader>
-				<form onSubmit={submit} className="flex flex-col gap-4">
+				<form
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (!isSubmitting) void form.handleSubmit();
+					}}
+					className="flex flex-col gap-4"
+				>
 					<FieldGroup className="gap-4">
-						<Field
-							data-invalid={nameError ? true : undefined}
-							data-disabled={busy || undefined}
-						>
-							<FieldLabel htmlFor={nameId}>{m.field_name()}</FieldLabel>
-							<Input
-								id={nameId}
-								value={name}
-								maxLength={80}
-								disabled={busy}
-								aria-invalid={nameError ? true : undefined}
-								onChange={(event) => {
-									setName(event.currentTarget.value);
-									if (nameError) setNameError("");
-									if (error) setError("");
-								}}
-							/>
-							{nameError && <FieldError>{nameError}</FieldError>}
-						</Field>
-						<Field
-							data-invalid={keyError ? true : undefined}
-							data-disabled={busy || !!field || undefined}
-						>
-							<FieldLabel htmlFor={keyId}>{m.field_key()}</FieldLabel>
-							<Input
-								id={keyId}
-								value={key}
-								maxLength={40}
-								disabled={busy || !!field}
-								aria-invalid={keyError ? true : undefined}
-								onChange={(event) => {
-									setKey(event.currentTarget.value);
-									if (keyError) setKeyError("");
-									if (error) setError("");
-								}}
-							/>
-							<FieldDescription>{m.field_key_hint()}</FieldDescription>
-							{keyError && <FieldError>{keyError}</FieldError>}
-						</Field>
-						<Field data-disabled={busy || undefined}>
-							<FieldLabel htmlFor={`${nameId}-type`}>
-								{m.field_type()}
-							</FieldLabel>
-							<Select
-								items={fieldTypes.map((value) => ({
-									value,
-									label: fieldTypeLabels[value](),
-								}))}
-								value={type}
-								disabled={busy}
-								onValueChange={(value) => {
-									if (!value) return;
-									setType(value as FieldType);
-									setOptionsError("");
-									if (error) setError("");
-								}}
-							>
-								<SelectTrigger
-									id={`${nameId}-type`}
-									aria-label={m.field_type()}
-								>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										{fieldTypes.map((value) => (
-											<SelectItem key={value} value={value}>
-												{fieldTypeLabels[value]()}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</Field>
-						{selectTypes.includes(type) && (
-							<Field
-								data-invalid={optionsError ? true : undefined}
-								data-disabled={busy || undefined}
-							>
-								<div className="flex items-center justify-between gap-2">
-									<FieldLabel>{m.field_options()}</FieldLabel>
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										disabled={busy}
-										onClick={addRow}
+						<form.Field name="name">
+							{(fieldState) => {
+								const isInvalid =
+									fieldState.state.meta.isTouched &&
+									!fieldState.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid}
+										data-disabled={isSubmitting || undefined}
 									>
-										<PlusIcon data-icon="inline-start" />
-										{m.field_option_add()}
-									</Button>
-								</div>
-								<div className="flex flex-col gap-2">
-									{rows.length === 0 && (
-										<FieldDescription>
-											{m.field_options_none()}
-										</FieldDescription>
-									)}
-									{rows.map((row, index) => (
-										<div key={row.key} className="flex items-center gap-2">
-											<Input
-												type="color"
-												aria-label={`${m.field_option_color()} ${index + 1}`}
-												title={m.field_option_color()}
-												value={row.color || "#64748b"}
-												disabled={busy}
-												className="h-8 w-10 shrink-0 cursor-pointer p-1"
-												onChange={(event) =>
-													updateRow(row.key, {
-														color: event.currentTarget.value,
-													})
-												}
-											/>
-											{row.color && (
+										<FieldLabel htmlFor={nameId}>{m.field_name()}</FieldLabel>
+										<Input
+											id={nameId}
+											name={fieldState.name}
+											value={fieldState.state.value}
+											maxLength={80}
+											disabled={isSubmitting}
+											aria-invalid={isInvalid}
+											onBlur={fieldState.handleBlur}
+											onChange={(event) =>
+												fieldState.handleChange(event.currentTarget.value)
+											}
+										/>
+										<FieldError errors={fieldState.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
+						<form.Field name="key">
+							{(fieldState) => {
+								const isInvalid =
+									fieldState.state.meta.isTouched &&
+									!fieldState.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid}
+										data-disabled={isSubmitting || !!field || undefined}
+									>
+										<FieldLabel htmlFor={keyId}>{m.field_key()}</FieldLabel>
+										<Input
+											id={keyId}
+											name={fieldState.name}
+											value={fieldState.state.value}
+											maxLength={40}
+											disabled={isSubmitting || !!field}
+											aria-invalid={isInvalid}
+											onBlur={fieldState.handleBlur}
+											onChange={(event) =>
+												fieldState.handleChange(event.currentTarget.value)
+											}
+										/>
+										<FieldDescription>{m.field_key_hint()}</FieldDescription>
+										<FieldError errors={fieldState.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
+						<form.Field name="type">
+							{(fieldState) => {
+								const isInvalid =
+									fieldState.state.meta.isTouched &&
+									!fieldState.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid}
+										data-disabled={isSubmitting || undefined}
+									>
+										<FieldLabel htmlFor={`${nameId}-type`}>
+											{m.field_type()}
+										</FieldLabel>
+										<Select
+											items={fieldTypes.map((value) => ({
+												value,
+												label: fieldTypeLabels[value](),
+											}))}
+											value={fieldState.state.value}
+											disabled={isSubmitting}
+											onValueChange={(value) => {
+												if (!value) return;
+												fieldState.handleChange(value as FieldType);
+											}}
+										>
+											<SelectTrigger
+												id={`${nameId}-type`}
+												aria-label={m.field_type()}
+												aria-invalid={isInvalid}
+											>
+												<SelectValue />
+											</SelectTrigger>
+											<SelectContent>
+												<SelectGroup>
+													{fieldTypes.map((value) => (
+														<SelectItem key={value} value={value}>
+															{fieldTypeLabels[value]()}
+														</SelectItem>
+													))}
+												</SelectGroup>
+											</SelectContent>
+										</Select>
+										<FieldError errors={fieldState.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
+						{selectTypes.includes(type) && (
+							<form.Field name="options">
+								{(optionsField) => {
+									const rows = optionsField.state.value;
+									const isInvalid =
+										optionsField.state.meta.isTouched &&
+										!optionsField.state.meta.isValid;
+									const updateRow = (
+										rowKey: number,
+										patch: Partial<Pick<OptionDraft, "label" | "color">>,
+									) => {
+										optionsField.handleChange(
+											rows.map((row) =>
+												row.key === rowKey ? { ...row, ...patch } : row,
+											),
+										);
+									};
+									const addRow = () => {
+										optionsField.handleChange([
+											...rows,
+											{ key: ++nextKeyRef.current, label: "", color: "" },
+										]);
+									};
+									const removeRow = (rowKey: number) => {
+										optionsField.handleChange(
+											rows.filter((row) => row.key !== rowKey),
+										);
+									};
+									return (
+										<Field
+											data-invalid={isInvalid}
+											data-disabled={isSubmitting || undefined}
+										>
+											<div className="flex items-center justify-between gap-2">
+												<FieldLabel>{m.field_options()}</FieldLabel>
 												<Button
 													type="button"
-													variant="ghost"
-													size="icon-sm"
-													aria-label={`${m.field_option_color_clear()} ${index + 1}`}
-													disabled={busy}
-													onClick={() => updateRow(row.key, { color: "" })}
+													variant="outline"
+													size="sm"
+													disabled={isSubmitting}
+													onClick={addRow}
 												>
-													<XIcon />
+													<PlusIcon data-icon="inline-start" />
+													{m.field_option_add()}
 												</Button>
-											)}
-											<Input
-												aria-label={`${m.field_option_label()} ${index + 1}`}
-												placeholder={m.field_option_label()}
-												value={row.label}
-												maxLength={80}
-												disabled={busy}
-												aria-invalid={
-													optionsError && !row.label.trim() ? true : undefined
-												}
-												onChange={(event) =>
-													updateRow(row.key, {
-														label: event.currentTarget.value,
-													})
-												}
-											/>
-											<Button
-												type="button"
-												variant="ghost"
-												size="icon-sm"
-												aria-label={`${m.field_option_remove()} ${index + 1}`}
-												disabled={busy}
-												onClick={() => removeRow(row.key)}
-											>
-												<Trash2Icon />
-											</Button>
-										</div>
-									))}
-								</div>
-								<FieldDescription>{m.field_options_hint()}</FieldDescription>
-								{optionsError && <FieldError>{optionsError}</FieldError>}
-							</Field>
+											</div>
+											<div className="flex flex-col gap-2">
+												{rows.length === 0 && (
+													<FieldDescription>
+														{m.field_options_none()}
+													</FieldDescription>
+												)}
+												{rows.map((row, index) => (
+													<div
+														key={row.key}
+														className="flex items-center gap-2"
+													>
+														<Input
+															type="color"
+															aria-label={`${m.field_option_color()} ${index + 1}`}
+															title={m.field_option_color()}
+															value={row.color || "#64748b"}
+															disabled={isSubmitting}
+															className="h-8 w-10 shrink-0 cursor-pointer p-1"
+															onChange={(event) =>
+																updateRow(row.key, {
+																	color: event.currentTarget.value,
+																})
+															}
+														/>
+														{row.color && (
+															<Button
+																type="button"
+																variant="ghost"
+																size="icon-sm"
+																aria-label={`${m.field_option_color_clear()} ${index + 1}`}
+																disabled={isSubmitting}
+																onClick={() =>
+																	updateRow(row.key, { color: "" })
+																}
+															>
+																<XIcon />
+															</Button>
+														)}
+														<Input
+															aria-label={`${m.field_option_label()} ${index + 1}`}
+															placeholder={m.field_option_label()}
+															value={row.label}
+															maxLength={80}
+															disabled={isSubmitting}
+															aria-invalid={
+																isInvalid && !row.label.trim()
+																	? true
+																	: undefined
+															}
+															onChange={(event) =>
+																updateRow(row.key, {
+																	label: event.currentTarget.value,
+																})
+															}
+														/>
+														<Button
+															type="button"
+															variant="ghost"
+															size="icon-sm"
+															aria-label={`${m.field_option_remove()} ${index + 1}`}
+															disabled={isSubmitting}
+															onClick={() => removeRow(row.key)}
+														>
+															<Trash2Icon />
+														</Button>
+													</div>
+												))}
+											</div>
+											<FieldDescription>
+												{m.field_options_hint()}
+											</FieldDescription>
+											<FieldError errors={optionsField.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
 						)}
 					</FieldGroup>
 					{error && (
@@ -608,12 +699,12 @@ function FieldDialog({
 						<Button
 							type="button"
 							variant="outline"
-							disabled={busy}
+							disabled={isSubmitting}
 							onClick={close}
 						>
 							{m.cancel()}
 						</Button>
-						<Button type="submit" disabled={busy}>
+						<Button type="submit" disabled={isSubmitting}>
 							{field ? m.save() : m.field_create()}
 						</Button>
 					</DialogFooter>
