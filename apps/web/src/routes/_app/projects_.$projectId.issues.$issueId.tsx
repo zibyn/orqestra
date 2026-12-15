@@ -26,6 +26,8 @@ export const Route = createFileRoute(
 			.issues({ issueId: params.issueId });
 		const issueCall = issueApi.get();
 		const commentsCall = issueApi.comments.get({ query: { limit: 100 } });
+		// if the Issue 404s below, the sibling is never awaited; network failures must not go unhandled
+		void commentsCall.catch(() => {});
 		const issue = await issueCall;
 		if (issue.error) {
 			if ((issue.error as { status?: number }).status === 404) throw notFound();

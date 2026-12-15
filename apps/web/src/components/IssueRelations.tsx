@@ -135,7 +135,11 @@ export function IssueRelations({
 								<PlusIcon data-icon="inline-start" />
 								{m.issue_relation_add()}
 							</PopoverTrigger>
-							<PopoverContent align="end" className="w-80 gap-0 p-0">
+							<PopoverContent
+								align="end"
+								initialFocus={false}
+								className="w-80 gap-0 p-0"
+							>
 								<div className="flex flex-col gap-2 p-2">
 									<Select
 										items={relationKindOrder.map((value) => ({

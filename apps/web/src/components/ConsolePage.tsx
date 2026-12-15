@@ -231,6 +231,7 @@ export function SheetForm({
 			<div className="@container flex flex-1 flex-col gap-5 overflow-y-auto p-4">
 				<form
 					id={id}
+					noValidate
 					onSubmit={(e: FormEvent) => {
 						e.preventDefault();
 						onSubmit();

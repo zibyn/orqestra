@@ -756,6 +756,7 @@ function AgentConfigEditor({
 			</div>
 
 			<form
+				noValidate
 				onSubmit={(event) => {
 					event.preventDefault();
 					if (status === "saving") return;
@@ -1959,6 +1960,7 @@ function ProjectViewsSettings({
 						</DialogDescription>
 					</DialogHeader>
 					<form
+						noValidate
 						onSubmit={(event) => {
 							event.preventDefault();
 							if (busy) return;
@@ -2524,6 +2526,7 @@ function TemplateDialog({
 					</DialogDescription>
 				</DialogHeader>
 				<form
+					noValidate
 					onSubmit={(event) => {
 						event.preventDefault();
 						if (busy) return;
@@ -2741,7 +2744,6 @@ function TemplateDialog({
 												id="template-position"
 												name={field.name}
 												type="number"
-												min={0}
 												step={1}
 												value={field.state.value}
 												disabled={busy}
