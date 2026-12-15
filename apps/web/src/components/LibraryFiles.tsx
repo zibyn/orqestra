@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { DownloadIcon, LibraryIcon, Loader2Icon } from "lucide-react";
+import { DownloadIcon, LibraryIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
 	DeleteButton,
@@ -10,8 +10,18 @@ import {
 	useSheet,
 } from "#/components/ConsolePage";
 import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Button } from "#/components/ui/button";
-import { FieldError } from "#/components/ui/field";
+import { CodeBlock, CodeBlockContent } from "#/components/ui/code-block";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -22,6 +32,7 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { Skeleton } from "#/components/ui/skeleton";
+import { Spinner } from "#/components/ui/spinner";
 import { api, ok } from "#/lib/api";
 import { fileSize } from "#/lib/format";
 import {
@@ -75,6 +86,7 @@ export function LibraryFiles({
 	const [reload, setReload] = useState(0);
 	const [actionError, setActionError] = useState("");
 	const [busy, setBusy] = useState<string>();
+	const [deleteTarget, setDeleteTarget] = useState<LibraryFile>();
 	const sheet = useSheet<LibraryFile>();
 
 	// a Project's tab or the personal Library, or the personal one narrowed to a Project
@@ -126,7 +138,6 @@ export function LibraryFiles({
 	}
 
 	async function remove(file: LibraryFile) {
-		if (!confirm(m.library_delete_confirm())) return;
 		setBusy(file.id);
 		setActionError("");
 		try {
@@ -137,6 +148,7 @@ export function LibraryFiles({
 			setActionError(errorText(error));
 		} finally {
 			setBusy(undefined);
+			setDeleteTarget(undefined);
 		}
 	}
 
@@ -298,16 +310,16 @@ export function LibraryFiles({
 							<Item
 								key={file.id}
 								title={
-									<button
-										type="button"
+									<Button
+										variant="ghost"
 										onClick={() => sheet.show(file)}
-										className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+										className="h-auto min-w-0 flex-1 justify-start gap-3 px-0 text-left"
 									>
 										<Thumbnail file={file} />
 										<span className="truncate font-medium">
 											{displayName(file.name)}
 										</span>
-									</button>
+									</Button>
 								}
 								description={<Meta file={file} />}
 								actions={
@@ -328,7 +340,7 @@ export function LibraryFiles({
 											<DeleteButton
 												busy={busy === file.id}
 												disabled={!!busy}
-												onClick={() => void remove(file)}
+												onClick={() => setDeleteTarget(file)}
 											/>
 										)}
 									</>
@@ -344,22 +356,25 @@ export function LibraryFiles({
 								onClick={() => void loadMore()}
 							>
 								{filesQuery.isFetchingNextPage && (
-									<Loader2Icon
-										data-icon="inline-start"
-										className="animate-spin"
-									/>
+									<Spinner data-icon="inline-start" />
 								)}
 								{m.library_load_more()}
 							</Button>
-							<FieldError>
-								{filesQuery.isFetchNextPageError &&
-								!filesQuery.isFetchingNextPage
-									? m.library_load_failed()
-									: ""}
-							</FieldError>
+							{filesQuery.isFetchNextPageError &&
+								!filesQuery.isFetchingNextPage && (
+									<Alert variant="destructive" className="w-full">
+										<AlertDescription>
+											{m.library_load_failed()}
+										</AlertDescription>
+									</Alert>
+								)}
 						</div>
 					)}
-					<FieldError>{actionError}</FieldError>
+					{actionError && (
+						<Alert variant="destructive">
+							<AlertDescription>{actionError}</AlertDescription>
+						</Alert>
+					)}
 				</>
 			)}
 
@@ -374,6 +389,37 @@ export function LibraryFiles({
 					{sheet.item && <FilePreview key={sheet.item.id} file={sheet.item} />}
 				</div>
 			</FormSheet>
+
+			<AlertDialog
+				open={!!deleteTarget}
+				onOpenChange={(open) => {
+					if (!open && !busy) setDeleteTarget(undefined);
+				}}
+			>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.delete()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{m.library_delete_confirm()}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel disabled={!!busy}>
+							{m.cancel()}
+						</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							disabled={!!busy}
+							onClick={() => {
+								if (deleteTarget) void remove(deleteTarget);
+							}}
+						>
+							{busy && <Spinner data-icon="inline-start" />}
+							{m.delete()}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</>
 	);
 }
@@ -462,7 +508,10 @@ function PdfPreview({ file }: { file: LibraryFile }) {
 
 	if (check.isPending)
 		return (
-			<p className="text-sm text-muted-foreground">{m.library_loading()}</p>
+			<div aria-busy="true">
+				<span className="sr-only">{m.library_loading()}</span>
+				<Skeleton className="h-[75vh] w-full rounded-md" />
+			</div>
 		);
 	if (check.isError || !check.data)
 		return <PreviewFallback file={file} message={previewError()} />;
@@ -491,16 +540,23 @@ function TextPreview({ file }: { file: LibraryFile }) {
 
 	if (preview.isPending)
 		return (
-			<p className="text-sm text-muted-foreground">{m.library_loading()}</p>
+			<div aria-busy="true" className="flex flex-col gap-3">
+				<span className="sr-only">{m.library_loading()}</span>
+				<Skeleton className="h-4 w-2/3" />
+				<Skeleton className="h-4 w-full" />
+				<Skeleton className="h-4 w-5/6" />
+			</div>
 		);
 	if (preview.isError)
 		return <PreviewFallback file={file} message={previewError()} />;
 	if ("error" in preview.data)
 		return <PreviewFallback file={file} message={preview.data.error} />;
 	return (
-		<pre className="whitespace-pre-wrap break-words font-mono text-sm">
-			{preview.data.text}
-		</pre>
+		<CodeBlock size="sm">
+			<CodeBlockContent wrap className="max-h-[75vh]">
+				{preview.data.text}
+			</CodeBlockContent>
+		</CodeBlock>
 	);
 }
 
