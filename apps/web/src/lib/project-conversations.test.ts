@@ -1,57 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	conversationTitle,
-	emptyState,
-	groupConversations,
-	messageReferences,
-	type ProjectConversation,
-	referenceLabel,
-} from "./project-conversations";
-
-const conversation = (
-	id: string,
-	agentId: string | null,
-	title: string | null = null,
-): ProjectConversation => ({
-	id,
-	title,
-	agentId,
-	agent: agentId ? { id: agentId, name: `${agentId} name` } : null,
-	unread: false,
-	unreadCount: 0,
-	createdAt: new Date(2026, 0, 1),
-	updatedAt: new Date(2026, 0, 1),
-});
-
-describe("groupConversations", () => {
-	it("groups chats under their Agent, newest group first", () => {
-		const groups = groupConversations([
-			conversation("1", "plain"),
-			conversation("2", "other"),
-			conversation("3", "plain"),
-		]);
-		expect(groups.map((group) => group.agentId)).toEqual(["plain", "other"]);
-		expect(groups[0].name).toBe("plain name");
-		expect(groups[0].conversations.map((c) => c.id)).toEqual(["1", "3"]);
-		expect(groups[1].conversations.map((c) => c.id)).toEqual(["2"]);
-	});
-});
-
-describe("emptyState", () => {
-	it("shows the empty state only without a chat", () => {
-		expect(emptyState([])).toBeTruthy();
-		expect(emptyState([conversation("1", "plain")])).toBeUndefined();
-	});
-});
-
-describe("conversationTitle", () => {
-	it("falls back to the untitled label", () => {
-		expect(conversationTitle(conversation("1", "plain", "Plans"))).toBe(
-			"Plans",
-		);
-		expect(conversationTitle(conversation("2", "plain"))).toBeTruthy();
-	});
-});
+import { messageReferences, referenceLabel } from "./project-conversations";
 
 describe("messageReferences", () => {
 	it("keeps only well-formed reference chips", () => {

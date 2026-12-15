@@ -326,6 +326,7 @@ function ProjectView() {
 			const { id } = await ok(
 				api().api.projects({ id: project.id }).conversations.post({ agentId }),
 			);
+			await router.invalidate();
 			await navigate({
 				to: "/c/$conversationId",
 				params: { conversationId: id },

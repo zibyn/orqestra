@@ -126,7 +126,7 @@ A URL attached to exactly one Issue, optionally titled. It carries no version, l
 _Avoid_: Artifact, evidence store, versioned link
 
 **Attention**:
-A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue or set as its Lead, a Question or a failed Run. It records the Project, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue or set as its Lead by someone else, a Question or a failed Run. Setting yourself as Lead or adding yourself as a Participant records no `assigned` Attention for you. It records the Project, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Identity Provider**:
