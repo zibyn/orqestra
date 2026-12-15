@@ -546,11 +546,9 @@ function ConversationView() {
 					</p>
 				) : (
 					<>
-						{conversation.project && (
+						{conversation.project && !conversation.private && (
 							<p className="mx-auto w-full max-w-3xl px-4 pb-2 text-center text-xs text-muted-foreground">
-								{conversation.private
-									? m.project_chat_hint()
-									: m.project_shared_hint()}
+								{m.project_shared_hint()}
 							</p>
 						)}
 						<Composer

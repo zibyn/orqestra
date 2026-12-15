@@ -804,10 +804,7 @@ function ProjectChats({
 
 	return (
 		<section className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<p className="max-w-prose text-sm text-muted-foreground">
-					{m.project_chat_hint()}
-				</p>
+			<div className="flex flex-wrap items-start justify-end gap-3">
 				{canChat && agents.length > 0 && (
 					<DropdownMenu>
 						<DropdownMenuTrigger
