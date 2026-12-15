@@ -338,7 +338,10 @@ export function IssueTimeline({
 				payload.type === "saved" ||
 				payload.type === "end"
 			)
-				void router.invalidate();
+				void router.invalidate({
+					filter: (match) =>
+						match.routeId === "/_app/projects_/$projectId/issues/$issueId",
+				});
 		};
 		return () => source.close();
 	}, [page.conversationId, router]);
