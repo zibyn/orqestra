@@ -1278,5 +1278,8 @@
   "agents_retry": "重试",
   "agents_archived": "已归档",
   "agents_load_more": "加载更多",
-  "agents_load_more_failed": "无法加载更多智能体会话。"
+  "agents_load_more_failed": "无法加载更多智能体会话。",
+  "route_loading": "加载中…",
+  "route_error_title": "无法加载此页面",
+  "route_error_hint": "请检查连接后重试。"
 }
