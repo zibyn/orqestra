@@ -1,6 +1,7 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { createFileRoute, notFound, useRouter } from "@tanstack/react-router";
-import { CheckCircle2Icon, Loader2Icon } from "lucide-react";
-import { useState } from "react";
+import { CheckCircle2Icon } from "lucide-react";
+import { z } from "zod";
 import { ConsolePage } from "#/components/ConsolePage";
 import { IntegrationSetup, translated } from "#/components/IntegrationSetup";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -13,8 +14,10 @@ import {
 	FieldLabel,
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import { Spinner } from "#/components/ui/spinner";
 import { api } from "#/lib/api";
-import { errorText, saved, saveErrorTexts } from "#/lib/save-errors";
+import { formErrorMessage, formErrors } from "#/lib/form-errors";
+import { errorText, saved } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
 // An Integration whose app installs by the credentials it gave the Admin (Feishu, WeCom, GitHub, email); Linear has its own page
@@ -40,33 +43,45 @@ function Integration() {
 	const { name, fields, installation, enabled, accounts, setup } =
 		Route.useLoaderData();
 	const router = useRouter();
-	const [values, setValues] = useState<Record<string, string>>(() =>
-		Object.fromEntries(fields.map((f) => [f.name, f.value])),
-	);
-	const [busy, setBusy] = useState(false);
-	const [errors, setErrors] = useState<Record<string, string>>({});
-	const workspace = installation?.workspace;
-
-	async function save() {
-		setBusy(true);
-		try {
-			const result = await saved(api().api({ kind }).credentials.put(values));
-			setErrors(saveErrorTexts(result.errors));
-			if (!Object.keys(result.errors).length) {
+	const form = useForm({
+		defaultValues: Object.fromEntries(
+			fields.map((f) => [f.name, f.value]),
+		) as Record<string, string>,
+		validators: {
+			onSubmit: z.record(z.string(), z.string()).superRefine((values, ctx) => {
+				for (const f of fields) {
+					if (f.optional || (f.secret && f.readable)) continue;
+					if (!(values[f.name] ?? "").trim())
+						ctx.addIssue({
+							code: "custom",
+							path: [f.name],
+							message: f.secret ? m.secret_required() : m.save_required(),
+						});
+				}
+			}),
+		},
+		onSubmit: async ({ value, formApi }) => {
+			try {
+				const result = await saved(api().api({ kind }).credentials.put(value));
+				if (Object.keys(result.errors).length) {
+					formApi.setErrorMap({ onSubmit: formErrors(result.errors) });
+					return;
+				}
 				// secrets go in only: the next save keeps them unless typed again
-				setValues((v) =>
-					Object.fromEntries(
-						fields.map((f) => [f.name, f.secret ? "" : (v[f.name] ?? "")]),
-					),
-				);
+				for (const f of fields) if (f.secret) formApi.setFieldValue(f.name, "");
 				await router.invalidate();
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: { form: { message: errorText(e) }, fields: {} },
+				});
 			}
-		} catch (e) {
-			setErrors({ "": errorText(e) });
-		} finally {
-			setBusy(false);
-		}
-	}
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+	const workspace = installation?.workspace;
 
 	return (
 		<ConsolePage title={name} description={m.integration_hint({ name })}>
@@ -85,9 +100,10 @@ function Integration() {
 					</Alert>
 				)}
 				<form
+					noValidate
 					onSubmit={(e) => {
 						e.preventDefault();
-						void save();
+						if (!isSubmitting) void form.handleSubmit();
 					}}
 				>
 					<FieldGroup className="gap-5">
@@ -96,35 +112,41 @@ function Integration() {
 								const key = `integration_field_${kind}_${f.name}`;
 								const hint = f.hint && translated(`${key}_hint`, f.hint);
 								return (
-									<Field
-										key={f.name}
-										data-invalid={!!errors[f.name] || undefined}
-									>
-										<FieldLabel htmlFor={`${kind}-${f.name}`}>
-											{translated(key, f.label)}
-										</FieldLabel>
-										<Input
-											id={`${kind}-${f.name}`}
-											type={f.secret ? "password" : "text"}
-											autoComplete="off"
-											className={f.secret ? undefined : "font-mono"}
-											required={!f.optional && !(f.secret && f.readable)}
-											aria-invalid={!!errors[f.name] || undefined}
-											value={values[f.name] ?? ""}
-											onChange={(e) =>
-												setValues((v) => ({ ...v, [f.name]: e.target.value }))
-											}
-											placeholder={
-												f.secret && f.readable
-													? m.mcp_oauth_client_secret_set()
-													: f.optional
-														? m.integration_optional()
-														: undefined
-											}
-										/>
-										{hint && <FieldDescription>{hint}</FieldDescription>}
-										<FieldError>{errors[f.name]}</FieldError>
-									</Field>
+									<form.Field key={f.name} name={f.name}>
+										{(field) => {
+											const isInvalid =
+												field.state.meta.isTouched && !field.state.meta.isValid;
+											return (
+												<Field data-invalid={isInvalid || undefined}>
+													<FieldLabel htmlFor={`${kind}-${f.name}`}>
+														{translated(key, f.label)}
+													</FieldLabel>
+													<Input
+														id={`${kind}-${f.name}`}
+														name={field.name}
+														type={f.secret ? "password" : "text"}
+														autoComplete="off"
+														className={f.secret ? undefined : "font-mono"}
+														aria-invalid={isInvalid || undefined}
+														value={field.state.value}
+														onBlur={field.handleBlur}
+														onChange={(e) =>
+															field.handleChange(e.currentTarget.value)
+														}
+														placeholder={
+															f.secret && f.readable
+																? m.mcp_oauth_client_secret_set()
+																: f.optional
+																	? m.integration_optional()
+																	: undefined
+														}
+													/>
+													{hint && <FieldDescription>{hint}</FieldDescription>}
+													<FieldError errors={field.state.meta.errors} />
+												</Field>
+											);
+										}}
+									</form.Field>
 								);
 							})}
 						</div>
@@ -132,17 +154,16 @@ function Integration() {
 							type="submit"
 							className="self-start"
 							variant={workspace ? "outline" : "default"}
-							disabled={busy}
+							disabled={isSubmitting}
 						>
-							{busy && (
-								<Loader2Icon
-									data-icon="inline-start"
-									className="animate-spin"
-								/>
-							)}
+							{isSubmitting && <Spinner data-icon="inline-start" />}
 							{m.integration_save()}
 						</Button>
-						<FieldError>{errors[""]}</FieldError>
+						{formError && (
+							<Alert variant="destructive">
+								<AlertDescription>{formError}</AlertDescription>
+							</Alert>
+						)}
 					</FieldGroup>
 				</form>
 			</IntegrationSetup>

@@ -1,14 +1,27 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { CheckCircle2Icon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
+import { CheckCircle2Icon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
 import { ConsolePage } from "#/components/ConsolePage";
 import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	Card,
 	CardAction,
 	CardContent,
+	CardDescription,
 	CardHeader,
 	CardTitle,
 } from "#/components/ui/card";
@@ -20,8 +33,10 @@ import {
 	FieldLabel,
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import { Spinner } from "#/components/ui/spinner";
 import { api, ok } from "#/lib/api";
-import { errorText, saved, saveErrorTexts } from "#/lib/save-errors";
+import { formErrorMessage, formErrors } from "#/lib/form-errors";
+import { errorText, saved } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
 const saveSandboxProvider = (
@@ -41,47 +56,110 @@ type SandboxTestResult = NonNullable<
 
 const GiB = 1024 ** 3;
 
+const httpUrl = (value: string) => {
+	try {
+		const url = new URL(value.trim());
+		return url.protocol === "http:" || url.protocol === "https:";
+	} catch {
+		return false;
+	}
+};
+
 /** The one Sandbox Provider (orrery) with its write-only API Token. */
 function SandboxProvider() {
 	const existing = Route.useLoaderData();
 	const router = useRouter();
-	const [url, setUrl] = useState(existing?.url ?? "");
-	const [token, setToken] = useState("");
-	const [snapshot, setSnapshot] = useState(existing?.snapshot ?? "");
-	const [cpu, setCpu] = useState(String(existing?.cpu ?? 2));
-	const [memory, setMemory] = useState(
-		String((existing?.memory ?? 2 * GiB) / GiB),
-	);
-	const [busy, setBusy] = useState<"save" | "delete">();
-	const [errors, setErrors] = useState<Record<string, string>>({});
+	const [deleting, setDeleting] = useState(false);
+	const [confirmingDelete, setConfirmingDelete] = useState(false);
 	const [test, setTest] = useState<SandboxTestResult>();
+	const form = useForm({
+		defaultValues: {
+			url: existing?.url ?? "",
+			token: "",
+			snapshot: existing?.snapshot ?? "",
+			cpu: String(existing?.cpu ?? 2),
+			memory: String((existing?.memory ?? 2 * GiB) / GiB),
+		},
+		validators: {
+			onSubmit: z.object({
+				url: z.string().superRefine((value, ctx) => {
+					if (!value.trim())
+						ctx.addIssue({ code: "custom", message: m.save_required() });
+					else if (!httpUrl(value))
+						ctx.addIssue({ code: "custom", message: m.task_error_invalid() });
+				}),
+				token: z.string().superRefine((value, ctx) => {
+					if (!existing?.tokenReadable && !value.trim())
+						ctx.addIssue({
+							code: "custom",
+							message: m.sandbox_token_required(),
+						});
+				}),
+				snapshot: z.string(),
+				cpu: z.string().superRefine((value, ctx) => {
+					if (!value.trim())
+						ctx.addIssue({ code: "custom", message: m.save_required() });
+					else if (!Number.isFinite(Number(value)) || Number(value) < 0.1)
+						ctx.addIssue({ code: "custom", message: m.task_error_invalid() });
+				}),
+				memory: z.string().superRefine((value, ctx) => {
+					if (!value.trim())
+						ctx.addIssue({ code: "custom", message: m.save_required() });
+					else if (!Number.isFinite(Number(value)) || Number(value) < 0.25)
+						ctx.addIssue({ code: "custom", message: m.task_error_invalid() });
+				}),
+			}),
+		},
+		onSubmit: async ({ value, formApi }) => {
+			setTest(undefined);
+			let result: Awaited<ReturnType<typeof saveSandboxProvider>>;
+			try {
+				result = await saveSandboxProvider({
+					url: value.url,
+					token: value.token,
+					snapshot: value.snapshot,
+					cpu: Number(value.cpu),
+					memory: Math.round(Number(value.memory) * GiB),
+				});
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: { form: { message: errorText(e) }, fields: {} },
+				});
+				return;
+			}
+			setTest(result.test);
+			if (Object.keys(result.errors).length) {
+				formApi.setErrorMap({ onSubmit: formErrors(result.errors) });
+				await router.invalidate();
+				return;
+			}
+			formApi.setFieldValue("token", "");
+			await router.invalidate();
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
 
-	async function act(kind: "save" | "delete", action: () => Promise<void>) {
-		setBusy(kind);
+	async function remove() {
+		setDeleting(true);
 		setTest(undefined);
 		try {
-			await action();
+			await ok(api().api["sandbox-provider"].delete());
+			form.setFieldValue("token", "");
+			form.setErrorMap({ onSubmit: { fields: {} } });
 			await router.invalidate();
 		} catch (e) {
-			setErrors({ "": errorText(e) });
+			form.setErrorMap({
+				onSubmit: { form: { message: errorText(e) }, fields: {} },
+			});
 		} finally {
-			setBusy(undefined);
+			setDeleting(false);
 		}
 	}
 
-	const save = () =>
-		act("save", async () => {
-			const result = await saveSandboxProvider({
-				url,
-				token,
-				snapshot,
-				cpu: Number(cpu),
-				memory: Math.round(Number(memory) * GiB),
-			});
-			setErrors(saveErrorTexts(result.errors));
-			setTest(result.test);
-			if (!Object.keys(result.errors).length) setToken("");
-		});
+	const pending = isSubmitting || deleting;
 
 	return (
 		<ConsolePage
@@ -98,27 +176,18 @@ function SandboxProvider() {
 							</Badge>
 						)}
 					</CardTitle>
+					<CardDescription className="sr-only">
+						{m.sandbox_provider_hint()}
+					</CardDescription>
 					{existing && (
 						<CardAction>
 							<Button
 								size="sm"
 								variant="destructive"
-								disabled={!!busy}
-								onClick={() => {
-									if (confirm(m.delete_sandbox_provider_confirm()))
-										void act("delete", async () => {
-											await ok(api().api["sandbox-provider"].delete());
-											setErrors({});
-											setToken("");
-										});
-								}}
+								disabled={pending}
+								onClick={() => setConfirmingDelete(true)}
 							>
-								{busy === "delete" && (
-									<Loader2Icon
-										data-icon="inline-start"
-										className="animate-spin"
-									/>
-								)}
+								{deleting && <Spinner data-icon="inline-start" />}
 								{m.delete()}
 							</Button>
 						</CardAction>
@@ -134,107 +203,187 @@ function SandboxProvider() {
 						</Alert>
 					)}
 					<form
+						noValidate
 						onSubmit={(e) => {
 							e.preventDefault();
-							void save();
+							if (!pending) void form.handleSubmit();
 						}}
 					>
 						<FieldGroup className="gap-5">
 							<div className="grid gap-5 md:grid-cols-2">
-								<Field>
-									<FieldLabel htmlFor="sandbox-url">
-										{m.sandbox_url()}
-									</FieldLabel>
-									<Input
-										id="sandbox-url"
-										type="url"
-										required
-										pattern="https?://.*"
-										value={url}
-										onChange={(e) => setUrl(e.target.value)}
-									/>
-								</Field>
-								<Field data-invalid={!!errors.token || undefined}>
-									<FieldLabel htmlFor="sandbox-token">
-										{m.sandbox_token()}
-									</FieldLabel>
-									<Input
-										id="sandbox-token"
-										type="password"
-										autoComplete="off"
-										required={!existing?.tokenReadable}
-										aria-invalid={!!errors.token || undefined}
-										value={token}
-										onChange={(e) => setToken(e.target.value)}
-										placeholder={
-											existing?.tokenReadable ? m.api_key_set() : "orr_…"
-										}
-									/>
-									<FieldError>{errors.token}</FieldError>
-								</Field>
+								<form.Field name="url">
+									{(field) => {
+										const isInvalid =
+											field.state.meta.isTouched && !field.state.meta.isValid;
+										return (
+											<Field data-invalid={isInvalid || undefined}>
+												<FieldLabel htmlFor="sandbox-url">
+													{m.sandbox_url()}
+												</FieldLabel>
+												<Input
+													id="sandbox-url"
+													name={field.name}
+													type="text"
+													inputMode="url"
+													aria-invalid={isInvalid || undefined}
+													value={field.state.value}
+													onBlur={field.handleBlur}
+													onChange={(e) =>
+														field.handleChange(e.currentTarget.value)
+													}
+												/>
+												<FieldError errors={field.state.meta.errors} />
+											</Field>
+										);
+									}}
+								</form.Field>
+								<form.Field name="token">
+									{(field) => {
+										const isInvalid =
+											field.state.meta.isTouched && !field.state.meta.isValid;
+										return (
+											<Field data-invalid={isInvalid || undefined}>
+												<FieldLabel htmlFor="sandbox-token">
+													{m.sandbox_token()}
+												</FieldLabel>
+												<Input
+													id="sandbox-token"
+													name={field.name}
+													type="password"
+													autoComplete="off"
+													aria-invalid={isInvalid || undefined}
+													value={field.state.value}
+													onBlur={field.handleBlur}
+													onChange={(e) =>
+														field.handleChange(e.currentTarget.value)
+													}
+													placeholder={
+														existing?.tokenReadable ? m.api_key_set() : "orr_…"
+													}
+												/>
+												<FieldError errors={field.state.meta.errors} />
+											</Field>
+										);
+									}}
+								</form.Field>
 							</div>
-							<Field>
-								<FieldLabel htmlFor="sandbox-snapshot">
-									{m.sandbox_snapshot()}
-								</FieldLabel>
-								<Input
-									id="sandbox-snapshot"
-									value={snapshot}
-									onChange={(e) => setSnapshot(e.target.value)}
-									placeholder={m.sandbox_snapshot_default()}
-								/>
-								<FieldDescription>{m.sandbox_snapshot_hint()}</FieldDescription>
-							</Field>
+							<form.Field name="snapshot">
+								{(field) => (
+									<Field>
+										<FieldLabel htmlFor="sandbox-snapshot">
+											{m.sandbox_snapshot()}
+										</FieldLabel>
+										<Input
+											id="sandbox-snapshot"
+											name={field.name}
+											value={field.state.value}
+											onBlur={field.handleBlur}
+											onChange={(e) =>
+												field.handleChange(e.currentTarget.value)
+											}
+											placeholder={m.sandbox_snapshot_default()}
+										/>
+										<FieldDescription>
+											{m.sandbox_snapshot_hint()}
+										</FieldDescription>
+									</Field>
+								)}
+							</form.Field>
 							<div className="grid gap-5 md:grid-cols-2">
-								<Field>
-									<FieldLabel htmlFor="sandbox-cpu">
-										{m.sandbox_cpu()}
-									</FieldLabel>
-									<Input
-										id="sandbox-cpu"
-										type="number"
-										required
-										min={0.1}
-										step={0.1}
-										value={cpu}
-										onChange={(e) => setCpu(e.target.value)}
-									/>
-								</Field>
-								<Field>
-									<FieldLabel htmlFor="sandbox-memory">
-										{m.sandbox_memory()}
-									</FieldLabel>
-									<Input
-										id="sandbox-memory"
-										type="number"
-										required
-										min={0.25}
-										step={0.25}
-										value={memory}
-										onChange={(e) => setMemory(e.target.value)}
-									/>
-								</Field>
+								<form.Field name="cpu">
+									{(field) => {
+										const isInvalid =
+											field.state.meta.isTouched && !field.state.meta.isValid;
+										return (
+											<Field data-invalid={isInvalid || undefined}>
+												<FieldLabel htmlFor="sandbox-cpu">
+													{m.sandbox_cpu()}
+												</FieldLabel>
+												<Input
+													id="sandbox-cpu"
+													name={field.name}
+													type="number"
+													step={0.1}
+													aria-invalid={isInvalid || undefined}
+													value={field.state.value}
+													onBlur={field.handleBlur}
+													onChange={(e) =>
+														field.handleChange(e.currentTarget.value)
+													}
+												/>
+												<FieldError errors={field.state.meta.errors} />
+											</Field>
+										);
+									}}
+								</form.Field>
+								<form.Field name="memory">
+									{(field) => {
+										const isInvalid =
+											field.state.meta.isTouched && !field.state.meta.isValid;
+										return (
+											<Field data-invalid={isInvalid || undefined}>
+												<FieldLabel htmlFor="sandbox-memory">
+													{m.sandbox_memory()}
+												</FieldLabel>
+												<Input
+													id="sandbox-memory"
+													name={field.name}
+													type="number"
+													step={0.25}
+													aria-invalid={isInvalid || undefined}
+													value={field.state.value}
+													onBlur={field.handleBlur}
+													onChange={(e) =>
+														field.handleChange(e.currentTarget.value)
+													}
+												/>
+												<FieldError errors={field.state.meta.errors} />
+											</Field>
+										);
+									}}
+								</form.Field>
 							</div>
 							<Button
 								type="submit"
 								className="self-start"
 								variant={existing ? "outline" : "default"}
-								disabled={!!busy}
+								disabled={pending}
 							>
-								{busy === "save" && (
-									<Loader2Icon
-										data-icon="inline-start"
-										className="animate-spin"
-									/>
-								)}
+								{isSubmitting && <Spinner data-icon="inline-start" />}
 								{existing ? m.save() : m.add_sandbox_provider()}
 							</Button>
 							{test && <SandboxTestOutcome result={test} />}
-							<FieldError>{errors[""]}</FieldError>
+							{formError && (
+								<Alert variant="destructive">
+									<AlertDescription>{formError}</AlertDescription>
+								</Alert>
+							)}
 						</FieldGroup>
 					</form>
 				</CardContent>
 			</Card>
+			<AlertDialog open={confirmingDelete} onOpenChange={setConfirmingDelete}>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.delete()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{m.delete_sandbox_provider_confirm()}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							onClick={() => {
+								setConfirmingDelete(false);
+								void remove();
+							}}
+						>
+							{m.delete()}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</ConsolePage>
 	);
 }
