@@ -63,6 +63,8 @@ The single source of truth is `src/styles.css`. This table must match it exactly
 | `--accent` | `oklch(0.955 0.004 265)` | `oklch(0.26 0.007 265)` |
 | `--accent-foreground` | `oklch(0.21 0.006 265)` | `oklch(0.96 0.003 265)` |
 | `--destructive` | `oklch(0.577 0.215 27)` | `oklch(0.7 0.17 22)` |
+| `--success` | `oklch(0.55 0.14 155)` | `oklch(0.72 0.15 155)` |
+| `--warning` | `oklch(0.62 0.14 70)` | `oklch(0.78 0.14 75)` |
 | `--border` | `oklch(0.915 0.004 265)` | `oklch(1 0 0 / 8%)` |
 | `--input` | `oklch(0.89 0.005 265)` | `oklch(1 0 0 / 13%)` |
 | `--ring` | `oklch(0.55 0.15 270)` | `oklch(0.7 0.13 270)` |
