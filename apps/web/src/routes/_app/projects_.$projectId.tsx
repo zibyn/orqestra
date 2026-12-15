@@ -116,17 +116,44 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		...issueViewSearch(parseIssueView(search)),
 	}),
 	loader: async ({ params }) => {
-		const project = await api().api.projects({ id: params.projectId }).get();
+		const projectApi = api().api.projects({ id: params.projectId });
+		const projectCall = projectApi.get();
+		const projectConversationsCall = projectApi.conversations.get();
+		const project = await projectCall;
 		// not a Member, or no such Project
 		if (project.error) {
 			if (project.error.status === 404) throw notFound();
 			throw project.error;
 		}
 		if (!project.data) throw notFound();
-		const projectConversations = await ok(
-			api().api.projects({ id: params.projectId }).conversations.get(),
+		const membersCall = ok(projectApi.members.get());
+		const typesCall = ok(projectApi["issue-types"].get());
+		const typeFieldsCall = typesCall.then((types) =>
+			Promise.all(
+				types.map((type) =>
+					ok(projectApi["issue-types"]({ typeId: type.id }).fields.get()),
+				),
+			).then(
+				(typeFieldLists): TypeFields =>
+					Object.fromEntries(
+						types.map((type, index) => [type.id, typeFieldLists[index]]),
+					),
+			),
+		);
+		const agentConfigsCall = membersCall.then((members) =>
+			Promise.all(
+				members
+					.filter((member) => member.actorKind === "agent")
+					.map(async (member) => {
+						const config = await ok(
+							projectApi.agents({ agentId: member.actorId }).config.get(),
+						);
+						return [member.actorId, config] as const;
+					}),
+			).then((agentConfigEntries) => Object.fromEntries(agentConfigEntries)),
 		);
 		const [
+			projectConversations,
 			members,
 			issuePage,
 			activity,
@@ -137,57 +164,23 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			stats,
 			views,
 			templates,
+			typeFields,
+			agentConfigs,
 		] = await Promise.all([
-			ok(api().api.projects({ id: params.projectId }).members.get()),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.issues.get({ query: { limit: 100 } }),
-			),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.activity.get({ query: { limit: 100 } }),
-			),
-			ok(api().api.projects({ id: params.projectId }).statuses.get()),
-			ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
-			ok(api().api.projects({ id: params.projectId }).fields.get()),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.updates.get({ query: { limit: 50 } }),
-			),
-			ok(api().api.projects({ id: params.projectId }).stats.get()),
-			ok(api().api.projects({ id: params.projectId }).views.get()),
-			ok(api().api.projects({ id: params.projectId })["issue-templates"].get()),
+			ok(projectConversationsCall),
+			membersCall,
+			ok(projectApi.issues.get({ query: { limit: 100 } })),
+			ok(projectApi.activity.get({ query: { limit: 100 } })),
+			ok(projectApi.statuses.get()),
+			typesCall,
+			ok(projectApi.fields.get()),
+			ok(projectApi.updates.get({ query: { limit: 50 } })),
+			ok(projectApi.stats.get()),
+			ok(projectApi.views.get()),
+			ok(projectApi["issue-templates"].get()),
+			typeFieldsCall,
+			agentConfigsCall,
 		]);
-		const typeFieldLists = await Promise.all(
-			types.map((type) =>
-				ok(
-					api()
-						.api.projects({ id: params.projectId })
-						["issue-types"]({ typeId: type.id })
-						.fields.get(),
-				),
-			),
-		);
-		const typeFields: TypeFields = Object.fromEntries(
-			types.map((type, index) => [type.id, typeFieldLists[index]]),
-		);
-		const agentConfigEntries = await Promise.all(
-			members
-				.filter((member) => member.actorKind === "agent")
-				.map(async (member) => {
-					const config = await ok(
-						api()
-							.api.projects({ id: params.projectId })
-							.agents({ agentId: member.actorId })
-							.config.get(),
-					);
-					return [member.actorId, config] as const;
-				}),
-		);
-		const agentConfigs = Object.fromEntries(agentConfigEntries);
 		const issues: IssueListSummary[] = issuePage.issues;
 		return {
 			project: project.data,
