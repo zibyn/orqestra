@@ -1,5 +1,5 @@
 import { api, ok } from "#/lib/api";
-import { describeCron } from "#/lib/next-firing";
+import type { Cron } from "#/lib/next-firing";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -40,12 +40,12 @@ export const inUnits = (seconds: number) => {
 	return { n: seconds / Number(unit.value), unit };
 };
 
-export function summary(schedule: Schedule) {
+export function summary(schedule: Schedule, cron?: Cron) {
 	if (schedule.kind === "once")
 		return m.task_summary_once({ time: when(schedule.at) });
 	if (schedule.kind === "cron")
 		return (
-			describeCron(schedule.expr, getLocale()) ??
+			cron?.describe(schedule.expr, getLocale()) ??
 			m.task_summary_cron({ expr: schedule.expr })
 		);
 	const { n, unit } = inUnits(schedule.seconds);
