@@ -11,6 +11,7 @@ import {
 	InboxIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { PageFrame } from "#/components/PageFrame";
 import { RouteError } from "#/components/RouteState";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
@@ -235,268 +236,260 @@ function AgentsPage() {
 		});
 
 	return (
-		<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
-			<div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-				<header className="flex flex-col gap-1">
-					<h1 className="text-2xl font-semibold tracking-tight">
-						{m.agents_page()}
-					</h1>
-					<p className="text-sm text-muted-foreground">
-						{tab === "team" ? m.agents_team_hint() : m.agents_hint()}
-					</p>
-				</header>
+		<PageFrame
+			title={m.agents_page()}
+			description={tab === "team" ? m.agents_team_hint() : m.agents_hint()}
+		>
+			<Tabs value={tab} className="gap-6">
+				<TabsList
+					variant="line"
+					aria-label={m.agents_tabs()}
+					className="w-full flex-wrap justify-start gap-1 border-b"
+				>
+					{agentsTabs.map((item) => (
+						<TabsTrigger
+							key={item.value}
+							value={item.value}
+							nativeButton={false}
+							className="flex-none"
+							render={
+								<Link
+									to="/agents"
+									search={{
+										tab: item.value,
+										projectId: search.projectId,
+										agentId: search.agentId,
+										status: search.status,
+									}}
+								/>
+							}
+						>
+							{item.label()}
+						</TabsTrigger>
+					))}
+				</TabsList>
 
-				<Tabs value={tab} className="gap-6">
-					<TabsList
-						variant="line"
-						aria-label={m.agents_tabs()}
-						className="w-full flex-wrap justify-start gap-1 border-b"
-					>
-						{agentsTabs.map((item) => (
-							<TabsTrigger
-								key={item.value}
-								value={item.value}
-								nativeButton={false}
-								className="flex-none"
-								render={
-									<Link
-										to="/agents"
-										search={{
-											tab: item.value,
-											projectId: search.projectId,
-											agentId: search.agentId,
-											status: search.status,
-										}}
-									/>
-								}
-							>
-								{item.label()}
-							</TabsTrigger>
-						))}
-					</TabsList>
-
-					<TabsContent value="team" className="flex flex-col gap-4">
-						{data.members.length ? (
-							<ul className="flex flex-col divide-y rounded-xl border">
-								{data.members.map((member) => {
-									const summary = summaries[
-										agentRunSummaryKey(member.projectId, member.agentId)
-									] ?? {
-										status: "idle",
-										activeCount: 0,
-										totalCount: 0,
-									};
-									return (
-										<li key={`${member.projectId}:${member.agentId}`}>
-											<AgentMemberRow member={member} summary={summary} />
-										</li>
-									);
-								})}
-							</ul>
-						) : (
-							<Empty className="border">
-								<EmptyHeader>
-									<EmptyMedia variant="icon">
-										<BotIcon />
-									</EmptyMedia>
-									<EmptyTitle>{m.agents_team_empty_title()}</EmptyTitle>
-									<EmptyDescription>
-										{m.agents_team_empty_hint()}
-									</EmptyDescription>
-								</EmptyHeader>
-								<EmptyContent>
-									{projects.length ? (
-										<div className="flex flex-wrap justify-center gap-2">
-											{projects.map((project) => (
-												<Button
-													key={project.id}
-													variant="outline"
-													size="sm"
-													nativeButton={false}
-													render={
-														<Link
-															to="/projects/$projectId"
-															params={{ projectId: project.id }}
-															search={{ tab: "settings", section: "members" }}
-														/>
-													}
-												>
-													{m.agents_team_empty_project({
-														name: project.name,
-													})}
-												</Button>
-											))}
-										</div>
-									) : (
-										<Button
-											variant="outline"
-											size="sm"
-											nativeButton={false}
-											render={<Link to="/projects" />}
-										>
-											{m.agents_team_empty_action()}
-										</Button>
-									)}
-								</EmptyContent>
-							</Empty>
-						)}
-					</TabsContent>
-
-					<TabsContent value="sessions" className="flex flex-col gap-4">
-						<div className="flex flex-wrap items-center gap-2">
-							<Select
-								items={[
-									{ value: all, label: m.agents_filter_all_projects() },
-									...projects.map((project) => ({
-										value: project.id,
-										label: project.name,
-									})),
-								]}
-								value={search.projectId ?? all}
-								onValueChange={(value) =>
-									setFilter({
-										...search,
-										projectId: value === all ? undefined : (value ?? undefined),
-									})
-								}
-							>
-								<SelectTrigger
-									className="w-52"
-									aria-label={m.agents_filter_project()}
-								>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value={all}>
-											{m.agents_filter_all_projects()}
-										</SelectItem>
-										{projects.map((project) => (
-											<SelectItem key={project.id} value={project.id}>
-												{project.name}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-							<Select
-								items={[
-									{ value: all, label: m.agents_filter_all_agents() },
-									...agentOptions.map((agent) => ({
-										value: agent.id,
-										label: agent.name,
-									})),
-								]}
-								value={search.agentId ?? all}
-								onValueChange={(value) =>
-									setFilter({
-										...search,
-										agentId: value === all ? undefined : (value ?? undefined),
-									})
-								}
-							>
-								<SelectTrigger
-									className="w-48"
-									aria-label={m.agents_filter_agent()}
-								>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value={all}>
-											{m.agents_filter_all_agents()}
-										</SelectItem>
-										{agentOptions.map((agent) => (
-											<SelectItem key={agent.id} value={agent.id}>
-												{agent.name}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-							<Select
-								items={[
-									{ value: all, label: m.agents_filter_all_statuses() },
-									...agentRunStatuses.map((status) => ({
-										value: status,
-										label: agentRunStatusLabels[status](),
-									})),
-								]}
-								value={search.status ?? all}
-								onValueChange={(value) =>
-									setFilter({
-										...search,
-										status:
-											value === all
-												? undefined
-												: isAgentRunStatus(value)
-													? value
-													: undefined,
-									})
-								}
-							>
-								<SelectTrigger
-									className="w-44"
-									aria-label={m.agents_filter_status()}
-								>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value={all}>
-											{m.agents_filter_all_statuses()}
-										</SelectItem>
-										{agentRunStatuses.map((status) => (
-											<SelectItem key={status} value={status}>
-												{agentRunStatusLabels[status]()}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</div>
-
-						{items.length ? (
-							<ul className="flex flex-col divide-y rounded-xl border">
-								{items.map((run) => (
-									<li key={run.id}>
-										<AgentRunRow run={run} locale={locale} />
+				<TabsContent value="team" className="flex flex-col gap-4">
+					{data.members.length ? (
+						<ul className="flex flex-col divide-y rounded-xl border">
+							{data.members.map((member) => {
+								const summary = summaries[
+									agentRunSummaryKey(member.projectId, member.agentId)
+								] ?? {
+									status: "idle",
+									activeCount: 0,
+									totalCount: 0,
+								};
+								return (
+									<li key={`${member.projectId}:${member.agentId}`}>
+										<AgentMemberRow member={member} summary={summary} />
 									</li>
-								))}
-							</ul>
-						) : (
-							<Empty className="border">
-								<EmptyHeader>
-									<EmptyMedia variant="icon">
-										<BotIcon />
-									</EmptyMedia>
-									<EmptyTitle>{m.agents_empty_title()}</EmptyTitle>
-									<EmptyDescription>{m.agents_empty_hint()}</EmptyDescription>
-								</EmptyHeader>
-							</Empty>
-						)}
-
-						{next && (
-							<div className="flex flex-col items-center gap-2">
-								<Button
-									variant="outline"
-									disabled={active?.loading ?? false}
-									onClick={() => void loadMore()}
-								>
-									{active?.loading && <Spinner data-icon="inline-start" />}
-									{m.agents_load_more()}
-								</Button>
-								{active?.error && (
-									<Alert variant="destructive" className="w-full max-w-md">
-										<AlertDescription>{active.error}</AlertDescription>
-									</Alert>
+								);
+							})}
+						</ul>
+					) : (
+						<Empty className="border">
+							<EmptyHeader>
+								<EmptyMedia variant="icon">
+									<BotIcon />
+								</EmptyMedia>
+								<EmptyTitle>{m.agents_team_empty_title()}</EmptyTitle>
+								<EmptyDescription>
+									{m.agents_team_empty_hint()}
+								</EmptyDescription>
+							</EmptyHeader>
+							<EmptyContent>
+								{projects.length ? (
+									<div className="flex flex-wrap justify-center gap-2">
+										{projects.map((project) => (
+											<Button
+												key={project.id}
+												variant="outline"
+												size="sm"
+												nativeButton={false}
+												render={
+													<Link
+														to="/projects/$projectId"
+														params={{ projectId: project.id }}
+														search={{ tab: "settings", section: "members" }}
+													/>
+												}
+											>
+												{m.agents_team_empty_project({
+													name: project.name,
+												})}
+											</Button>
+										))}
+									</div>
+								) : (
+									<Button
+										variant="outline"
+										size="sm"
+										nativeButton={false}
+										render={<Link to="/projects" />}
+									>
+										{m.agents_team_empty_action()}
+									</Button>
 								)}
-							</div>
-						)}
-					</TabsContent>
-				</Tabs>
-			</div>
-		</div>
+							</EmptyContent>
+						</Empty>
+					)}
+				</TabsContent>
+
+				<TabsContent value="sessions" className="flex flex-col gap-4">
+					<div className="flex flex-wrap items-center gap-2">
+						<Select
+							items={[
+								{ value: all, label: m.agents_filter_all_projects() },
+								...projects.map((project) => ({
+									value: project.id,
+									label: project.name,
+								})),
+							]}
+							value={search.projectId ?? all}
+							onValueChange={(value) =>
+								setFilter({
+									...search,
+									projectId: value === all ? undefined : (value ?? undefined),
+								})
+							}
+						>
+							<SelectTrigger
+								className="w-52"
+								aria-label={m.agents_filter_project()}
+							>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectGroup>
+									<SelectItem value={all}>
+										{m.agents_filter_all_projects()}
+									</SelectItem>
+									{projects.map((project) => (
+										<SelectItem key={project.id} value={project.id}>
+											{project.name}
+										</SelectItem>
+									))}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+						<Select
+							items={[
+								{ value: all, label: m.agents_filter_all_agents() },
+								...agentOptions.map((agent) => ({
+									value: agent.id,
+									label: agent.name,
+								})),
+							]}
+							value={search.agentId ?? all}
+							onValueChange={(value) =>
+								setFilter({
+									...search,
+									agentId: value === all ? undefined : (value ?? undefined),
+								})
+							}
+						>
+							<SelectTrigger
+								className="w-48"
+								aria-label={m.agents_filter_agent()}
+							>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectGroup>
+									<SelectItem value={all}>
+										{m.agents_filter_all_agents()}
+									</SelectItem>
+									{agentOptions.map((agent) => (
+										<SelectItem key={agent.id} value={agent.id}>
+											{agent.name}
+										</SelectItem>
+									))}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+						<Select
+							items={[
+								{ value: all, label: m.agents_filter_all_statuses() },
+								...agentRunStatuses.map((status) => ({
+									value: status,
+									label: agentRunStatusLabels[status](),
+								})),
+							]}
+							value={search.status ?? all}
+							onValueChange={(value) =>
+								setFilter({
+									...search,
+									status:
+										value === all
+											? undefined
+											: isAgentRunStatus(value)
+												? value
+												: undefined,
+								})
+							}
+						>
+							<SelectTrigger
+								className="w-44"
+								aria-label={m.agents_filter_status()}
+							>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectGroup>
+									<SelectItem value={all}>
+										{m.agents_filter_all_statuses()}
+									</SelectItem>
+									{agentRunStatuses.map((status) => (
+										<SelectItem key={status} value={status}>
+											{agentRunStatusLabels[status]()}
+										</SelectItem>
+									))}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+					</div>
+
+					{items.length ? (
+						<ul className="flex flex-col divide-y rounded-xl border">
+							{items.map((run) => (
+								<li key={run.id}>
+									<AgentRunRow run={run} locale={locale} />
+								</li>
+							))}
+						</ul>
+					) : (
+						<Empty className="border">
+							<EmptyHeader>
+								<EmptyMedia variant="icon">
+									<BotIcon />
+								</EmptyMedia>
+								<EmptyTitle>{m.agents_empty_title()}</EmptyTitle>
+								<EmptyDescription>{m.agents_empty_hint()}</EmptyDescription>
+							</EmptyHeader>
+						</Empty>
+					)}
+
+					{next && (
+						<div className="flex flex-col items-center gap-2">
+							<Button
+								variant="outline"
+								disabled={active?.loading ?? false}
+								onClick={() => void loadMore()}
+							>
+								{active?.loading && <Spinner data-icon="inline-start" />}
+								{m.agents_load_more()}
+							</Button>
+							{active?.error && (
+								<Alert variant="destructive" className="w-full max-w-md">
+									<AlertDescription>{active.error}</AlertDescription>
+								</Alert>
+							)}
+						</div>
+					)}
+				</TabsContent>
+			</Tabs>
+		</PageFrame>
 	);
 }
 

@@ -260,6 +260,7 @@ const recordMemberEvent = (
 type ProjectInput = {
 	name: string;
 	description?: string;
+	locale?: "zh" | "en";
 };
 
 /** What an Owner or Editor may change; absent fields stay as they are, the Brief replaced whole. */
@@ -311,15 +312,36 @@ export async function createProject(
 			actorId: userId,
 			role: "owner",
 		});
+		const chinese = input.locale === "zh";
 		await tx.insert(issueStatus).values([
-			{ projectId: id, name: "Todo", type: "todo", position: 0 },
-			{ projectId: id, name: "Doing", type: "active", position: 1 },
-			{ projectId: id, name: "Done", type: "done", position: 2 },
+			{
+				projectId: id,
+				name: chinese ? "待办" : "Todo",
+				type: "todo",
+				position: 0,
+			},
+			{
+				projectId: id,
+				name: chinese ? "进行中" : "Doing",
+				type: "active",
+				position: 1,
+			},
+			{
+				projectId: id,
+				name: chinese ? "已完成" : "Done",
+				type: "done",
+				position: 2,
+			},
 		]);
 		await tx.insert(issueType).values([
-			{ projectId: id, name: "Task", position: 0, isDefault: true },
-			{ projectId: id, name: "Bug", position: 1 },
-			{ projectId: id, name: "Feature", position: 2 },
+			{
+				projectId: id,
+				name: chinese ? "任务" : "Task",
+				position: 0,
+				isDefault: true,
+			},
+			{ projectId: id, name: chinese ? "缺陷" : "Bug", position: 1 },
+			{ projectId: id, name: chinese ? "功能" : "Feature", position: 2 },
 		]);
 		return id;
 	});

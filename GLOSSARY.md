@@ -83,7 +83,7 @@ A display-only link between two Issues of the same Project, seen from each Issue
 _Avoid_: Dependency, Link (a Link is a titled URL, pull request or document), Parent Issue (that is hierarchy)
 
 **Issue Type**:
-A Project-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Project starts with Task (default), Bug and Feature, and may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
+A Project-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Project starts with Task (default), Bug and Feature, whose default names are seeded from the creator's language (`en`: Task, Bug, Feature; `zh`: 任务, 缺陷, 功能); existing Projects keep their names. It may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
 _Avoid_: Status, workflow, template, category
 
 **Issue Template**:
@@ -106,7 +106,7 @@ An action on an Issue that makes an Agent Member a Participant, ensures that Age
 _Avoid_: Assignee (the v2 term), owner, delegate
 
 **Issue Status**:
-One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, and may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Project may define a `Review` Status; sign-off is a normal Status change plus a comment, with no Review object or policy.
+One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, whose default names are seeded from the creator's language (`en`: Todo, Doing, Done; `zh`: 待办, 进行中, 已完成); existing Projects keep their names. It may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Project may define a `Review` Status; sign-off is a normal Status change plus a comment, with no Review object or policy.
 _Avoid_: State (a fixed state machine), workflow stage, column
 
 **Issue Comment**:

@@ -5,13 +5,8 @@ import {
 } from "@tanstack/react-router";
 import { CalendarClockIcon, EyeOffIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import {
-	ConsolePage,
-	FormSheet,
-	Item,
-	ItemList,
-	useSheet,
-} from "#/components/ConsolePage";
+import { FormSheet, Item, ItemList, useSheet } from "#/components/ConsolePage";
+import { PageFrame } from "#/components/PageFrame";
 import { OUTCOMES, TaskForm } from "#/components/TaskForm";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -77,86 +72,82 @@ function TasksPage() {
 	}
 
 	return (
-		<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
-			<ConsolePage
-				title={m.tasks_page()}
-				description={m.tasks_page_hint()}
-				action={
-					<Button onClick={() => sheet.show(undefined)}>
-						<PlusIcon />
-						{m.task_new()}
-					</Button>
-				}
+		<PageFrame
+			title={m.tasks_page()}
+			description={m.tasks_page_hint()}
+			actions={
+				<Button onClick={() => sheet.show(undefined)}>
+					<PlusIcon />
+					{m.task_new()}
+				</Button>
+			}
+		>
+			<ItemList
+				empty={{
+					icon: CalendarClockIcon,
+					title: m.task_none_title(),
+					hint: m.task_none(),
+				}}
 			>
-				<ItemList
-					empty={{
-						icon: CalendarClockIcon,
-						title: m.task_none_title(),
-						hint: m.task_none(),
-					}}
-				>
-					{tasks.map((t) => (
-						<Item
-							key={t.id}
-							title={
-								<>
-									{t.name}
-									{STATES[t.state]()}
-									{t.incognito && (
-										<EyeOffIcon
-											role="img"
-											aria-label={m.incognito()}
-											className="size-4 text-muted-foreground"
-										/>
-									)}
-								</>
-							}
-							description={`${summary(t.schedule, cron, timeZone)}${t.next ? ` · ${m.task_next({ time: when(t.next, timeZone) })}` : ""}`}
-							actions={
-								<>
-									<Switch
-										aria-label={m.task_enabled()}
-										checked={t.state === "active"}
-										onCheckedChange={(v) => void enable(t, v)}
+				{tasks.map((t) => (
+					<Item
+						key={t.id}
+						title={
+							<>
+								{t.name}
+								{STATES[t.state]()}
+								{t.incognito && (
+									<EyeOffIcon
+										role="img"
+										aria-label={m.incognito()}
+										className="size-4 text-muted-foreground"
 									/>
-									<Button
-										size="sm"
-										variant="outline"
-										onClick={() => sheet.show(t)}
-									>
-										{m.task_open()}
-									</Button>
-								</>
-							}
-						>
-							{t.last && (
-								<p className="flex items-center gap-2 text-xs">
-									<OutcomeIcon outcome={t.last.outcome} />
-									{m.task_last({
-										time: when(t.last.firedAt, timeZone),
-										outcome: OUTCOMES[t.last.outcome].label(),
-									})}
-								</p>
-							)}
-						</Item>
-					))}
-				</ItemList>
-				<FieldError>{error}</FieldError>
-				<FormSheet
-					open={sheet.open}
-					onClose={sheet.close}
-					title={sheet.item?.name ?? m.task_new()}
-					description={
-						sheet.item && summary(sheet.item.schedule, cron, timeZone)
-					}
-				>
-					<TaskForm
-						task={sheet.item}
-						agents={agents.filter((a) => a.pickable)}
-						onSaved={sheet.close}
-					/>
-				</FormSheet>
-			</ConsolePage>
-		</div>
+								)}
+							</>
+						}
+						description={`${summary(t.schedule, cron, timeZone)}${t.next ? ` · ${m.task_next({ time: when(t.next, timeZone) })}` : ""}`}
+						actions={
+							<>
+								<Switch
+									aria-label={m.task_enabled()}
+									checked={t.state === "active"}
+									onCheckedChange={(v) => void enable(t, v)}
+								/>
+								<Button
+									size="sm"
+									variant="outline"
+									onClick={() => sheet.show(t)}
+								>
+									{m.task_open()}
+								</Button>
+							</>
+						}
+					>
+						{t.last && (
+							<p className="flex items-center gap-2 text-xs">
+								<OutcomeIcon outcome={t.last.outcome} />
+								{m.task_last({
+									time: when(t.last.firedAt, timeZone),
+									outcome: OUTCOMES[t.last.outcome].label(),
+								})}
+							</p>
+						)}
+					</Item>
+				))}
+			</ItemList>
+			<FieldError>{error}</FieldError>
+			<FormSheet
+				open={sheet.open}
+				onClose={sheet.close}
+				title={sheet.item?.name ?? m.task_new()}
+				description={sheet.item && summary(sheet.item.schedule, cron, timeZone)}
+			>
+				<TaskForm
+					task={sheet.item}
+					agents={agents.filter((a) => a.pickable)}
+					onSaved={sheet.close}
+				/>
+			</FormSheet>
+		</PageFrame>
 	);
 }

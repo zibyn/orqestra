@@ -241,6 +241,65 @@ describe.skipIf(!url)("Projects through the api", () => {
 		expect((await app(bob)("GET", `/api/projects/${id}`)).status).toBe(404);
 	});
 
+	it("seeds default Statuses and Issue Types by locale and refuses an unknown locale", async () => {
+		const call = app(ada);
+		const zh = await call("POST", "/api/projects", {
+			name: "文章",
+			locale: "zh",
+		});
+		expect(zh.status).toBe(200);
+		expect(
+			(await call("GET", `/api/projects/${zh.body.id}/statuses`)).body.map(
+				(status: { name: string; type: string }) => [status.name, status.type],
+			),
+		).toEqual([
+			["待办", "todo"],
+			["进行中", "active"],
+			["已完成", "done"],
+		]);
+		expect(
+			(await call("GET", `/api/projects/${zh.body.id}/issue-types`)).body.map(
+				(type: { name: string; isDefault: boolean }) => [
+					type.name,
+					type.isDefault,
+				],
+			),
+		).toEqual([
+			["任务", true],
+			["缺陷", false],
+			["功能", false],
+		]);
+
+		const en = await call("POST", "/api/projects", {
+			name: "Paper",
+			locale: "en",
+		});
+		expect(
+			(await call("GET", `/api/projects/${en.body.id}/statuses`)).body.map(
+				(status: { name: string }) => status.name,
+			),
+		).toEqual(["Todo", "Doing", "Done"]);
+		expect(
+			(await call("GET", `/api/projects/${en.body.id}/issue-types`)).body.map(
+				(type: { name: string }) => type.name,
+			),
+		).toEqual(["Task", "Bug", "Feature"]);
+
+		const plain = await call("POST", "/api/projects", { name: "Legacy" });
+		expect(
+			(await call("GET", `/api/projects/${plain.body.id}/statuses`)).body.map(
+				(status: { name: string }) => status.name,
+			),
+		).toEqual(["Todo", "Doing", "Done"]);
+
+		const invalid = await call("POST", "/api/projects", {
+			name: "Bad",
+			locale: "fr",
+		});
+		expect(invalid.status).toBe(422);
+		expect(invalid.body.errors.locale.code).toBe("invalid");
+	});
+
 	it("adds a User by exact email, lists the Members, changes and removes them", async () => {
 		await addUser(bob);
 		const call = app(ada);

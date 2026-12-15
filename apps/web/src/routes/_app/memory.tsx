@@ -11,7 +11,6 @@ import { useState } from "react";
 import { z } from "zod";
 import { pickModel } from "#/components/Composer";
 import {
-	ConsolePage,
 	DeleteButton,
 	FormSheet,
 	Item,
@@ -19,6 +18,7 @@ import {
 	SheetForm,
 	useSheet,
 } from "#/components/ConsolePage";
+import { PageFrame } from "#/components/PageFrame";
 import { Picker } from "#/components/Picker";
 import { TaskForm } from "#/components/TaskForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -123,13 +123,11 @@ function MemoryPage() {
 
 	if (!data)
 		return (
-			<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
-				<ConsolePage title={m.memory_page()} description={m.memory_page_hint()}>
-					<Alert>
-						<AlertDescription>{m.memory_unavailable()}</AlertDescription>
-					</Alert>
-				</ConsolePage>
-			</div>
+			<PageFrame title={m.memory_page()} description={m.memory_page_hint()}>
+				<Alert>
+					<AlertDescription>{m.memory_unavailable()}</AlertDescription>
+				</Alert>
+			</PageFrame>
 		);
 	const { memories, on, limits } = data;
 	const words = filter.trim().toLowerCase();
@@ -138,199 +136,197 @@ function MemoryPage() {
 	);
 
 	return (
-		<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
-			<ConsolePage
-				title={m.memory_page()}
-				description={m.memory_page_hint()}
-				action={
-					<>
-						<div className="flex items-center gap-2">
-							<Switch
-								id="memory-on"
-								checked={on}
-								disabled={!!busy}
-								onCheckedChange={(v) =>
-									act("on", () => ok(memoryApi().on.put({ on: v })))
-								}
-							/>
-							<Label htmlFor="memory-on">{m.memory_on()}</Label>
-						</div>
-						{!!tidiers.length && (
-							<Button
-								variant="outline"
-								disabled={!!busy || !on}
-								onClick={() =>
-									tidy.show({
-										name: m.memory_consolidate_name(),
-										prompt: m.memory_consolidate_prompt(),
-										agentId: tidiers[0].id,
-										model: tidyModel.ref,
-										thinking: tidyModel.thinking.default,
-										schedule: { kind: "cron", expr: "0 4 * * *" },
-										endsAt: null,
-										incognito: false,
-									})
-								}
-							>
-								{m.memory_consolidate()}
-							</Button>
-						)}
-						<Button
-							variant="outline"
+		<PageFrame
+			title={m.memory_page()}
+			description={m.memory_page_hint()}
+			actions={
+				<>
+					<div className="flex items-center gap-2">
+						<Switch
+							id="memory-on"
+							checked={on}
 							disabled={!!busy}
-							onClick={() => sheet.show(blank)}
-						>
-							{m.memory_new()}
-						</Button>
+							onCheckedChange={(v) =>
+								act("on", () => ok(memoryApi().on.put({ on: v })))
+							}
+						/>
+						<Label htmlFor="memory-on">{m.memory_on()}</Label>
+					</div>
+					{!!tidiers.length && (
 						<Button
 							variant="outline"
-							disabled={!!busy || !memories.length}
+							disabled={!!busy || !on}
 							onClick={() =>
-								setConfirming({
-									key: "all",
-									title: m.memory_delete_all(),
-									message: m.memory_delete_all_confirm(),
-									run: () => ok(memoryApi().delete()),
+								tidy.show({
+									name: m.memory_consolidate_name(),
+									prompt: m.memory_consolidate_prompt(),
+									agentId: tidiers[0].id,
+									model: tidyModel.ref,
+									thinking: tidyModel.thinking.default,
+									schedule: { kind: "cron", expr: "0 4 * * *" },
+									endsAt: null,
+									incognito: false,
 								})
 							}
 						>
-							{busy === "all" && <Spinner data-icon="inline-start" />}
-							{m.memory_delete_all()}
+							{m.memory_consolidate()}
 						</Button>
-					</>
+					)}
+					<Button
+						variant="outline"
+						disabled={!!busy}
+						onClick={() => sheet.show(blank)}
+					>
+						{m.memory_new()}
+					</Button>
+					<Button
+						variant="outline"
+						disabled={!!busy || !memories.length}
+						onClick={() =>
+							setConfirming({
+								key: "all",
+								title: m.memory_delete_all(),
+								message: m.memory_delete_all_confirm(),
+								run: () => ok(memoryApi().delete()),
+							})
+						}
+					>
+						{busy === "all" && <Spinner data-icon="inline-start" />}
+						{m.memory_delete_all()}
+					</Button>
+				</>
+			}
+		>
+			{!on && (
+				<Alert>
+					<AlertDescription>{m.memory_off_notice()}</AlertDescription>
+				</Alert>
+			)}
+			{!!memories.length && (
+				<Input
+					type="search"
+					aria-label={m.memory_filter()}
+					placeholder={m.memory_filter()}
+					value={filter}
+					onChange={(e) => setFilter(e.target.value)}
+				/>
+			)}
+			<ItemList
+				empty={
+					memories.length
+						? { icon: BrainIcon, title: m.no_memories_match(), hint: "" }
+						: {
+								icon: BrainIcon,
+								title: m.no_memories_title(),
+								hint: m.no_memories(),
+							}
 				}
 			>
-				{!on && (
-					<Alert>
-						<AlertDescription>{m.memory_off_notice()}</AlertDescription>
-					</Alert>
+				{shown.map((x) => (
+					<Item
+						key={x.path}
+						title={<span className="font-mono text-sm">{x.path}</span>}
+						description={x.description}
+						actions={
+							<>
+								<Button
+									size="sm"
+									variant="outline"
+									onClick={() => sheet.show(x)}
+								>
+									{m.edit()}
+								</Button>
+								<DeleteButton
+									busy={busy === `delete-${x.path}`}
+									disabled={!!busy}
+									onClick={() =>
+										setConfirming({
+											key: `delete-${x.path}`,
+											title: m.delete(),
+											message: m.memory_delete_confirm(),
+											run: () =>
+												ok(
+													// Eden puts a path parameter in the URL as it is
+													memoryApi()({
+														path: encodeURIComponent(x.path),
+													}).delete(),
+												),
+										})
+									}
+								/>
+							</>
+						}
+					>
+						<p className="text-xs text-muted-foreground">
+							{sourceLabel(x.source)} · <From memory={x} /> ·{" "}
+							{new Date(x.updatedAt).toLocaleString(getLocale(), {
+								timeZone,
+							})}
+						</p>
+					</Item>
+				))}
+			</ItemList>
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
+			<AlertDialog
+				open={!!confirming}
+				onOpenChange={(open) => {
+					if (!open) setConfirming(undefined);
+				}}
+			>
+				{confirming && (
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{confirming.title}</AlertDialogTitle>
+							<AlertDialogDescription>
+								{confirming.message}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+							<AlertDialogAction
+								variant="destructive"
+								onClick={() => {
+									const { key, run } = confirming;
+									setConfirming(undefined);
+									void act(key, run);
+								}}
+							>
+								{m.delete()}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
 				)}
-				{!!memories.length && (
-					<Input
-						type="search"
-						aria-label={m.memory_filter()}
-						placeholder={m.memory_filter()}
-						value={filter}
-						onChange={(e) => setFilter(e.target.value)}
+			</AlertDialog>
+			<FormSheet
+				open={sheet.open}
+				onClose={sheet.close}
+				title={
+					sheet.item?.path ? (
+						<span className="font-mono">{sheet.item.path}</span>
+					) : (
+						m.memory_new()
+					)
+				}
+				description={sheet.item?.path && <From memory={sheet.item} />}
+			>
+				{sheet.item && (
+					<MemoryForm
+						memory={sheet.item}
+						limits={limits}
+						onSaved={sheet.close}
 					/>
 				)}
-				<ItemList
-					empty={
-						memories.length
-							? { icon: BrainIcon, title: m.no_memories_match(), hint: "" }
-							: {
-									icon: BrainIcon,
-									title: m.no_memories_title(),
-									hint: m.no_memories(),
-								}
-					}
-				>
-					{shown.map((x) => (
-						<Item
-							key={x.path}
-							title={<span className="font-mono text-sm">{x.path}</span>}
-							description={x.description}
-							actions={
-								<>
-									<Button
-										size="sm"
-										variant="outline"
-										onClick={() => sheet.show(x)}
-									>
-										{m.edit()}
-									</Button>
-									<DeleteButton
-										busy={busy === `delete-${x.path}`}
-										disabled={!!busy}
-										onClick={() =>
-											setConfirming({
-												key: `delete-${x.path}`,
-												title: m.delete(),
-												message: m.memory_delete_confirm(),
-												run: () =>
-													ok(
-														// Eden puts a path parameter in the URL as it is
-														memoryApi()({
-															path: encodeURIComponent(x.path),
-														}).delete(),
-													),
-											})
-										}
-									/>
-								</>
-							}
-						>
-							<p className="text-xs text-muted-foreground">
-								{sourceLabel(x.source)} · <From memory={x} /> ·{" "}
-								{new Date(x.updatedAt).toLocaleString(getLocale(), {
-									timeZone,
-								})}
-							</p>
-						</Item>
-					))}
-				</ItemList>
-				{error && (
-					<Alert variant="destructive">
-						<AlertDescription>{error}</AlertDescription>
-					</Alert>
+			</FormSheet>
+			<FormSheet open={tidy.open} onClose={tidy.close} title={m.task_new()}>
+				{tidy.item && (
+					<TaskForm draft={tidy.item} agents={tidiers} onSaved={tidy.close} />
 				)}
-				<AlertDialog
-					open={!!confirming}
-					onOpenChange={(open) => {
-						if (!open) setConfirming(undefined);
-					}}
-				>
-					{confirming && (
-						<AlertDialogContent>
-							<AlertDialogHeader>
-								<AlertDialogTitle>{confirming.title}</AlertDialogTitle>
-								<AlertDialogDescription>
-									{confirming.message}
-								</AlertDialogDescription>
-							</AlertDialogHeader>
-							<AlertDialogFooter>
-								<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
-								<AlertDialogAction
-									variant="destructive"
-									onClick={() => {
-										const { key, run } = confirming;
-										setConfirming(undefined);
-										void act(key, run);
-									}}
-								>
-									{m.delete()}
-								</AlertDialogAction>
-							</AlertDialogFooter>
-						</AlertDialogContent>
-					)}
-				</AlertDialog>
-				<FormSheet
-					open={sheet.open}
-					onClose={sheet.close}
-					title={
-						sheet.item?.path ? (
-							<span className="font-mono">{sheet.item.path}</span>
-						) : (
-							m.memory_new()
-						)
-					}
-					description={sheet.item?.path && <From memory={sheet.item} />}
-				>
-					{sheet.item && (
-						<MemoryForm
-							memory={sheet.item}
-							limits={limits}
-							onSaved={sheet.close}
-						/>
-					)}
-				</FormSheet>
-				<FormSheet open={tidy.open} onClose={tidy.close} title={m.task_new()}>
-					{tidy.item && (
-						<TaskForm draft={tidy.item} agents={tidiers} onSaved={tidy.close} />
-					)}
-				</FormSheet>
-			</ConsolePage>
-		</div>
+			</FormSheet>
+		</PageFrame>
 	);
 }
 

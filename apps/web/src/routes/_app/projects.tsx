@@ -10,6 +10,7 @@ import {
 import { ChevronDownIcon, FolderKanbanIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
+import { PageFrame } from "#/components/PageFrame";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -219,11 +220,12 @@ function CreateProjectDialog({
 		onSubmit: async ({ value, formApi }) => {
 			const name = value.name.trim();
 			const description = value.description.trim();
+			const locale = getLocale() === "en" ? "en" : "zh";
 			let created: { id: string };
 			try {
 				created = await ok(
 					api().api.projects.post(
-						description ? { name, description } : { name },
+						description ? { name, description, locale } : { name, locale },
 					),
 				);
 			} catch (e) {
@@ -377,78 +379,72 @@ function ProjectsPage() {
 	);
 
 	return (
-		<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
-			<div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-				<header className="flex flex-wrap items-end justify-between gap-4">
-					<div className="flex flex-col gap-1">
-						<h1 className="text-2xl font-semibold tracking-tight">
-							{m.projects()}
-						</h1>
-						<p className="text-sm text-muted-foreground">{m.projects_hint()}</p>
-					</div>
-					<Button onClick={() => setCreateOpen(true)}>
-						<PlusIcon data-icon="inline-start" />
-						{m.project_new()}
-					</Button>
-				</header>
-
-				{projects.length === 0 ? (
-					<Empty className="border">
-						<EmptyHeader>
-							<EmptyMedia variant="icon">
-								<FolderKanbanIcon />
-							</EmptyMedia>
-							<EmptyTitle>{m.project_empty()}</EmptyTitle>
-							<EmptyDescription>{m.projects_empty_hint()}</EmptyDescription>
-						</EmptyHeader>
-						<EmptyContent>
-							<Button onClick={() => setCreateOpen(true)}>
-								<PlusIcon data-icon="inline-start" />
-								{m.project_new()}
-							</Button>
-						</EmptyContent>
-					</Empty>
-				) : (
-					<div className="flex flex-col gap-6">
-						{activeProjects.length > 0 && (
-							<ul className="flex flex-col gap-3">
-								{activeProjects.map((project) => (
-									<ProjectCard
-										key={project.id}
-										project={project}
-										locale={locale}
-										timeZone={timeZone}
-									/>
-								))}
-							</ul>
-						)}
-						{archivedProjects.length > 0 && (
-							<Collapsible>
-								<CollapsibleTrigger className="group flex cursor-pointer items-center gap-2 py-1 text-sm font-medium text-muted-foreground hover:text-foreground">
-									<ChevronDownIcon className="size-4 transition-transform group-data-[panel-open]:rotate-180" />
-									{m.projects_archived_group({
-										count: archivedProjects.length,
-									})}
-								</CollapsibleTrigger>
-								<CollapsibleContent>
-									<ul className="flex flex-col gap-3 pt-2">
-										{archivedProjects.map((project) => (
-											<ProjectCard
-												key={project.id}
-												project={project}
-												locale={locale}
-												timeZone={timeZone}
-												archived
-											/>
-										))}
-									</ul>
-								</CollapsibleContent>
-							</Collapsible>
-						)}
-					</div>
-				)}
-			</div>
+		<PageFrame
+			title={m.projects()}
+			description={m.projects_hint()}
+			actions={
+				<Button onClick={() => setCreateOpen(true)}>
+					<PlusIcon data-icon="inline-start" />
+					{m.project_new()}
+				</Button>
+			}
+		>
+			{projects.length === 0 ? (
+				<Empty className="border">
+					<EmptyHeader>
+						<EmptyMedia variant="icon">
+							<FolderKanbanIcon />
+						</EmptyMedia>
+						<EmptyTitle>{m.project_empty()}</EmptyTitle>
+						<EmptyDescription>{m.projects_empty_hint()}</EmptyDescription>
+					</EmptyHeader>
+					<EmptyContent>
+						<Button onClick={() => setCreateOpen(true)}>
+							<PlusIcon data-icon="inline-start" />
+							{m.project_new()}
+						</Button>
+					</EmptyContent>
+				</Empty>
+			) : (
+				<div className="flex flex-col gap-6">
+					{activeProjects.length > 0 && (
+						<ul className="flex flex-col gap-3">
+							{activeProjects.map((project) => (
+								<ProjectCard
+									key={project.id}
+									project={project}
+									locale={locale}
+									timeZone={timeZone}
+								/>
+							))}
+						</ul>
+					)}
+					{archivedProjects.length > 0 && (
+						<Collapsible>
+							<CollapsibleTrigger className="group flex cursor-pointer items-center gap-2 py-1 text-sm font-medium text-muted-foreground hover:text-foreground">
+								<ChevronDownIcon className="size-4 transition-transform group-data-[panel-open]:rotate-180" />
+								{m.projects_archived_group({
+									count: archivedProjects.length,
+								})}
+							</CollapsibleTrigger>
+							<CollapsibleContent>
+								<ul className="flex flex-col gap-3 pt-2">
+									{archivedProjects.map((project) => (
+										<ProjectCard
+											key={project.id}
+											project={project}
+											locale={locale}
+											timeZone={timeZone}
+											archived
+										/>
+									))}
+								</ul>
+							</CollapsibleContent>
+						</Collapsible>
+					)}
+				</div>
+			)}
 			<CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} />
-		</div>
+		</PageFrame>
 	);
 }

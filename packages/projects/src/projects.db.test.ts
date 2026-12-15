@@ -16,9 +16,11 @@ const {
 	finishPurge,
 	getProject,
 	listActivity,
+	listIssueTypes,
 	listMembers,
 	listProjects,
 	listProjectsForAdmin,
+	listStatuses,
 	markDeleting,
 	projectRole,
 	readableProject,
@@ -84,6 +86,56 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		expect(await listProjects("u1")).toEqual([
 			expect.objectContaining({ id, name: "Paper", role: "owner" }),
 		]);
+	});
+
+	it("seeds Chinese default Statuses and Issue Types when locale is zh", async () => {
+		const id = await createProject("owner", { name: "文章", locale: "zh" });
+		const statuses = await listStatuses("user", "owner", id);
+		expect(statuses.map((status) => [status.name, status.type])).toEqual([
+			["待办", "todo"],
+			["进行中", "active"],
+			["已完成", "done"],
+		]);
+		const types = await listIssueTypes("user", "owner", id);
+		expect(types.map((type) => [type.name, type.isDefault])).toEqual([
+			["任务", true],
+			["缺陷", false],
+			["功能", false],
+		]);
+	});
+
+	it("keeps English default Statuses and Issue Types when locale is en or omitted", async () => {
+		const en = await createProject("owner", { name: "Paper", locale: "en" });
+		expect(
+			(await listStatuses("user", "owner", en)).map((status) => [
+				status.name,
+				status.type,
+			]),
+		).toEqual([
+			["Todo", "todo"],
+			["Doing", "active"],
+			["Done", "done"],
+		]);
+		expect(
+			(await listIssueTypes("user", "owner", en)).map((type) => [
+				type.name,
+				type.isDefault,
+			]),
+		).toEqual([
+			["Task", true],
+			["Bug", false],
+			["Feature", false],
+		]);
+
+		const omitted = await createProject("owner", { name: "Legacy" });
+		expect(
+			(await listStatuses("user", "owner", omitted)).map(
+				(status) => status.name,
+			),
+		).toEqual(["Todo", "Doing", "Done"]);
+		expect(
+			(await listIssueTypes("user", "owner", omitted)).map((type) => type.name),
+		).toEqual(["Task", "Bug", "Feature"]);
 	});
 
 	it("lists each Project with its member, Agent and Issue counts for a Member", async () => {

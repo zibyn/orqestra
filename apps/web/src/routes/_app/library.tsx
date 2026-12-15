@@ -1,6 +1,6 @@
 import { createFileRoute, getRouteApi } from "@tanstack/react-router";
-import { ConsolePage } from "#/components/ConsolePage";
 import { LibraryFiles } from "#/components/LibraryFiles";
+import { PageFrame } from "#/components/PageFrame";
 import { m } from "#/paraglide/messages";
 
 export const Route = createFileRoute("/_app/library")({
@@ -13,10 +13,8 @@ const app = getRouteApi("/_app");
 function LibraryPage() {
 	const { projects } = app.useLoaderData();
 	return (
-		<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
-			<ConsolePage title={m.library_page()} description={m.library_page_hint()}>
-				<LibraryFiles projects={projects} />
-			</ConsolePage>
-		</div>
+		<PageFrame title={m.library_page()} description={m.library_page_hint()}>
+			<LibraryFiles projects={projects} />
+		</PageFrame>
 	);
 }
