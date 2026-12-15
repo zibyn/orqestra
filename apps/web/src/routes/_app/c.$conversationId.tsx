@@ -29,7 +29,6 @@ import {
 	DownloadIcon,
 	EyeOffIcon,
 	FileIcon,
-	Loader2Icon,
 	RotateCcwIcon,
 	SquareIcon,
 	Undo2Icon,
@@ -39,7 +38,8 @@ import {
 	createContext,
 	Fragment,
 	type ReactNode,
-	useContext,
+	use,
+	useCallback,
 	useEffect,
 	useMemo,
 	useRef,
@@ -96,6 +96,7 @@ import {
 	SheetHeader,
 	SheetTitle,
 } from "#/components/ui/sheet";
+import { Spinner } from "#/components/ui/spinner";
 import {
 	Trace,
 	TraceCollapsible,
@@ -108,7 +109,7 @@ import {
 } from "#/components/ui/trace";
 import { api, ok } from "#/lib/api";
 import { fileSize } from "#/lib/format";
-import { nextFirings } from "#/lib/next-firing";
+import { useCron, useNextFirings } from "#/lib/next-firing";
 import { messageReferences, referenceLabel } from "#/lib/project-conversations";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
@@ -141,11 +142,12 @@ const app = getRouteApi("/_app");
 type Part = { kind: "text" | "thinking"; text: string };
 /** Replies streaming to this tab, by subagent row id; the Conversation's own under "". */
 type Live = Record<string, Part[]>;
-/** What a Subagent's card or Notification needs: the live replies, and a way to open its panel. */
-const PanelContext = createContext<{
-	replies: Live;
+/** The live replies, read by a Subagent's card and panel; it changes on every streaming delta. */
+const RepliesContext = createContext<{ replies: Live }>({ replies: {} });
+/** Opens a Subagent's panel; stable, so a NotificationLine does not re-render with each reply. */
+const PanelActionsContext = createContext<{
 	open: (run: SubagentTranscript) => void;
-}>({ replies: {}, open: () => {} });
+}>({ open: () => {} });
 
 /**
  * The replies being generated, from the SSE stream: the Conversation's and its Subagents', each streaming at once.
@@ -233,7 +235,7 @@ function Thread({
 const Working = () => (
 	<TraceLine status="running">
 		<TraceIcon>
-			<Loader2Icon className="animate-spin text-signal" />
+			<Spinner className="text-signal" />
 		</TraceIcon>
 		<TraceTitle>{m.generating()}</TraceTitle>
 	</TraceLine>
@@ -326,6 +328,12 @@ function ConversationView() {
 		run: SubagentTranscript;
 		open: boolean;
 	}>();
+	const openPanel = useCallback(
+		(run: SubagentTranscript) => setPanel({ run, open: true }),
+		[],
+	);
+	const panelActions = useMemo(() => ({ open: openPanel }), [openPanel]);
+	const panelReplies = useMemo(() => ({ replies }), [replies]);
 	const running = conversation.status === "running";
 	const draftSheet = useSheet<TaskDraft>();
 	const lastUser = conversation.messages
@@ -402,212 +410,220 @@ function ConversationView() {
 	]);
 
 	return (
-		<PanelContext
-			value={{ replies, open: (run) => setPanel({ run, open: true }) }}
-		>
-			<div className="flex min-h-0 flex-1 flex-col">
-				<Thread
-					busy={running}
-					className="mx-auto w-full max-w-3xl gap-6 px-4 py-6"
-				>
-					{conversation.incognito && (
-						<MessageScrollerItem messageId="incognito" className="self-center">
-							<Badge variant="outline">
-								<EyeOffIcon />
-								{m.incognito()}
-							</Badge>
-						</MessageScrollerItem>
-					)}
-					{delivered.map((row) => (
-						<MessageScrollerItem
-							key={row.id}
-							messageId={String(row.id)}
-							// the User's turn settles near the top, and the reply streams in under it
-							scrollAnchor={
-								row.message.role === "user" &&
-								!row.subagentId &&
-								!row.backgroundCallId
-							}
-							className="flex flex-col gap-6"
-						>
-							{conversation.compactedBefore.includes(row.id) && (
-								<Marker variant="separator" className="text-xs">
-									<MarkerContent>{m.compacted_divider()}</MarkerContent>
-								</Marker>
-							)}
-							{memoryKind(row.message) === "changes" ? (
-								<Marker variant="separator" className="text-xs">
-									<MarkerContent>{m.memory_changed_marker()}</MarkerContent>
-								</Marker>
-							) : row.origin === "timer" ? (
-								<TimerRang />
-							) : row.backgroundCallId ? (
-								<BackgroundCallLine id={row.backgroundCallId} />
-							) : row.message.role === "user" && row.subagentId ? (
-								<NotificationLine
-									run={conversation.subagents.find(
-										(s) => s.id === row.subagentId,
-									)}
-									text={messageText(row.message)}
-								/>
-							) : row.message.role === "user" ? (
-								<UserMessage message={row.message} origin={row.origin} />
-							) : row.message.role === "assistant" ? (
-								<AgentReply
-									message={row.message}
-									results={results}
-									conversationId={conversation.id}
-									// the drafting Turn's Agent, Model and thinking; Incognito as this Conversation is
-									openDraft={(draft) =>
-										draftSheet.show({
-											...draft,
-											agentId: conversation.agentId ?? "",
-											model: row.model,
-											thinking: row.thinkingLevel as TaskDraft["thinking"],
-											incognito: conversation.incognito,
-										})
-									}
-									answer={
-										row.id === asking
-											? (text) =>
-													send({
-														text,
-														model: lastUser?.model,
-														thinking:
-															lastUser?.thinkingLevel as Choice["thinking"],
-													})
-											: undefined
-									}
-									canRetry={canWrite}
-								/>
-							) : null}
-						</MessageScrollerItem>
-					))}
-					{live && (
-						<MessageScrollerItem messageId="live">
-							<LiveReply parts={live} />
-						</MessageScrollerItem>
-					)}
-					{running && !live && (
-						<MessageScrollerItem messageId="working">
-							<Working />
-						</MessageScrollerItem>
-					)}
-					{conversation.status === "failed" && (
-						<MessageScrollerItem
-							messageId="failed"
-							className="flex items-center gap-2 text-sm text-destructive"
-						>
-							{conversation.failure === "spending_limit"
-								? m.run_failed_spending_limit()
-								: m.run_failed()}
-							{canWrite && <RetryButton conversationId={conversation.id} />}
-						</MessageScrollerItem>
-					)}
-					{queued.map((row) => (
-						<MessageScrollerItem
-							key={`queued-${row.id}`}
-							messageId={`queued-${row.id}`}
-						>
-							{row.origin === "timer" ? (
-								<TimerRang />
-							) : row.backgroundCallId ? (
-								<BackgroundCallLine id={row.backgroundCallId} />
-							) : row.subagentId ? (
-								<NotificationLine
-									run={conversation.subagents.find(
-										(s) => s.id === row.subagentId,
-									)}
-									text={messageText(row.message)}
-								/>
-							) : (
-								<UserMessage message={row.message} origin={row.origin} queued />
-							)}
-						</MessageScrollerItem>
-					))}
-					{conversation.timer && (
-						<MessageScrollerItem messageId="timer">
-							<TimerBar
-								conversationId={conversation.id}
-								note={conversation.timer.note}
-								ringsAt={new Date(conversation.timer.ringsAt)}
-								canWrite={canWrite}
-							/>
-						</MessageScrollerItem>
-					)}
-				</Thread>
-				{conversation.project && conversation.project.state !== "active" ? (
-					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
-						{m.project_archived_read_only()}
-					</p>
-				) : conversation.project?.role === "viewer" && !conversation.private ? (
-					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
-						{m.project_viewer_read_only()}
-					</p>
-				) : conversation.readOnly ? (
-					<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
-						{m.agent_offline()}
-					</p>
-				) : (
-					<>
-						{conversation.project && !conversation.private && (
-							<p className="mx-auto w-full max-w-3xl px-4 pb-2 text-center text-xs text-muted-foreground">
-								{m.project_shared_hint()}
-							</p>
+		<PanelActionsContext value={panelActions}>
+			<RepliesContext value={panelReplies}>
+				<div className="flex min-h-0 flex-1 flex-col">
+					<Thread
+						busy={running}
+						className="mx-auto w-full max-w-3xl gap-6 px-4 py-6"
+					>
+						{conversation.incognito && (
+							<MessageScrollerItem
+								messageId="incognito"
+								className="self-center"
+							>
+								<Badge variant="outline">
+									<EyeOffIcon />
+									{m.incognito()}
+								</Badge>
+							</MessageScrollerItem>
 						)}
-						<Composer
-							// remount when the Conversation changes so picks don't leak between them
-							key={conversation.id}
-							agents={composerAgents}
-							// null only for a Subagent's Conversation, which is read-only and shows no Composer
-							agentId={conversation.agentId ?? ""}
-							// only worth naming when the User had others to pick from
-							manyAgents={composerAgents.filter((a) => a.pickable).length > 1}
-							references={
-								conversation.private ? referenceOptions.data : undefined
-							}
-							initial={
-								lastUser && {
-									model: lastUser.model,
-									thinking: lastUser.thinkingLevel as Choice["thinking"],
+						{delivered.map((row) => (
+							<MessageScrollerItem
+								key={row.id}
+								messageId={String(row.id)}
+								// the User's turn settles near the top, and the reply streams in under it
+								scrollAnchor={
+									row.message.role === "user" &&
+									!row.subagentId &&
+									!row.backgroundCallId
 								}
-							}
-							running={running}
-							onStop={() =>
-								void api()
-									.api.conversations({ id: conversation.id })
-									.stop.post()
-							}
-							onSend={send}
+								className="flex flex-col gap-6"
+							>
+								{conversation.compactedBefore.includes(row.id) && (
+									<Marker variant="separator" className="text-xs">
+										<MarkerContent>{m.compacted_divider()}</MarkerContent>
+									</Marker>
+								)}
+								{memoryKind(row.message) === "changes" ? (
+									<Marker variant="separator" className="text-xs">
+										<MarkerContent>{m.memory_changed_marker()}</MarkerContent>
+									</Marker>
+								) : row.origin === "timer" ? (
+									<TimerRang />
+								) : row.backgroundCallId ? (
+									<BackgroundCallLine id={row.backgroundCallId} />
+								) : row.message.role === "user" && row.subagentId ? (
+									<NotificationLine
+										run={conversation.subagents.find(
+											(s) => s.id === row.subagentId,
+										)}
+										text={messageText(row.message)}
+									/>
+								) : row.message.role === "user" ? (
+									<UserMessage message={row.message} origin={row.origin} />
+								) : row.message.role === "assistant" ? (
+									<AgentReply
+										message={row.message}
+										results={results}
+										conversationId={conversation.id}
+										// the drafting Turn's Agent, Model and thinking; Incognito as this Conversation is
+										openDraft={(draft) =>
+											draftSheet.show({
+												...draft,
+												agentId: conversation.agentId ?? "",
+												model: row.model,
+												thinking: row.thinkingLevel as TaskDraft["thinking"],
+												incognito: conversation.incognito,
+											})
+										}
+										answer={
+											row.id === asking
+												? (text) =>
+														send({
+															text,
+															model: lastUser?.model,
+															thinking:
+																lastUser?.thinkingLevel as Choice["thinking"],
+														})
+												: undefined
+										}
+										canRetry={canWrite}
+									/>
+								) : null}
+							</MessageScrollerItem>
+						))}
+						{live && (
+							<MessageScrollerItem messageId="live">
+								<LiveReply parts={live} />
+							</MessageScrollerItem>
+						)}
+						{running && !live && (
+							<MessageScrollerItem messageId="working">
+								<Working />
+							</MessageScrollerItem>
+						)}
+						{conversation.status === "failed" && (
+							<MessageScrollerItem
+								messageId="failed"
+								className="flex items-center gap-2 text-sm text-destructive"
+							>
+								{conversation.failure === "spending_limit"
+									? m.run_failed_spending_limit()
+									: m.run_failed()}
+								{canWrite && <RetryButton conversationId={conversation.id} />}
+							</MessageScrollerItem>
+						)}
+						{queued.map((row) => (
+							<MessageScrollerItem
+								key={`queued-${row.id}`}
+								messageId={`queued-${row.id}`}
+							>
+								{row.origin === "timer" ? (
+									<TimerRang />
+								) : row.backgroundCallId ? (
+									<BackgroundCallLine id={row.backgroundCallId} />
+								) : row.subagentId ? (
+									<NotificationLine
+										run={conversation.subagents.find(
+											(s) => s.id === row.subagentId,
+										)}
+										text={messageText(row.message)}
+									/>
+								) : (
+									<UserMessage
+										message={row.message}
+										origin={row.origin}
+										queued
+									/>
+								)}
+							</MessageScrollerItem>
+						))}
+						{conversation.timer && (
+							<MessageScrollerItem messageId="timer">
+								<TimerBar
+									conversationId={conversation.id}
+									note={conversation.timer.note}
+									ringsAt={new Date(conversation.timer.ringsAt)}
+									canWrite={canWrite}
+								/>
+							</MessageScrollerItem>
+						)}
+					</Thread>
+					{conversation.project && conversation.project.state !== "active" ? (
+						<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
+							{m.project_archived_read_only()}
+						</p>
+					) : conversation.project?.role === "viewer" &&
+						!conversation.private ? (
+						<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
+							{m.project_viewer_read_only()}
+						</p>
+					) : conversation.readOnly ? (
+						<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
+							{m.agent_offline()}
+						</p>
+					) : (
+						<>
+							{conversation.project && !conversation.private && (
+								<p className="mx-auto w-full max-w-3xl px-4 pb-2 text-center text-xs text-muted-foreground">
+									{m.project_shared_hint()}
+								</p>
+							)}
+							<Composer
+								// remount when the Conversation changes so picks don't leak between them
+								key={conversation.id}
+								agents={composerAgents}
+								// null only for a Subagent's Conversation, which is read-only and shows no Composer
+								agentId={conversation.agentId ?? ""}
+								// only worth naming when the User had others to pick from
+								manyAgents={composerAgents.filter((a) => a.pickable).length > 1}
+								references={
+									conversation.private ? referenceOptions.data : undefined
+								}
+								initial={
+									lastUser && {
+										model: lastUser.model,
+										thinking: lastUser.thinkingLevel as Choice["thinking"],
+									}
+								}
+								running={running}
+								onStop={() =>
+									void api()
+										.api.conversations({ id: conversation.id })
+										.stop.post()
+								}
+								onSend={send}
+							/>
+						</>
+					)}
+				</div>
+				<SubagentPanel
+					// the panel follows the Subagent's saved state; older ones carry their own
+					run={
+						panel &&
+						(conversation.subagents.find((s) => s.id === panel.run.id) ??
+							panel.run)
+					}
+					open={!!panel?.open}
+					canWrite={canWrite}
+					onClose={() => setPanel((p) => p && { ...p, open: false })}
+				/>
+				<FormSheet
+					open={draftSheet.open}
+					onClose={draftSheet.close}
+					title={m.task_new()}
+				>
+					{draftSheet.item && (
+						<TaskForm
+							draft={draftSheet.item}
+							agents={agents.filter((a) => a.pickable)}
+							onSaved={draftSheet.close}
 						/>
-					</>
-				)}
-			</div>
-			<SubagentPanel
-				// the panel follows the Subagent's saved state; older ones carry their own
-				run={
-					panel &&
-					(conversation.subagents.find((s) => s.id === panel.run.id) ??
-						panel.run)
-				}
-				open={!!panel?.open}
-				canWrite={canWrite}
-				onClose={() => setPanel((p) => p && { ...p, open: false })}
-			/>
-			<FormSheet
-				open={draftSheet.open}
-				onClose={draftSheet.close}
-				title={m.task_new()}
-			>
-				{draftSheet.item && (
-					<TaskForm
-						draft={draftSheet.item}
-						agents={agents.filter((a) => a.pickable)}
-						onSaved={draftSheet.close}
-					/>
-				)}
-			</FormSheet>
-		</PanelContext>
+					)}
+				</FormSheet>
+			</RepliesContext>
+		</PanelActionsContext>
 	);
 }
 
@@ -646,7 +662,7 @@ function RetryButton({ conversationId }: { conversationId: string }) {
 			}
 		>
 			{retrying ? (
-				<Loader2Icon className="animate-spin" data-icon="inline-start" />
+				<Spinner data-icon="inline-start" />
 			) : (
 				<RotateCcwIcon data-icon="inline-start" />
 			)}
@@ -684,7 +700,8 @@ function TaskDraftCard({
 	draft: Drafted;
 	onOpen: () => void;
 }) {
-	const [next] = nextFirings(
+	const cron = useCron();
+	const [next] = useNextFirings(
 		draft.schedule,
 		Intl.DateTimeFormat().resolvedOptions().timeZone,
 	);
@@ -699,7 +716,7 @@ function TaskDraftCard({
 				{draft.prompt}
 			</p>
 			<p className="text-xs text-muted-foreground">
-				{summary(draft.schedule)}
+				{summary(draft.schedule, cron)}
 				{next && ` · ${m.task_next({ time: when(next) })}`}
 			</p>
 			<Button
@@ -913,11 +930,7 @@ function ToolCallView({
 			}
 		>
 			<TraceIcon>
-				{pending ? (
-					<Loader2Icon className="animate-spin text-signal" />
-				) : (
-					<WrenchIcon />
-				)}
+				{pending ? <Spinner className="text-signal" /> : <WrenchIcon />}
 			</TraceIcon>
 			<TraceTitle>{call.name}</TraceTitle>
 			<TraceDescription className="min-w-0 shrink truncate">
@@ -1068,7 +1081,7 @@ function MemoryChange({
 						}}
 					>
 						{undoing ? (
-							<Loader2Icon className="animate-spin" data-icon="inline-start" />
+							<Spinner data-icon="inline-start" />
 						) : (
 							<Undo2Icon data-icon="inline-start" />
 						)}
@@ -1083,7 +1096,8 @@ function MemoryChange({
 
 /** A Subagent as one Trace line in its parent's reply, with what it is writing; open it for its own Conversation. */
 function SubagentView({ run }: { run: SubagentTranscript }) {
-	const { replies, open } = useContext(PanelContext);
+	const { replies } = use(RepliesContext);
+	const { open } = use(PanelActionsContext);
 	const name = useSubagentName(run);
 	const running = run.outcome === "running";
 	// a crashed Run never sends `end`: its reply stops showing with its outcome
@@ -1097,11 +1111,7 @@ function SubagentView({ run }: { run: SubagentTranscript }) {
 				}
 			>
 				<TraceIcon>
-					{running ? (
-						<Loader2Icon className="animate-spin text-signal" />
-					) : (
-						<BotIcon />
-					)}
+					{running ? <Spinner className="text-signal" /> : <BotIcon />}
 				</TraceIcon>
 				<TraceTitle>
 					{name} · {run.title ?? run.brief}
@@ -1125,7 +1135,7 @@ function NotificationLine({
 	run?: SubagentTranscript & { number: number };
 	text: string;
 }) {
-	const { open } = useContext(PanelContext);
+	const { open } = use(PanelActionsContext);
 	// how it ended this time: a continued Subagent notifies again
 	const outcome = text.match(/^<task-notification [^>]*status="(\w+)"/)?.[1];
 	if (!run) return null;
@@ -1242,7 +1252,8 @@ function SubagentPanel({
 }) {
 	const router = useRouter();
 	const { title: rootTitle, subagents } = Route.useLoaderData();
-	const { replies, open: openPanel } = useContext(PanelContext);
+	const { replies } = use(RepliesContext);
+	const { open: openPanel } = use(PanelActionsContext);
 	const name = useSubagentName(run);
 	const [stopping, setStopping] = useState(false);
 	// the Subagents it sits under, outermost first, for the breadcrumb
@@ -1346,10 +1357,7 @@ function SubagentPanel({
 							}}
 						>
 							{stopping ? (
-								<Loader2Icon
-									className="animate-spin"
-									data-icon="inline-start"
-								/>
+								<Spinner data-icon="inline-start" />
 							) : (
 								<SquareIcon data-icon="inline-start" />
 							)}

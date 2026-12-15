@@ -15,6 +15,16 @@ import { useEffect, useState } from "react";
 import { ConsolePage, Item, ItemList } from "#/components/ConsolePage";
 import { Picker } from "#/components/Picker";
 import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { api, ok } from "#/lib/api";
@@ -152,9 +162,19 @@ function ConnectionsPage() {
 	const router = useRouter();
 	const [busy, setBusy] = useState<string>();
 	const [error, setError] = useState("");
+	const [disconnectTarget, setDisconnectTarget] = useState<{
+		target: string;
+		description: string;
+	} | null>(null);
+	const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
 
 	const [linking, setLinking] = useState(false);
 	const [linkedTo, setLinkedTo] = useState("");
+
+	const askDisconnect = (target: string, description: string) => {
+		setDisconnectTarget({ target, description });
+		setConfirmingDisconnect(true);
+	};
 
 	async function confirmLink(link: string, integration: string) {
 		setLinking(true);
@@ -364,20 +384,18 @@ function ConnectionsPage() {
 												size="sm"
 												variant="ghost"
 												disabled={!!busy}
-												onClick={() => {
-													if (
-														confirm(
-															mcp
-																? m.connections_integration_disconnect_confirm({
-																		name: i.name,
-																	})
-																: m.connections_integration_unlink_confirm({
-																		name: i.name,
-																	}),
-														)
+												onClick={() =>
+													askDisconnect(
+														mcp ?? integrationKey(i.kind),
+														mcp
+															? m.connections_integration_disconnect_confirm({
+																	name: i.name,
+																})
+															: m.connections_integration_unlink_confirm({
+																	name: i.name,
+																}),
 													)
-														void disconnect(mcp ?? integrationKey(i.kind));
-												}}
+												}
 											>
 												{m.connections_disconnect()}
 											</Button>
@@ -450,16 +468,14 @@ function ConnectionsPage() {
 											size="sm"
 											variant="ghost"
 											disabled={!!busy}
-											onClick={() => {
-												if (
-													confirm(
-														m.connections_disconnect_confirm({
-															server: r.name,
-														}),
-													)
+											onClick={() =>
+												askDisconnect(
+													r.id,
+													m.connections_disconnect_confirm({
+														server: r.name,
+													}),
 												)
-													void disconnect(r.id);
-											}}
+											}
 										>
 											{m.connections_disconnect()}
 										</Button>
@@ -480,13 +496,43 @@ function ConnectionsPage() {
 							}
 						>
 							{r.status === "needs_reconnect" && (
-								<p className="text-xs text-muted-foreground">
-									{m.connections_reconnect_hint({ server: r.name })}
-								</p>
+								<Alert>
+									<TriangleAlertIcon />
+									<AlertDescription>
+										{m.connections_reconnect_hint({ server: r.name })}
+									</AlertDescription>
+								</Alert>
 							)}
 						</Item>
 					))}
 				</ItemList>
+				<AlertDialog
+					open={confirmingDisconnect}
+					onOpenChange={(open) => setConfirmingDisconnect(open)}
+				>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.connections_disconnect()}</AlertDialogTitle>
+							<AlertDialogDescription>
+								{disconnectTarget?.description}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+							<AlertDialogAction
+								variant="destructive"
+								disabled={!!busy}
+								onClick={() => {
+									setConfirmingDisconnect(false);
+									if (disconnectTarget)
+										void disconnect(disconnectTarget.target);
+								}}
+							>
+								{m.connections_disconnect()}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
 			</ConsolePage>
 		</div>
 	);
