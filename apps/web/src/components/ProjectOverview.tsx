@@ -8,7 +8,7 @@ import {
 	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import {
 	activityKindLabel,
@@ -210,15 +210,18 @@ export function ProjectOverview({
 	const [deleting, setDeleting] = useState<ProjectUpdate | null>(null);
 	const [deleteBusy, setDeleteBusy] = useState(false);
 	const [deleteError, setDeleteError] = useState("");
+	const [previousUpdates, setPreviousUpdates] = useState(updates);
+	const [previousUpdatesNext, setPreviousUpdatesNext] = useState(updatesNext);
 
 	// a reloaded first page, such as after posting an update, replaces the loaded history
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the new updates prop is what resets the history
-	useEffect(() => {
+	if (updates !== previousUpdates || updatesNext !== previousUpdatesNext) {
+		setPreviousUpdates(updates);
+		setPreviousUpdatesNext(updatesNext);
 		setOlderUpdates([]);
 		setNextCursor(updatesNext);
 		setLoadingMore(false);
 		setMoreError("");
-	}, [updates, updatesNext]);
+	}
 
 	const latest = updates[0];
 	const earlier = [...updates.slice(1), ...olderUpdates];

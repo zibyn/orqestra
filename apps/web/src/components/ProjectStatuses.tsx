@@ -11,7 +11,7 @@ import {
 	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -238,11 +238,13 @@ export function ProjectStatuses({
 				))}
 			</ul>
 
-			{canWrite && (
+			{canWrite && createOpen && (
 				<StatusFormDialog
 					projectId={projectId}
-					open={createOpen}
-					onOpenChange={setCreateOpen}
+					open
+					onOpenChange={(open) => {
+						if (!open) setCreateOpen(false);
+					}}
 				/>
 			)}
 
@@ -333,14 +335,17 @@ function StatusRow({
 }) {
 	const router = useRouter();
 	const [name, setName] = useState(status.name);
+	const [previousStatusName, setPreviousStatusName] = useState(status.name);
 	const [inlineError, setInlineError] = useState("");
 	const [saving, setSaving] = useState(false);
 	const savingRef = useRef(false);
 	const skipBlurRef = useRef(false);
 
-	useEffect(() => {
+	// a reloaded Status name replaces the inline draft, but typing stays local
+	if (status.name !== previousStatusName) {
+		setPreviousStatusName(status.name);
 		setName(status.name);
-	}, [status.name]);
+	}
 
 	async function commitRename() {
 		if (!canWrite || busy || savingRef.current) return;
@@ -530,24 +535,8 @@ function StatusFormDialog({
 	const [busy, setBusy] = useState(false);
 	const inputId = status ? `edit-status-name-${status.id}` : "new-status-name";
 
-	useEffect(() => {
-		if (!open) return;
-		setName(status?.name ?? "");
-		setType(status?.type ?? "todo");
-		setNameError("");
-		setError("");
-	}, [open, status?.name, status?.type]);
-
-	function reset() {
-		setName(status?.name ?? "");
-		setType(status?.type ?? "todo");
-		setNameError("");
-		setError("");
-	}
-
 	function close() {
 		if (busy) return;
-		reset();
 		onOpenChange(false);
 	}
 
@@ -578,7 +567,6 @@ function StatusFormDialog({
 				);
 			}
 			await router.invalidate();
-			reset();
 			onOpenChange(false);
 		} catch (e) {
 			setError(statusErrorText(e));

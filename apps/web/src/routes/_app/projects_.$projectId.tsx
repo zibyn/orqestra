@@ -299,29 +299,7 @@ function ProjectView() {
 		if (!canWrite) return;
 		setNewIssue(true);
 	}, [canWrite]);
-	// the command menu is global; the Project teaches it the Project and the highlighted Issue
 	const { setProjectContext } = useCommandMenu();
-	useEffect(() => {
-		setProjectContext({
-			project,
-			statuses,
-			members,
-			types,
-			canWrite,
-			openCreateIssue,
-			highlightedIssueId,
-		});
-		return () => setProjectContext(null);
-	}, [
-		setProjectContext,
-		project,
-		statuses,
-		members,
-		types,
-		canWrite,
-		openCreateIssue,
-		highlightedIssueId,
-	]);
 	const myAgentIds = useMemo(
 		() =>
 			members
@@ -373,17 +351,40 @@ function ProjectView() {
 			group.issues.map((issue) => issue.id),
 		);
 	}, [issueView.view, statusColumns, orderedIssues, issueGroups]);
+	// a highlight outside the visible order reads as no highlight
+	const activeHighlightedIssueId =
+		highlightedIssueId && highlightOrder.includes(highlightedIssueId)
+			? highlightedIssueId
+			: null;
 
+	// the command menu is global; the Project teaches it the Project and the highlighted Issue
 	useEffect(() => {
-		if (highlightedIssueId && !highlightOrder.includes(highlightedIssueId))
-			setHighlightedIssueId(null);
-	}, [highlightedIssueId, highlightOrder]);
+		setProjectContext({
+			project,
+			statuses,
+			members,
+			types,
+			canWrite,
+			openCreateIssue,
+			highlightedIssueId: activeHighlightedIssueId,
+		});
+		return () => setProjectContext(null);
+	}, [
+		setProjectContext,
+		project,
+		statuses,
+		members,
+		types,
+		canWrite,
+		openCreateIssue,
+		activeHighlightedIssueId,
+	]);
 
 	// closing the overlay clears the highlight and returns focus to the row it was opened from
 	// biome-ignore lint/correctness/useExhaustiveDependencies: this follows the overlay opening and closing only
 	useEffect(() => {
 		if (overlayOpen) return;
-		const issueId = highlightedIssueId;
+		const issueId = activeHighlightedIssueId;
 		setHighlightedIssueId(null);
 		if (!issueId) return;
 		document
@@ -420,11 +421,11 @@ function ProjectView() {
 				setHighlightedIssueId((current) =>
 					moveHighlight(highlightOrder, current, -1),
 				);
-			} else if (event.key === "Enter" && highlightedIssueId) {
+			} else if (event.key === "Enter" && activeHighlightedIssueId) {
 				event.preventDefault();
 				void navigate({
 					to: "/projects/$projectId/issues/$issueId",
-					params: { projectId: project.id, issueId: highlightedIssueId },
+					params: { projectId: project.id, issueId: activeHighlightedIssueId },
 					search: true,
 				});
 			} else if (event.key === "Escape") {
@@ -437,7 +438,7 @@ function ProjectView() {
 		tab,
 		overlayOpen,
 		highlightOrder,
-		highlightedIssueId,
+		activeHighlightedIssueId,
 		navigate,
 		project.id,
 	]);
@@ -674,7 +675,7 @@ function ProjectView() {
 												issues={orderedIssues}
 												members={members}
 												display={issueView.display}
-												highlightedId={highlightedIssueId}
+												highlightedId={activeHighlightedIssueId}
 												onHighlight={setHighlightedIssueId}
 												canWrite={canWrite}
 											/>
@@ -684,7 +685,7 @@ function ProjectView() {
 												groups={issueGroups}
 												members={members}
 												display={issueView.display}
-												highlightedId={highlightedIssueId}
+												highlightedId={activeHighlightedIssueId}
 												onHighlight={setHighlightedIssueId}
 											/>
 										)}
