@@ -7,7 +7,7 @@ import {
 	type RunFailure,
 } from "@orqestra/db/schema";
 import { readableProject } from "@orqestra/projects";
-import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
 /** How an Agent session stands, derived from its Conversation's existing fields. */
 export type AgentRunStatus = "running" | "waiting" | "failed" | "idle";
@@ -67,8 +67,6 @@ const runStatus = sql<AgentRunStatus>`case
 	else 'idle'
 end`;
 
-const effectiveProjectId = sql`coalesce(${conversation.projectId}, ${conversation.contextProjectId})`;
-
 const summaryStatus = sql<AgentRunStatus>`case
 	when bool_or((${runStatus}) = 'waiting') then 'waiting'
 	when bool_or((${runStatus}) = 'failed') then 'failed'
@@ -85,19 +83,10 @@ const AT = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?$/;
 const visibleAgentRuns = (userId: string) =>
 	and(
 		isNotNull(conversation.agentId),
+		isNotNull(conversation.projectId),
 		isNull(conversation.parentId),
 		ne(project.state, "deleting"),
-		or(
-			and(
-				isNotNull(conversation.projectId),
-				readableProject("user", userId, conversation.projectId),
-			),
-			and(
-				isNull(conversation.projectId),
-				isNotNull(conversation.contextProjectId),
-				eq(conversation.userId, userId),
-			),
-		),
+		readableProject("user", userId, conversation.projectId),
 	);
 
 /** Whether `text` is a real date and time in years 0001-9999, rather than one Postgres would reject. */
@@ -152,7 +141,6 @@ export async function listAgentRunsOf(
 		.select({
 			id: conversation.id,
 			userId: conversation.userId,
-			conversationProjectId: conversation.projectId,
 			projectId: project.id,
 			projectName: project.name,
 			projectState: project.state,
@@ -169,7 +157,7 @@ export async function listAgentRunsOf(
 			cursorAt: sql<string>`to_char(${conversation.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 		})
 		.from(conversation)
-		.innerJoin(project, sql`${project.id} = ${effectiveProjectId}`)
+		.innerJoin(project, eq(project.id, conversation.projectId))
 		.leftJoin(issue, eq(issue.id, conversation.issueId))
 		.leftJoin(
 			projectMember,
@@ -199,20 +187,12 @@ export async function listAgentRunsOf(
 	const page = rows.slice(0, limit);
 	const last = page.at(-1);
 	const items = page.map(
-		({
-			cursorAt: _cursorAt,
-			conversationProjectId,
-			userId: ownerId,
-			myRole,
-			...row
-		}): AgentRun => {
-			// Stop has the existing Conversation checks: a private Project Conversation's owner may stop it;
-			// an Issue conversation's Owner, or its Editor when it is theirs; never in an archived Project.
+		({ cursorAt: _cursorAt, userId: ownerId, myRole, ...row }): AgentRun => {
+			// Stop has the existing Conversation checks: an Issue conversation's Owner, or its Editor when it is theirs;
+			// never in an archived Project.
 			const canStop =
 				row.projectState === "active" &&
-				(conversationProjectId === null ||
-					myRole === "owner" ||
-					(myRole === "editor" && ownerId === userId));
+				(myRole === "owner" || (myRole === "editor" && ownerId === userId));
 			return {
 				id: row.id,
 				kind: row.issueId ? "issue" : "project",
@@ -255,7 +235,7 @@ export async function summarizeAgentRunsOf(
 			totalCount: sql<number>`count(*)::int`,
 		})
 		.from(conversation)
-		.innerJoin(project, sql`${project.id} = ${effectiveProjectId}`)
+		.innerJoin(project, eq(project.id, conversation.projectId))
 		.where(visibleAgentRuns(userId))
 		.groupBy(project.id, conversation.agentId)
 		.orderBy(project.id, conversation.agentId);

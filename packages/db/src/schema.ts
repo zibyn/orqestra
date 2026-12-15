@@ -492,11 +492,6 @@ export const conversation = pgTable(
 		projectId: uuid("project_id").references(() => project.id, {
 			onDelete: "cascade",
 		}),
-		// the Project a private Conversation is about; null for personal Conversations. Kept when the
-		// Project or the User's membership goes, so the transcript stays readable
-		contextProjectId: uuid("context_project_id").references(() => project.id, {
-			onDelete: "set null",
-		}),
 		// the Issue whose hidden comment feed this top-level Conversation is; deleted with the Issue
 		issueId: uuid("issue_id").references(() => issue.id, {
 			onDelete: "cascade",
@@ -565,11 +560,6 @@ export const conversation = pgTable(
 			.where(
 				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
 			),
-		// a private Project Conversation is about its Project
-		check(
-			"conversation_project_scope",
-			sql`not (${table.projectId} is not null and ${table.contextProjectId} is not null)`,
-		),
 		// an Issue's hidden Conversation is a Project Conversation
 		check(
 			"conversation_issue_needs_project",
@@ -583,37 +573,11 @@ export const conversation = pgTable(
 		uniqueIndex("conversation_issue_unique")
 			.on(table.issueId)
 			.where(sql`${table.issueId} is not null and ${table.parentId} is null`),
-		// a Project's private Conversations, newest first; Subagents and Firings stay under their parent
-		index("conversation_contextProject_idx")
-			.on(table.contextProjectId, table.updatedAt.desc(), table.id.desc())
-			.where(
-				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
-			),
 		// the global Agents page's top-level Agent sessions, newest first
 		index("conversation_agent_idx")
 			.on(table.updatedAt.desc(), table.id.desc())
 			.where(sql`${table.parentId} is null and ${table.agentId} is not null`),
 	],
-);
-
-// How far a User has read a Conversation; its unread count is the messages after lastReadMessageId
-export const conversationRead = pgTable(
-	"conversation_read",
-	{
-		conversationId: uuid("conversation_id")
-			.notNull()
-			.references(() => conversation.id, { onDelete: "cascade" }),
-		// the User's Polaris `sub`
-		userId: text("user_id").notNull(),
-		lastReadMessageId: bigint("last_read_message_id", {
-			mode: "number",
-		}).notNull(),
-		updatedAt: timestamp("updated_at", { withTimezone: true })
-			.defaultNow()
-			.$onUpdate(() => new Date())
-			.notNull(),
-	},
-	(table) => [primaryKey({ columns: [table.conversationId, table.userId] })],
 );
 
 export type InputOrigin = "task" | "timer" | IntegrationKind;

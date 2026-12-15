@@ -370,22 +370,6 @@ export const projectRoutes = (
 				body: z.object({ userId: z.string().min(1) }),
 			},
 		)
-		.get(
-			"/projects/:id/conversations",
-			({ user, params }) =>
-				conversations.listProjectConversations(user.id, params.id),
-			{ params: idParams },
-		)
-		/** A private Conversation about the Project, with one of its Agent Members; the caller may have many. */
-		.post(
-			"/projects/:id/conversations",
-			({ user, params, body }) =>
-				conversations.createProjectConversation(user.id, params.id, body),
-			{
-				params: idParams,
-				body: z.object({ agentId: z.string().min(1) }),
-			},
-		)
 		/** Every Member, a Viewer too, reads the Project's Usage over a range. */
 		.get(
 			"/projects/:id/usage",

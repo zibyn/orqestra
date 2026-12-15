@@ -1,5 +1,7 @@
 # Project 与协作域：设计 v5
 
+> 2026-12-15 更新：私有项目对话（`context_project_id`、`conversation_read`、`/api/projects/:id/conversations`）已移除。所有对话都是个人的，可在任意个人对话中引用可读的 Project Issue/File 与个人 File（`GET /api/reference-options`），对话不再携带 Project Brief 或 Project Agent Config；Issue 评论对话仍归属 Project。以下关于项目对话的章节保留为历史设计记录。
+
 > 状态：草案 v5（2026-12-14）。v4 的多方 Thread 模型已废弃；v5 以 **Issue 评论** 为协作面，**私有项目对话** 为个人探索面。v3 的 Actor 模型（User/Agent Member、Owner 必须是 User、Agent 有 Sponsor、同角色同权）与 Status 保留；Review 不是对象/策略，用 Status + 评论表达。
 >
 > 一句话：Project 是人和 Agent 一起待着的**共享空间**；每个 Issue 自带一条隐藏的评论对话，大家在上面讨论、@ 人、@ Agent；需要个人先想清楚时，User 可以开多条只有自己看得见的项目对话，再从对话里创建议题。

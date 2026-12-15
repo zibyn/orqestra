@@ -3,7 +3,6 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
 	ChevronDownIcon,
-	ChevronLeftIcon,
 	ChevronUpIcon,
 	MoreHorizontalIcon,
 	PencilIcon,
@@ -278,26 +277,7 @@ export function ProjectSettings({
 	}
 
 	return (
-		<div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-			<div className="flex flex-wrap items-center justify-between gap-3">
-				<Button
-					variant="ghost"
-					size="sm"
-					nativeButton={false}
-					render={
-						<Link
-							to="/projects/$projectId"
-							params={{ projectId: project.id }}
-							search={{ tab: "overview" }}
-						/>
-					}
-				>
-					<ChevronLeftIcon data-icon="inline-start" />
-					{m.project_back()}
-				</Button>
-				<h2 className="text-xl font-semibold">{m.project_settings()}</h2>
-			</div>
-
+		<div className="flex w-full flex-col gap-4">
 			<div className="flex flex-col gap-4 md:grid md:grid-cols-[13rem_minmax(0,1fr)] md:gap-8">
 				<nav
 					aria-label={m.settings_nav()}

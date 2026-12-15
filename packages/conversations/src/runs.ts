@@ -971,18 +971,31 @@ type StagedAuthor = {
 	mentions: { actorKind: ProjectMemberKind; actorId: string }[];
 	/** The comment the staged message replies to, written with it. */
 	replyToId?: number;
-	/** The Issues and Project Files the staged message references, written with it. */
-	references?: { subjectKind: "issue" | "file"; subjectId: string }[];
 };
 
+/** The references an inbox message carries, written onto the message it becomes. */
+type StagedReference = { subjectKind: "issue" | "file"; subjectId: string };
+
 /** A staged inbox message's body without the transport metadata, and that metadata when it carries it. */
-function staged(value: unknown): { body: unknown; author?: StagedAuthor } {
+function staged(value: unknown): {
+	body: unknown;
+	author?: StagedAuthor;
+	references?: StagedReference[];
+} {
 	if (typeof value !== "object" || value === null || Array.isArray(value))
 		return { body: value };
-	const { _threadAuthor, ...body } = value as Record<string, unknown> & {
+	const { _threadAuthor, _references, ...body } = value as Record<
+		string,
+		unknown
+	> & {
 		_threadAuthor?: StagedAuthor;
+		_references?: StagedReference[];
 	};
-	return { body, author: _threadAuthor };
+	return {
+		body,
+		author: _threadAuthor,
+		references: Array.isArray(_references) ? _references : undefined,
+	};
 }
 
 export async function drain(
@@ -1037,7 +1050,7 @@ export async function drain(
 						.where(eq(conversation.id, conversationId))
 				: [];
 			for (const input of inputs) {
-				const { body, author } = staged(input.message);
+				const { body, author, references } = staged(input.message);
 				const [row] = await tx
 					.insert(message)
 					.values({
@@ -1064,11 +1077,11 @@ export async function drain(
 							})),
 						)
 						.onConflictDoNothing();
-				if (author?.references?.length)
+				if (references?.length)
 					await tx
 						.insert(messageReference)
 						.values(
-							author.references.map((reference) => ({
+							references.map((reference) => ({
 								messageId: row.id,
 								subjectKind: reference.subjectKind,
 								subjectId: reference.subjectId,

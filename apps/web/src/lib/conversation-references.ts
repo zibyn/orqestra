@@ -1,6 +1,6 @@
 import { m } from "#/paraglide/messages";
 
-/** The kind of thing a private Project Conversation's message references. */
+/** The kind of thing a personal Conversation's message references. */
 export type ReferenceKind = "issue" | "file";
 
 /** An Issue or Project File a message references, as its JSON carries it for the chips. */

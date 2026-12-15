@@ -118,7 +118,7 @@ async function project(call: ReturnType<typeof app>, name = "Paper") {
 	return projectId;
 }
 
-/** An Issue with its hidden comment Conversation assigned to `faux`. */
+/** An Issue with its hidden comment Conversation assigned to `agentId`. */
 async function issueConversation(
 	call: ReturnType<typeof app>,
 	projectId: string,
@@ -194,7 +194,7 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 		]);
 	});
 
-	it("returns Project Issue sessions to Members and private Project sessions only to their owner, never personal or Subagent sessions", async () => {
+	it("returns Project Issue sessions to Members, never personal or Subagent sessions", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		await addUser(cara);
@@ -211,16 +211,6 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 			projectId,
 			"Fix the build",
 		);
-
-		const callBob = app(bob);
-		const privateId = (
-			await callBob("POST", `/api/projects/${projectId}/conversations`, {
-				agentId: "faux",
-			})
-		).body.id as string;
-		await callBob("PATCH", `/api/conversations/${privateId}`, {
-			title: "My private work",
-		});
 		const personalId = (
 			await callAda("POST", "/api/conversations", {
 				agentId: "faux",
@@ -244,25 +234,11 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 			issueConversationId,
 		]);
 
-		const bobRuns = await callBob("GET", "/api/agents/runs");
+		const bobRuns = await app(bob)("GET", "/api/agents/runs");
 		expect(bobRuns.status).toBe(200);
-		expect(bobRuns.body.items.map((row: { id: string }) => row.id)).toEqual(
-			expect.arrayContaining([issueConversationId, privateId]),
-		);
-		expect(bobRuns.body.items).toHaveLength(2);
-		expect(
-			bobRuns.body.items.find((row: { id: string }) => row.id === privateId),
-		).toMatchObject({
-			kind: "project",
-			projectId,
-			projectName: "Paper",
-			issueId: null,
-			issueNumber: null,
-			issueTitle: null,
-			title: "My private work",
-			agentId: "faux",
-			agentName: "Faux Agent",
-		});
+		expect(bobRuns.body.items.map((row: { id: string }) => row.id)).toEqual([
+			issueConversationId,
+		]);
 		expect(
 			bobRuns.body.items.map((row: { id: string }) => row.id),
 		).not.toContain(personalId);
@@ -281,17 +257,12 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 		await addUser(ada);
 		const call = app(ada);
 		const projectId = await project(call);
-		const make = async () =>
-			(
-				await call("POST", `/api/projects/${projectId}/conversations`, {
-					agentId: "faux",
-				})
-			).body.id as string;
-		const runningId = await make();
-		const waitingId = await make();
-		const failedId = await make();
-		const idleId = await make();
-		const runningWaitingId = await make();
+		const ids: string[] = [];
+		for (const title of ["running", "waiting", "failed", "idle", "both"])
+			ids.push(
+				(await issueConversation(call, projectId, title)).conversationId,
+			);
+		const [runningId, waitingId, failedId, idleId, runningWaitingId] = ids;
 		await db.execute(
 			`update conversation set status = 'running', awaiting_reply = false where id = '${runningId}'`,
 		);
@@ -365,6 +336,11 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 			email: "bob@x.io",
 			role: "viewer",
 		});
+		await callAda("POST", `/api/projects/${paper}/members`, {
+			kind: "agent",
+			agentId: "other",
+			role: "editor",
+		});
 		await callAda("POST", `/api/projects/${other}/members`, {
 			kind: "agent",
 			agentId: "other",
@@ -375,32 +351,39 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 			paper,
 			"Paper issue",
 		);
-		const paperPrivate = (
-			await callAda("POST", `/api/projects/${paper}/conversations`, {
-				agentId: "faux",
-			})
-		).body.id as string;
-		const otherPrivate = (
-			await callAda("POST", `/api/projects/${other}/conversations`, {
-				agentId: "other",
-			})
-		).body.id as string;
+		const { conversationId: paperOther } = await issueConversation(
+			callAda,
+			paper,
+			"Paper other issue",
+			"other",
+		);
+		const { conversationId: otherIssue } = await issueConversation(
+			callAda,
+			other,
+			"Other issue",
+			"other",
+		);
 
 		const ids = async (path: string, call = callAda) =>
 			((await call("GET", path)).body.items as { id: string }[]).map(
 				(row) => row.id,
 			);
 		expect(await ids(`/api/agents/runs?projectId=${paper}`)).toEqual(
-			expect.arrayContaining([paperIssue, paperPrivate]),
+			expect.arrayContaining([paperIssue, paperOther]),
 		);
 		expect(await ids(`/api/agents/runs?projectId=${paper}`)).toHaveLength(2);
-		expect(await ids(`/api/agents/runs?agentId=other`)).toEqual([otherPrivate]);
+		expect(await ids(`/api/agents/runs?agentId=other`)).toEqual(
+			expect.arrayContaining([paperOther, otherIssue]),
+		);
 		expect(
 			await ids(`/api/agents/runs?projectId=${paper}&agentId=faux`),
-		).toEqual(expect.arrayContaining([paperIssue, paperPrivate]));
+		).toEqual([paperIssue]);
 		expect(
 			await ids(`/api/agents/runs?projectId=${other}&agentId=faux`),
 		).toEqual([]);
+		expect(
+			await ids(`/api/agents/runs?projectId=${other}&agentId=other`),
+		).toEqual([otherIssue]);
 
 		// a non-Member filtering to a Project learns nothing of it
 		expect(await ids(`/api/agents/runs?projectId=${paper}`, app(cara))).toEqual(
@@ -408,9 +391,9 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 		);
 		// Bob is in Paper but not Other
 		const callBob = app(bob);
-		expect(await ids(`/api/agents/runs?projectId=${paper}`, callBob)).toEqual([
-			paperIssue,
-		]);
+		expect(await ids(`/api/agents/runs?projectId=${paper}`, callBob)).toEqual(
+			expect.arrayContaining([paperIssue, paperOther]),
+		);
 		expect(await ids(`/api/agents/runs?projectId=${other}`, callBob)).toEqual(
 			[],
 		);
@@ -420,15 +403,12 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 		await addUser(ada);
 		const call = app(ada);
 		const projectId = await project(call);
-		const make = async () =>
-			(
-				await call("POST", `/api/projects/${projectId}/conversations`, {
-					agentId: "faux",
-				})
-			).body.id as string;
-		const oldest = await make();
-		const middle = await make();
-		const newest = await make();
+		const ids: string[] = [];
+		for (const title of ["oldest", "middle", "newest"])
+			ids.push(
+				(await issueConversation(call, projectId, title)).conversationId,
+			);
+		const [oldest, middle, newest] = ids;
 		await db.execute(
 			`update conversation set updated_at = '2026-01-01 10:00:00' where id = '${oldest}'`,
 		);
@@ -508,16 +488,11 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 			"Ada's issue",
 		);
 		const { conversationId: byEd } = await issueConversation(
-			callAda,
+			app(ed),
 			projectId,
 			"Ed's issue",
 			"other",
 		);
-		const bobPrivate = (
-			await app(bob)("POST", `/api/projects/${projectId}/conversations`, {
-				agentId: "faux",
-			})
-		).body.id as string;
 
 		const canStopById = async (user: User) => {
 			const listed = await app(user)("GET", "/api/agents/runs");
@@ -535,7 +510,6 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 		expect(await canStopById(bob)).toEqual({
 			[byAda]: false,
 			[byEd]: false,
-			[bobPrivate]: true,
 		});
 		expect(await canStopById(ed)).toEqual({
 			[byAda]: false,

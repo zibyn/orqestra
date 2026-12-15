@@ -139,35 +139,6 @@ function runOf({
 
 const describeDb = url ? describe : describe.skip;
 
-/** A private Project Conversation's RunHandle, as `serve.ts` fills it in: a Project but no Issue comment Conversation. */
-async function chatRunOf(projectId: string, userId: string, canWrite = true) {
-	const [chat] = await db
-		.insert(schema.conversation)
-		.values({ userId, actorId: userId, contextProjectId: projectId })
-		.returning({ id: schema.conversation.id });
-	const m = memoryRun({
-		transcript: transcript("hi"),
-		turn,
-		titled: true,
-		streamSimple: models.streamSimple.bind(models),
-	});
-	Object.assign(m.run, {
-		conversationId: chat.id,
-		userId,
-		project: {
-			id: projectId,
-			name: "Paper",
-			brief: "",
-			guidance: "",
-			runMode: "ask_sensitive" as const,
-			canWrite,
-			readBrief: async () => "",
-			updateBrief: async (text: string) => text,
-		},
-	});
-	return { run: m.run, chatId: chat.id };
-}
-
 /** The Run's outside dependencies: no toolbox, whose Tools none of these Runs need. */
 const deps = {
 	config: config as never,
@@ -250,22 +221,6 @@ describeDb("Project Runs (Postgres)", () => {
 		expect(events.map((event) => event.kind)).toEqual(
 			expect.arrayContaining(["run_started", "run_ended"]),
 		);
-	});
-
-	it("records no Activity for a private Project Conversation", async () => {
-		await addUser("owner");
-		const projectId = await createProject("owner", { name: "Paper" });
-		const { run } = await chatRunOf(projectId, "owner");
-		faux.setResponses([fauxAssistantMessage("done")]);
-		await runAgent(run, deps);
-		await titlesSettled();
-
-		expect(
-			await db
-				.select()
-				.from(schema.projectEvent)
-				.where(eq(schema.projectEvent.projectId, projectId)),
-		).toEqual([]);
 	});
 
 	it("records assigned Attention for User Participants added by the Issue Tools", async () => {

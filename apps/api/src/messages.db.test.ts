@@ -115,19 +115,22 @@ describe.skipIf(!url)(
 			expect(view.body).toMatchObject({
 				id,
 				project: null,
-				private: false,
 				issueId: null,
-				unreadCount: 0,
 				messages: [],
 			});
-			for (const gone of ["visibility", "participants", "issueTitle"])
+			for (const gone of [
+				"visibility",
+				"participants",
+				"issueTitle",
+				"private",
+				"contextProjectId",
+				"unreadCount",
+			])
 				expect(gone in (view.body as object)).toBe(false);
 
 			const listed = await call("GET", "/api/conversations");
-			expect(listed.body).toEqual([
-				expect.objectContaining({ id, contextProjectName: null }),
-			]);
-			for (const gone of ["projectId", "projectName"])
+			expect(listed.body).toEqual([expect.objectContaining({ id })]);
+			for (const gone of ["projectId", "projectName", "contextProjectName"])
 				expect(gone in (listed.body[0] as object)).toBe(false);
 
 			// the messages route carries no Thread start
@@ -139,34 +142,6 @@ describe.skipIf(!url)(
 					})
 				).status,
 			).toBe(200);
-		});
-
-		it("keeps private project Conversations on their own routes", async () => {
-			await addUser(ada);
-			const call = app(ada);
-			const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
-				.body.id as string;
-			await call("POST", `/api/projects/${projectId}/members`, {
-				kind: "agent",
-				agentId: "faux",
-				role: "editor",
-			});
-			const created = await call(
-				"POST",
-				`/api/projects/${projectId}/conversations`,
-				{ agentId: "faux" },
-			);
-			expect(created.status).toBe(200);
-			const view = await call("GET", `/api/conversations/${created.body.id}`);
-			expect(view.body).toMatchObject({
-				private: true,
-				contextProjectId: projectId,
-				project: { id: projectId, name: "Paper" },
-			});
-			// a non-Member reads the Project as missing
-			await expect(
-				conversations.listProjectConversations("other", projectId),
-			).rejects.toMatchObject({ code: "not_found" });
 		});
 	},
 );

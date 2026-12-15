@@ -285,7 +285,7 @@ describe.skipIf(!url)("Agent members through the api", () => {
 			Array.from({ length: 101 }, (_, index) => ({
 				userId: "owner",
 				actorId: "owner",
-				contextProjectId: paper,
+				projectId: paper,
 				agentId: "zeta",
 				title: `idle ${index}`,
 				updatedAt: new Date(Date.UTC(2026, 0, 2, 0, 0, index)),
@@ -294,7 +294,7 @@ describe.skipIf(!url)("Agent members through the api", () => {
 		await db.insert(schema.conversation).values({
 			userId: "owner",
 			actorId: "owner",
-			contextProjectId: paper,
+			projectId: paper,
 			agentId: "zeta",
 			title: "older waiting",
 			awaitingReply: true,

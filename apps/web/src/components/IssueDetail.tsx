@@ -31,14 +31,6 @@ import {
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
-import {
-	Breadcrumb,
-	BreadcrumbItem,
-	BreadcrumbLink,
-	BreadcrumbList,
-	BreadcrumbPage,
-	BreadcrumbSeparator,
-} from "#/components/ui/breadcrumb";
 import { Button } from "#/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
@@ -611,7 +603,7 @@ export function IssueDetailView({
 	}
 
 	return (
-		<div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-6 overflow-y-auto px-4 py-6">
+		<div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-6 overflow-y-auto px-4 py-4 md:px-6 md:py-5">
 			<article
 				ref={overlayRef}
 				role="document"
@@ -636,43 +628,6 @@ export function IssueDetailView({
 						>
 							<ArrowLeftIcon />
 						</Button>
-						<Breadcrumb className="min-w-0 flex-1">
-							<BreadcrumbList>
-								<BreadcrumbItem>
-									<BreadcrumbLink
-										render={
-											<Link
-												to="/projects/$projectId"
-												params={{ projectId: project.id }}
-												search
-											/>
-										}
-									>
-										{project.name}
-									</BreadcrumbLink>
-								</BreadcrumbItem>
-								<BreadcrumbSeparator />
-								<BreadcrumbItem>
-									<BreadcrumbLink
-										render={
-											<Link
-												to="/projects/$projectId"
-												params={{ projectId: project.id }}
-												search
-											/>
-										}
-									>
-										{m.project_tab_issues()}
-									</BreadcrumbLink>
-								</BreadcrumbItem>
-								<BreadcrumbSeparator />
-								<BreadcrumbItem className="min-w-0">
-									<BreadcrumbPage className="truncate">
-										#{issue.number} — {draft.title || issue.title}
-									</BreadcrumbPage>
-								</BreadcrumbItem>
-							</BreadcrumbList>
-						</Breadcrumb>
 						<div className="flex items-center gap-1">
 							{saveState !== "idle" && (
 								<span

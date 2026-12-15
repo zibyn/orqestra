@@ -50,7 +50,6 @@ import { MessageResponse } from "#/components/ai-elements/message";
 import { Reasoning } from "#/components/ai-elements/reasoning";
 import { type Choice, Composer } from "#/components/Composer";
 import { FormSheet, useSheet } from "#/components/ConsolePage";
-import { ProjectConversationContextBar } from "#/components/ProjectConversationContextBar";
 import { TaskForm } from "#/components/TaskForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
@@ -112,9 +111,12 @@ import {
 } from "#/components/ui/trace";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
+import {
+	messageReferences,
+	referenceLabel,
+} from "#/lib/conversation-references";
 import { fileSize } from "#/lib/format";
 import { dateInZone, useCron, useNextFirings } from "#/lib/next-firing";
-import { messageReferences, referenceLabel } from "#/lib/project-conversations";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
 import { uploadFiles } from "#/lib/uploads";
@@ -131,7 +133,7 @@ export const Route = createFileRoute("/_app/c/$conversationId")({
 		if (error?.status === 404 || error?.status === 422) throw notFound();
 		if (error) throw error;
 		// an Issue's hidden comment Conversation is not a page: its comments live on the Issue
-		if (data.project && !data.private && data.issueId)
+		if (data.project && data.issueId)
 			throw redirect({
 				to: "/projects/$projectId/issues/$issueId",
 				params: { projectId: data.project.id, issueId: data.issueId },
@@ -259,74 +261,23 @@ function ConversationView() {
 	const replies = useLiveReplies(conversation.id);
 	// a crashed Run never sends `end`: its reply stops showing with the status
 	const live = conversation.status === "running" ? replies[""] : undefined;
-	// a private Project Conversation is personal: its User writes it even as a Viewer, while an archived Project is read-only;
-	// a Thread's destructive controls are the creator's or the Project Owner's
-	const canWrite = conversation.private
-		? conversation.project?.state === "active"
-		: conversation.project
-			? conversation.project.state === "active" &&
-				conversation.project.role !== "viewer" &&
-				(conversation.createdBy === user.id ||
-					conversation.project.role === "owner")
-			: conversation.createdBy === user.id;
+	// a Thread's destructive controls are the creator's or the Project Owner's; a personal Conversation is its owner's
+	const canWrite = conversation.project
+		? conversation.project.state === "active" &&
+			conversation.project.role !== "viewer" &&
+			(conversation.createdBy === user.id ||
+				conversation.project.role === "owner")
+		: conversation.createdBy === user.id;
 	// `seen` is a write too: a Viewer and an archived Project may not mark a Thread read, while a personal chat always may
-	const canMarkSeen = conversation.private
-		? true
-		: !conversation.project ||
-			(conversation.project.state === "active" &&
-				conversation.project.role !== "viewer");
-	// the Issues and Project Files a private Project Conversation may reference
+	const canMarkSeen =
+		!conversation.project ||
+		(conversation.project.state === "active" &&
+			conversation.project.role !== "viewer");
+	// the personal Files and readable Projects' Issues and Files this Conversation may reference
 	const referenceOptions = useQuery({
-		queryKey: ["project-references", conversation.contextProjectId],
-		enabled: !!conversation.contextProjectId,
-		queryFn: async () => {
-			const projectId = conversation.contextProjectId as string;
-			const [issues, files] = await Promise.all([
-				ok(
-					api()
-						.api.projects({ id: projectId })
-						.issues.get({ query: { limit: 100 } }),
-				),
-				ok(api().api.files.get({ query: { projectId } })),
-			]);
-			return {
-				issues: issues.issues.map((issue) => ({
-					id: issue.id,
-					title: issue.title,
-				})),
-				files: files.files.map((file) => ({ id: file.id, name: file.name })),
-			};
-		},
+		queryKey: ["reference-options"],
+		queryFn: () => ok(api().api["reference-options"].get()),
 	});
-	// a private Project Conversation offers only the Skills its Project Agent Config allows
-	const agentConfig = useQuery({
-		queryKey: [
-			"project-agent-config",
-			conversation.contextProjectId,
-			conversation.agentId,
-		],
-		enabled: !!conversation.contextProjectId && !!conversation.agentId,
-		queryFn: () =>
-			ok(
-				api()
-					.api.projects({ id: conversation.contextProjectId as string })
-					.agents({ agentId: conversation.agentId as string })
-					.config.get(),
-			),
-	});
-	const allowedSkillIds = agentConfig.data?.allowedSkillIds;
-	const composerAgents = useMemo(() => {
-		if (!allowedSkillIds) return agents;
-		const allowed = new Set(allowedSkillIds);
-		return agents.map((agent) =>
-			agent.id === conversation.agentId
-				? {
-						...agent,
-						skills: agent.skills.filter((skill) => allowed.has(skill.name)),
-					}
-				: agent,
-		);
-	}, [agents, conversation.agentId, allowedSkillIds]);
 	// kept on close so the panel keeps its content while it slides out
 	const [panel, setPanel] = useState<{
 		run: SubagentTranscript;
@@ -339,15 +290,6 @@ function ConversationView() {
 	const panelActions = useMemo(() => ({ open: openPanel }), [openPanel]);
 	const panelReplies = useMemo(() => ({ replies }), [replies]);
 	const running = conversation.status === "running";
-	// a private Project Conversation shows its Project context; personal, Incognito and Issue comment ones show none
-	const contextProject =
-		conversation.private && !conversation.incognito
-			? conversation.project
-			: null;
-	const contextAgentName = conversation.agentId
-		? (agents.find((agent) => agent.id === conversation.agentId)?.name ??
-			conversation.agentId)
-		: "";
 	const draftSheet = useSheet<TaskDraft>();
 	const lastUser = conversation.messages
 		.filter((row) => row.message.role === "user")
@@ -400,39 +342,10 @@ function ConversationView() {
 				.then(() => router.invalidate());
 	}, [conversation.id, conversation.unread, canMarkSeen, router]);
 
-	// a private Project Conversation tracks how far its owner has read, never backwards
-	const lastMessageId =
-		conversation.messages.filter((row) => !row.queued).at(-1)?.id ?? 0;
-	useEffect(() => {
-		if (
-			!conversation.private ||
-			conversation.unreadCount === 0 ||
-			lastMessageId === 0
-		)
-			return;
-		void api()
-			.api.conversations({ id: conversation.id })
-			.read.post({ lastReadMessageId: lastMessageId })
-			.then(() => router.invalidate());
-	}, [
-		conversation.private,
-		conversation.id,
-		conversation.unreadCount,
-		lastMessageId,
-		router,
-	]);
-
 	return (
 		<PanelActionsContext value={panelActions}>
 			<RepliesContext value={panelReplies}>
 				<div className="flex min-h-0 flex-1 flex-col">
-					{contextProject && (
-						<ProjectConversationContextBar
-							project={contextProject}
-							title={conversation.title}
-							agentName={contextAgentName}
-						/>
-					)}
 					<Thread
 						busy={running}
 						className="mx-auto w-full max-w-3xl gap-6 px-4 py-6"
@@ -574,8 +487,7 @@ function ConversationView() {
 						<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
 							{m.project_archived_read_only()}
 						</p>
-					) : conversation.project?.role === "viewer" &&
-						!conversation.private ? (
+					) : conversation.project?.role === "viewer" ? (
 						<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
 							{m.project_viewer_read_only()}
 						</p>
@@ -585,7 +497,7 @@ function ConversationView() {
 						</p>
 					) : (
 						<>
-							{conversation.project && !conversation.private && (
+							{conversation.project && (
 								<p className="mx-auto w-full max-w-3xl px-4 pb-2 text-center text-xs text-muted-foreground">
 									{m.project_shared_hint()}
 								</p>
@@ -593,13 +505,13 @@ function ConversationView() {
 							<Composer
 								// remount when the Conversation changes so picks don't leak between them
 								key={conversation.id}
-								agents={composerAgents}
+								agents={agents}
 								// null only for a Subagent's Conversation, which is read-only and shows no Composer
 								agentId={conversation.agentId ?? ""}
 								// only worth naming when the User had others to pick from
-								manyAgents={composerAgents.filter((a) => a.pickable).length > 1}
+								manyAgents={agents.filter((a) => a.pickable).length > 1}
 								references={
-									conversation.private ? referenceOptions.data : undefined
+									conversation.project ? undefined : referenceOptions.data
 								}
 								initial={
 									lastUser && {

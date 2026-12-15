@@ -504,7 +504,6 @@ async function execute(
 				incognito: !!root?.incognito,
 				unattended,
 				projectId: root?.projectId ?? null,
-				contextProjectId: root?.contextProjectId ?? null,
 				scheduledTaskId: root?.scheduledTaskId ?? null,
 				firingId: rootFiring ? rootFiring.id : undefined,
 			},
@@ -553,8 +552,6 @@ async function open(
 		incognito: boolean;
 		unattended: boolean;
 		projectId: string | null;
-		/** The Project a private Project Conversation is about; null otherwise. */
-		contextProjectId: string | null;
 		scheduledTaskId: string | null;
 		firingId?: number;
 	},
@@ -609,9 +606,7 @@ async function open(
 		orderBy: desc(compaction.id),
 	});
 	const saved = () => emit({ type: "saved" });
-	const { incognito, unattended, projectId, contextProjectId } = root;
-	// a private Project Conversation is about its Project; only a Project Conversation has a thread
-	const projectScopeId = projectId ?? contextProjectId;
+	const { incognito, unattended, projectId } = root;
 	const isThread = !!projectId;
 	// the Project Run acts for the Conversation's Sponsor (its `user_id`), while `actor_id` is the User whose message started it
 	const rootThread =
@@ -653,23 +648,14 @@ async function open(
 				)
 			: undefined;
 	// the Run keeps the Brief it started with; its Project handle reads and writes through @orqestra/projects
-	const viewed = projectScopeId
-		? await getProject(actorId, projectScopeId)
-		: undefined;
-	// a Subagent receives the Project context of its root Conversation; a private Project Conversation has no thread,
-	// so its root is read here too
-	const configThread =
-		projectScopeId && sub && !isThread
-			? await db.query.conversation.findFirst({
-					where: eq(conversation.id, conv.rootId),
-				})
-			: rootThread;
+	const viewed = projectId ? await getProject(actorId, projectId) : undefined;
+	// a Subagent receives the Project context of its root Conversation
 	const agentConfig =
-		projectScopeId && viewed && configThread?.agentId
+		projectId && viewed && rootThread?.agentId
 			? await getProjectAgentConfig(
 					actorId,
-					projectScopeId,
-					configThread.agentId,
+					projectId,
+					rootThread.agentId,
 				).catch((error) => {
 					// the Agent Member was removed since: the Run falls back to defaults
 					if (
@@ -690,8 +676,8 @@ async function open(
 		};
 	}
 	let runProject: RunProject | undefined;
-	if (projectScopeId && viewed) {
-		const id = projectScopeId;
+	if (projectId && viewed) {
+		const id = projectId;
 		runProject = {
 			id,
 			name: viewed.name,
@@ -914,10 +900,7 @@ async function open(
 		// an Incognito Conversation's Runs, its Subagents' too, have no memory; nor a Project-scoped one, whose other
 		// Collaborators would otherwise read one User's private Memory through the Agent
 		memory:
-			memoryService &&
-			!incognito &&
-			!projectScopeId &&
-			(await memoryOn(sponsorId))
+			memoryService && !incognito && !projectId && (await memoryOn(sponsorId))
 				? memoryService.forRun({
 						userId: sponsorId,
 						conversationId,
@@ -926,7 +909,7 @@ async function open(
 				: undefined,
 		// a Subagent works within its parent's Conversation, so that is not a past one either; a Project Conversation
 		// recalls nothing personal
-		recall: projectScopeId ? noRecall : recallOf(sponsorId, conv.rootId),
+		recall: projectId ? noRecall : recallOf(sponsorId, conv.rootId),
 		timer: sub
 			? undefined
 			: {

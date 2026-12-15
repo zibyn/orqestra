@@ -2,7 +2,6 @@ import { db } from "@orqestra/db";
 import {
 	agent,
 	attention,
-	conversation,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
 	issue,
@@ -900,7 +899,6 @@ export async function removeMember(
 						eq(projectAgentConfig.agentId, input.actorId),
 					),
 				);
-		// a User's private Project Conversations lose their Project context; the transcript stays theirs
 		if (input.actorKind === "user") {
 			await tx
 				.delete(attention)
@@ -908,15 +906,6 @@ export async function removeMember(
 					and(
 						eq(attention.projectId, projectId),
 						eq(attention.userId, input.actorId),
-					),
-				);
-			await tx
-				.update(conversation)
-				.set({ contextProjectId: null })
-				.where(
-					and(
-						eq(conversation.contextProjectId, projectId),
-						eq(conversation.userId, input.actorId),
 					),
 				);
 			// this User can no longer be the Lead of any Issue in the Project

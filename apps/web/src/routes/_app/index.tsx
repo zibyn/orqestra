@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
 	createFileRoute,
 	getRouteApi,
@@ -29,6 +30,10 @@ function NewConversation() {
 	);
 	const navigate = useNavigate();
 	const router = useRouter();
+	const referenceOptions = useQuery({
+		queryKey: ["reference-options"],
+		queryFn: () => ok(api().api["reference-options"].get()),
+	});
 
 	return (
 		// the greeting and the Composer are one block, centred a little above the middle;
@@ -91,6 +96,7 @@ function NewConversation() {
 					<Composer
 						agents={agents}
 						agentId={agentId}
+						references={referenceOptions.data}
 						running={false}
 						onStop={() => {}}
 						onSend={async ({ files, ...input }) => {

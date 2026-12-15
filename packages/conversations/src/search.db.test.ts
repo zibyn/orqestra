@@ -13,7 +13,6 @@ const addConversation = async (values: {
 	userId: string;
 	title?: string | null;
 	projectId?: string;
-	contextProjectId?: string;
 	issueId?: string;
 	parentId?: string;
 	scheduledTaskId?: string;
@@ -44,18 +43,13 @@ describe.skipIf(!url)("Conversation search (Postgres)", () => {
 		expect(result).toEqual([{ id: mine, title: "Weekly Planning" }]);
 	});
 
-	it("includes private Project Conversations with their Project name", async () => {
-		const [paper] = await db
-			.insert(schema.project)
-			.values({ name: "Paper Lab" })
-			.returning({ id: schema.project.id });
-		const projectChat = await addConversation({
+	it("orders matches newest updated first", async () => {
+		const newer = await addConversation({
 			userId: "ada",
 			title: "Paper planning",
-			contextProjectId: paper.id,
 			updatedAt: new Date("2026-01-02T00:00:00Z"),
 		});
-		const personal = await addConversation({
+		const older = await addConversation({
 			userId: "ada",
 			title: "Paper notes",
 			updatedAt: new Date("2026-01-01T00:00:00Z"),
@@ -64,8 +58,8 @@ describe.skipIf(!url)("Conversation search (Postgres)", () => {
 		const result = await searchConversations("ada", "paper");
 
 		expect(result).toEqual([
-			{ id: projectChat, title: "Paper planning", projectName: "Paper Lab" },
-			{ id: personal, title: "Paper notes" },
+			{ id: newer, title: "Paper planning" },
+			{ id: older, title: "Paper notes" },
 		]);
 	});
 
@@ -121,7 +115,6 @@ describe.skipIf(!url)("Conversation search (Postgres)", () => {
 		await addConversation({
 			userId: "bob",
 			title: "Match bob",
-			contextProjectId: projectId,
 			updatedAt: new Date("2026-01-06T00:00:00Z"),
 		});
 
