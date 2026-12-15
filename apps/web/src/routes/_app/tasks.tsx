@@ -18,6 +18,7 @@ import { Button } from "#/components/ui/button";
 import { FieldError } from "#/components/ui/field";
 import { Switch } from "#/components/ui/switch";
 import { ok } from "#/lib/api";
+import { useCron } from "#/lib/next-firing";
 import {
 	getTasks,
 	type State,
@@ -55,6 +56,7 @@ function TasksPage() {
 	const router = useRouter();
 	const { task: opened } = Route.useSearch();
 	const sheet = useSheet<Task | undefined>(tasks.find((t) => t.id === opened));
+	const cron = useCron();
 	const [error, setError] = useState("");
 
 	async function enable(task: Task, enabled: boolean) {
@@ -102,7 +104,7 @@ function TasksPage() {
 									)}
 								</>
 							}
-							description={`${summary(t.schedule)}${t.next ? ` · ${m.task_next({ time: when(t.next) })}` : ""}`}
+							description={`${summary(t.schedule, cron)}${t.next ? ` · ${m.task_next({ time: when(t.next) })}` : ""}`}
 							actions={
 								<>
 									<Switch
@@ -137,7 +139,7 @@ function TasksPage() {
 					open={sheet.open}
 					onClose={sheet.close}
 					title={sheet.item?.name ?? m.task_new()}
-					description={sheet.item && summary(sheet.item.schedule)}
+					description={sheet.item && summary(sheet.item.schedule, cron)}
 				>
 					<TaskForm
 						task={sheet.item}

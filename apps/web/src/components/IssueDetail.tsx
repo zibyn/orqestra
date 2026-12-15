@@ -11,7 +11,6 @@ import {
 	CircleXIcon,
 	CornerDownRightIcon,
 	LinkIcon,
-	Loader2Icon,
 	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
@@ -21,6 +20,17 @@ import { IssueTimeline } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Badge } from "#/components/ui/badge";
 import {
@@ -31,6 +41,7 @@ import {
 	BreadcrumbPage,
 	BreadcrumbSeparator,
 } from "#/components/ui/breadcrumb";
+import { Bubble, BubbleContent } from "#/components/ui/bubble";
 import { Button } from "#/components/ui/button";
 import {
 	DropdownMenu,
@@ -40,8 +51,10 @@ import {
 	DropdownMenuLabel,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
+import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import { Spinner } from "#/components/ui/spinner";
 import { api, ok } from "#/lib/api";
 import { type CommentPage, questionAnswerMentions } from "#/lib/comments";
 import {
@@ -133,6 +146,7 @@ export function IssueDetailView({
 	const issue = detail.issue;
 	const overlayRef = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [confirmDelete, setConfirmDelete] = useState(false);
 	const [error, setError] = useState("");
 	const [copied, setCopied] = useState(false);
 
@@ -409,7 +423,7 @@ export function IssueDetailView({
 			const target = event.target as HTMLElement | null;
 			if (
 				target?.closest(
-					'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+					'input, textarea, select, [contenteditable="true"], [role=dialog], [role=menu], [role=menuitem], [role=listbox], [role=option]',
 				)
 			)
 				return;
@@ -452,7 +466,6 @@ export function IssueDetailView({
 	}
 
 	async function destroy() {
-		if (!window.confirm(m.issue_delete_confirm())) return;
 		setBusy(true);
 		setError("");
 		try {
@@ -755,7 +768,7 @@ export function IssueDetailView({
 									variant="ghost"
 									size="sm"
 									disabled={busy}
-									onClick={() => void destroy()}
+									onClick={() => setConfirmDelete(true)}
 								>
 									<Trash2Icon data-icon="inline-start" />
 									{m.issue_delete()}
@@ -763,127 +776,163 @@ export function IssueDetailView({
 							)}
 						</div>
 					</div>
-					{error && <FieldError>{error}</FieldError>}
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
 				</header>
 
-				{primaryAgent && (
-					<div className="flex flex-col gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-sm">
-						<div className="flex flex-wrap items-center gap-2">
-							<BotIcon className="size-4 shrink-0" />
-							<span className="font-medium">{primaryAgent.name}</span>
-							<Badge
-								variant="outline"
-								title={m.issue_agent_status_title()}
-								className="gap-1.5"
+				<AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.issue_delete()}</AlertDialogTitle>
+							<AlertDialogDescription>
+								{m.issue_delete_confirm()}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+							<AlertDialogAction
+								variant="destructive"
+								disabled={busy}
+								onClick={() => void destroy()}
 							>
-								<span
-									className={cn(
-										"size-1.5 rounded-full",
-										agentStatus === "running"
-											? "animate-pulse bg-signal"
-											: agentStatus === "failed"
-												? "bg-destructive"
-												: agentStatus === "waiting"
-													? "bg-amber-500"
-													: "bg-muted-foreground/50",
-									)}
-								/>
-								{agentStatusLabels[agentStatus]()}
-							</Badge>
-							{failureText && (
-								<span className="text-xs text-destructive">{failureText}</span>
-							)}
-							<div className="ml-auto flex items-center gap-1">
-								<Button
-									type="button"
+								{m.issue_delete()}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
+
+				{primaryAgent && (
+					<Bubble variant="muted" className="w-full max-w-full">
+						<BubbleContent className="flex w-full flex-col gap-2">
+							<div className="flex flex-wrap items-center gap-2">
+								<BotIcon className="size-4 shrink-0" />
+								<span className="font-medium">{primaryAgent.name}</span>
+								<Badge
 									variant="outline"
-									size="sm"
-									onClick={openDiscussion}
+									title={m.issue_agent_status_title()}
+									className="gap-1.5"
 								>
-									{m.issue_agent_open_discussion()}
-								</Button>
-								{canWrite && (
-									<DropdownMenu>
-										<DropdownMenuTrigger
-											render={
-												<Button
-													type="button"
-													variant="outline"
-													size="sm"
-													disabled={peopleBusy || agentMembers.length === 0}
-												/>
-											}
-										>
-											<BotIcon data-icon="inline-start" />
-											{m.issue_assign()}
-										</DropdownMenuTrigger>
-										<DropdownMenuContent align="end">
-											<DropdownMenuGroup>
-												<DropdownMenuLabel>
-													{m.issue_assign_agent()}
-												</DropdownMenuLabel>
-												{agentMembers.map((member) => (
-													<DropdownMenuItem
-														key={member.actorId}
-														onClick={() =>
-															void assignAgent(member.actorId, false)
-														}
-													>
-														{memberLabel(member)}
-													</DropdownMenuItem>
-												))}
-											</DropdownMenuGroup>
-										</DropdownMenuContent>
-									</DropdownMenu>
+									{agentStatus === "running" ? (
+										<Spinner className="text-signal" />
+									) : (
+										<span
+											className={cn(
+												"size-1.5 rounded-full",
+												agentStatus === "failed"
+													? "bg-destructive"
+													: agentStatus === "waiting"
+														? "bg-warning"
+														: "bg-muted-foreground/50",
+											)}
+										/>
+									)}
+									{agentStatusLabels[agentStatus]()}
+								</Badge>
+								{failureText && (
+									<span className="text-xs text-destructive">
+										{failureText}
+									</span>
 								)}
-							</div>
-						</div>
-						{waitingQuestion && (
-							<div className="flex flex-col items-start gap-2 rounded-md border bg-background px-3 py-2">
-								<p className="text-xs font-medium text-muted-foreground">
-									{m.comment_question()}
-								</p>
-								<MessageResponse>{waitingQuestion.question}</MessageResponse>
-								{waitingQuestion.suggestions.length > 0 && (
-									<div className="flex flex-wrap items-center gap-2">
-										<span className="text-xs text-muted-foreground">
-											{m.comment_suggested_replies()}
-										</span>
-										{waitingQuestion.suggestions.map((suggestion, i) => (
-											<Button
-												// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
-												key={`${suggestion}-${i}`}
-												type="button"
-												variant="outline"
-												size="sm"
-												disabled={!canWrite || answering !== null}
-												onClick={() => void answerQuestion(suggestion)}
-											>
-												{answering === suggestion && (
-													<Loader2Icon
-														data-icon="inline-start"
-														className="animate-spin"
+								<div className="ml-auto flex items-center gap-1">
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										onClick={openDiscussion}
+									>
+										{m.issue_agent_open_discussion()}
+									</Button>
+									{canWrite && (
+										<DropdownMenu>
+											<DropdownMenuTrigger
+												render={
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														disabled={peopleBusy || agentMembers.length === 0}
 													/>
-												)}
-												{suggestion}
-											</Button>
-										))}
-									</div>
-								)}
-								{answerError && (
-									<p className="text-sm text-destructive">{answerError}</p>
-								)}
+												}
+											>
+												<BotIcon data-icon="inline-start" />
+												{m.issue_assign()}
+											</DropdownMenuTrigger>
+											<DropdownMenuContent align="end">
+												<DropdownMenuGroup>
+													<DropdownMenuLabel>
+														{m.issue_assign_agent()}
+													</DropdownMenuLabel>
+													{agentMembers.map((member) => (
+														<DropdownMenuItem
+															key={member.actorId}
+															onClick={() =>
+																void assignAgent(member.actorId, false)
+															}
+														>
+															{memberLabel(member)}
+														</DropdownMenuItem>
+													))}
+												</DropdownMenuGroup>
+											</DropdownMenuContent>
+										</DropdownMenu>
+									)}
+								</div>
 							</div>
-						)}
-					</div>
+							{waitingQuestion && (
+								<Bubble variant="outline" className="max-w-full self-start">
+									<BubbleContent className="flex w-full flex-col items-start gap-2">
+										<p className="text-xs font-medium text-muted-foreground">
+											{m.comment_question()}
+										</p>
+										<MessageResponse>
+											{waitingQuestion.question}
+										</MessageResponse>
+										{waitingQuestion.suggestions.length > 0 && (
+											<div className="flex flex-wrap items-center gap-2">
+												<span className="text-xs text-muted-foreground">
+													{m.comment_suggested_replies()}
+												</span>
+												{waitingQuestion.suggestions.map((suggestion, i) => (
+													<Button
+														// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+														key={`${suggestion}-${i}`}
+														type="button"
+														variant="outline"
+														size="sm"
+														disabled={!canWrite || answering !== null}
+														onClick={() => void answerQuestion(suggestion)}
+													>
+														{answering === suggestion && (
+															<Spinner data-icon="inline-start" />
+														)}
+														{suggestion}
+													</Button>
+												))}
+											</div>
+										)}
+										{answerError && (
+											<Alert variant="destructive" className="w-full">
+												<AlertDescription>{answerError}</AlertDescription>
+											</Alert>
+										)}
+									</BubbleContent>
+								</Bubble>
+							)}
+						</BubbleContent>
+					</Bubble>
 				)}
 
 				{!canWrite && (
-					<p className="rounded-lg border border-dashed px-4 py-3 text-sm text-muted-foreground">
-						{project.state !== "active"
-							? m.project_archived_read_only()
-							: m.issue_read_only()}
-					</p>
+					<Alert>
+						<AlertDescription>
+							{project.state !== "active"
+								? m.project_archived_read_only()
+								: m.issue_read_only()}
+						</AlertDescription>
+					</Alert>
 				)}
 
 				<div className="flex flex-col-reverse gap-6 lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
@@ -973,9 +1022,11 @@ export function IssueDetailView({
 						) : issue.body ? (
 							<MarkdownEditor value={issue.body} onChange={() => {}} readOnly />
 						) : (
-							<p className="text-sm text-muted-foreground">
-								{m.issue_body_empty()}
-							</p>
+							<Empty className="p-4">
+								<EmptyHeader>
+									<EmptyDescription>{m.issue_body_empty()}</EmptyDescription>
+								</EmptyHeader>
+							</Empty>
 						)}
 
 						{(subIssues.length > 0 || canWrite) && (
@@ -998,9 +1049,13 @@ export function IssueDetailView({
 									</span>
 								</div>
 								{subIssues.length === 0 ? (
-									<p className="text-sm text-muted-foreground">
-										{m.issue_sub_issues_empty()}
-									</p>
+									<Empty className="p-4">
+										<EmptyHeader>
+											<EmptyDescription>
+												{m.issue_sub_issues_empty()}
+											</EmptyDescription>
+										</EmptyHeader>
+									</Empty>
 								) : (
 									<ul className="flex flex-col gap-1">
 										{subIssues.map((subIssue) => {

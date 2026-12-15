@@ -5,15 +5,24 @@ import {
 	UsersIcon,
 	XIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Button } from "#/components/ui/button";
+import { Checkbox } from "#/components/ui/checkbox";
 import {
 	Collapsible,
 	CollapsibleContent,
 	CollapsibleTrigger,
 } from "#/components/ui/collapsible";
+import {
+	Command,
+	CommandEmpty,
+	CommandInput,
+	CommandItem,
+	CommandList,
+} from "#/components/ui/command";
 import {
 	DropdownMenu,
 	DropdownMenuCheckboxItem,
@@ -25,11 +34,20 @@ import {
 } from "#/components/ui/dropdown-menu";
 import {
 	Field,
+	FieldContent,
 	FieldDescription,
 	FieldError,
+	FieldGroup,
 	FieldLabel,
+	FieldLegend,
+	FieldSet,
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import {
+	Popover,
+	PopoverContent,
+	PopoverTrigger,
+} from "#/components/ui/popover";
 import {
 	Select,
 	SelectContent,
@@ -38,7 +56,9 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
-import { Switch } from "#/components/ui/switch";
+import { Separator } from "#/components/ui/separator";
+import { Spinner } from "#/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
 import {
 	dueDateParam,
@@ -86,15 +106,60 @@ export function IssueFieldInputs({
 }) {
 	if (!fields.length)
 		return compact ? null : (
-			<p className="text-sm text-muted-foreground">
-				{m.issue_custom_fields_none()}
-			</p>
+			<FieldDescription>{m.issue_custom_fields_none()}</FieldDescription>
 		);
 	return (
-		<div className={cn("flex flex-col", compact ? "gap-2" : "gap-3")}>
+		<FieldGroup className={compact ? "gap-2" : "gap-3"}>
 			{fields.map((field) => {
 				const id = `issue-field-${field.id}`;
+				const labelId = `${id}-label`;
 				const error = errors?.[field.key];
+				if (field.type === "checkbox")
+					return (
+						<Field
+							key={field.id}
+							orientation="horizontal"
+							data-invalid={error ? true : undefined}
+							data-disabled={disabled || undefined}
+							className={compact ? "gap-2" : undefined}
+						>
+							<FieldContent>
+								<FieldLabel
+									id={labelId}
+									htmlFor={id}
+									className={
+										compact
+											? "w-16 flex-none! text-muted-foreground"
+											: undefined
+									}
+								>
+									{field.name}
+									{field.required && (
+										<span className="text-destructive"> *</span>
+									)}
+								</FieldLabel>
+								{!compact && (
+									<FieldDescription>
+										{fieldTypeLabels[field.type]()}
+									</FieldDescription>
+								)}
+								{error && (
+									<FieldError className={compact ? "text-xs" : undefined}>
+										{error}
+									</FieldError>
+								)}
+							</FieldContent>
+							<FieldInput
+								id={id}
+								field={field}
+								value={values[field.key]}
+								members={members}
+								disabled={disabled}
+								compact={compact}
+								onChange={(value) => onChange(field.key, value)}
+							/>
+						</Field>
+					);
 				if (compact)
 					return (
 						<Field
@@ -105,6 +170,7 @@ export function IssueFieldInputs({
 						>
 							<div className="flex items-center gap-2">
 								<FieldLabel
+									id={labelId}
 									htmlFor={field.type === "multi_select" ? undefined : id}
 									className="w-16 shrink-0 flex-none! text-muted-foreground"
 								>
@@ -136,6 +202,7 @@ export function IssueFieldInputs({
 						className="gap-1.5"
 					>
 						<FieldLabel
+							id={labelId}
 							htmlFor={field.type === "multi_select" ? undefined : id}
 						>
 							{field.name}
@@ -154,7 +221,7 @@ export function IssueFieldInputs({
 					</Field>
 				);
 			})}
-		</div>
+		</FieldGroup>
 	);
 }
 
@@ -177,11 +244,11 @@ function FieldInput({
 }) {
 	if (field.type === "checkbox")
 		return (
-			<Switch
+			<Checkbox
 				id={id}
 				checked={value === true}
 				disabled={disabled}
-				onCheckedChange={(checked) => onChange(checked)}
+				onCheckedChange={(checked) => onChange(checked === true)}
 			/>
 		);
 	if (field.type === "select")
@@ -216,34 +283,23 @@ function FieldInput({
 	if (field.type === "multi_select") {
 		const picked = Array.isArray(value) ? (value as string[]) : [];
 		return (
-			<div
-				className={cn(
-					"flex flex-wrap gap-2",
-					compact && "min-w-0 flex-1 gap-1",
-				)}
+			<ToggleGroup
+				multiple
+				aria-labelledby={`${id}-label`}
+				variant="outline"
+				size="sm"
+				spacing={compact ? 1 : 2}
+				value={picked}
+				disabled={disabled}
+				onValueChange={(next) => onChange(next)}
+				className={cn("flex-wrap", compact && "min-w-0 flex-1")}
 			>
-				{field.options.map((option) => {
-					const on = picked.includes(option.id);
-					return (
-						<Button
-							key={option.id}
-							type="button"
-							size="sm"
-							variant={on ? "default" : "outline"}
-							disabled={disabled}
-							onClick={() =>
-								onChange(
-									on
-										? picked.filter((id) => id !== option.id)
-										: [...picked, option.id],
-								)
-							}
-						>
-							{option.label}
-						</Button>
-					);
-				})}
-			</div>
+				{field.options.map((option) => (
+					<ToggleGroupItem key={option.id} value={option.id} size="sm">
+						{option.label}
+					</ToggleGroupItem>
+				))}
+			</ToggleGroup>
 		);
 	}
 	if (field.type === "person")
@@ -354,7 +410,6 @@ export function IssuePicker({
 }) {
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
-	const rootRef = useRef<HTMLDivElement>(null);
 	const needle = query.trim().toLowerCase();
 	const options = issues
 		.filter((issue) => issue.id !== excludeId)
@@ -365,95 +420,70 @@ export function IssuePicker({
 		)
 		.sort((a, b) => a.number - b.number);
 
-	useEffect(() => {
-		if (!open) return;
-		function onPointerDown(event: PointerEvent) {
-			if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-		}
-		document.addEventListener("pointerdown", onPointerDown);
-		return () => document.removeEventListener("pointerdown", onPointerDown);
-	}, [open]);
+	function select(issueId: string) {
+		onSelect(issueId);
+		setOpen(false);
+		setQuery("");
+	}
 
 	return (
-		<div ref={rootRef} className={cn("relative", className)}>
-			<Button
-				type="button"
-				variant={triggerVariant}
-				size="sm"
-				aria-label={triggerLabel}
-				aria-haspopup="listbox"
-				aria-expanded={open}
-				className={triggerClassName}
-				onClick={() => {
-					setQuery("");
-					setOpen((current) => !current);
+		<div className={className}>
+			<Popover
+				open={open}
+				onOpenChange={(next) => {
+					setOpen(next);
+					if (next) setQuery("");
 				}}
 			>
-				{triggerContent}
-			</Button>
-			{open && (
-				<div
-					role="dialog"
-					aria-label={triggerLabel}
-					onKeyDown={(event) => {
-						if (event.key === "Escape") {
-							event.preventDefault();
-							event.stopPropagation();
-							setOpen(false);
-						}
-					}}
-					className={cn(
-						"absolute z-50 mt-1 flex w-72 max-w-[min(20rem,calc(100vw-2rem))] flex-col gap-2 rounded-md border bg-popover p-2 shadow-md",
-						align === "end" ? "right-0" : "left-0",
-					)}
+				<PopoverTrigger
+					render={
+						<Button
+							type="button"
+							variant={triggerVariant}
+							size="sm"
+							aria-label={triggerLabel}
+							className={triggerClassName}
+						/>
+					}
 				>
-					<Input
-						type="search"
-						autoFocus
-						aria-label={m.issue_parent_search()}
-						placeholder={m.issue_parent_search()}
-						value={query}
-						onChange={(event) => setQuery(event.currentTarget.value)}
-						className="h-8"
-					/>
-					<div
-						role="listbox"
-						aria-label={triggerLabel}
-						className="flex max-h-60 flex-col overflow-y-auto"
-					>
-						{options.map((issue) => (
-							<button
-								key={issue.id}
-								type="button"
-								role="option"
-								aria-selected={issue.id === value}
-								className={cn(
-									"flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted",
-									issue.id === value && "bg-muted",
-								)}
-								onClick={() => {
-									onSelect(issue.id);
-									setOpen(false);
-									setQuery("");
-								}}
-							>
-								<span className="shrink-0 text-muted-foreground tabular-nums">
-									#{issue.number}
-								</span>
-								<span className="truncate">{issue.title}</span>
-							</button>
-						))}
-						{options.length === 0 && (
-							<p className="px-2 py-1.5 text-xs text-muted-foreground">
-								{m.issue_parent_none()}
-							</p>
-						)}
-					</div>
-					<p className="text-[11px] text-muted-foreground">
-						{m.issue_parent_picker_hint()}
-					</p>
-				</div>
-			)}
+					{triggerContent}
+				</PopoverTrigger>
+				<PopoverContent
+					align={align}
+					sideOffset={4}
+					className="w-72 max-w-[min(20rem,calc(100vw-2rem))] gap-0 p-0"
+				>
+					<Command shouldFilter={false} label={triggerLabel}>
+						<CommandInput
+							autoFocus
+							aria-label={m.issue_parent_search()}
+							placeholder={m.issue_parent_search()}
+							value={query}
+							onValueChange={setQuery}
+						/>
+						<CommandList>
+							<CommandEmpty>{m.issue_parent_none()}</CommandEmpty>
+							{options.map((issue) => (
+								<CommandItem
+									key={issue.id}
+									value={`#${issue.number} ${issue.title}`}
+									data-checked={issue.id === value || undefined}
+									className={cn(issue.id === value && "bg-muted")}
+									onSelect={() => select(issue.id)}
+								>
+									<span className="shrink-0 text-muted-foreground tabular-nums">
+										#{issue.number}
+									</span>
+									<span className="truncate">{issue.title}</span>
+								</CommandItem>
+							))}
+						</CommandList>
+						<p className="px-3 pb-2 text-[11px] text-muted-foreground">
+							{m.issue_parent_picker_hint()}
+						</p>
+					</Command>
+				</PopoverContent>
+			</Popover>
 		</div>
 	);
 }
@@ -690,400 +720,419 @@ export function IssueForm({
 		<form
 			onSubmit={create}
 			onKeyDown={submitOnModifierEnter}
-			className="flex flex-col gap-3"
+			className="flex flex-col"
 		>
-			{orderedTemplates.length > 0 && (
-				<div className="flex items-center gap-2">
-					<span className="text-xs text-muted-foreground">
-						{m.issue_template_start()}
-					</span>
+			<FieldGroup className="gap-3">
+				{orderedTemplates.length > 0 && (
+					<div className="flex items-center gap-2">
+						<span className="text-xs text-muted-foreground">
+							{m.issue_template_start()}
+						</span>
+						<Select
+							items={[
+								{ value: NO_TEMPLATE, label: m.issue_template_none() },
+								...orderedTemplates.map((template) => ({
+									value: template.id,
+									label: template.name,
+								})),
+							]}
+							value={templateId ?? NO_TEMPLATE}
+							onValueChange={(value) => {
+								if (value) chooseTemplate(value);
+							}}
+						>
+							<SelectTrigger
+								aria-label={m.issue_template_start()}
+								size="sm"
+								className="h-7 min-w-0 max-w-64 text-xs"
+							>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectGroup>
+									<SelectItem value={NO_TEMPLATE}>
+										{m.issue_template_none()}
+									</SelectItem>
+									{orderedTemplates.map((template) => (
+										<SelectItem key={template.id} value={template.id}>
+											{template.name}
+										</SelectItem>
+									))}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+					</div>
+				)}
+
+				<Field data-invalid={titleError ? true : undefined} className="gap-1">
+					<FieldLabel htmlFor="new-issue-title" className="sr-only">
+						{m.issue_title()}
+					</FieldLabel>
+					<Input
+						id="new-issue-title"
+						value={title}
+						maxLength={200}
+						placeholder={m.issue_title()}
+						aria-invalid={titleError ? true : undefined}
+						className="h-auto rounded-none border-0 bg-transparent px-0 py-0 text-xl font-semibold tracking-tight shadow-none focus-visible:border-transparent focus-visible:ring-0 aria-invalid:border-transparent aria-invalid:ring-0 md:text-xl"
+						onChange={(event) => {
+							setTitle(event.currentTarget.value);
+							if (titleError) setTitleError("");
+						}}
+					/>
+					{titleError && <FieldError>{titleError}</FieldError>}
+				</Field>
+
+				<Field className="gap-1">
+					<FieldLabel htmlFor="new-issue-body" className="sr-only">
+						{m.issue_body()}
+					</FieldLabel>
+					<MarkdownEditor
+						id="new-issue-body"
+						value={body}
+						placeholder={m.issue_body_placeholder()}
+						ariaLabel={m.issue_body()}
+						rows={4}
+						onChange={(value) => setBody(value)}
+					/>
+				</Field>
+
+				<FieldSet className="m-0 flex flex-row flex-wrap items-center gap-1.5 border-0 p-0">
+					<FieldLegend variant="label" className="sr-only">
+						{m.issue_properties()}
+					</FieldLegend>
 					<Select
-						items={[
-							{ value: NO_TEMPLATE, label: m.issue_template_none() },
-							...orderedTemplates.map((template) => ({
-								value: template.id,
-								label: template.name,
-							})),
-						]}
-						value={templateId ?? NO_TEMPLATE}
+						items={types.map((type) => ({
+							value: type.id,
+							label: typeLabel(type),
+						}))}
+						value={typeId || null}
 						onValueChange={(value) => {
-							if (value) chooseTemplate(value);
+							if (!value) return;
+							setTypeId(value);
+							setTypeTouched(true);
+							setValues({});
+							setFieldErrors({});
 						}}
 					>
 						<SelectTrigger
-							aria-label={m.issue_template_start()}
+							aria-label={m.issue_type()}
 							size="sm"
-							className="h-7 min-w-0 max-w-64 text-xs"
+							className={pillTriggerClass}
 						>
+							<span className={pillLabelClass}>{m.issue_type()}</span>
 							<SelectValue />
 						</SelectTrigger>
 						<SelectContent>
 							<SelectGroup>
-								<SelectItem value={NO_TEMPLATE}>
-									{m.issue_template_none()}
-								</SelectItem>
-								{orderedTemplates.map((template) => (
-									<SelectItem key={template.id} value={template.id}>
-										{template.name}
+								{types.map((type) => (
+									<SelectItem key={type.id} value={type.id}>
+										{typeLabel(type)}
 									</SelectItem>
 								))}
 							</SelectGroup>
 						</SelectContent>
 					</Select>
-				</div>
-			)}
 
-			<Field data-invalid={titleError ? true : undefined} className="gap-1">
-				<FieldLabel htmlFor="new-issue-title" className="sr-only">
-					{m.issue_title()}
-				</FieldLabel>
-				<Input
-					id="new-issue-title"
-					value={title}
-					maxLength={200}
-					placeholder={m.issue_title()}
-					aria-invalid={titleError ? true : undefined}
-					className="h-auto rounded-none border-0 bg-transparent px-0 py-0 text-xl font-semibold tracking-tight shadow-none focus-visible:border-transparent focus-visible:ring-0 aria-invalid:border-transparent aria-invalid:ring-0 md:text-xl dark:bg-transparent dark:aria-invalid:border-transparent"
-					onChange={(event) => {
-						setTitle(event.currentTarget.value);
-						if (titleError) setTitleError("");
-					}}
-				/>
-				{titleError && <FieldError>{titleError}</FieldError>}
-			</Field>
-
-			<Field className="gap-1">
-				<FieldLabel htmlFor="new-issue-body" className="sr-only">
-					{m.issue_body()}
-				</FieldLabel>
-				<MarkdownEditor
-					id="new-issue-body"
-					value={body}
-					placeholder={m.issue_body_placeholder()}
-					ariaLabel={m.issue_body()}
-					rows={4}
-					onChange={(value) => setBody(value)}
-				/>
-			</Field>
-
-			<fieldset
-				aria-label={m.issue_properties()}
-				className="m-0 flex flex-wrap items-center gap-1.5 border-0 p-0"
-			>
-				<Select
-					items={types.map((type) => ({
-						value: type.id,
-						label: typeLabel(type),
-					}))}
-					value={typeId || null}
-					onValueChange={(value) => {
-						if (!value) return;
-						setTypeId(value);
-						setTypeTouched(true);
-						setValues({});
-						setFieldErrors({});
-					}}
-				>
-					<SelectTrigger
-						aria-label={m.issue_type()}
-						size="sm"
-						className={pillTriggerClass}
+					<Select
+						items={statuses.map((status) => ({
+							value: status.id,
+							label: status.name,
+						}))}
+						value={statusId || null}
+						onValueChange={(value) => value && setStatusId(value)}
 					>
-						<span className={pillLabelClass}>{m.issue_type()}</span>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						<SelectGroup>
-							{types.map((type) => (
-								<SelectItem key={type.id} value={type.id}>
-									{typeLabel(type)}
-								</SelectItem>
-							))}
-						</SelectGroup>
-					</SelectContent>
-				</Select>
-
-				<Select
-					items={statuses.map((status) => ({
-						value: status.id,
-						label: status.name,
-					}))}
-					value={statusId || null}
-					onValueChange={(value) => value && setStatusId(value)}
-				>
-					<SelectTrigger
-						aria-label={m.issue_status()}
-						size="sm"
-						className={pillTriggerClass}
-					>
-						<span className={pillLabelClass}>{m.issue_status()}</span>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						<SelectGroup>
-							{statuses.map((status) => (
-								<SelectItem key={status.id} value={status.id}>
-									{status.name}
-								</SelectItem>
-							))}
-						</SelectGroup>
-					</SelectContent>
-				</Select>
-
-				<Select
-					items={(Object.keys(priorityLabels) as IssuePriority[]).map(
-						(value) => ({ value, label: priorityLabels[value]() }),
-					)}
-					value={priority}
-					onValueChange={(value) => {
-						if (!value) return;
-						setPriority(value as IssuePriority);
-						setPriorityTouched(true);
-					}}
-				>
-					<SelectTrigger
-						aria-label={m.issue_priority()}
-						size="sm"
-						className={pillTriggerClass}
-					>
-						<span className={pillLabelClass}>{m.issue_priority()}</span>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						<SelectGroup>
-							{(Object.keys(priorityLabels) as IssuePriority[]).map((value) => (
-								<SelectItem key={value} value={value}>
-									{priorityLabels[value]()}
-								</SelectItem>
-							))}
-						</SelectGroup>
-					</SelectContent>
-				</Select>
-
-				<Select
-					items={[
-						{ value: NO_LEAD, label: m.issue_lead_none() },
-						...userMembers.map((member) => ({
-							value: member.actorId,
-							label: memberLabel(member),
-						})),
-					]}
-					value={leadUserId ?? NO_LEAD}
-					onValueChange={(value) => {
-						if (!value) return;
-						setLeadUserId(value === NO_LEAD ? null : value);
-					}}
-				>
-					<SelectTrigger
-						aria-label={m.issue_lead()}
-						size="sm"
-						className={pillTriggerClass}
-					>
-						<span className={pillLabelClass}>{m.issue_lead()}</span>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						<SelectGroup>
-							<SelectItem value={NO_LEAD}>{m.issue_lead_none()}</SelectItem>
-							{userMembers.map((member) => (
-								<SelectItem key={member.actorId} value={member.actorId}>
-									{memberLabel(member)}
-								</SelectItem>
-							))}
-						</SelectGroup>
-					</SelectContent>
-				</Select>
-
-				<label className="inline-flex h-7 items-center gap-1 rounded-full border border-input px-2.5 text-xs shadow-xs focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
-					<span className={pillLabelClass}>{m.issue_due()}</span>
-					<input
-						id="new-issue-due"
-						type="date"
-						aria-label={m.issue_due()}
-						value={due}
-						onChange={(event) => setDue(event.currentTarget.value)}
-						className="h-6 w-36 border-0 bg-transparent p-0 text-xs text-foreground outline-none"
-					/>
-				</label>
-
-				{participantKeys.map((key) => {
-					const member = others.find((item) => memberKey(item) === key);
-					if (!member) return null;
-					const name = memberLabel(member);
-					return (
-						<span
-							key={key}
-							className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background pl-1 pr-1.5 text-xs"
+						<SelectTrigger
+							aria-label={m.issue_status()}
+							size="sm"
+							className={pillTriggerClass}
 						>
-							{member.actorKind === "agent" ? (
-								<span className="flex size-5 items-center justify-center rounded-full bg-muted">
-									<BotIcon className="size-3" />
-								</span>
-							) : (
+							<span className={pillLabelClass}>{m.issue_status()}</span>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectGroup>
+								{statuses.map((status) => (
+									<SelectItem key={status.id} value={status.id}>
+										{status.name}
+									</SelectItem>
+								))}
+							</SelectGroup>
+						</SelectContent>
+					</Select>
+
+					<Select
+						items={(Object.keys(priorityLabels) as IssuePriority[]).map(
+							(value) => ({ value, label: priorityLabels[value]() }),
+						)}
+						value={priority}
+						onValueChange={(value) => {
+							if (!value) return;
+							setPriority(value as IssuePriority);
+							setPriorityTouched(true);
+						}}
+					>
+						<SelectTrigger
+							aria-label={m.issue_priority()}
+							size="sm"
+							className={pillTriggerClass}
+						>
+							<span className={pillLabelClass}>{m.issue_priority()}</span>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectGroup>
+								{(Object.keys(priorityLabels) as IssuePriority[]).map(
+									(value) => (
+										<SelectItem key={value} value={value}>
+											{priorityLabels[value]()}
+										</SelectItem>
+									),
+								)}
+							</SelectGroup>
+						</SelectContent>
+					</Select>
+
+					<Select
+						items={[
+							{ value: NO_LEAD, label: m.issue_lead_none() },
+							...userMembers.map((member) => ({
+								value: member.actorId,
+								label: memberLabel(member),
+							})),
+						]}
+						value={leadUserId ?? NO_LEAD}
+						onValueChange={(value) => {
+							if (!value) return;
+							setLeadUserId(value === NO_LEAD ? null : value);
+						}}
+					>
+						<SelectTrigger
+							aria-label={m.issue_lead()}
+							size="sm"
+							className={pillTriggerClass}
+						>
+							<span className={pillLabelClass}>{m.issue_lead()}</span>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectGroup>
+								<SelectItem value={NO_LEAD}>{m.issue_lead_none()}</SelectItem>
+								{userMembers.map((member) => (
+									<SelectItem key={member.actorId} value={member.actorId}>
+										{memberLabel(member)}
+									</SelectItem>
+								))}
+							</SelectGroup>
+						</SelectContent>
+					</Select>
+
+					<Field orientation="horizontal" className="w-auto gap-1.5">
+						<FieldLabel
+							htmlFor="new-issue-due"
+							className="flex-none! text-xs text-muted-foreground"
+						>
+							{m.issue_due()}
+						</FieldLabel>
+						<Input
+							id="new-issue-due"
+							type="date"
+							aria-label={m.issue_due()}
+							value={due}
+							onChange={(event) => setDue(event.currentTarget.value)}
+							className="h-7 w-36 px-2 text-xs"
+						/>
+					</Field>
+
+					{participantKeys.map((key) => {
+						const member = others.find((item) => memberKey(item) === key);
+						if (!member) return null;
+						const name = memberLabel(member);
+						return (
+							<span
+								key={key}
+								className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background pl-1 pr-1.5 text-xs"
+							>
 								<Avatar className="size-5">
 									<AvatarFallback className="text-[10px]">
-										{memberInitial(member)}
+										{member.actorKind === "agent" ? (
+											<BotIcon className="size-3" />
+										) : (
+											memberInitial(member)
+										)}
 									</AvatarFallback>
 								</Avatar>
-							)}
-							<span className="max-w-32 truncate">{name}</span>
-							<button
-								type="button"
-								className="rounded-full text-muted-foreground hover:text-foreground"
-								aria-label={m.issue_participants_remove({ name })}
-								onClick={() => toggleParticipant(key, false)}
-							>
-								<XIcon className="size-3" />
-							</button>
-						</span>
-					);
-				})}
+								<span className="max-w-32 truncate">{name}</span>
+								<Button
+									type="button"
+									variant="ghost"
+									size="icon-xs"
+									className="rounded-full text-muted-foreground hover:text-foreground"
+									aria-label={m.issue_participants_remove({ name })}
+									onClick={() => toggleParticipant(key, false)}
+								>
+									<XIcon />
+								</Button>
+							</span>
+						);
+					})}
 
-				<DropdownMenu>
-					<DropdownMenuTrigger
-						render={
+					<DropdownMenu>
+						<DropdownMenuTrigger
+							render={
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									aria-label={m.issue_participants()}
+									className="h-7 gap-1 rounded-full px-2.5 text-xs font-normal shadow-xs"
+								/>
+							}
+						>
+							<UsersIcon data-icon="inline-start" />
+							<span className={pillLabelClass}>{m.issue_participants()}</span>
+							{participantKeys.length > 0 && (
+								<span className="tabular-nums">{participantKeys.length}</span>
+							)}
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="start" className="min-w-56">
+							<DropdownMenuGroup>
+								<DropdownMenuLabel>{m.issue_participants()}</DropdownMenuLabel>
+								{others.length === 0 ? (
+									<DropdownMenuItem disabled>
+										{m.issue_participants_none()}
+									</DropdownMenuItem>
+								) : (
+									others.map((member) => {
+										const key = memberKey(member);
+										return (
+											<DropdownMenuCheckboxItem
+												key={key}
+												checked={participantKeys.includes(key)}
+												closeOnClick={false}
+												onCheckedChange={(checked) =>
+													toggleParticipant(key, checked === true)
+												}
+											>
+												{member.actorKind === "agent" && <BotIcon />}
+												{memberLabel(member)}
+											</DropdownMenuCheckboxItem>
+										);
+									})
+								)}
+							</DropdownMenuGroup>
+						</DropdownMenuContent>
+					</DropdownMenu>
+
+					{parentId && selectedParent ? (
+						<span className="inline-flex h-7 items-center gap-1 rounded-full border border-input bg-background pl-2.5 pr-1 text-xs shadow-xs">
+							<IssuePicker
+								issues={issues}
+								value={parentId}
+								onSelect={chooseParent}
+								triggerLabel={m.issue_parent_change()}
+								triggerVariant="ghost"
+								triggerClassName="h-6 gap-1 rounded-full px-0 text-xs font-normal shadow-none hover:bg-transparent"
+								triggerContent={
+									<>
+										<span className={pillLabelClass}>{m.issue_parent()}</span>
+										<span className="max-w-40 truncate">
+											#{selectedParent.number} {selectedParent.title}
+										</span>
+									</>
+								}
+							/>
 							<Button
 								type="button"
-								variant="outline"
-								size="sm"
-								aria-label={m.issue_participants()}
-								className="h-7 gap-1 rounded-full px-2.5 text-xs font-normal shadow-xs"
-							/>
-						}
-					>
-						<UsersIcon data-icon="inline-start" />
-						<span className={pillLabelClass}>{m.issue_participants()}</span>
-						{participantKeys.length > 0 && (
-							<span className="tabular-nums">{participantKeys.length}</span>
-						)}
-					</DropdownMenuTrigger>
-					<DropdownMenuContent align="start" className="min-w-56">
-						<DropdownMenuGroup>
-							<DropdownMenuLabel>{m.issue_participants()}</DropdownMenuLabel>
-							{others.length === 0 ? (
-								<DropdownMenuItem disabled>
-									{m.issue_participants_none()}
-								</DropdownMenuItem>
-							) : (
-								others.map((member) => {
-									const key = memberKey(member);
-									return (
-										<DropdownMenuCheckboxItem
-											key={key}
-											checked={participantKeys.includes(key)}
-											closeOnClick={false}
-											onCheckedChange={(checked) =>
-												toggleParticipant(key, checked === true)
-											}
-										>
-											{member.actorKind === "agent" && <BotIcon />}
-											{memberLabel(member)}
-										</DropdownMenuCheckboxItem>
-									);
-								})
-							)}
-						</DropdownMenuGroup>
-					</DropdownMenuContent>
-				</DropdownMenu>
-
-				{parentId && selectedParent ? (
-					<span className="inline-flex h-7 items-center gap-1 rounded-full border border-input bg-background pl-2.5 pr-1 text-xs shadow-xs">
+								variant="ghost"
+								size="icon-xs"
+								className="rounded-full text-muted-foreground hover:text-foreground"
+								aria-label={m.issue_parent_clear()}
+								onClick={() => setParentId(null)}
+							>
+								<XIcon />
+							</Button>
+						</span>
+					) : (
 						<IssuePicker
 							issues={issues}
-							value={parentId}
+							value={null}
 							onSelect={chooseParent}
-							triggerLabel={m.issue_parent_change()}
-							triggerVariant="ghost"
-							triggerClassName="h-6 gap-1 rounded-full px-0 text-xs font-normal shadow-none hover:bg-transparent"
+							triggerLabel={m.issue_parent_add()}
+							triggerVariant="outline"
+							triggerClassName="h-7 gap-1 rounded-full px-2.5 text-xs font-normal shadow-xs"
 							triggerContent={
-								<>
-									<span className={pillLabelClass}>{m.issue_parent()}</span>
-									<span className="max-w-40 truncate">
-										#{selectedParent.number} {selectedParent.title}
-									</span>
-								</>
+								<span className={pillLabelClass}>{m.issue_parent()}</span>
 							}
 						/>
-						<button
-							type="button"
-							className="rounded-full text-muted-foreground hover:text-foreground"
-							aria-label={m.issue_parent_clear()}
-							onClick={() => setParentId(null)}
-						>
-							<XIcon className="size-3" />
-						</button>
-					</span>
-				) : (
-					<IssuePicker
-						issues={issues}
-						value={null}
-						onSelect={chooseParent}
-						triggerLabel={m.issue_parent_add()}
-						triggerVariant="outline"
-						triggerClassName="h-7 gap-1 rounded-full px-2.5 text-xs font-normal shadow-xs"
-						triggerContent={
-							<span className={pillLabelClass}>{m.issue_parent()}</span>
-						}
-					/>
-				)}
-			</fieldset>
-
-			{(requiredFields.length > 0 || optionalFields.length > 0) && (
-				<div className="flex flex-col gap-2">
-					{requiredFields.length > 0 && (
-						<IssueFieldInputs
-							compact
-							fields={requiredFields}
-							values={values}
-							members={members}
-							errors={fieldErrors}
-							onChange={changeField}
-						/>
 					)}
-					{optionalFields.length > 0 && (
-						<Collapsible key={typeId}>
-							<CollapsibleTrigger
-								render={
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										className="group h-7 w-fit gap-1 px-2 text-xs text-muted-foreground"
+				</FieldSet>
+
+				{(requiredFields.length > 0 || optionalFields.length > 0) && (
+					<FieldGroup className="gap-2">
+						{requiredFields.length > 0 && (
+							<IssueFieldInputs
+								compact
+								fields={requiredFields}
+								values={values}
+								members={members}
+								errors={fieldErrors}
+								onChange={changeField}
+							/>
+						)}
+						{optionalFields.length > 0 && (
+							<Collapsible key={typeId}>
+								<CollapsibleTrigger
+									render={
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											className="group h-7 w-fit gap-1 px-2 text-xs text-muted-foreground"
+										/>
+									}
+								>
+									<ChevronDownIcon
+										data-icon="inline-start"
+										className="transition-transform group-data-[panel-open]:rotate-180"
 									/>
-								}
-							>
-								<ChevronDownIcon className="transition-transform group-data-[panel-open]:rotate-180" />
-								{m.issue_more_fields()}
-							</CollapsibleTrigger>
-							<CollapsibleContent className="pt-2">
-								<IssueFieldInputs
-									compact
-									fields={optionalFields}
-									values={values}
-									members={members}
-									errors={fieldErrors}
-									onChange={changeField}
-								/>
-							</CollapsibleContent>
-						</Collapsible>
-					)}
-				</div>
-			)}
-
-			<div className="flex flex-wrap items-center gap-3 border-t pt-3">
-				{error && (
-					<p role="alert" className="mr-auto text-sm text-destructive">
-						{error}
-					</p>
+									{m.issue_more_fields()}
+								</CollapsibleTrigger>
+								<CollapsibleContent className="pt-2">
+									<IssueFieldInputs
+										compact
+										fields={optionalFields}
+										values={values}
+										members={members}
+										errors={fieldErrors}
+										onChange={changeField}
+									/>
+								</CollapsibleContent>
+							</Collapsible>
+						)}
+					</FieldGroup>
 				)}
-				<span className="ml-auto text-xs text-muted-foreground">
-					{m.issue_create_hint()}
-				</span>
-				<Button type="submit" size="sm" disabled={saving || !types.length}>
-					<PlusIcon data-icon="inline-start" />
-					{m.issue_create()}
-				</Button>
-			</div>
+
+				<Separator />
+				<div className="flex flex-wrap items-center gap-3">
+					{error && (
+						<Alert variant="destructive" className="mr-auto w-auto px-3 py-2">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
+					<span className="ml-auto text-xs text-muted-foreground">
+						{m.issue_create_hint()}
+					</span>
+					<Button type="submit" size="sm" disabled={saving || !types.length}>
+						{saving ? (
+							<Spinner data-icon="inline-start" />
+						) : (
+							<PlusIcon data-icon="inline-start" />
+						)}
+						{m.issue_create()}
+					</Button>
+				</div>
+			</FieldGroup>
 		</form>
 	);
 }

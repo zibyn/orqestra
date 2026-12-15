@@ -8,37 +8,51 @@ import {
 
 const now = new Date("2026-03-04T10:20:00Z");
 
-test("a one-time schedule fires at its time", () => {
+test("a one-time schedule fires at its time", async () => {
 	expect(
-		nextFirings({ kind: "once", at: "2026-03-05T08:00:00Z" }, "UTC", 1, now),
+		await nextFirings(
+			{ kind: "once", at: "2026-03-05T08:00:00Z" },
+			"UTC",
+			1,
+			now,
+		),
 	).toEqual([new Date("2026-03-05T08:00:00Z")]);
 });
 
-test("an interval fires at its next multiples since the epoch, as BullMQ aligns it", () => {
-	expect(nextFirings({ kind: "every", seconds: 3600 }, "UTC", 2, now)).toEqual([
+test("an interval fires at its next multiples since the epoch, as BullMQ aligns it", async () => {
+	expect(
+		await nextFirings({ kind: "every", seconds: 3600 }, "UTC", 2, now),
+	).toEqual([
 		new Date("2026-03-04T11:00:00Z"),
 		new Date("2026-03-04T12:00:00Z"),
 	]);
 });
 
-test("a cron expression fires next in the time zone given; an invalid one has no next Firing", () => {
+test("a cron expression fires next in the time zone given; an invalid one has no next Firing", async () => {
 	expect(
-		nextFirings({ kind: "cron", expr: "0 9 * * *" }, "Asia/Shanghai", 2, now),
+		await nextFirings(
+			{ kind: "cron", expr: "0 9 * * *" },
+			"Asia/Shanghai",
+			2,
+			now,
+		),
 	).toEqual([
 		new Date("2026-03-05T01:00:00Z"),
 		new Date("2026-03-06T01:00:00Z"),
 	]);
-	expect(nextFirings({ kind: "cron", expr: "nope" }, "UTC", 1, now)).toEqual(
-		[],
-	);
+	expect(
+		await nextFirings({ kind: "cron", expr: "nope" }, "UTC", 1, now),
+	).toEqual([]);
 });
 
-test("a cron expression reads as words in the User's language; an invalid one has none", () => {
-	expect(describeCron("0 9 * * 1-5", "zh")).toBe("在09:00, 星期一至星期五");
-	expect(describeCron("0 9 * * 1-5", "en")).toBe(
+test("a cron expression reads as words in the User's language; an invalid one has none", async () => {
+	expect(await describeCron("0 9 * * 1-5", "zh")).toBe(
+		"在09:00, 星期一至星期五",
+	);
+	expect(await describeCron("0 9 * * 1-5", "en")).toBe(
 		"At 09:00, Monday through Friday",
 	);
-	expect(describeCron("nope", "en")).toBeUndefined();
+	expect(await describeCron("nope", "en")).toBeUndefined();
 });
 
 test("a time entered on the clocks of the task's time zone is that zone's, not the browser's", () => {

@@ -15,7 +15,6 @@ import {
 	InboxIcon,
 	LibraryIcon,
 	ListTodoIcon,
-	Loader2Icon,
 	MoreHorizontalIcon,
 	PencilIcon,
 	PlugIcon,
@@ -27,6 +26,16 @@ import {
 import { useState } from "react";
 import { NavUser } from "#/components/NavUser";
 import { UnreadMark } from "#/components/UnreadMark";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Button } from "#/components/ui/button";
 import {
 	Collapsible,
@@ -36,6 +45,7 @@ import {
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
@@ -55,6 +65,7 @@ import {
 	SidebarMenuSubButton,
 	SidebarMenuSubItem,
 } from "#/components/ui/sidebar";
+import { Spinner } from "#/components/ui/spinner";
 import { api, ok } from "#/lib/api";
 import type { Task } from "#/lib/tasks";
 import { cn } from "#/lib/utils";
@@ -314,6 +325,7 @@ function ConversationItem({
 	const params = useParams({ strict: false });
 	const active = params.conversationId === conversation.id;
 	const [editing, setEditing] = useState(false);
+	const [confirmingDelete, setConfirmingDelete] = useState(false);
 	const title = conversation.title ?? m.untitled_conversation();
 
 	const rename = async (value: string) => {
@@ -322,6 +334,13 @@ function ConversationItem({
 		await ok(
 			api().api.conversations({ id: conversation.id }).patch({ title: value }),
 		);
+		await router.invalidate();
+	};
+
+	const remove = async () => {
+		setConfirmingDelete(false);
+		await ok(api().api.conversations({ id: conversation.id }).delete());
+		if (active) await navigate({ to: "/" });
 		await router.invalidate();
 	};
 
@@ -369,9 +388,9 @@ function ConversationItem({
 					</span>
 				)}
 				{conversation.background ? (
-					<Loader2Icon
+					<Spinner
 						aria-label={m.background_subagents()}
-						className="ml-auto animate-spin text-signal"
+						className="ml-auto text-signal"
 					/>
 				) : (
 					<UnreadMark
@@ -387,27 +406,40 @@ function ConversationItem({
 					<MoreHorizontalIcon />
 				</DropdownMenuTrigger>
 				<DropdownMenuContent side="right" align="start">
-					<DropdownMenuItem onClick={() => setEditing(true)}>
-						<PencilIcon />
-						{m.rename()}
-					</DropdownMenuItem>
-					<DropdownMenuItem
-						variant="destructive"
-						onClick={async () => {
-							// shortcut: native confirm until the app has an AlertDialog component
-							if (!window.confirm(m.delete_confirm())) return;
-							await ok(
-								api().api.conversations({ id: conversation.id }).delete(),
-							);
-							if (active) await navigate({ to: "/" });
-							await router.invalidate();
-						}}
-					>
-						<Trash2Icon />
-						{m.delete()}
-					</DropdownMenuItem>
+					<DropdownMenuGroup>
+						<DropdownMenuItem onClick={() => setEditing(true)}>
+							<PencilIcon />
+							{m.rename()}
+						</DropdownMenuItem>
+						<DropdownMenuItem
+							variant="destructive"
+							onClick={() => setConfirmingDelete(true)}
+						>
+							<Trash2Icon />
+							{m.delete()}
+						</DropdownMenuItem>
+					</DropdownMenuGroup>
 				</DropdownMenuContent>
 			</DropdownMenu>
+			<AlertDialog open={confirmingDelete} onOpenChange={setConfirmingDelete}>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.delete()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{m.delete_confirm()}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							onClick={() => void remove()}
+						>
+							{m.delete()}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</SidebarMenuItem>
 	);
 }

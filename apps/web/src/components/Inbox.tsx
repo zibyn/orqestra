@@ -1,13 +1,22 @@
 import { Link, useRouter } from "@tanstack/react-router";
-import {
-	CheckCheckIcon,
-	InboxIcon,
-	Loader2Icon,
-	RefreshCwIcon,
-} from "lucide-react";
+import { CheckCheckIcon, InboxIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import {
+	Empty,
+	EmptyDescription,
+	EmptyHeader,
+	EmptyMedia,
+	EmptyTitle,
+} from "#/components/ui/empty";
+import {
+	Item,
+	ItemContent,
+	ItemDescription,
+	ItemGroup,
+	ItemTitle,
+} from "#/components/ui/item";
 import {
 	Select,
 	SelectContent,
@@ -16,6 +25,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api } from "#/lib/api";
 import {
@@ -115,10 +125,7 @@ export function InboxView({
 							onClick={() => void markAllRead()}
 						>
 							{busy ? (
-								<Loader2Icon
-									data-icon="inline-start"
-									className="animate-spin"
-								/>
+								<Spinner data-icon="inline-start" />
 							) : (
 								<CheckCheckIcon data-icon="inline-start" />
 							)}
@@ -241,30 +248,29 @@ export function InboxView({
 				</div>
 
 				{visible.length ? (
-					<ul className="flex flex-col divide-y rounded-xl border">
+					<ItemGroup className="divide-y rounded-xl border">
 						{visible.map((item) => (
-							<li key={item.id}>
-								<InboxRow
-									item={item}
-									projectName={
-										item.projectId
-											? projectNames.get(item.projectId)
-											: undefined
-									}
-									title={inboxTitle(item, titles)}
-									locale={locale}
-								/>
-							</li>
+							<InboxRow
+								key={item.id}
+								item={item}
+								projectName={
+									item.projectId ? projectNames.get(item.projectId) : undefined
+								}
+								title={inboxTitle(item, titles)}
+								locale={locale}
+							/>
 						))}
-					</ul>
+					</ItemGroup>
 				) : (
-					<div className="flex flex-col items-center gap-2 rounded-xl border border-dashed py-12 text-center">
-						<InboxIcon className="size-8 text-muted-foreground" />
-						<p className="text-lg font-medium">{empty.title}</p>
-						<p className="max-w-md text-sm text-muted-foreground">
-							{empty.hint}
-						</p>
-					</div>
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyMedia variant="icon">
+								<InboxIcon />
+							</EmptyMedia>
+							<EmptyTitle>{empty.title}</EmptyTitle>
+							<EmptyDescription>{empty.hint}</EmptyDescription>
+						</EmptyHeader>
+					</Empty>
 				)}
 			</div>
 		</div>
@@ -301,9 +307,9 @@ function InboxRow({
 					unread ? "bg-foreground" : "bg-transparent",
 				)}
 			/>
-			<div className="min-w-0 flex-1">
-				<div className="flex flex-wrap items-center gap-2">
-					<p className="font-medium">{attentionReasonLabels[item.reason]()}</p>
+			<ItemContent className="min-w-0 gap-1">
+				<ItemTitle className="flex-wrap">
+					{attentionReasonLabels[item.reason]()}
 					<Badge variant="outline" title={item.actorId}>
 						{item.actorKind === "agent"
 							? m.inbox_actor_agent()
@@ -311,12 +317,12 @@ function InboxRow({
 								? m.inbox_actor_user()
 								: m.inbox_actor_system()}
 					</Badge>
-				</div>
-				<p className="truncate text-sm text-muted-foreground">
+				</ItemTitle>
+				<ItemDescription className="truncate">
 					{title ?? m.untitled_conversation()}
 					{projectName ? ` · ${projectName}` : ""}
-				</p>
-			</div>
+				</ItemDescription>
+			</ItemContent>
 			<time className="shrink-0 text-xs text-muted-foreground">
 				{threadTime(item.createdAt, locale)}
 			</time>
@@ -334,36 +340,41 @@ function InboxRow({
 			.catch(() => {});
 	};
 
-	const className = cn(
-		"flex items-start gap-3 px-4 py-3 hover:bg-accent",
-		unread && "bg-muted/40",
-	);
+	const className = cn("items-start hover:bg-accent", unread && "bg-muted/40");
 
 	// an Issue subject opens by the Issue, even when the Conversation it sits in is not readable
 	const issueId =
 		item.issueId ?? (item.subjectKind === "issue" ? item.subjectId : null);
 	if (item.projectId && issueId)
 		return (
-			<Link
-				to="/projects/$projectId/issues/$issueId"
-				params={{ projectId: item.projectId, issueId }}
-				hash={item.reason === "question" ? "issue-question" : undefined}
+			<Item
+				render={
+					<Link
+						to="/projects/$projectId/issues/$issueId"
+						params={{ projectId: item.projectId, issueId }}
+						hash={item.reason === "question" ? "issue-question" : undefined}
+						onClick={markRead}
+					/>
+				}
 				className={className}
-				onClick={markRead}
 			>
 				{body}
-			</Link>
+			</Item>
 		);
 	if (item.conversationId)
 		return (
-			<Link
-				to="/c/$conversationId"
-				params={{ conversationId: item.conversationId }}
+			<Item
+				render={
+					<Link
+						to="/c/$conversationId"
+						params={{ conversationId: item.conversationId }}
+						onClick={markRead}
+					/>
+				}
 				className={className}
-				onClick={markRead}
 			>
 				{body}
-			</Link>
+			</Item>
 		);
-	return <div className={className}>{body}</div>;
+	return <Item className={className}>{body}</Item>;
 }
