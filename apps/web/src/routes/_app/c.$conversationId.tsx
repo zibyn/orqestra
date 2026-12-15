@@ -108,7 +108,7 @@ import {
 } from "#/components/ui/trace";
 import { api, ok } from "#/lib/api";
 import { fileSize } from "#/lib/format";
-import { nextFirings } from "#/lib/next-firing";
+import { useCron, useNextFirings } from "#/lib/next-firing";
 import { messageReferences, referenceLabel } from "#/lib/project-conversations";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
@@ -684,7 +684,8 @@ function TaskDraftCard({
 	draft: Drafted;
 	onOpen: () => void;
 }) {
-	const [next] = nextFirings(
+	const cron = useCron();
+	const [next] = useNextFirings(
 		draft.schedule,
 		Intl.DateTimeFormat().resolvedOptions().timeZone,
 	);
@@ -699,7 +700,7 @@ function TaskDraftCard({
 				{draft.prompt}
 			</p>
 			<p className="text-xs text-muted-foreground">
-				{summary(draft.schedule)}
+				{summary(draft.schedule, cron)}
 				{next && ` · ${m.task_next({ time: when(next) })}`}
 			</p>
 			<Button
