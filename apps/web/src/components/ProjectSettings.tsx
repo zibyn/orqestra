@@ -4,6 +4,7 @@ import {
 	ChevronDownIcon,
 	ChevronLeftIcon,
 	ChevronUpIcon,
+	MoreHorizontalIcon,
 	PencilIcon,
 	PlusIcon,
 	StarIcon,
@@ -16,10 +17,22 @@ import { IssueTypesSettings } from "#/components/IssueTypesSettings";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { ProjectMembers } from "#/components/ProjectMembers";
 import { ProjectStatuses } from "#/components/ProjectStatuses";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	Card,
+	CardAction,
 	CardContent,
 	CardDescription,
 	CardHeader,
@@ -34,8 +47,30 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "#/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "#/components/ui/field";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuGroup,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu";
+import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import {
+	Field,
+	FieldDescription,
+	FieldGroup,
+	FieldLabel,
+	FieldLegend,
+	FieldSet,
+} from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import {
+	Item,
+	ItemActions,
+	ItemContent,
+	ItemGroup,
+	ItemTitle,
+} from "#/components/ui/item";
 import {
 	Select,
 	SelectContent,
@@ -44,6 +79,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { Skeleton } from "#/components/ui/skeleton";
 import {
 	Table,
 	TableBody,
@@ -53,6 +89,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "#/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import {
@@ -327,148 +364,120 @@ export function ProjectSettings({
 					)}
 
 					{activeSection === "members" && (
-						<Card>
-							<CardContent>
-								<ProjectMembers
-									projectId={project.id}
-									members={members}
-									agents={agents}
-									currentUserId={currentUserId}
-									isOwner={owner}
-									canWrite={canWrite}
-									readOnlyNotice={
-										archived
-											? m.project_archived_read_only()
-											: project.myRole !== "owner"
-												? m.member_read_only()
-												: undefined
-									}
-								/>
-							</CardContent>
-						</Card>
+						<ProjectMembers
+							projectId={project.id}
+							members={members}
+							agents={agents}
+							currentUserId={currentUserId}
+							isOwner={owner}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole !== "owner"
+										? m.member_read_only()
+										: undefined
+							}
+						/>
 					)}
 
 					{activeSection === "agents" && (
-						<Card>
-							<CardContent>
-								<ProjectAgentsSettings
-									projectId={project.id}
-									brief={project.brief}
-									members={members}
-									configs={agentConfigs}
-									canWrite={canWrite}
-									readOnlyNotice={
-										archived
-											? m.project_archived_read_only()
-											: project.myRole === "viewer"
-												? m.project_agents_read_only()
-												: undefined
-									}
-								/>
-							</CardContent>
-						</Card>
+						<ProjectAgentsSettings
+							projectId={project.id}
+							brief={project.brief}
+							members={members}
+							configs={agentConfigs}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole === "viewer"
+										? m.project_agents_read_only()
+										: undefined
+							}
+						/>
 					)}
 
 					{activeSection === "statuses" && (
-						<Card>
-							<CardContent>
-								<ProjectStatuses
-									projectId={project.id}
-									statuses={statuses}
-									canWrite={canWrite}
-									readOnlyNotice={
-										archived
-											? m.project_archived_read_only()
-											: project.myRole === "viewer"
-												? m.status_read_only()
-												: undefined
-									}
-								/>
-							</CardContent>
-						</Card>
+						<ProjectStatuses
+							projectId={project.id}
+							statuses={statuses}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole === "viewer"
+										? m.status_read_only()
+										: undefined
+							}
+						/>
 					)}
 
 					{activeSection === "types" && (
-						<Card>
-							<CardContent>
-								<IssueTypesSettings
-									projectId={project.id}
-									types={types}
-									fields={fields}
-									typeFields={typeFields}
-									canWrite={canWrite}
-									readOnlyNotice={
-										archived
-											? m.project_archived_read_only()
-											: project.myRole === "viewer"
-												? m.issue_type_read_only()
-												: undefined
-									}
-								/>
-							</CardContent>
-						</Card>
+						<IssueTypesSettings
+							projectId={project.id}
+							types={types}
+							fields={fields}
+							typeFields={typeFields}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole === "viewer"
+										? m.issue_type_read_only()
+										: undefined
+							}
+						/>
 					)}
 
 					{activeSection === "fields" && (
-						<Card>
-							<CardContent>
-								<FieldsSettings
-									projectId={project.id}
-									fields={fields}
-									canWrite={canWrite}
-									readOnlyNotice={
-										archived
-											? m.project_archived_read_only()
-											: project.myRole === "viewer"
-												? m.field_read_only()
-												: undefined
-									}
-								/>
-							</CardContent>
-						</Card>
+						<FieldsSettings
+							projectId={project.id}
+							fields={fields}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole === "viewer"
+										? m.field_read_only()
+										: undefined
+							}
+						/>
 					)}
 
 					{activeSection === "views" && (
-						<Card>
-							<CardContent>
-								<ProjectViewsSettings
-									projectId={project.id}
-									views={views}
-									canWrite={canWrite}
-									readOnlyNotice={
-										archived
-											? m.project_archived_read_only()
-											: project.myRole === "viewer"
-												? m.project_settings_views_read_only()
-												: undefined
-									}
-								/>
-							</CardContent>
-						</Card>
+						<ProjectViewsSettings
+							projectId={project.id}
+							views={views}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole === "viewer"
+										? m.project_settings_views_read_only()
+										: undefined
+							}
+						/>
 					)}
 
 					{activeSection === "templates" && (
-						<Card>
-							<CardContent>
-								<ProjectTemplatesSettings
-									projectId={project.id}
-									templates={templates}
-									types={types}
-									statuses={statuses}
-									fields={fields}
-									typeFields={typeFields}
-									members={members}
-									canWrite={canWrite}
-									readOnlyNotice={
-										archived
-											? m.project_archived_read_only()
-											: project.myRole === "viewer"
-												? m.project_settings_templates_read_only()
-												: undefined
-									}
-								/>
-							</CardContent>
-						</Card>
+						<ProjectTemplatesSettings
+							projectId={project.id}
+							templates={templates}
+							types={types}
+							statuses={statuses}
+							fields={fields}
+							typeFields={typeFields}
+							members={members}
+							canWrite={canWrite}
+							readOnlyNotice={
+								archived
+									? m.project_archived_read_only()
+									: project.myRole === "viewer"
+										? m.project_settings_templates_read_only()
+										: undefined
+							}
+						/>
 					)}
 
 					{activeSection === "usage" && <ProjectUsage projectId={project.id} />}
@@ -528,43 +537,46 @@ function ProjectAgentsSettings({
 		return sponsor ? memberLabel(sponsor) : id;
 	};
 	return (
-		<section className="flex flex-col gap-4">
-			<div className="min-w-0">
-				<h2 className="text-base font-medium">{m.project_settings_agents()}</h2>
-				<p className="pt-1 text-sm text-muted-foreground">
-					{m.project_agents_hint()}
-				</p>
-			</div>
-			{readOnlyNotice && (
-				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
-					{readOnlyNotice}
-				</p>
-			)}
-			{agentMembers.length === 0 ? (
-				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-					{m.project_agents_empty()}
-				</p>
-			) : (
-				<div className="grid gap-4 md:grid-cols-[13rem_minmax(0,1fr)]">
-					<ul
-						aria-label={m.project_agents_list_label()}
-						className="flex flex-col divide-y rounded-xl border md:self-start"
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.project_settings_agents()}</CardTitle>
+				<CardDescription>{m.project_agents_hint()}</CardDescription>
+			</CardHeader>
+			<CardContent className="flex flex-col gap-4">
+				{readOnlyNotice && (
+					<Alert>
+						<AlertDescription>{readOnlyNotice}</AlertDescription>
+					</Alert>
+				)}
+				{agentMembers.length === 0 ? (
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyTitle>{m.project_agents_empty()}</EmptyTitle>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<Tabs
+						orientation="vertical"
+						value={selected?.actorId ?? null}
+						onValueChange={(value) => {
+							if (typeof value === "string") setSelectedId(value);
+						}}
+						className="grid gap-4 md:grid-cols-[13rem_minmax(0,1fr)]"
 					>
-						{agentMembers.map((member) => {
-							const active = selected?.actorId === member.actorId;
-							const config = configs[member.actorId];
-							return (
-								<li key={member.actorId}>
-									<button
-										type="button"
-										aria-pressed={active}
-										onClick={() => setSelectedId(member.actorId)}
-										className={cn(
-											"flex w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors",
-											active ? "bg-muted" : "hover:bg-accent",
-										)}
+						<TabsList
+							variant="line"
+							aria-label={m.project_agents_list_label()}
+							className="w-full items-stretch gap-0 md:self-start"
+						>
+							{agentMembers.map((member) => {
+								const config = configs[member.actorId];
+								return (
+									<TabsTrigger
+										key={member.actorId}
+										value={member.actorId}
+										className="h-auto flex-col items-start justify-start gap-1 rounded-md px-3 py-2.5 text-left whitespace-normal data-active:bg-muted"
 									>
-										<span className="flex items-center justify-between gap-2">
+										<span className="flex w-full items-center justify-between gap-2">
 											<span className="truncate font-medium">
 												{memberLabel(member)}
 											</span>
@@ -587,24 +599,26 @@ function ProjectAgentsSettings({
 												? m.project_agents_configured()
 												: m.project_agents_not_configured()}
 										</Badge>
-									</button>
-								</li>
-							);
-						})}
-					</ul>
-					{selected && (
-						<AgentConfigEditor
-							key={selected.actorId}
-							projectId={projectId}
-							member={selected}
-							config={configs[selected.actorId]}
-							brief={brief}
-							canWrite={canWrite}
-						/>
-					)}
-				</div>
-			)}
-		</section>
+									</TabsTrigger>
+								);
+							})}
+						</TabsList>
+						{selected && (
+							<TabsContent value={selected.actorId} className="min-w-0">
+								<AgentConfigEditor
+									key={selected.actorId}
+									projectId={projectId}
+									member={selected}
+									config={configs[selected.actorId]}
+									brief={brief}
+									canWrite={canWrite}
+								/>
+							</TabsContent>
+						)}
+					</Tabs>
+				)}
+			</CardContent>
+		</Card>
 	);
 }
 
@@ -651,6 +665,7 @@ function AgentConfigEditor({
 	);
 	const toolNames = definition?.tools ?? [];
 	const connectionNames = definition?.mcpServers ?? [];
+	const fieldsDisabled = !canWrite || status === "saving";
 
 	function touch() {
 		setStatus("idle");
@@ -712,141 +727,162 @@ function AgentConfigEditor({
 				</div>
 			</div>
 
-			<Field>
-				<FieldLabel htmlFor={`agent-guidance-${member.actorId}`}>
-					{m.project_agents_guidance()}
-				</FieldLabel>
-				<MarkdownEditor
-					id={`agent-guidance-${member.actorId}`}
-					ariaLabel={m.project_agents_guidance()}
-					value={guidance}
-					onChange={(value) => {
-						setGuidance(value);
-						touch();
-					}}
-					placeholder={m.project_agents_guidance_placeholder()}
-					maxLength={20_000}
-					rows={8}
-					readOnly={!canWrite}
-					disabled={!canWrite || status === "saving"}
-				/>
-				<FieldDescription>{m.project_agents_guidance_hint()}</FieldDescription>
-			</Field>
+			<FieldGroup className="gap-5">
+				<Field data-disabled={fieldsDisabled || undefined}>
+					<FieldLabel htmlFor={`agent-guidance-${member.actorId}`}>
+						{m.project_agents_guidance()}
+					</FieldLabel>
+					<MarkdownEditor
+						id={`agent-guidance-${member.actorId}`}
+						ariaLabel={m.project_agents_guidance()}
+						value={guidance}
+						onChange={(value) => {
+							setGuidance(value);
+							touch();
+						}}
+						placeholder={m.project_agents_guidance_placeholder()}
+						maxLength={20_000}
+						rows={8}
+						readOnly={!canWrite}
+						disabled={fieldsDisabled}
+					/>
+					<FieldDescription>
+						{m.project_agents_guidance_hint()}
+					</FieldDescription>
+				</Field>
 
-			<Field>
-				<FieldLabel htmlFor={`agent-run-mode-${member.actorId}`}>
-					{m.project_agents_run_mode()}
-				</FieldLabel>
-				<Select
-					items={agentRunModes.map((value) => ({
-						value,
-						label: runModeLabels[value](),
-					}))}
-					value={runMode}
-					disabled={!canWrite || status === "saving"}
-					onValueChange={(value) => {
-						if (!value) return;
-						setRunMode(value as ProjectAgentRunMode);
-						touch();
-					}}
-				>
-					<SelectTrigger
-						id={`agent-run-mode-${member.actorId}`}
-						className="w-full max-w-md"
-						aria-label={m.project_agents_run_mode()}
+				<Field data-disabled={fieldsDisabled || undefined}>
+					<FieldLabel htmlFor={`agent-run-mode-${member.actorId}`}>
+						{m.project_agents_run_mode()}
+					</FieldLabel>
+					<Select
+						items={agentRunModes.map((value) => ({
+							value,
+							label: runModeLabels[value](),
+						}))}
+						value={runMode}
+						disabled={fieldsDisabled}
+						onValueChange={(value) => {
+							if (!value) return;
+							setRunMode(value as ProjectAgentRunMode);
+							touch();
+						}}
 					>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						<SelectGroup>
-							{agentRunModes.map((value) => (
-								<SelectItem key={value} value={value}>
-									{runModeLabels[value]()}
-								</SelectItem>
-							))}
-						</SelectGroup>
-					</SelectContent>
-				</Select>
-				<FieldDescription>{m.project_agents_run_mode_hint()}</FieldDescription>
-				<p className="text-xs text-muted-foreground">
-					{runModeDescriptions[runMode]()}
-				</p>
-			</Field>
+						<SelectTrigger
+							id={`agent-run-mode-${member.actorId}`}
+							className="w-full max-w-md"
+							aria-label={m.project_agents_run_mode()}
+						>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							<SelectGroup>
+								{agentRunModes.map((value) => (
+									<SelectItem key={value} value={value}>
+										{runModeLabels[value]()}
+									</SelectItem>
+								))}
+							</SelectGroup>
+						</SelectContent>
+					</Select>
+					<FieldDescription>
+						{m.project_agents_run_mode_hint()}
+					</FieldDescription>
+					<p className="text-xs text-muted-foreground">
+						{runModeDescriptions[runMode]()}
+					</p>
+				</Field>
 
-			<Field>
-				<FieldLabel>{m.project_agents_skills()}</FieldLabel>
-				<FieldDescription>{m.project_agents_skills_hint()}</FieldDescription>
-				{!definition ? (
-					<p className="text-sm text-muted-foreground">
-						{m.project_agents_skills_unavailable()}
-					</p>
-				) : parentSkills.length === 0 ? (
-					<p className="text-sm text-muted-foreground">
-						{m.project_agents_skills_none()}
-					</p>
-				) : inherit ? (
-					<div className="flex flex-wrap items-center gap-2">
-						<span className="text-sm">{m.project_agents_skills_inherit()}</span>
-						<span className="text-xs text-muted-foreground">
-							{m.project_agents_skills_inherit_detail({
-								count: parentSkills.length,
-							})}
-						</span>
-						{canWrite && (
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								onClick={chooseSkills}
-							>
-								{m.project_agents_skills_custom()}
-							</Button>
-						)}
-					</div>
-				) : (
-					<div className="flex flex-col gap-3">
-						<div className="flex flex-wrap gap-3">
-							{parentSkills.map((name) => (
-								<div key={name} className="flex items-start gap-2 text-sm">
-									<Checkbox
-										checked={selectedSkills.includes(name)}
-										disabled={!canWrite || status === "saving"}
-										aria-label={name}
-										onCheckedChange={(checked) => toggleSkill(name, checked)}
-									/>
-									<span className="flex flex-col">
-										<span>{name}</span>
-										{skillDescriptions.get(name) && (
-											<span className="text-xs text-muted-foreground">
-												{skillDescriptions.get(name)}
-											</span>
-										)}
-									</span>
-								</div>
-							))}
+				<FieldSet>
+					<FieldLegend variant="label">{m.project_agents_skills()}</FieldLegend>
+					<FieldDescription>{m.project_agents_skills_hint()}</FieldDescription>
+					{!definition ? (
+						<p className="text-sm text-muted-foreground">
+							{m.project_agents_skills_unavailable()}
+						</p>
+					) : parentSkills.length === 0 ? (
+						<p className="text-sm text-muted-foreground">
+							{m.project_agents_skills_none()}
+						</p>
+					) : inherit ? (
+						<div className="flex flex-wrap items-center gap-2">
+							<span className="text-sm">
+								{m.project_agents_skills_inherit()}
+							</span>
+							<span className="text-xs text-muted-foreground">
+								{m.project_agents_skills_inherit_detail({
+									count: parentSkills.length,
+								})}
+							</span>
+							{canWrite && (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									onClick={chooseSkills}
+								>
+									{m.project_agents_skills_custom()}
+								</Button>
+							)}
 						</div>
-						{canWrite && (
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								className="w-fit"
-								onClick={() => {
-									setInherit(true);
-									touch();
-								}}
-							>
-								{m.project_agents_skills_restore()}
-							</Button>
-						)}
-					</div>
-				)}
-			</Field>
+					) : (
+						<div className="flex flex-col gap-3">
+							<FieldGroup className="gap-3">
+								{parentSkills.map((name) => {
+									const description = skillDescriptions.get(name);
+									const checkboxId = `agent-skill-${member.actorId}-${name.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+									return (
+										<Field
+											key={name}
+											orientation="horizontal"
+											data-disabled={fieldsDisabled || undefined}
+										>
+											<Checkbox
+												id={checkboxId}
+												checked={selectedSkills.includes(name)}
+												disabled={fieldsDisabled}
+												onCheckedChange={(checked) =>
+													toggleSkill(name, checked)
+												}
+											/>
+											<FieldLabel
+												htmlFor={checkboxId}
+												className="flex-col items-start gap-0.5 font-normal"
+											>
+												<span>{name}</span>
+												{description && (
+													<span className="text-xs font-normal text-muted-foreground">
+														{description}
+													</span>
+												)}
+											</FieldLabel>
+										</Field>
+									);
+								})}
+							</FieldGroup>
+							{canWrite && (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									className="w-fit"
+									onClick={() => {
+										setInherit(true);
+										touch();
+									}}
+								>
+									{m.project_agents_skills_restore()}
+								</Button>
+							)}
+						</div>
+					)}
+				</FieldSet>
+			</FieldGroup>
 
 			{error && (
-				<p role="alert" className="text-sm text-destructive">
-					{error}
-				</p>
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
 			)}
 			{canWrite && (
 				<div className="flex flex-wrap items-center gap-3">
@@ -871,33 +907,36 @@ function AgentConfigEditor({
 				</div>
 			)}
 
-			<div className="flex flex-col gap-3 rounded-xl border bg-muted/30 p-4">
-				<div>
-					<h3 className="text-sm font-medium">{m.project_agents_preview()}</h3>
-					<p className="text-xs text-muted-foreground">
-						{m.project_agents_preview_hint()}
-					</p>
-				</div>
-				<dl className="flex flex-col gap-3">
-					<PreviewBlock
-						label={m.project_agents_preview_instructions()}
-						text={definition?.instructions ?? ""}
-					/>
-					<PreviewBlock label={m.project_agents_preview_brief()} text={brief} />
-					<PreviewBlock
-						label={m.project_agents_preview_guidance()}
-						text={guidance}
-					/>
-					<PreviewList
-						label={m.project_agents_preview_tools()}
-						names={toolNames}
-					/>
-					<PreviewList
-						label={m.project_agents_preview_connections()}
-						names={connectionNames}
-					/>
-				</dl>
-			</div>
+			<Card size="sm">
+				<CardHeader>
+					<CardTitle>{m.project_agents_preview()}</CardTitle>
+					<CardDescription>{m.project_agents_preview_hint()}</CardDescription>
+				</CardHeader>
+				<CardContent>
+					<dl className="flex flex-col gap-3">
+						<PreviewBlock
+							label={m.project_agents_preview_instructions()}
+							text={definition?.instructions ?? ""}
+						/>
+						<PreviewBlock
+							label={m.project_agents_preview_brief()}
+							text={brief}
+						/>
+						<PreviewBlock
+							label={m.project_agents_preview_guidance()}
+							text={guidance}
+						/>
+						<PreviewList
+							label={m.project_agents_preview_tools()}
+							names={toolNames}
+						/>
+						<PreviewList
+							label={m.project_agents_preview_connections()}
+							names={connectionNames}
+						/>
+					</dl>
+				</CardContent>
+			</Card>
 		</div>
 	);
 }
@@ -987,7 +1026,7 @@ function ProjectGeneral({
 			</CardHeader>
 			<CardContent>
 				{canWrite ? (
-					<div className="flex flex-col gap-5">
+					<FieldGroup className="gap-5">
 						<Field>
 							<FieldLabel htmlFor="settings-project-name">
 								{m.settings_name()}
@@ -1041,22 +1080,22 @@ function ProjectGeneral({
 								</span>
 							)}
 							{status === "failed" && (
-								<>
-									<span className="text-destructive">
+								<Alert variant="destructive" className="w-full">
+									<AlertDescription className="flex flex-wrap items-center gap-2">
 										{m.settings_failed()}
-									</span>
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										onClick={flush}
-									>
-										{m.settings_retry()}
-									</Button>
-								</>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											onClick={flush}
+										>
+											{m.settings_retry()}
+										</Button>
+									</AlertDescription>
+								</Alert>
 							)}
 						</div>
-					</div>
+					</FieldGroup>
 				) : (
 					<div className="flex flex-col gap-4">
 						<div className="flex flex-col gap-1">
@@ -1147,11 +1186,10 @@ function ProjectDanger({ project }: { project: SettingsProject }) {
 	}
 
 	return (
-		<Card className="ring-destructive/40">
+		<Card>
 			<CardHeader>
-				<CardTitle className="text-muted-foreground">
-					{m.project_settings_danger()}
-				</CardTitle>
+				<CardTitle>{m.project_settings_danger()}</CardTitle>
+				<CardDescription>{m.settings_group_danger()}</CardDescription>
 			</CardHeader>
 			<CardContent className="flex flex-col gap-4">
 				{project.state === "active" ? (
@@ -1175,25 +1213,27 @@ function ProjectDanger({ project }: { project: SettingsProject }) {
 						>
 							{m.project_unarchive()}
 						</Button>
-						<div className="flex flex-col items-start gap-3 rounded-lg border border-destructive/30 p-4">
-							<p className="text-sm text-muted-foreground">
-								{m.project_delete_hint()}
-							</p>
-							<Button
-								variant="destructive"
-								onClick={() => {
-									setError("");
-									setDeleteName("");
-									setDialog("delete");
-								}}
-							>
-								{m.project_delete()}
-							</Button>
-						</div>
+						<Alert variant="destructive">
+							<AlertDescription className="flex flex-col items-start gap-3">
+								<p>{m.project_delete_hint()}</p>
+								<Button
+									variant="destructive"
+									onClick={() => {
+										setError("");
+										setDeleteName("");
+										setDialog("delete");
+									}}
+								>
+									{m.project_delete()}
+								</Button>
+							</AlertDescription>
+						</Alert>
 					</>
 				)}
 				{error && dialog === undefined && (
-					<p className="text-sm text-destructive">{error}</p>
+					<Alert variant="destructive">
+						<AlertDescription>{error}</AlertDescription>
+					</Alert>
 				)}
 			</CardContent>
 
@@ -1210,7 +1250,11 @@ function ProjectDanger({ project }: { project: SettingsProject }) {
 							{m.project_archive_confirm({ name: project.name })}
 						</DialogDescription>
 					</DialogHeader>
-					{error && <p className="text-sm text-destructive">{error}</p>}
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
 					<DialogFooter>
 						<Button variant="outline" disabled={busy} onClick={close}>
 							{m.cancel()}
@@ -1235,7 +1279,11 @@ function ProjectDanger({ project }: { project: SettingsProject }) {
 							{m.project_unarchive_confirm({ name: project.name })}
 						</DialogDescription>
 					</DialogHeader>
-					{error && <p className="text-sm text-destructive">{error}</p>}
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
 					<DialogFooter>
 						<Button variant="outline" disabled={busy} onClick={close}>
 							{m.cancel()}
@@ -1247,44 +1295,54 @@ function ProjectDanger({ project }: { project: SettingsProject }) {
 				</DialogContent>
 			</Dialog>
 
-			<Dialog
+			<AlertDialog
 				open={dialog === "delete"}
 				onOpenChange={(open) => {
 					if (!open) close();
 				}}
 			>
-				<DialogContent>
-					<DialogHeader>
-						<DialogTitle>{m.project_delete()}</DialogTitle>
-						<DialogDescription>{m.project_delete_hint()}</DialogDescription>
-					</DialogHeader>
-					<Field>
-						<FieldLabel htmlFor="delete-project-name">
-							{m.project_delete_confirm_label()}
-						</FieldLabel>
-						<Input
-							id="delete-project-name"
-							value={deleteName}
-							autoComplete="off"
-							disabled={busy}
-							onChange={(event) => setDeleteName(event.currentTarget.value)}
-						/>
-					</Field>
-					{error && <p className="text-sm text-destructive">{error}</p>}
-					<DialogFooter>
-						<Button variant="outline" disabled={busy} onClick={close}>
-							{m.cancel()}
-						</Button>
-						<Button
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.project_delete()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{m.project_delete_hint()}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<FieldGroup>
+						<Field
+							data-invalid={error ? true : undefined}
+							data-disabled={busy || undefined}
+						>
+							<FieldLabel htmlFor="delete-project-name">
+								{m.project_delete_confirm_label()}
+							</FieldLabel>
+							<Input
+								id="delete-project-name"
+								value={deleteName}
+								autoComplete="off"
+								disabled={busy}
+								aria-invalid={error ? true : undefined}
+								onChange={(event) => setDeleteName(event.currentTarget.value)}
+							/>
+						</Field>
+					</FieldGroup>
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
+					<AlertDialogFooter>
+						<AlertDialogCancel disabled={busy}>{m.cancel()}</AlertDialogCancel>
+						<AlertDialogAction
 							variant="destructive"
 							disabled={busy || deleteName !== project.name}
 							onClick={() => void destroy()}
 						>
 							{m.project_delete_confirm_action()}
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</Card>
 	);
 }
@@ -1338,9 +1396,7 @@ function ProjectUsage({ projectId }: { projectId: string }) {
 	return (
 		<Card>
 			<CardHeader>
-				<CardTitle className="text-muted-foreground">
-					{m.project_usage()}
-				</CardTitle>
+				<CardTitle>{m.project_usage()}</CardTitle>
 				<CardDescription>{m.project_usage_hint()}</CardDescription>
 			</CardHeader>
 			<CardContent>
@@ -1381,7 +1437,11 @@ function ProjectUsage({ projectId }: { projectId: string }) {
 						</div>
 					)}
 				</div>
-				{error && <p className="text-sm text-destructive">{error}</p>}
+				{error && (
+					<Alert variant="destructive">
+						<AlertDescription>{error}</AlertDescription>
+					</Alert>
+				)}
 				<div className="overflow-x-auto rounded-xl border">
 					<Table>
 						<TableHeader>
@@ -1402,37 +1462,63 @@ function ProjectUsage({ projectId }: { projectId: string }) {
 							</TableRow>
 						</TableHeader>
 						<TableBody>
-							{data?.rows.length === 0 && (
-								<TableRow>
-									<TableCell
-										colSpan={7}
-										className="text-center text-muted-foreground"
-									>
-										{m.usage_none()}
-									</TableCell>
-								</TableRow>
+							{usage.isPending && enabled ? (
+								[0, 1, 2].map((row) => (
+									<TableRow key={row} aria-hidden="true">
+										<TableCell>
+											<Skeleton className="h-4 w-32" />
+										</TableCell>
+										{[
+											"requests",
+											"input",
+											"output",
+											"cache-read",
+											"cache-write",
+											"cost",
+										].map((column) => (
+											<TableCell key={column} className="text-right">
+												<Skeleton className="ms-auto h-4 w-12" />
+											</TableCell>
+										))}
+									</TableRow>
+								))
+							) : (
+								<>
+									{data?.rows.length === 0 && (
+										<TableRow>
+											<TableCell
+												colSpan={7}
+												className="text-center text-muted-foreground"
+											>
+												{m.usage_none()}
+											</TableCell>
+										</TableRow>
+									)}
+									{data?.rows.map((row) => (
+										<TableRow key={row.key ?? ""}>
+											<TableCell className="font-medium">{row.name}</TableCell>
+											<TableCell className="text-right">
+												{number(row.requests)}
+											</TableCell>
+											<TableCell className="text-right">
+												{number(row.inputTokens)}
+											</TableCell>
+											<TableCell className="text-right">
+												{number(row.outputTokens)}
+											</TableCell>
+											<TableCell className="text-right">
+												{number(row.cacheReadTokens)}
+											</TableCell>
+											<TableCell className="text-right">
+												{number(row.cacheWriteTokens)}
+											</TableCell>
+											<TableCell className="text-right">
+												{usd(row.cost)}
+											</TableCell>
+										</TableRow>
+									))}
+								</>
 							)}
-							{data?.rows.map((row) => (
-								<TableRow key={row.key ?? ""}>
-									<TableCell className="font-medium">{row.name}</TableCell>
-									<TableCell className="text-right">
-										{number(row.requests)}
-									</TableCell>
-									<TableCell className="text-right">
-										{number(row.inputTokens)}
-									</TableCell>
-									<TableCell className="text-right">
-										{number(row.outputTokens)}
-									</TableCell>
-									<TableCell className="text-right">
-										{number(row.cacheReadTokens)}
-									</TableCell>
-									<TableCell className="text-right">
-										{number(row.cacheWriteTokens)}
-									</TableCell>
-									<TableCell className="text-right">{usd(row.cost)}</TableCell>
-								</TableRow>
-							))}
 						</TableBody>
 						{data && data.rows.length > 0 && (
 							<TableFooter>
@@ -1488,18 +1574,26 @@ function ProjectViewsSettings({
 				.sort((a, b) => a.position - b.position),
 		[views],
 	);
-	const [dialog, setDialog] = useState<{
-		kind: "rename" | "delete";
-		view: ProjectViewRecord;
-	} | null>(null);
+	const [renameTarget, setRenameTarget] = useState<ProjectViewRecord | null>(
+		null,
+	);
+	const [deleteTarget, setDeleteTarget] = useState<ProjectViewRecord | null>(
+		null,
+	);
 	const [name, setName] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [listError, setListError] = useState("");
 
-	function closeDialog() {
+	function closeRename() {
 		if (busy) return;
-		setDialog(null);
+		setRenameTarget(null);
+		setError("");
+	}
+
+	function closeDelete() {
+		if (busy) return;
+		setDeleteTarget(null);
 		setError("");
 	}
 
@@ -1555,28 +1649,39 @@ function ProjectViewsSettings({
 		}
 	}
 
-	async function submit() {
-		if (!dialog || busy) return;
+	async function renameView() {
+		if (!renameTarget || busy) return;
 		setBusy(true);
 		setError("");
 		try {
-			if (dialog.kind === "rename") {
-				await ok(
-					api()
-						.api.projects({ id: projectId })
-						.views({ viewId: dialog.view.id })
-						.patch({ name }),
-				);
-			} else {
-				await ok(
-					api()
-						.api.projects({ id: projectId })
-						.views({ viewId: dialog.view.id })
-						.delete(),
-				);
-			}
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.views({ viewId: renameTarget.id })
+					.patch({ name }),
+			);
 			setBusy(false);
-			setDialog(null);
+			setRenameTarget(null);
+			await router.invalidate();
+		} catch (e) {
+			setBusy(false);
+			setError(issueErrorText(e));
+		}
+	}
+
+	async function deleteView() {
+		if (!deleteTarget || busy) return;
+		setBusy(true);
+		setError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.views({ viewId: deleteTarget.id })
+					.delete(),
+			);
+			setBusy(false);
+			setDeleteTarget(null);
 			await router.invalidate();
 		} catch (e) {
 			setBusy(false);
@@ -1585,151 +1690,155 @@ function ProjectViewsSettings({
 	}
 
 	return (
-		<section className="flex flex-col gap-4">
-			<div className="min-w-0">
-				<h2 className="text-base font-medium">{m.project_settings_views()}</h2>
-				<p className="pt-1 text-sm text-muted-foreground">
-					{m.project_settings_views_hint()}
-				</p>
-			</div>
-			{readOnlyNotice && (
-				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
-					{readOnlyNotice}
-				</p>
-			)}
-			{listError && (
-				<p role="alert" className="text-sm text-destructive">
-					{listError}
-				</p>
-			)}
-			{shared.length === 0 ? (
-				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-					{m.project_settings_views_empty()}
-				</p>
-			) : (
-				<ul
-					aria-label={m.project_settings_views()}
-					className="flex flex-col divide-y rounded-xl border"
-				>
-					{shared.map((item, index) => (
-						<li
-							key={item.id}
-							className="flex flex-wrap items-center gap-2 px-3 py-2"
-						>
-							<span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
-								<span className="truncate font-medium">{item.name}</span>
-								{item.isDefault && (
-									<Badge variant="secondary" className="gap-1">
-										<StarIcon aria-hidden className="size-3 fill-current" />
-										{m.project_view_default_badge()}
-									</Badge>
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.project_settings_views()}</CardTitle>
+				<CardDescription>{m.project_settings_views_hint()}</CardDescription>
+			</CardHeader>
+			<CardContent className="flex flex-col gap-4">
+				{readOnlyNotice && (
+					<Alert>
+						<AlertDescription>{readOnlyNotice}</AlertDescription>
+					</Alert>
+				)}
+				{listError && (
+					<Alert variant="destructive">
+						<AlertDescription>{listError}</AlertDescription>
+					</Alert>
+				)}
+				{shared.length === 0 ? (
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyTitle>{m.project_settings_views_empty()}</EmptyTitle>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<ItemGroup aria-label={m.project_settings_views()} className="gap-2">
+						{shared.map((item, index) => (
+							<Item key={item.id} variant="outline" size="sm">
+								<ItemContent>
+									<ItemTitle className="max-w-full min-w-0">
+										<span className="truncate">{item.name}</span>
+										{item.isDefault && (
+											<Badge variant="secondary">
+												<StarIcon aria-hidden className="fill-current" />
+												{m.project_view_default_badge()}
+											</Badge>
+										)}
+									</ItemTitle>
+								</ItemContent>
+								{canWrite && (
+									<ItemActions>
+										<DropdownMenu>
+											<DropdownMenuTrigger
+												render={
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-sm"
+														disabled={busy}
+														aria-label={m.project_view_manage({
+															name: item.name,
+														})}
+													/>
+												}
+											>
+												<MoreHorizontalIcon />
+											</DropdownMenuTrigger>
+											<DropdownMenuContent align="end">
+												<DropdownMenuGroup>
+													<DropdownMenuItem
+														disabled={busy || index === 0}
+														onClick={() => void move(index, -1)}
+													>
+														<ChevronUpIcon />
+														{m.project_settings_views_move_up({
+															name: item.name,
+														})}
+													</DropdownMenuItem>
+													<DropdownMenuItem
+														disabled={busy || index === shared.length - 1}
+														onClick={() => void move(index, 1)}
+													>
+														<ChevronDownIcon />
+														{m.project_settings_views_move_down({
+															name: item.name,
+														})}
+													</DropdownMenuItem>
+													<DropdownMenuItem
+														disabled={busy}
+														onClick={() => void setDefault(item)}
+													>
+														<StarIcon
+															className={
+																item.isDefault ? "fill-current" : undefined
+															}
+														/>
+														{item.isDefault
+															? m.project_settings_views_unset_default({
+																	name: item.name,
+																})
+															: m.project_settings_views_set_default({
+																	name: item.name,
+																})}
+													</DropdownMenuItem>
+													<DropdownMenuItem
+														disabled={busy}
+														onClick={() => {
+															setName(item.name);
+															setError("");
+															setRenameTarget(item);
+														}}
+													>
+														<PencilIcon />
+														{m.project_settings_views_rename({
+															name: item.name,
+														})}
+													</DropdownMenuItem>
+													<DropdownMenuItem
+														variant="destructive"
+														disabled={busy}
+														onClick={() => {
+															setError("");
+															setDeleteTarget(item);
+														}}
+													>
+														<Trash2Icon />
+														{m.project_settings_views_delete({
+															name: item.name,
+														})}
+													</DropdownMenuItem>
+												</DropdownMenuGroup>
+											</DropdownMenuContent>
+										</DropdownMenu>
+									</ItemActions>
 								)}
-							</span>
-							{canWrite && (
-								<div className="flex items-center gap-0.5">
-									<Button
-										type="button"
-										variant="ghost"
-										size="icon-xs"
-										disabled={busy || index === 0}
-										aria-label={m.project_settings_views_move_up({
-											name: item.name,
-										})}
-										onClick={() => void move(index, -1)}
-									>
-										<ChevronUpIcon />
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="icon-xs"
-										disabled={busy || index === shared.length - 1}
-										aria-label={m.project_settings_views_move_down({
-											name: item.name,
-										})}
-										onClick={() => void move(index, 1)}
-									>
-										<ChevronDownIcon />
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="icon-xs"
-										disabled={busy}
-										aria-label={
-											item.isDefault
-												? m.project_settings_views_unset_default({
-														name: item.name,
-													})
-												: m.project_settings_views_set_default({
-														name: item.name,
-													})
-										}
-										onClick={() => void setDefault(item)}
-									>
-										<StarIcon
-											className={item.isDefault ? "fill-current" : undefined}
-										/>
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="icon-xs"
-										disabled={busy}
-										aria-label={m.project_settings_views_rename({
-											name: item.name,
-										})}
-										onClick={() => {
-											setName(item.name);
-											setError("");
-											setDialog({ kind: "rename", view: item });
-										}}
-									>
-										<PencilIcon />
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="icon-xs"
-										disabled={busy}
-										aria-label={m.project_settings_views_delete({
-											name: item.name,
-										})}
-										onClick={() => {
-											setError("");
-											setDialog({ kind: "delete", view: item });
-										}}
-									>
-										<Trash2Icon />
-									</Button>
-								</div>
-							)}
-						</li>
-					))}
-				</ul>
-			)}
+							</Item>
+						))}
+					</ItemGroup>
+				)}
+			</CardContent>
 
 			<Dialog
-				open={dialog !== null}
+				open={renameTarget !== null}
 				onOpenChange={(open) => {
-					if (!open) closeDialog();
+					if (!open) closeRename();
 				}}
 			>
 				<DialogContent>
 					<DialogHeader>
-						<DialogTitle>
-							{dialog?.kind === "rename"
-								? m.project_view_rename_title()
-								: m.project_view_delete_title()}
-						</DialogTitle>
-						{dialog?.kind === "delete" && (
-							<DialogDescription>
-								{m.project_view_delete_confirm({ name: dialog.view.name })}
-							</DialogDescription>
-						)}
+						<DialogTitle>{m.project_view_rename_title()}</DialogTitle>
+						<DialogDescription className="sr-only">
+							{renameTarget
+								? m.project_settings_views_rename({ name: renameTarget.name })
+								: ""}
+						</DialogDescription>
 					</DialogHeader>
-					{dialog?.kind === "rename" && (
-						<Field>
+					<FieldGroup>
+						<Field
+							data-invalid={error ? true : undefined}
+							data-disabled={busy || undefined}
+						>
 							<FieldLabel htmlFor="settings-view-rename">
 								{m.project_view_name()}
 							</FieldLabel>
@@ -1737,30 +1846,70 @@ function ProjectViewsSettings({
 								id="settings-view-rename"
 								value={name}
 								maxLength={60}
+								disabled={busy}
+								aria-invalid={error ? true : undefined}
 								onChange={(event) => setName(event.currentTarget.value)}
 							/>
 						</Field>
-					)}
+					</FieldGroup>
 					{error && (
-						<p role="alert" className="text-sm text-destructive">
-							{error}
-						</p>
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
 					)}
 					<DialogFooter>
-						<Button variant="outline" disabled={busy} onClick={closeDialog}>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={busy}
+							onClick={closeRename}
+						>
 							{m.cancel()}
 						</Button>
 						<Button
-							variant={dialog?.kind === "delete" ? "destructive" : "default"}
+							type="button"
 							disabled={busy}
-							onClick={() => void submit()}
+							onClick={() => void renameView()}
 						>
-							{dialog?.kind === "delete" ? m.delete() : m.save()}
+							{m.save()}
 						</Button>
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>
-		</section>
+
+			<AlertDialog
+				open={deleteTarget !== null}
+				onOpenChange={(open) => {
+					if (!open) closeDelete();
+				}}
+			>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.project_view_delete_title()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{deleteTarget
+								? m.project_view_delete_confirm({ name: deleteTarget.name })
+								: ""}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
+					<AlertDialogFooter>
+						<AlertDialogCancel disabled={busy}>{m.cancel()}</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							disabled={busy}
+							onClick={() => void deleteView()}
+						>
+							{m.delete()}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+		</Card>
 	);
 }
 
@@ -1875,140 +2024,141 @@ function ProjectTemplatesSettings({
 	}
 
 	return (
-		<section className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<div className="min-w-0">
-					<h2 className="text-base font-medium">
-						{m.project_settings_templates()}
-					</h2>
-					<p className="pt-1 text-sm text-muted-foreground">
-						{m.project_settings_templates_hint()}
-					</p>
-				</div>
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.project_settings_templates()}</CardTitle>
+				<CardDescription>{m.project_settings_templates_hint()}</CardDescription>
 				{canWrite && (
-					<Button type="button" onClick={() => setCreateOpen(true)}>
-						<PlusIcon data-icon="inline-start" />
-						{m.project_settings_templates_new()}
-					</Button>
+					<CardAction>
+						<Button type="button" onClick={() => setCreateOpen(true)}>
+							<PlusIcon data-icon="inline-start" />
+							{m.project_settings_templates_new()}
+						</Button>
+					</CardAction>
 				)}
-			</div>
-			{readOnlyNotice && (
-				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
-					{readOnlyNotice}
-				</p>
-			)}
-			{error && (
-				<p role="alert" className="text-sm text-destructive">
-					{error}
-				</p>
-			)}
-			<div className="overflow-x-auto rounded-xl border">
-				<Table>
-					<TableHeader>
-						<TableRow>
-							<TableHead>{m.project_template_name()}</TableHead>
-							<TableHead>{m.project_template_type()}</TableHead>
-							<TableHead>{m.project_template_status()}</TableHead>
-							<TableHead>{m.project_template_priority()}</TableHead>
-							<TableHead>{m.project_template_position()}</TableHead>
-							{canWrite && <TableHead className="w-0" />}
-						</TableRow>
-					</TableHeader>
-					<TableBody>
-						{ordered.length === 0 ? (
-							<TableRow>
-								<TableCell
-									colSpan={canWrite ? 6 : 5}
-									className="text-center text-muted-foreground"
-								>
-									{m.project_settings_templates_empty()}
-								</TableCell>
-							</TableRow>
-						) : (
-							ordered.map((item, index) => {
-								const type = types.find((value) => value.id === item.typeId);
-								const status = statuses.find(
-									(value) => value.id === item.statusId,
-								);
-								return (
-									<TableRow key={item.id}>
-										<TableCell className="font-medium">{item.name}</TableCell>
-										<TableCell>{type ? typeLabel(type) : m.none()}</TableCell>
-										<TableCell>{status ? status.name : m.none()}</TableCell>
-										<TableCell>
-											{item.priority
-												? priorityLabels[item.priority]()
-												: m.none()}
-										</TableCell>
-										<TableCell className="tabular-nums">
-											{item.position}
-										</TableCell>
-										{canWrite && (
-											<TableCell className="text-right">
-												<div className="inline-flex items-center gap-0.5">
-													<Button
-														type="button"
-														variant="ghost"
-														size="icon-xs"
-														disabled={busy || index === 0}
-														aria-label={m.project_settings_templates_move_up({
-															name: item.name,
-														})}
-														onClick={() => void move(index, -1)}
-													>
-														<ChevronUpIcon />
-													</Button>
-													<Button
-														type="button"
-														variant="ghost"
-														size="icon-xs"
-														disabled={busy || index === ordered.length - 1}
-														aria-label={m.project_settings_templates_move_down({
-															name: item.name,
-														})}
-														onClick={() => void move(index, 1)}
-													>
-														<ChevronDownIcon />
-													</Button>
-													<Button
-														type="button"
-														variant="ghost"
-														size="icon-xs"
-														disabled={busy}
-														aria-label={m.project_settings_templates_edit_name({
-															name: item.name,
-														})}
-														onClick={() => setEditTarget(item)}
-													>
-														<PencilIcon />
-													</Button>
-													<Button
-														type="button"
-														variant="ghost"
-														size="icon-xs"
-														disabled={busy}
-														aria-label={m.project_settings_templates_delete_name(
-															{
-																name: item.name,
-															},
-														)}
-														onClick={() => {
-															setDeleteError("");
-															setDeleteTarget(item);
-														}}
-													>
-														<Trash2Icon />
-													</Button>
-												</div>
+			</CardHeader>
+			<CardContent className="flex flex-col gap-4">
+				{readOnlyNotice && (
+					<Alert>
+						<AlertDescription>{readOnlyNotice}</AlertDescription>
+					</Alert>
+				)}
+				{error && (
+					<Alert variant="destructive">
+						<AlertDescription>{error}</AlertDescription>
+					</Alert>
+				)}
+				{ordered.length === 0 ? (
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyTitle>{m.project_settings_templates_empty()}</EmptyTitle>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<div className="overflow-x-auto rounded-xl border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{m.project_template_name()}</TableHead>
+									<TableHead>{m.project_template_type()}</TableHead>
+									<TableHead>{m.project_template_status()}</TableHead>
+									<TableHead>{m.project_template_priority()}</TableHead>
+									<TableHead>{m.project_template_position()}</TableHead>
+									{canWrite && <TableHead className="w-0" />}
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{ordered.map((item, index) => {
+									const type = types.find((value) => value.id === item.typeId);
+									const status = statuses.find(
+										(value) => value.id === item.statusId,
+									);
+									return (
+										<TableRow key={item.id}>
+											<TableCell className="font-medium">{item.name}</TableCell>
+											<TableCell>{type ? typeLabel(type) : m.none()}</TableCell>
+											<TableCell>{status ? status.name : m.none()}</TableCell>
+											<TableCell>
+												{item.priority
+													? priorityLabels[item.priority]()
+													: m.none()}
 											</TableCell>
-										)}
-									</TableRow>
-								);
-							})
-						)}
-					</TableBody>
-				</Table>
-			</div>
+											<TableCell className="tabular-nums">
+												{item.position}
+											</TableCell>
+											{canWrite && (
+												<TableCell className="text-right">
+													<DropdownMenu>
+														<DropdownMenuTrigger
+															render={
+																<Button
+																	type="button"
+																	variant="ghost"
+																	size="icon-sm"
+																	disabled={busy}
+																	aria-label={`${m.admin_projects_actions()} ${item.name}`}
+																/>
+															}
+														>
+															<MoreHorizontalIcon />
+														</DropdownMenuTrigger>
+														<DropdownMenuContent align="end">
+															<DropdownMenuGroup>
+																<DropdownMenuItem
+																	disabled={busy || index === 0}
+																	onClick={() => void move(index, -1)}
+																>
+																	<ChevronUpIcon />
+																	{m.project_settings_templates_move_up({
+																		name: item.name,
+																	})}
+																</DropdownMenuItem>
+																<DropdownMenuItem
+																	disabled={
+																		busy || index === ordered.length - 1
+																	}
+																	onClick={() => void move(index, 1)}
+																>
+																	<ChevronDownIcon />
+																	{m.project_settings_templates_move_down({
+																		name: item.name,
+																	})}
+																</DropdownMenuItem>
+																<DropdownMenuItem
+																	disabled={busy}
+																	onClick={() => setEditTarget(item)}
+																>
+																	<PencilIcon />
+																	{m.project_settings_templates_edit_name({
+																		name: item.name,
+																	})}
+																</DropdownMenuItem>
+																<DropdownMenuItem
+																	variant="destructive"
+																	disabled={busy}
+																	onClick={() => {
+																		setDeleteError("");
+																		setDeleteTarget(item);
+																	}}
+																>
+																	<Trash2Icon />
+																	{m.project_settings_templates_delete_name({
+																		name: item.name,
+																	})}
+																</DropdownMenuItem>
+															</DropdownMenuGroup>
+														</DropdownMenuContent>
+													</DropdownMenu>
+												</TableCell>
+											)}
+										</TableRow>
+									);
+								})}
+							</TableBody>
+						</Table>
+					</div>
+				)}
+			</CardContent>
 
 			{canWrite && createOpen && (
 				<TemplateDialog
@@ -2041,7 +2191,7 @@ function ProjectTemplatesSettings({
 				/>
 			)}
 
-			<Dialog
+			<AlertDialog
 				open={deleteTarget !== null}
 				onOpenChange={(open) => {
 					if (!open && !deleting) {
@@ -2050,45 +2200,39 @@ function ProjectTemplatesSettings({
 					}
 				}}
 			>
-				<DialogContent>
-					<DialogHeader>
-						<DialogTitle>{m.project_settings_templates_delete()}</DialogTitle>
-						<DialogDescription>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>
+							{m.project_settings_templates_delete()}
+						</AlertDialogTitle>
+						<AlertDialogDescription>
 							{deleteTarget &&
 								m.project_settings_templates_delete_confirm({
 									name: deleteTarget.name,
 								})}
-						</DialogDescription>
-					</DialogHeader>
+						</AlertDialogDescription>
+					</AlertDialogHeader>
 					{deleteError && (
-						<p role="alert" className="text-sm text-destructive">
-							{deleteError}
-						</p>
+						<Alert variant="destructive">
+							<AlertDescription>{deleteError}</AlertDescription>
+						</Alert>
 					)}
-					<DialogFooter>
-						<Button
-							type="button"
-							variant="outline"
-							disabled={deleting}
-							onClick={() => {
-								setDeleteTarget(null);
-								setDeleteError("");
-							}}
-						>
+					<AlertDialogFooter>
+						<AlertDialogCancel disabled={deleting}>
 							{m.cancel()}
-						</Button>
-						<Button
+						</AlertDialogCancel>
+						<AlertDialogAction
 							type="button"
 							variant="destructive"
 							disabled={deleting}
 							onClick={() => void confirmDelete()}
 						>
 							{m.delete()}
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
-		</section>
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+		</Card>
 	);
 }
 
@@ -2216,192 +2360,239 @@ function TemplateDialog({
 							? m.project_template_edit_title()
 							: m.project_template_new_title()}
 					</DialogTitle>
+					<DialogDescription className="sr-only">
+						{m.project_settings_templates_hint()}
+					</DialogDescription>
 				</DialogHeader>
 				<form onSubmit={submit} className="flex flex-col gap-4">
-					<Field>
-						<FieldLabel htmlFor="template-name">
-							{m.project_template_name()}
-						</FieldLabel>
-						<Input
-							id="template-name"
-							value={name}
-							maxLength={60}
-							placeholder={m.project_template_name_placeholder()}
-							onChange={(event) => {
-								setName(event.currentTarget.value);
-								if (error) setError("");
-							}}
-						/>
-					</Field>
-					<div className="grid gap-3 sm:grid-cols-2">
-						<Field>
-							<FieldLabel htmlFor="template-type">
-								{m.project_template_type()}
-							</FieldLabel>
-							<Select
-								items={[
-									{ value: NO_TEMPLATE_VALUE, label: m.none() },
-									...orderedTypes.map((type) => ({
-										value: type.id,
-										label: typeLabel(type),
-									})),
-								]}
-								value={typeId || NO_TEMPLATE_VALUE}
-								onValueChange={(value) => {
-									setTypeId(!value || value === NO_TEMPLATE_VALUE ? "" : value);
-								}}
-							>
-								<SelectTrigger id="template-type">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value={NO_TEMPLATE_VALUE}>
-											{m.none()}
-										</SelectItem>
-										{orderedTypes.map((type) => (
-											<SelectItem key={type.id} value={type.id}>
-												{typeLabel(type)}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor="template-status">
-								{m.project_template_status()}
-							</FieldLabel>
-							<Select
-								items={[
-									{ value: NO_TEMPLATE_VALUE, label: m.none() },
-									...orderedStatuses.map((status) => ({
-										value: status.id,
-										label: status.name,
-									})),
-								]}
-								value={statusId || NO_TEMPLATE_VALUE}
-								onValueChange={(value) =>
-									setStatusId(
-										!value || value === NO_TEMPLATE_VALUE ? "" : value,
-									)
-								}
-							>
-								<SelectTrigger id="template-status">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value={NO_TEMPLATE_VALUE}>
-											{m.none()}
-										</SelectItem>
-										{orderedStatuses.map((status) => (
-											<SelectItem key={status.id} value={status.id}>
-												{status.name}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor="template-priority">
-								{m.project_template_priority()}
-							</FieldLabel>
-							<Select
-								items={[
-									{ value: NO_TEMPLATE_VALUE, label: m.none() },
-									...(Object.keys(priorityLabels) as IssuePriority[]).map(
-										(value) => ({
-											value,
-											label: priorityLabels[value](),
-										}),
-									),
-								]}
-								value={priority || NO_TEMPLATE_VALUE}
-								onValueChange={(value) =>
-									setPriority(
-										!value || value === NO_TEMPLATE_VALUE
-											? ""
-											: (value as IssuePriority),
-									)
-								}
-							>
-								<SelectTrigger id="template-priority">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value={NO_TEMPLATE_VALUE}>
-											{m.none()}
-										</SelectItem>
-										{(Object.keys(priorityLabels) as IssuePriority[]).map(
-											(value) => (
-												<SelectItem key={value} value={value}>
-													{priorityLabels[value]()}
-												</SelectItem>
-											),
-										)}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor="template-position">
-								{m.project_template_position()}
+					<FieldGroup className="gap-4">
+						<Field
+							data-invalid={error ? true : undefined}
+							data-disabled={busy || undefined}
+						>
+							<FieldLabel htmlFor="template-name">
+								{m.project_template_name()}
 							</FieldLabel>
 							<Input
-								id="template-position"
-								type="number"
-								min={0}
-								step={1}
-								value={position}
-								onChange={(event) => setPosition(event.currentTarget.value)}
+								id="template-name"
+								value={name}
+								maxLength={60}
+								disabled={busy}
+								aria-invalid={error ? true : undefined}
+								placeholder={m.project_template_name_placeholder()}
+								onChange={(event) => {
+									setName(event.currentTarget.value);
+									if (error) setError("");
+								}}
 							/>
-							<FieldDescription>
-								{m.project_template_position_hint()}
-							</FieldDescription>
 						</Field>
-					</div>
-					<Field>
-						<FieldLabel>{m.project_template_fields()}</FieldLabel>
-						<FieldDescription>
-							{m.project_template_fields_hint()}
-						</FieldDescription>
-						{fieldsForTemplate.length === 0 ? (
-							<p className="text-sm text-muted-foreground">
-								{m.issue_custom_fields_none()}
-							</p>
-						) : (
-							<IssueFieldInputs
-								compact
-								fields={fieldsForTemplate}
-								values={values}
-								members={members}
-								onChange={(key, value) =>
-									setValues((current) => ({ ...current, [key]: value }))
-								}
+						<div className="grid gap-3 sm:grid-cols-2">
+							<Field
+								data-invalid={error ? true : undefined}
+								data-disabled={busy || undefined}
+							>
+								<FieldLabel htmlFor="template-type">
+									{m.project_template_type()}
+								</FieldLabel>
+								<Select
+									items={[
+										{ value: NO_TEMPLATE_VALUE, label: m.none() },
+										...orderedTypes.map((type) => ({
+											value: type.id,
+											label: typeLabel(type),
+										})),
+									]}
+									value={typeId || NO_TEMPLATE_VALUE}
+									disabled={busy}
+									onValueChange={(value) => {
+										setTypeId(
+											!value || value === NO_TEMPLATE_VALUE ? "" : value,
+										);
+									}}
+								>
+									<SelectTrigger
+										id="template-type"
+										aria-invalid={error ? true : undefined}
+									>
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectGroup>
+											<SelectItem value={NO_TEMPLATE_VALUE}>
+												{m.none()}
+											</SelectItem>
+											{orderedTypes.map((type) => (
+												<SelectItem key={type.id} value={type.id}>
+													{typeLabel(type)}
+												</SelectItem>
+											))}
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Field>
+							<Field
+								data-invalid={error ? true : undefined}
+								data-disabled={busy || undefined}
+							>
+								<FieldLabel htmlFor="template-status">
+									{m.project_template_status()}
+								</FieldLabel>
+								<Select
+									items={[
+										{ value: NO_TEMPLATE_VALUE, label: m.none() },
+										...orderedStatuses.map((status) => ({
+											value: status.id,
+											label: status.name,
+										})),
+									]}
+									value={statusId || NO_TEMPLATE_VALUE}
+									disabled={busy}
+									onValueChange={(value) =>
+										setStatusId(
+											!value || value === NO_TEMPLATE_VALUE ? "" : value,
+										)
+									}
+								>
+									<SelectTrigger
+										id="template-status"
+										aria-invalid={error ? true : undefined}
+									>
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectGroup>
+											<SelectItem value={NO_TEMPLATE_VALUE}>
+												{m.none()}
+											</SelectItem>
+											{orderedStatuses.map((status) => (
+												<SelectItem key={status.id} value={status.id}>
+													{status.name}
+												</SelectItem>
+											))}
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Field>
+							<Field
+								data-invalid={error ? true : undefined}
+								data-disabled={busy || undefined}
+							>
+								<FieldLabel htmlFor="template-priority">
+									{m.project_template_priority()}
+								</FieldLabel>
+								<Select
+									items={[
+										{ value: NO_TEMPLATE_VALUE, label: m.none() },
+										...(Object.keys(priorityLabels) as IssuePriority[]).map(
+											(value) => ({
+												value,
+												label: priorityLabels[value](),
+											}),
+										),
+									]}
+									value={priority || NO_TEMPLATE_VALUE}
+									disabled={busy}
+									onValueChange={(value) =>
+										setPriority(
+											!value || value === NO_TEMPLATE_VALUE
+												? ""
+												: (value as IssuePriority),
+										)
+									}
+								>
+									<SelectTrigger
+										id="template-priority"
+										aria-invalid={error ? true : undefined}
+									>
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectGroup>
+											<SelectItem value={NO_TEMPLATE_VALUE}>
+												{m.none()}
+											</SelectItem>
+											{(Object.keys(priorityLabels) as IssuePriority[]).map(
+												(value) => (
+													<SelectItem key={value} value={value}>
+														{priorityLabels[value]()}
+													</SelectItem>
+												),
+											)}
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Field>
+							<Field
+								data-invalid={error ? true : undefined}
+								data-disabled={busy || undefined}
+							>
+								<FieldLabel htmlFor="template-position">
+									{m.project_template_position()}
+								</FieldLabel>
+								<Input
+									id="template-position"
+									type="number"
+									min={0}
+									step={1}
+									value={position}
+									disabled={busy}
+									aria-invalid={error ? true : undefined}
+									onChange={(event) => setPosition(event.currentTarget.value)}
+								/>
+								<FieldDescription>
+									{m.project_template_position_hint()}
+								</FieldDescription>
+							</Field>
+						</div>
+						<Field
+							data-invalid={error ? true : undefined}
+							data-disabled={busy || undefined}
+						>
+							<FieldLabel>{m.project_template_fields()}</FieldLabel>
+							<FieldDescription>
+								{m.project_template_fields_hint()}
+							</FieldDescription>
+							{fieldsForTemplate.length === 0 ? (
+								<p className="text-sm text-muted-foreground">
+									{m.issue_custom_fields_none()}
+								</p>
+							) : (
+								<IssueFieldInputs
+									compact
+									fields={fieldsForTemplate}
+									values={values}
+									members={members}
+									disabled={busy}
+									onChange={(key, value) =>
+										setValues((current) => ({ ...current, [key]: value }))
+									}
+								/>
+							)}
+						</Field>
+						<Field
+							data-invalid={error ? true : undefined}
+							data-disabled={busy || undefined}
+						>
+							<FieldLabel htmlFor="template-body">
+								{m.project_template_body()}
+							</FieldLabel>
+							<MarkdownEditor
+								id="template-body"
+								value={body}
+								ariaLabel={m.project_template_body()}
+								ariaInvalid={!!error}
+								placeholder={m.issue_body_placeholder()}
+								maxLength={20_000}
+								rows={6}
+								disabled={busy}
+								onChange={setBody}
 							/>
-						)}
-					</Field>
-					<Field>
-						<FieldLabel htmlFor="template-body">
-							{m.project_template_body()}
-						</FieldLabel>
-						<MarkdownEditor
-							id="template-body"
-							value={body}
-							ariaLabel={m.project_template_body()}
-							placeholder={m.issue_body_placeholder()}
-							maxLength={20_000}
-							rows={6}
-							onChange={setBody}
-						/>
-					</Field>
+						</Field>
+					</FieldGroup>
 					{error && (
-						<p role="alert" className="text-sm text-destructive">
-							{error}
-						</p>
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
 					)}
 					<DialogFooter>
 						<Button
