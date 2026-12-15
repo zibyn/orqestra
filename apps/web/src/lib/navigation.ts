@@ -1,8 +1,3 @@
-import {
-	type ContentTab,
-	type ContextTab,
-	contentTabs,
-} from "#/lib/project-tabs";
 import { m } from "#/paraglide/messages";
 
 /** The Project fields a navigation jump needs. */
@@ -17,72 +12,131 @@ export type ProjectJump = {
 	projectId: string;
 	label: string;
 	keywords: string;
-	search: {
-		tab: ContentTab | "settings";
-		context?: ContextTab;
-		section?: "general" | "templates" | "agents";
-	};
+	search: { tab: "overview" };
 };
 
-const settingsJumps = [
-	{
-		key: "settings",
-		section: "general",
-		label: m.project_settings,
-		keywords: "settings general",
-	},
-	{
-		key: "templates",
-		section: "templates",
-		label: m.project_settings_templates,
-		keywords: "settings templates",
-	},
-	{
-		key: "agents",
-		section: "agents",
-		label: m.project_settings_agents,
-		keywords: "settings agents",
-	},
-] as const;
+/** The single command-menu entry for a Project: it opens the Project Overview. */
+export function projectJump(project: NavigationProject): ProjectJump {
+	return {
+		id: project.id,
+		projectId: project.id,
+		label: project.name,
+		keywords: `${project.name} ${project.id}`,
+		search: { tab: "overview" },
+	};
+}
 
-/**
- * The Project page jumps for one Project: its content tabs, then Settings, Templates and Agents.
- * The global menu prefixes each label with the Project name so several Projects' jumps read apart.
- */
-export function projectJumps(
+/** Every Project's single entry, for the command menu outside a Project. */
+export function allProjectJumps(projects: NavigationProject[]): ProjectJump[] {
+	return projects.map(projectJump);
+}
+
+/** A context action the command menu offers inside a Project. */
+export type ProjectQuickAction = {
+	id: "new-issue" | "project-settings";
+	label: string;
+	keywords: string;
+	/** The Project page the action opens; absent for an action the caller runs in place. */
+	search?: { tab: "settings" };
+};
+
+/** The Project's context actions: creating an Issue when the User may write, and opening Settings. */
+export function projectQuickActions(
 	project: NavigationProject,
-	{ withProjectName = false }: { withProjectName?: boolean } = {},
-): ProjectJump[] {
-	const label = (text: string) =>
-		withProjectName ? `${project.name} · ${text}` : text;
-	const keywords = (extra: string) => `${project.name} ${project.id} ${extra}`;
+	{ canWrite }: { canWrite: boolean },
+): ProjectQuickAction[] {
 	return [
-		...contentTabs.map((tab) => ({
-			id: `${project.id}-${tab.value}`,
-			projectId: project.id,
-			label: label(tab.label()),
-			keywords: keywords(tab.value),
-			search: {
-				tab: tab.value,
-				...(tab.value === "context" ? { context: "brief" as const } : {}),
-				section: undefined,
-			},
-		})),
-		...settingsJumps.map(
-			(jump): ProjectJump => ({
-				id: `${project.id}-${jump.key}`,
-				projectId: project.id,
-				label: label(jump.label()),
-				keywords: keywords(jump.keywords),
-				search: { tab: "settings", section: jump.section },
-			}),
-		),
+		...(canWrite
+			? [
+					{
+						id: "new-issue" as const,
+						label: m.issue_new(),
+						keywords: `${project.name} new issue`,
+					},
+				]
+			: []),
+		{
+			id: "project-settings",
+			label: m.command_project_settings(),
+			keywords: `${project.name} settings project`,
+			search: { tab: "settings" },
+		},
 	];
 }
 
-/** Every Project's jumps, for the command menu outside a Project. */
-export function allProjectJumps(projects: NavigationProject[]): ProjectJump[] {
-	return projects.flatMap((project) =>
-		projectJumps(project, { withProjectName: true }),
-	);
+/** A global navigation command in the command menu. */
+export type NavigationAction = {
+	id: string;
+	label: string;
+	keywords: string;
+	route:
+		| "/inbox"
+		| "/my-work"
+		| "/agents"
+		| "/projects"
+		| "/library"
+		| "/tasks"
+		| "/memory"
+		| "/connections"
+		| "/";
+};
+
+/** The global navigation commands, in menu order. */
+export function navigationActions(): NavigationAction[] {
+	return [
+		{
+			id: "go-inbox",
+			label: m.inbox_page(),
+			keywords: "inbox",
+			route: "/inbox",
+		},
+		{
+			id: "go-my-work",
+			label: m.my_work_page(),
+			keywords: "my work",
+			route: "/my-work",
+		},
+		{
+			id: "go-agents",
+			label: m.agents_page(),
+			keywords: "agents",
+			route: "/agents",
+		},
+		{
+			id: "go-projects",
+			label: m.sidebar_all_projects(),
+			keywords: "projects all projects",
+			route: "/projects",
+		},
+		{
+			id: "go-library",
+			label: m.library_page(),
+			keywords: "library",
+			route: "/library",
+		},
+		{
+			id: "go-tasks",
+			label: m.tasks_page(),
+			keywords: "tasks scheduled tasks",
+			route: "/tasks",
+		},
+		{
+			id: "go-memory",
+			label: m.memory_page(),
+			keywords: "memory",
+			route: "/memory",
+		},
+		{
+			id: "go-connections",
+			label: m.connections_page(),
+			keywords: "connections",
+			route: "/connections",
+		},
+		{
+			id: "new-conversation",
+			label: m.new_conversation(),
+			keywords: "new conversation chat",
+			route: "/",
+		},
+	];
 }

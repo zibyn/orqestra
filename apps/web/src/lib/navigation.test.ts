@@ -1,54 +1,104 @@
 import { describe, expect, it } from "vitest";
 import { m } from "#/paraglide/messages";
-import { allProjectJumps, projectJumps } from "./navigation";
+import {
+	allProjectJumps,
+	navigationActions,
+	projectQuickActions,
+} from "./navigation";
 
 const project = { id: "project-1", name: "Paper reproduction" };
+const other = { id: "project-2", name: "Writing" };
 
-describe("projectJumps", () => {
-	it("jumps to every Project content tab, Settings, Templates and Agents", () => {
-		const jumps = projectJumps(project);
+describe("allProjectJumps", () => {
+	it("lists one Overview entry per Project with unique ids", () => {
+		const jumps = allProjectJumps([project, other]);
+
+		expect(jumps).toHaveLength(2);
 		expect(
-			jumps.map((jump) => [
-				jump.search.tab,
-				jump.search.context,
-				jump.search.section,
-				jump.label,
-			]),
+			jumps.map((jump) => ({
+				projectId: jump.projectId,
+				label: jump.label,
+				search: jump.search,
+			})),
 		).toEqual([
-			["overview", undefined, undefined, m.project_overview()],
-			["issues", undefined, undefined, m.project_tab_issues()],
-			["context", "brief", undefined, m.project_tab_context()],
-			["activity", undefined, undefined, m.project_tab_activity()],
-			["settings", undefined, "general", m.project_settings()],
-			["settings", undefined, "templates", m.project_settings_templates()],
-			["settings", undefined, "agents", m.project_settings_agents()],
+			{
+				projectId: project.id,
+				label: project.name,
+				search: { tab: "overview" },
+			},
+			{
+				projectId: other.id,
+				label: other.name,
+				search: { tab: "overview" },
+			},
 		]);
 		expect(new Set(jumps.map((jump) => jump.id)).size).toBe(jumps.length);
-		expect(jumps.every((jump) => jump.projectId === project.id)).toBe(true);
-	});
-
-	it("prefixes labels with the Project name for the global menu", () => {
-		const jumps = projectJumps(project, { withProjectName: true });
-		expect(jumps[0]?.label).toBe(`${project.name} · ${m.project_overview()}`);
-		expect(jumps.every((jump) => jump.label.includes(project.name))).toBe(true);
-		expect(jumps.every((jump) => jump.keywords.includes(project.name))).toBe(
-			true,
-		);
 	});
 });
 
-describe("allProjectJumps", () => {
-	it("lists every Project's jumps with unique ids", () => {
-		const other = { id: "project-2", name: "Writing" };
-		const jumps = allProjectJumps([project, other]);
-		expect(jumps).toHaveLength(
-			projectJumps(project).length + projectJumps(other).length,
-		);
-		expect(new Set(jumps.map((jump) => jump.id)).size).toBe(jumps.length);
+describe("projectQuickActions", () => {
+	it("offers New issue and Project settings without per-tab entries", () => {
+		const actions = projectQuickActions(project, { canWrite: true });
+
 		expect(
-			jumps.some((jump) =>
-				jump.label.includes(`${other.name} · ${m.project_overview()}`),
+			actions.map((action) => ({
+				id: action.id,
+				label: action.label,
+				search: action.search,
+			})),
+		).toEqual([
+			{ id: "new-issue", label: m.issue_new(), search: undefined },
+			{
+				id: "project-settings",
+				label: m.command_project_settings(),
+				search: { tab: "settings" },
+			},
+		]);
+		for (const action of actions) {
+			expect(action.keywords).toContain(project.name);
+			expect(action.keywords).not.toMatch(/brief|chats|files|templates/);
+		}
+	});
+
+	it("leaves out New issue when the User cannot write", () => {
+		expect(
+			projectQuickActions(project, { canWrite: false }).map(
+				(action) => action.id,
 			),
-		).toBe(true);
+		).toEqual(["project-settings"]);
+	});
+});
+
+describe("navigationActions", () => {
+	it("keeps the nine global commands in order", () => {
+		expect(
+			navigationActions().map((action) => ({
+				id: action.id,
+				label: action.label,
+				route: action.route,
+			})),
+		).toEqual([
+			{ id: "go-inbox", label: m.inbox_page(), route: "/inbox" },
+			{ id: "go-my-work", label: m.my_work_page(), route: "/my-work" },
+			{ id: "go-agents", label: m.agents_page(), route: "/agents" },
+			{
+				id: "go-projects",
+				label: m.sidebar_all_projects(),
+				route: "/projects",
+			},
+			{ id: "go-library", label: m.library_page(), route: "/library" },
+			{ id: "go-tasks", label: m.tasks_page(), route: "/tasks" },
+			{ id: "go-memory", label: m.memory_page(), route: "/memory" },
+			{
+				id: "go-connections",
+				label: m.connections_page(),
+				route: "/connections",
+			},
+			{
+				id: "new-conversation",
+				label: m.new_conversation(),
+				route: "/",
+			},
+		]);
 	});
 });

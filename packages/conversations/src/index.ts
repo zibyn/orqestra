@@ -162,6 +162,8 @@ export {
 	queueInput,
 } from "./runs.ts";
 export { ensureSandbox } from "./sandbox.ts";
+export type { SearchConversation } from "./search.ts";
+export { searchConversations } from "./search.ts";
 export {
 	type MemoryMessage,
 	NoSuchSubagent,

@@ -91,6 +91,12 @@ export {
 	addIssueRelation,
 	removeIssueRelation,
 } from "./relations.ts";
+export type {
+	SearchIssue,
+	SearchProject,
+	WorkspaceSearch,
+} from "./search.ts";
+export { searchWorkspace } from "./search.ts";
 export {
 	createStatus,
 	deleteStatus,
