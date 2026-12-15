@@ -14,6 +14,7 @@ import {
 import { Item, ItemGroup } from "#/components/ui/item";
 import { Spinner } from "#/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	groupMyWork,
 	isMyWorkTab,
@@ -139,7 +140,8 @@ export function MyWorkView({
 
 /** One My Work row: its Project, title, Status, Participants and last activity. */
 function MyWorkRow({ item, locale }: { item: MyWorkItem; locale: string }) {
-	const activity = threadTime(item.updatedAt, locale);
+	const timeZone = useTimeZone();
+	const activity = threadTime(item.updatedAt, locale, timeZone);
 	return (
 		<Item
 			render={

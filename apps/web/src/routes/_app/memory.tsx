@@ -44,6 +44,7 @@ import { Label } from "#/components/ui/label";
 import { Spinner } from "#/components/ui/spinner";
 import { Switch } from "#/components/ui/switch";
 import { Textarea } from "#/components/ui/textarea";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
 import { errorText } from "#/lib/save-errors";
@@ -95,6 +96,7 @@ function MemoryPage() {
 	const tidyModel = pickModel(models);
 	const tidy = useSheet<TaskDraft>();
 	const router = useRouter();
+	const timeZone = useTimeZone();
 	const sheet = useSheet<Memory>();
 	const [filter, setFilter] = useState("");
 	const [busy, setBusy] = useState<string>();
@@ -260,7 +262,9 @@ function MemoryPage() {
 						>
 							<p className="text-xs text-muted-foreground">
 								{sourceLabel(x.source)} · <From memory={x} /> ·{" "}
-								{new Date(x.updatedAt).toLocaleString(getLocale())}
+								{new Date(x.updatedAt).toLocaleString(getLocale(), {
+									timeZone,
+								})}
 							</p>
 						</Item>
 					))}

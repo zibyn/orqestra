@@ -50,11 +50,16 @@ export const memberName = (
 	return member?.name ?? member?.email ?? actorId;
 };
 
-/** A time in the reader's locale. */
-export const threadTime = (value: Date | string, locale: string) =>
+/** A time in the reader's locale and time zone. */
+export const threadTime = (
+	value: Date | string,
+	locale: string,
+	timeZone: string,
+) =>
 	new Date(value).toLocaleString(locale, {
 		dateStyle: "medium",
 		timeStyle: "short",
+		timeZone,
 	});
 
 /** The Actors a message names, found by `@name` in its text. */

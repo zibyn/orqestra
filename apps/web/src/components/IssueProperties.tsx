@@ -35,6 +35,7 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { Separator } from "#/components/ui/separator";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
@@ -110,9 +111,16 @@ function people(
 	return list;
 }
 
-const dueText = (value: Date | string | null, locale: string) =>
+const dueText = (
+	value: Date | string | null,
+	locale: string,
+	timeZone: string,
+) =>
 	value
-		? new Date(value).toLocaleDateString(locale, { dateStyle: "medium" })
+		? new Date(value).toLocaleDateString(locale, {
+				dateStyle: "medium",
+				timeZone,
+			})
 		: m.issue_due_none();
 
 /** A custom Field's stored value as the reader sees it, with select and person values shown by name. */
@@ -143,8 +151,10 @@ function fieldText(
 			String(value)
 		);
 	if (field.type === "date")
+		// a date Field is a calendar day, not an instant: draw it in UTC so every zone shows that day
 		return new Date(value as string).toLocaleDateString(locale, {
 			dateStyle: "medium",
+			timeZone: "UTC",
 		});
 	if (field.type === "person") {
 		const person = value as {
@@ -219,6 +229,7 @@ export function IssueProperties({
 	onRemoveRelation: (relationId: string) => Promise<boolean>;
 }) {
 	const locale = getLocale();
+	const timeZone = useTimeZone();
 	const issue = detail.issue;
 	const persons = people(detail, members, agent);
 	const personKeys = new Set(persons.map((person) => person.key));
@@ -380,7 +391,7 @@ export function IssueProperties({
 							onChange={(event) => onChange({ due: event.currentTarget.value })}
 						/>
 					) : (
-						dueText(issue.dueAt, locale)
+						dueText(issue.dueAt, locale, timeZone)
 					)}
 				</Field>
 				<Field orientation="horizontal" className="gap-2">
@@ -737,8 +748,12 @@ export function IssueProperties({
 			<Separator />
 			<div className="flex flex-col gap-1 text-xs text-muted-foreground">
 				<p>{m.issue_created_by({ name: createdBy })}</p>
-				<p>{threadTime(issue.createdAt, locale)}</p>
-				<p>{m.issue_updated({ time: threadTime(issue.updatedAt, locale) })}</p>
+				<p>{threadTime(issue.createdAt, locale, timeZone)}</p>
+				<p>
+					{m.issue_updated({
+						time: threadTime(issue.updatedAt, locale, timeZone),
+					})}
+				</p>
 			</div>
 		</aside>
 	);

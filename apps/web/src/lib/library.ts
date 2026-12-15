@@ -50,10 +50,11 @@ export function displayName(name: string) {
 	return name.replace(/[‪-‮]/g, "");
 }
 
-/** The day the File came in, in the User's locale. */
-export function fileDate(createdAt: string | Date) {
+/** The day the File came in, in the User's locale and time zone. */
+export function fileDate(createdAt: string | Date, timeZone: string) {
 	return new Date(createdAt).toLocaleDateString(getLocale(), {
 		dateStyle: "medium",
+		timeZone,
 	});
 }
 

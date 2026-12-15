@@ -17,6 +17,7 @@ import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { FieldError } from "#/components/ui/field";
 import { Switch } from "#/components/ui/switch";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { ok } from "#/lib/api";
 import { useCron } from "#/lib/next-firing";
 import {
@@ -62,6 +63,7 @@ function TasksPage() {
 	const { task: opened } = Route.useSearch();
 	const sheet = useSheet<Task | undefined>(tasks.find((t) => t.id === opened));
 	const cron = useCron();
+	const timeZone = useTimeZone();
 	const [error, setError] = useState("");
 
 	async function enable(task: Task, enabled: boolean) {
@@ -109,7 +111,7 @@ function TasksPage() {
 									)}
 								</>
 							}
-							description={`${summary(t.schedule, cron)}${t.next ? ` · ${m.task_next({ time: when(t.next) })}` : ""}`}
+							description={`${summary(t.schedule, cron, timeZone)}${t.next ? ` · ${m.task_next({ time: when(t.next, timeZone) })}` : ""}`}
 							actions={
 								<>
 									<Switch
@@ -131,7 +133,7 @@ function TasksPage() {
 								<p className="flex items-center gap-2 text-xs">
 									<OutcomeIcon outcome={t.last.outcome} />
 									{m.task_last({
-										time: when(t.last.firedAt),
+										time: when(t.last.firedAt, timeZone),
 										outcome: OUTCOMES[t.last.outcome].label(),
 									})}
 								</p>
@@ -144,7 +146,9 @@ function TasksPage() {
 					open={sheet.open}
 					onClose={sheet.close}
 					title={sheet.item?.name ?? m.task_new()}
-					description={sheet.item && summary(sheet.item.schedule, cron)}
+					description={
+						sheet.item && summary(sheet.item.schedule, cron, timeZone)
+					}
 				>
 					<TaskForm
 						task={sheet.item}

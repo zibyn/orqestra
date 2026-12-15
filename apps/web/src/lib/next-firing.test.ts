@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+	dateInZone,
 	describeCron,
 	fromWallClock,
 	nextFirings,
@@ -61,6 +62,15 @@ test("a time entered on the clocks of the task's time zone is that zone's, not t
 	);
 	expect(wallClock(new Date("2026-03-05T01:00:00Z"), "Asia/Shanghai")).toBe(
 		"2026-03-05T09:00",
+	);
+});
+
+test("a time's calendar day is drawn on the clocks of the time zone", () => {
+	expect(dateInZone(new Date("2026-03-05T20:00:00Z"), "UTC")).toBe(
+		"2026-03-05",
+	);
+	expect(dateInZone(new Date("2026-03-05T20:00:00Z"), "Asia/Shanghai")).toBe(
+		"2026-03-06",
 	);
 });
 

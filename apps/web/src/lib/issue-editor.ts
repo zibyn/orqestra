@@ -10,6 +10,7 @@ import {
 	type IssuePriority,
 	type TypeField,
 } from "./issues";
+import { dateInZone } from "./next-firing";
 
 /** The editor's working copy: the built-in properties, the due date input and custom Field inputs by key. */
 export type IssueDraft = {
@@ -51,23 +52,20 @@ export function editorFieldValues(fields: IssueFieldValue[]) {
 	);
 }
 
-/** A due date as the date input shows it in the reader's timezone, so entering it again keeps the day. */
-function dueInputValue(dueAt: Date | string | null) {
-	if (!dueAt) return "";
-	const date = new Date(dueAt);
-	const offset = date.getTimezoneOffset() * 60_000;
-	return new Date(date.getTime() - offset).toISOString().slice(0, 10);
+/** A due date as the date input shows it in `timeZone`, so entering it again keeps the day. */
+function dueInputValue(dueAt: Date | string | null, timeZone: string) {
+	return dueAt ? dateInZone(new Date(dueAt), timeZone) : "";
 }
 
-/** The editor's draft of an Issue as the api returned it. */
-export function editorDraft(detail: IssueDetail): IssueDraft {
+/** The editor's draft of an Issue as the api returned it, its due date drawn in `timeZone`. */
+export function editorDraft(detail: IssueDetail, timeZone: string): IssueDraft {
 	return {
 		title: detail.issue.title,
 		body: detail.issue.body,
 		statusId: detail.issue.statusId,
 		priority: detail.issue.priority,
 		typeId: detail.type.id,
-		due: dueInputValue(detail.issue.dueAt),
+		due: dueInputValue(detail.issue.dueAt, timeZone),
 		parentId: detail.issue.parentId ?? null,
 		fields: editorFieldValues(detail.fields),
 	};

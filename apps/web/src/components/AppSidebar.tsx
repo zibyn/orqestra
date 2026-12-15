@@ -66,6 +66,7 @@ import {
 	SidebarMenuSubItem,
 } from "#/components/ui/sidebar";
 import { Spinner } from "#/components/ui/spinner";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import type { Task } from "#/lib/tasks";
 import { cn } from "#/lib/utils";
@@ -269,6 +270,7 @@ function ProjectItem({ project }: { project: Project }) {
 /** A Scheduled Task, folded open on its latest Firings' Conversations: bold while any of its Firings' is Unread, an error icon once it paused itself. */
 function TaskItem({ task }: { task: Task }) {
 	const params = useParams({ strict: false });
+	const timeZone = useTimeZone();
 	return (
 		<Collapsible defaultOpen render={<SidebarMenuItem />}>
 			<CollapsibleTrigger render={<SidebarMenuButton />}>
@@ -302,6 +304,7 @@ function TaskItem({ task }: { task: Task }) {
 										new Date(c.firedAt).toLocaleString(getLocale(), {
 											dateStyle: "short",
 											timeStyle: "short",
+											timeZone,
 										})}
 								</span>
 								<UnreadMark unread={c.unread} awaitingReply={c.awaitingReply} />

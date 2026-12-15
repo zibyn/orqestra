@@ -159,6 +159,10 @@ export const wallClock = (time: Date, timeZone: string) =>
 		.format(time)
 		.replace(" ", "T");
 
+/** `YYYY-MM-DD` of a time on the clocks of `timeZone`. */
+export const dateInZone = (time: Date, timeZone: string) =>
+	wallClock(time, timeZone).slice(0, 10);
+
 /** The time the clocks of `timeZone` show as `local` (`YYYY-MM-DDTHH:mm`). */
 export function fromWallClock(local: string, timeZone: string) {
 	const asUtc = new Date(`${local}Z`).getTime();

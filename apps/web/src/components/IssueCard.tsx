@@ -16,6 +16,7 @@ import {
 	DropdownMenuLabel,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type IssueListSummary,
 	memberLabel,
@@ -92,6 +93,7 @@ export function IssueCard({
 	onMove?: (issueId: string, statusId: string) => void;
 }) {
 	const locale = getLocale();
+	const timeZone = useTimeZone();
 	const shown = issue.participants.slice(0, 3);
 	const has = (property: IssueDisplayProperty) => display.includes(property);
 	return (
@@ -163,7 +165,7 @@ export function IssueCard({
 					)}
 					{has("updated") && (
 						<span className="ml-auto">
-							{threadTime(issue.updatedAt, locale)}
+							{threadTime(issue.updatedAt, locale, timeZone)}
 						</span>
 					)}
 				</div>

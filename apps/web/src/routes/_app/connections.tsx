@@ -27,6 +27,7 @@ import {
 } from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { errorText } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
@@ -160,6 +161,7 @@ function ConnectionsPage() {
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	const router = useRouter();
+	const timeZone = useTimeZone();
 	const [busy, setBusy] = useState<string>();
 	const [error, setError] = useState("");
 	const [disconnectTarget, setDisconnectTarget] = useState<{
@@ -282,7 +284,7 @@ function ConnectionsPage() {
 	}
 
 	const date = (d: Date | string) =>
-		new Date(d).toLocaleDateString(getLocale());
+		new Date(d).toLocaleDateString(getLocale(), { timeZone });
 	const list = (names: string[]) =>
 		new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(names);
 

@@ -268,7 +268,7 @@ describe("editorDraft", () => {
 				},
 			],
 		} as unknown as IssueDetail;
-		expect(editorDraft(detail)).toEqual({
+		expect(editorDraft(detail, "UTC")).toEqual({
 			...saved,
 			due: "2026-01-01",
 			fields: { owner: "user:ada" },
@@ -288,6 +288,22 @@ describe("editorDraft", () => {
 			type: { id: "type-bug" },
 			fields: [],
 		} as unknown as IssueDetail;
-		expect(editorDraft(detail).parentId).toBe("issue-parent");
+		expect(editorDraft(detail, "UTC").parentId).toBe("issue-parent");
+	});
+
+	it("draws the due date on the clocks of the time zone given", () => {
+		const detail = {
+			issue: {
+				title: "Ship it",
+				body: "First",
+				statusId: "status-todo",
+				priority: "normal",
+				dueAt: "2026-01-01T20:00:00.000Z",
+			},
+			type: { id: "type-bug" },
+			fields: [],
+		} as unknown as IssueDetail;
+		expect(editorDraft(detail, "UTC").due).toBe("2026-01-01");
+		expect(editorDraft(detail, "Asia/Shanghai").due).toBe("2026-01-02");
 	});
 });

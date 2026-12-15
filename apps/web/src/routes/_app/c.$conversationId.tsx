@@ -17,6 +17,7 @@ import {
 	getRouteApi,
 	notFound,
 	redirect,
+	useHydrated,
 	useRouter,
 } from "@tanstack/react-router";
 import {
@@ -108,9 +109,10 @@ import {
 	TraceLine,
 	TraceTitle,
 } from "#/components/ui/trace";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { fileSize } from "#/lib/format";
-import { useCron, useNextFirings } from "#/lib/next-firing";
+import { dateInZone, useCron, useNextFirings } from "#/lib/next-firing";
 import { messageReferences, referenceLabel } from "#/lib/project-conversations";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
@@ -702,10 +704,8 @@ function TaskDraftCard({
 	onOpen: () => void;
 }) {
 	const cron = useCron();
-	const [next] = useNextFirings(
-		draft.schedule,
-		Intl.DateTimeFormat().resolvedOptions().timeZone,
-	);
+	const timeZone = useTimeZone();
+	const [next] = useNextFirings(draft.schedule, timeZone);
 	return (
 		<div className="flex flex-col gap-2 border-y py-3 text-sm">
 			<p className="flex items-center gap-2 font-medium">
@@ -717,8 +717,8 @@ function TaskDraftCard({
 				{draft.prompt}
 			</p>
 			<p className="text-xs text-muted-foreground">
-				{summary(draft.schedule, cron)}
-				{next && ` · ${m.task_next({ time: when(next) })}`}
+				{summary(draft.schedule, cron, timeZone)}
+				{next && ` · ${m.task_next({ time: when(next, timeZone) })}`}
 			</p>
 			<Button
 				size="sm"
@@ -1206,14 +1206,18 @@ function TimerBar({
 	canWrite: boolean;
 }) {
 	const router = useRouter();
+	const timeZone = useTimeZone();
+	const hydrated = useHydrated();
 	const [cancelling, cancel] = useBusy();
-	// a time of day today, with the date beyond it
+	// a time of day today, with the date beyond it; today is only known once hydrated
+	const sameDay =
+		hydrated &&
+		dateInZone(ringsAt, timeZone) === dateInZone(new Date(), timeZone);
 	const time = ringsAt.toLocaleString(getLocale(), {
-		...(ringsAt.toDateString() === new Date().toDateString()
-			? {}
-			: { month: "short", day: "numeric" }),
+		...(sameDay ? {} : { month: "short", day: "numeric" }),
 		hour: "2-digit",
 		minute: "2-digit",
+		timeZone,
 	});
 	return (
 		<div className="flex items-center gap-2 border-t pt-3 text-sm text-muted-foreground">

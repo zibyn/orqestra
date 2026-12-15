@@ -70,6 +70,7 @@ import {
 } from "#/components/ui/item";
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage } from "#/lib/form-errors";
 import { memberLabel, statusTypeLabels } from "#/lib/issues";
@@ -242,6 +243,7 @@ export function ProjectOverview({
 }) {
 	const router = useRouter();
 	const locale = getLocale();
+	const timeZone = useTimeZone();
 	const [composer, setComposer] = useState<
 		"new" | { update: ProjectUpdate } | null
 	>(null);
@@ -414,7 +416,7 @@ export function ProjectOverview({
 												{memberName(members, "user", latest.authorUserId)}
 											</span>
 											<span className="ml-auto text-xs font-normal text-muted-foreground">
-												{threadTime(latest.createdAt, locale)}
+												{threadTime(latest.createdAt, locale, timeZone)}
 												{wasEdited(latest) && ` · ${m.project_update_edited()}`}
 											</span>
 										</CardTitle>
@@ -461,7 +463,7 @@ export function ProjectOverview({
 																)}
 															</span>
 															<span className="ml-auto text-xs text-muted-foreground">
-																{threadTime(update.createdAt, locale)}
+																{threadTime(update.createdAt, locale, timeZone)}
 																{wasEdited(update) &&
 																	` · ${m.project_update_edited()}`}
 															</span>
@@ -569,7 +571,7 @@ export function ProjectOverview({
 												{activitySubjectTitle(event, members, issues)}
 											</Badge>
 											<span className="ml-auto text-xs text-muted-foreground">
-												{threadTime(event.createdAt, locale)}
+												{threadTime(event.createdAt, locale, timeZone)}
 											</span>
 										</Item>
 									</Fragment>

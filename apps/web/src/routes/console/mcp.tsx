@@ -59,6 +59,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "#/components/ui/table";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
 import { errorText, saved } from "#/lib/save-errors";
@@ -884,6 +885,7 @@ function ConnectedUsers({
 	connections: NonNullable<McpServer["connections"]>;
 }) {
 	const [open, setOpen] = useState(false);
+	const timeZone = useTimeZone();
 	return (
 		<Collapsible open={open} onOpenChange={setOpen}>
 			<CollapsibleTrigger className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground [&_svg]:size-4">
@@ -907,7 +909,9 @@ function ConnectedUsers({
 							<TableRow key={`${c.name} ${c.connectedAt}`}>
 								<TableCell>{c.name}</TableCell>
 								<TableCell className="text-muted-foreground">
-									{new Date(c.connectedAt).toLocaleString(getLocale())}
+									{new Date(c.connectedAt).toLocaleString(getLocale(), {
+										timeZone,
+									})}
 								</TableCell>
 								<TableCell>
 									{c.status === "connected" ? (

@@ -31,6 +31,7 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { Spinner } from "#/components/ui/spinner";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type AgentRun,
 	type AgentRunStatus,
@@ -366,6 +367,7 @@ const statusDots: Record<AgentRunStatus, string> = {
 /** One Agent session: who and where it is, how it stands, when it changed, and the actions it allows. */
 function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 	const router = useRouter();
+	const timeZone = useTimeZone();
 	const [stopping, setStopping] = useState(false);
 	const [error, setError] = useState("");
 	const title = agentRunTitle(run);
@@ -392,7 +394,7 @@ function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 				)}
 				<span className="min-w-0 flex-1 truncate font-medium">{title}</span>
 				<span className="shrink-0 text-xs text-muted-foreground">
-					{threadTime(run.updatedAt, locale)}
+					{threadTime(run.updatedAt, locale, timeZone)}
 				</span>
 			</div>
 			<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

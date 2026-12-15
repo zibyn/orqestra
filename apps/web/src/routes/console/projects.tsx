@@ -30,6 +30,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "#/components/ui/table";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
 import { errorText } from "#/lib/save-errors";
@@ -62,6 +63,7 @@ function AdminProjectsPage() {
 	const { projects, users } = Route.useLoaderData();
 	const router = useRouter();
 	const locale = getLocale();
+	const timeZone = useTimeZone();
 	const [archiveError, setArchiveError] = useState("");
 	const [confirmingArchive, setConfirmingArchive] = useState<Project>();
 	const transfer = useSheet<Project>();
@@ -158,7 +160,9 @@ function AdminProjectsPage() {
 								</TableCell>
 								<TableCell>{stateLabels[project.state]()}</TableCell>
 								<TableCell>
-									{new Date(project.createdAt).toLocaleString(locale)}
+									{new Date(project.createdAt).toLocaleString(locale, {
+										timeZone,
+									})}
 								</TableCell>
 								<TableCell>
 									<div className="flex justify-end gap-2">

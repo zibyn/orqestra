@@ -9,6 +9,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "#/components/ui/table";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type IssueListSummary,
 	type ProjectMember,
@@ -45,6 +46,7 @@ export function IssueList({
 	onHighlight: (issueId: string) => void;
 }) {
 	const locale = getLocale();
+	const timeZone = useTimeZone();
 	const has = (property: IssueDisplayProperty) => display.includes(property);
 	const names = (issue: IssueListSummary) =>
 		issue.participants
@@ -133,7 +135,7 @@ export function IssueList({
 										)}
 										{has("updated") && (
 											<TableCell className="text-right text-xs text-muted-foreground">
-												{threadTime(issue.updatedAt, locale)}
+												{threadTime(issue.updatedAt, locale, timeZone)}
 											</TableCell>
 										)}
 									</TableRow>

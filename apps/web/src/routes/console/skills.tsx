@@ -58,6 +58,7 @@ import {
 	TableRow,
 } from "#/components/ui/table";
 import { Textarea } from "#/components/ui/textarea";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
 import { errorText, firstError, saved } from "#/lib/save-errors";
@@ -85,6 +86,7 @@ type UploadResult = { errors: SaveErrors; name?: string };
 function Skills() {
 	const skills = Route.useLoaderData();
 	const router = useRouter();
+	const timeZone = useTimeZone();
 	const input = useRef<HTMLInputElement>(null);
 	const [busy, setBusy] = useState<string>();
 	const sheet = useSheet<
@@ -299,7 +301,9 @@ function Skills() {
 									<TableRow key={v.id}>
 										<TableCell className="font-mono">v{v.number}</TableCell>
 										<TableCell>
-											{new Date(v.createdAt).toLocaleString(getLocale())}
+											{new Date(v.createdAt).toLocaleString(getLocale(), {
+												timeZone,
+											})}
 										</TableCell>
 										<TableCell className="max-w-xs truncate">
 											{v.description}

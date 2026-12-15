@@ -27,6 +27,7 @@ import {
 } from "#/components/ui/select";
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api } from "#/lib/api";
 import {
 	type AttentionItem,
@@ -298,6 +299,7 @@ function InboxRow({
 	locale: string;
 }) {
 	const router = useRouter();
+	const timeZone = useTimeZone();
 	const unread = !item.readAt;
 	const body = (
 		<>
@@ -324,7 +326,7 @@ function InboxRow({
 				</ItemDescription>
 			</ItemContent>
 			<time className="shrink-0 text-xs text-muted-foreground">
-				{threadTime(item.createdAt, locale)}
+				{threadTime(item.createdAt, locale, timeZone)}
 			</time>
 			{unread && <Badge variant="default">{m.inbox_unread()}</Badge>}
 		</>

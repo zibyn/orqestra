@@ -53,6 +53,7 @@ import {
 	TraceLine,
 	TraceTitle,
 } from "#/components/ui/trace";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
@@ -125,8 +126,9 @@ function CommentItem({
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
 }) {
+	const timeZone = useTimeZone();
 	const name = commentAuthor(comment, members);
-	const time = threadTime(comment.createdAt, locale);
+	const time = threadTime(comment.createdAt, locale, timeZone);
 	const agent = comment.authorKind === "agent";
 	const activity = agent ? commentActivity(comment) : undefined;
 	const questionStatus = activity?.question
@@ -319,6 +321,7 @@ export function IssueTimeline({
 }) {
 	const router = useRouter();
 	const locale = getLocale();
+	const timeZone = useTimeZone();
 	const [comments, setComments] = useState(page.comments);
 	const [next, setNext] = useState(page.next);
 	const [loadingMore, setLoadingMore] = useState(false);
@@ -439,7 +442,7 @@ export function IssueTimeline({
 									{(eventLabels[item.event.kind] ?? (() => item.event.kind))()}
 								</span>
 								<time className="ml-auto text-xs text-muted-foreground">
-									{threadTime(item.event.createdAt, locale)}
+									{threadTime(item.event.createdAt, locale, timeZone)}
 								</time>
 							</MarkerContent>
 						</Marker>

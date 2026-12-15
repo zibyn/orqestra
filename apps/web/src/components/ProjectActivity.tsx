@@ -10,6 +10,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type ActivityEvent,
 	type IssueSummary,
@@ -105,6 +106,7 @@ export function ProjectActivity({
 	issues: IssueSummary[];
 }) {
 	const locale = getLocale();
+	const timeZone = useTimeZone();
 	const [filter, setFilter] = useState<Filter>("all");
 	const visible = useMemo(
 		() =>
@@ -167,7 +169,7 @@ export function ProjectActivity({
 									{activitySubjectTitle(event, members, issues)}
 								</Badge>
 								<span className="ml-auto text-xs text-muted-foreground">
-									{threadTime(event.createdAt, locale)}
+									{threadTime(event.createdAt, locale, timeZone)}
 								</span>
 							</Item>
 						</Fragment>

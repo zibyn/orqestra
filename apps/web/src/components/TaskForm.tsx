@@ -46,6 +46,7 @@ import { Spinner } from "#/components/ui/spinner";
 import { Switch } from "#/components/ui/switch";
 import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { ok } from "#/lib/api";
 import { formErrorMessage } from "#/lib/form-errors";
 import { fromWallClock, useCron, wallClock } from "#/lib/next-firing";
@@ -215,7 +216,7 @@ export function TaskForm({
 	onSaved: () => void;
 }) {
 	const router = useRouter();
-	const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const browserZone = useTimeZone();
 	const { models: options } = app.useLoaderData();
 	const [initial] = useState(() => {
 		const d = task ?? draft;
@@ -323,7 +324,7 @@ export function TaskForm({
 	const upcoming = cron
 		? cron
 				.next(expr, timeZone, 3, new Date())
-				.map((t) => when(t))
+				.map((t) => when(t, browserZone))
 				.join(", ")
 		: "";
 	const zones = [
@@ -750,6 +751,7 @@ export function TaskForm({
 
 /** A task's Firings, newest first: when, how it went, and its Conversation or why there is none. */
 function History({ id }: { id: string }) {
+	const timeZone = useTimeZone();
 	const { data, isPending } = useQuery({
 		queryKey: ["task", id],
 		queryFn: () => ok(tasksApi()({ id }).get()),
@@ -803,7 +805,7 @@ function History({ id }: { id: string }) {
 											<UnreadMark unread={!!f.unread} awaitingReply={false} />
 										</>
 									}
-									description={when(f.firedAt)}
+									description={when(f.firedAt, timeZone)}
 								/>
 							);
 						})}

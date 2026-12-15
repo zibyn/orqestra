@@ -33,6 +33,7 @@ import {
 } from "#/components/ui/select";
 import { Skeleton } from "#/components/ui/skeleton";
 import { Spinner } from "#/components/ui/spinner";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { fileSize } from "#/lib/format";
 import {
@@ -445,10 +446,11 @@ function Thumbnail({ file }: { file: LibraryFile }) {
 
 /** Size, source, date and the Conversation a File came from, when it is still there. */
 function Meta({ file }: { file: LibraryFile }) {
+	const timeZone = useTimeZone();
 	return (
 		<span className="text-xs">
 			{fileSize(file.size)} · {originLabel(file.origin)} ·{" "}
-			{fileDate(file.createdAt)}
+			{fileDate(file.createdAt, timeZone)}
 			{file.conversation && (
 				<>
 					{" · "}

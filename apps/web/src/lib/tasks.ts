@@ -23,10 +23,11 @@ export type TaskDraft = Pick<
 	| "incognito"
 >;
 
-export const when = (time: string | Date) =>
+export const when = (time: string | Date, timeZone: string) =>
 	new Date(time).toLocaleString(getLocale(), {
 		dateStyle: "medium",
 		timeStyle: "short",
+		timeZone,
 	});
 
 export const UNITS = [
@@ -40,9 +41,13 @@ export const inUnits = (seconds: number) => {
 	return { n: seconds / Number(unit.value), unit };
 };
 
-export function summary(schedule: Schedule, cron?: Cron) {
+export function summary(
+	schedule: Schedule,
+	cron: Cron | undefined,
+	timeZone: string,
+) {
 	if (schedule.kind === "once")
-		return m.task_summary_once({ time: when(schedule.at) });
+		return m.task_summary_once({ time: when(schedule.at, timeZone) });
 	if (schedule.kind === "cron")
 		return (
 			cron?.describe(schedule.expr, getLocale()) ??

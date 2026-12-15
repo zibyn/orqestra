@@ -20,6 +20,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "#/components/ui/table";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
 import { errorText, saved } from "#/lib/save-errors";
@@ -43,6 +44,7 @@ function UsersPage() {
 	const users = Route.useLoaderData();
 	const [editing, setEditing] = useState<string>();
 	const locale = getLocale();
+	const timeZone = useTimeZone();
 	return (
 		<ConsolePage title={m.users()} description={m.users_hint()}>
 			<div className="rounded-xl border">
@@ -64,7 +66,9 @@ function UsersPage() {
 									{u.email ?? "—"}
 								</TableCell>
 								<TableCell>
-									{new Date(u.lastActiveAt).toLocaleString(locale)}
+									{new Date(u.lastActiveAt).toLocaleString(locale, {
+										timeZone,
+									})}
 								</TableCell>
 								<TableCell className="text-right">
 									{u.spent.toLocaleString(locale, {

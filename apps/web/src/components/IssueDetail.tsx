@@ -55,6 +55,7 @@ import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { Spinner } from "#/components/ui/spinner";
+import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { type CommentPage, questionAnswerMentions } from "#/lib/comments";
 import {
@@ -143,6 +144,7 @@ export function IssueDetailView({
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
+	const timeZone = useTimeZone();
 	const issue = detail.issue;
 	const overlayRef = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -151,7 +153,7 @@ export function IssueDetailView({
 	const [copied, setCopied] = useState(false);
 
 	const [draft, setDraftState] = useState<IssueDraft>(() =>
-		editorDraft(detail),
+		editorDraft(detail, timeZone),
 	);
 	const [saveState, setSaveState] = useState<SaveState>("idle");
 	const [saveError, setSaveError] = useState("");
@@ -347,11 +349,11 @@ export function IssueDetailView({
 			typeFields[draftRef.current.typeId] ?? [],
 		);
 		if (plan.kind !== "noop") return;
-		const next = editorDraft(detail);
+		const next = editorDraft(detail, timeZone);
 		savedRef.current = next;
 		draftRef.current = next;
 		setDraftState(next);
-	}, [detail, typeFields]);
+	}, [detail, typeFields, timeZone]);
 
 	useEffect(
 		() => () => {
