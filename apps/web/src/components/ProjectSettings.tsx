@@ -1,3 +1,4 @@
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
 	ChevronDownIcon,
@@ -1296,40 +1297,34 @@ const usagePresets: Record<UsagePreset | "custom", () => string> = {
 	custom: m.usage_custom,
 };
 
-const fetchProjectUsage = (id: string, range: { from: string; to: string }) =>
+const fetchProjectUsage = (
+	id: string,
+	range: { from: string; to: string },
+	signal: AbortSignal,
+) =>
 	ok(
 		api()
 			.api.projects({ id })
-			.usage.get({ query: { ...range, group: "user" } }),
+			.usage.get({ query: { ...range, group: "user" }, fetch: { signal } }),
 	);
-type ProjectUsageData = Awaited<ReturnType<typeof fetchProjectUsage>>;
 
 /** The Project's Usage over a range, by the Member who ran each request, read-only. */
 function ProjectUsage({ projectId }: { projectId: string }) {
 	const [preset, setPreset] = useState<UsagePreset | "custom">("month");
 	const [custom, setCustom] = useState({ from: "", to: "" });
-	const [data, setData] = useState<ProjectUsageData>();
-	const [error, setError] = useState("");
-
+	const range = preset === "custom" ? custom : preset;
+	const enabled = preset !== "custom" || !!(custom.from && custom.to);
 	// fetched in the browser, whose time zone draws the days
-	useEffect(() => {
-		if (preset === "custom" && !(custom.from && custom.to)) return;
-		let current = true;
-		fetchProjectUsage(
-			projectId,
-			usageRange(preset === "custom" ? custom : preset),
-		).then(
-			(result) => {
-				if (!current) return;
-				setData(result);
-				setError("");
-			},
-			(e) => current && setError(errorText(e)),
-		);
-		return () => {
-			current = false;
-		};
-	}, [projectId, preset, custom]);
+	const usage = useQuery({
+		queryKey: ["project-usage", projectId, preset, range],
+		enabled,
+		placeholderData: keepPreviousData,
+		retry: false,
+		queryFn: ({ signal }) =>
+			fetchProjectUsage(projectId, usageRange(range), signal),
+	});
+	const data = usage.data;
+	const error = usage.error ? errorText(usage.error) : "";
 
 	const locale = getLocale();
 	const number = (n: number) => n.toLocaleString(locale);
