@@ -40,6 +40,8 @@ export {
 	getProjectAgentConfig,
 	updateProjectAgentConfig,
 } from "./agent-config.ts";
+export type { ProjectAgentMember } from "./agent-members.ts";
+export { listAgentMembers } from "./agent-members.ts";
 export {
 	listAttention,
 	markAllAttentionRead,

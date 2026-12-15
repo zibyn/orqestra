@@ -107,7 +107,7 @@ export function createApp({
 				.use(user)
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
-				.use(agentRuns(user, conversations))
+				.use(agentRuns(user, conversations, config.agents))
 				.use(projectRoutes(user, conversations))
 				.use(activityRoutes(user))
 				.use(issueRoutes(user, conversations))

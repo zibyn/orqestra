@@ -70,9 +70,14 @@ import {
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import {
+	type AgentRunStatus,
+	agentRunSummaryKey,
+	agentStatusDotClasses,
+} from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage } from "#/lib/form-errors";
-import { memberLabel, statusTypeLabels } from "#/lib/issues";
+import { agentStatusLabels, memberLabel, statusTypeLabels } from "#/lib/issues";
 import {
 	type ActivityEvent,
 	type IssueSummary,
@@ -80,6 +85,7 @@ import {
 	type ProjectMember,
 	threadTime,
 } from "#/lib/threads";
+import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -227,6 +233,7 @@ export function ProjectOverview({
 	issues,
 	canWrite,
 	currentUserId,
+	agentStatuses,
 }: {
 	project: { id: string; brief: string };
 	updates: ProjectUpdate[];
@@ -237,6 +244,7 @@ export function ProjectOverview({
 	issues: IssueSummary[];
 	canWrite: boolean;
 	currentUserId: string;
+	agentStatuses: Record<string, AgentRunStatus>;
 }) {
 	const router = useRouter();
 	const locale = getLocale();
@@ -277,6 +285,8 @@ export function ProjectOverview({
 		const member = userMembers.find((row) => row.actorId === id);
 		return member ? memberLabel(member) : id;
 	};
+	const agentStatusOf = (member: ProjectMember) =>
+		agentStatuses[agentRunSummaryKey(project.id, member.actorId)] ?? "idle";
 
 	async function loadMore() {
 		if (!nextCursor || loadingMore) return;
@@ -672,10 +682,25 @@ export function ProjectOverview({
 													{roleLabels[member.role]()}
 												</Badge>
 												{member.actorKind === "agent" && (
-													<Badge variant="secondary">
-														<BotIcon />
-														{m.member_agent_badge()}
-													</Badge>
+													<>
+														<Badge variant="secondary">
+															<BotIcon />
+															{m.member_agent_badge()}
+														</Badge>
+														<Badge
+															variant="outline"
+															title={m.issue_agent_status_title()}
+															className="gap-1.5"
+														>
+															<span
+																className={cn(
+																	"size-1.5 rounded-full",
+																	agentStatusDotClasses[agentStatusOf(member)],
+																)}
+															/>
+															{agentStatusLabels[agentStatusOf(member)]()}
+														</Badge>
+													</>
 												)}
 											</div>
 											{member.actorKind === "agent" && member.sponsorUserId && (
