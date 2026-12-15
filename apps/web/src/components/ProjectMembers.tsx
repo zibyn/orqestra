@@ -6,9 +6,28 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { useState } from "react";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import {
+	Card,
+	CardAction,
+	CardContent,
+	CardDescription,
+	CardHeader,
+	CardTitle,
+} from "#/components/ui/card";
 import {
 	Dialog,
 	DialogContent,
@@ -20,10 +39,19 @@ import {
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
-import { Field, FieldError, FieldLabel } from "#/components/ui/field";
+import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import {
+	Field,
+	FieldDescription,
+	FieldError,
+	FieldGroup,
+	FieldLabel,
+	FieldTitle,
+} from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -152,135 +180,151 @@ export function ProjectMembers({
 	}
 
 	return (
-		<section className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<div className="min-w-0">
-					<h2 className="text-base font-medium">{m.project_tab_members()}</h2>
-					<p className="pt-1 text-sm text-muted-foreground">
-						{m.member_hint()}
-					</p>
-				</div>
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.project_tab_members()}</CardTitle>
+				<CardDescription>{m.member_hint()}</CardDescription>
 				{canManage && (
-					<Button type="button" onClick={() => setAddOpen(true)}>
-						<PlusIcon data-icon="inline-start" />
-						{m.member_add()}
-					</Button>
+					<CardAction>
+						<Button type="button" onClick={() => setAddOpen(true)}>
+							<PlusIcon data-icon="inline-start" />
+							{m.member_add()}
+						</Button>
+					</CardAction>
 				)}
-			</div>
-			{readOnlyNotice && (
-				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
-					{readOnlyNotice}
-				</p>
-			)}
-			{error && <p className="text-sm text-destructive">{error}</p>}
-			<ul className="flex flex-col divide-y rounded-xl border">
-				{members.length === 0 && (
-					<li className="px-4 py-6 text-center text-sm text-muted-foreground">
-						{m.member_none()}
-					</li>
+			</CardHeader>
+			<CardContent className="flex flex-col gap-4">
+				{readOnlyNotice && (
+					<Alert>
+						<AlertDescription>{readOnlyNotice}</AlertDescription>
+					</Alert>
 				)}
-				{members.map((member) => (
-					<li
-						key={`${member.actorKind}:${member.actorId}`}
-						className="flex flex-wrap items-center gap-3 px-4 py-2.5"
-					>
-						{member.actorKind === "agent" ? (
-							<span className="flex size-8 shrink-0 items-center justify-center rounded-full border bg-muted">
-								<BotIcon className="size-4" />
-							</span>
-						) : (
-							<Avatar className="size-8">
-								<AvatarFallback className="text-xs font-medium uppercase">
-									{memberLabel(member).charAt(0)}
-								</AvatarFallback>
-							</Avatar>
-						)}
-						<div className="min-w-0 flex-1">
-							<p className="truncate font-medium">{memberLabel(member)}</p>
-							<p className="truncate text-xs text-muted-foreground">
-								{member.description ?? member.email ?? member.actorId}
-							</p>
-							{member.actorKind === "agent" && member.sponsorUserId && (
-								<p className="truncate text-xs text-muted-foreground">
-									{m.member_sponsor_of({
-										name: sponsorName(member.sponsorUserId),
-									})}
-								</p>
-							)}
-						</div>
-						{member.actorKind === "agent" && (
-							<Badge variant="secondary">
-								<BotIcon />
-								{m.member_agent_badge()}
-							</Badge>
-						)}
-						{member.role !== "owner" && canManage ? (
-							<Select
-								items={roles.map((role) => ({
-									value: role.value,
-									label: role.label(),
-								}))}
-								value={member.role}
-								disabled={busy}
-								onValueChange={(value) => {
-									if (!value || busy || value === member.role) return;
-									void changeRole(member, value as MemberRole);
-								}}
+				{error && (
+					<Alert variant="destructive">
+						<AlertDescription>{error}</AlertDescription>
+					</Alert>
+				)}
+				{members.length === 0 ? (
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyTitle>{m.member_none()}</EmptyTitle>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<ul className="flex flex-col divide-y rounded-xl border">
+						{members.map((member) => (
+							<li
+								key={`${member.actorKind}:${member.actorId}`}
+								className="flex flex-wrap items-center gap-3 px-4 py-2.5"
 							>
-								<SelectTrigger className="w-28" aria-label={m.member_role()}>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										{roles.map((role) => (
-											<SelectItem key={role.value} value={role.value}>
-												{role.label()}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						) : (
-							<Badge variant="outline">{roleLabels[member.role]()}</Badge>
-						)}
-						{member.role !== "owner" && canManage && (
-							<DropdownMenu>
-								<DropdownMenuTrigger
-									render={
-										<Button
-											type="button"
-											variant="ghost"
-											size="icon-sm"
-											aria-label={m.member_actions()}
-											disabled={busy}
-										/>
-									}
-								>
-									<MoreHorizontalIcon />
-								</DropdownMenuTrigger>
-								<DropdownMenuContent align="end">
-									{member.actorKind === "user" && (
-										<DropdownMenuItem
-											onClick={() => openDialog("transfer", member)}
-										>
-											{m.member_transfer()}
-										</DropdownMenuItem>
-									)}
-									<DropdownMenuItem
-										variant="destructive"
-										onClick={() => openDialog("remove", member)}
+								<Avatar className="size-8">
+									<AvatarFallback
+										className={
+											member.actorKind === "agent"
+												? undefined
+												: "text-xs font-medium uppercase"
+										}
 									>
-										<Trash2Icon />
-										{m.member_remove()}
-									</DropdownMenuItem>
-								</DropdownMenuContent>
-							</DropdownMenu>
-						)}
-					</li>
-				))}
-			</ul>
+										{member.actorKind === "agent" ? (
+											<BotIcon aria-hidden="true" className="size-4" />
+										) : (
+											memberLabel(member).charAt(0)
+										)}
+									</AvatarFallback>
+								</Avatar>
+								<div className="min-w-0 flex-1">
+									<p className="truncate font-medium">{memberLabel(member)}</p>
+									<p className="truncate text-xs text-muted-foreground">
+										{member.description ?? member.email ?? member.actorId}
+									</p>
+									{member.actorKind === "agent" && member.sponsorUserId && (
+										<p className="truncate text-xs text-muted-foreground">
+											{m.member_sponsor_of({
+												name: sponsorName(member.sponsorUserId),
+											})}
+										</p>
+									)}
+								</div>
+								{member.actorKind === "agent" && (
+									<Badge variant="secondary">
+										<BotIcon />
+										{m.member_agent_badge()}
+									</Badge>
+								)}
+								{member.role !== "owner" && canManage ? (
+									<Select
+										items={roles.map((role) => ({
+											value: role.value,
+											label: role.label(),
+										}))}
+										value={member.role}
+										disabled={busy}
+										onValueChange={(value) => {
+											if (!value || busy || value === member.role) return;
+											void changeRole(member, value as MemberRole);
+										}}
+									>
+										<SelectTrigger
+											className="w-28"
+											aria-label={m.member_role()}
+										>
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											<SelectGroup>
+												{roles.map((role) => (
+													<SelectItem key={role.value} value={role.value}>
+														{role.label()}
+													</SelectItem>
+												))}
+											</SelectGroup>
+										</SelectContent>
+									</Select>
+								) : (
+									<Badge variant="outline">{roleLabels[member.role]()}</Badge>
+								)}
+								{member.role !== "owner" && canManage && (
+									<DropdownMenu>
+										<DropdownMenuTrigger
+											render={
+												<Button
+													type="button"
+													variant="ghost"
+													size="icon-sm"
+													aria-label={m.member_actions()}
+													disabled={busy}
+												/>
+											}
+										>
+											<MoreHorizontalIcon />
+										</DropdownMenuTrigger>
+										<DropdownMenuContent align="end">
+											<DropdownMenuGroup>
+												{member.actorKind === "user" && (
+													<DropdownMenuItem
+														onClick={() => openDialog("transfer", member)}
+													>
+														{m.member_transfer()}
+													</DropdownMenuItem>
+												)}
+												<DropdownMenuItem
+													variant="destructive"
+													onClick={() => openDialog("remove", member)}
+												>
+													<Trash2Icon />
+													{m.member_remove()}
+												</DropdownMenuItem>
+											</DropdownMenuGroup>
+										</DropdownMenuContent>
+									</DropdownMenu>
+								)}
+							</li>
+						))}
+					</ul>
+				)}
+			</CardContent>
 
-			{dialog && (
+			{dialog?.kind === "transfer" && (
 				<Dialog
 					open
 					onOpenChange={(open) => {
@@ -289,23 +333,17 @@ export function ProjectMembers({
 				>
 					<DialogContent>
 						<DialogHeader>
-							<DialogTitle>
-								{dialog.kind === "transfer"
-									? m.member_transfer()
-									: m.member_remove()}
-							</DialogTitle>
+							<DialogTitle>{m.member_transfer()}</DialogTitle>
 							<DialogDescription>
-								{dialog.kind === "transfer"
-									? m.member_transfer_confirm({
-											name: memberLabel(dialog.member),
-										})
-									: m.member_remove_confirm({
-											name: memberLabel(dialog.member),
-										})}
+								{m.member_transfer_confirm({
+									name: memberLabel(dialog.member),
+								})}
 							</DialogDescription>
 						</DialogHeader>
 						{dialogError && (
-							<p className="text-sm text-destructive">{dialogError}</p>
+							<Alert variant="destructive">
+								<AlertDescription>{dialogError}</AlertDescription>
+							</Alert>
 						)}
 						<DialogFooter>
 							<Button
@@ -318,15 +356,50 @@ export function ProjectMembers({
 							</Button>
 							<Button
 								type="button"
-								variant={dialog.kind === "remove" ? "destructive" : "default"}
 								disabled={busy}
 								onClick={() => void confirmDialog()}
 							>
-								{dialog.kind === "transfer" ? m.member_transfer() : m.remove()}
+								{m.member_transfer()}
 							</Button>
 						</DialogFooter>
 					</DialogContent>
 				</Dialog>
+			)}
+
+			{dialog?.kind === "remove" && (
+				<AlertDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) closeDialog();
+					}}
+				>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.member_remove()}</AlertDialogTitle>
+							<AlertDialogDescription>
+								{m.member_remove_confirm({ name: memberLabel(dialog.member) })}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						{dialogError && (
+							<Alert variant="destructive">
+								<AlertDescription>{dialogError}</AlertDescription>
+							</Alert>
+						)}
+						<AlertDialogFooter>
+							<AlertDialogCancel disabled={busy}>
+								{m.cancel()}
+							</AlertDialogCancel>
+							<AlertDialogAction
+								type="button"
+								variant="destructive"
+								disabled={busy}
+								onClick={() => void confirmDialog()}
+							>
+								{m.remove()}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
 			)}
 
 			<AddMemberDialog
@@ -337,7 +410,7 @@ export function ProjectMembers({
 				open={addOpen}
 				onOpenChange={setAddOpen}
 			/>
-		</section>
+		</Card>
 	);
 }
 
@@ -474,131 +547,77 @@ function AddMemberDialog({
 					<DialogDescription>{m.member_add_hint()}</DialogDescription>
 				</DialogHeader>
 				<form onSubmit={submit} className="flex flex-col gap-4">
-					<ToggleGroup
-						variant="outline"
-						spacing={0}
-						value={[mode]}
-						disabled={busy}
-						onValueChange={([value]) => {
-							if (!value) return;
-							setMode(value as AddMode);
-							setError("");
-							setFieldErrors({});
-						}}
-					>
-						<ToggleGroupItem type="button" value="user">
-							{m.member_mode_user()}
-						</ToggleGroupItem>
-						<ToggleGroupItem type="button" value="agent">
-							{m.member_mode_agent()}
-						</ToggleGroupItem>
-					</ToggleGroup>
+					<FieldGroup className="gap-4">
+						<Field data-disabled={busy || undefined} className="gap-2">
+							<FieldTitle id="add-member-mode">{m.field_type()}</FieldTitle>
+							<ToggleGroup
+								aria-labelledby="add-member-mode"
+								variant="outline"
+								spacing={0}
+								value={[mode]}
+								disabled={busy}
+								onValueChange={([value]) => {
+									if (!value) return;
+									setMode(value as AddMode);
+									setError("");
+									setFieldErrors({});
+								}}
+							>
+								<ToggleGroupItem type="button" value="user">
+									{m.member_mode_user()}
+								</ToggleGroupItem>
+								<ToggleGroupItem type="button" value="agent">
+									{m.member_mode_agent()}
+								</ToggleGroupItem>
+							</ToggleGroup>
+						</Field>
 
-					{mode === "user" ? (
-						<>
-							<Field>
-								<FieldLabel htmlFor="add-member-email">
-									{m.member_email()}
-								</FieldLabel>
-								<Input
-									id="add-member-email"
-									type="email"
-									value={email}
-									placeholder={m.member_email_placeholder()}
-									disabled={busy}
-									aria-invalid={fieldErrors.email ? true : undefined}
-									onChange={(event) => {
-										setEmail(event.currentTarget.value);
-										if (fieldErrors.email)
-											setFieldErrors({ ...fieldErrors, email: undefined });
-										if (error) setError("");
-									}}
-								/>
-								{fieldErrors.email && (
-									<FieldError>{fieldErrors.email}</FieldError>
-								)}
-							</Field>
-							<Field className="w-40">
-								<FieldLabel>{m.member_role()}</FieldLabel>
-								<Select
-									items={roles.map((role) => ({
-										value: role.value,
-										label: role.label(),
-									}))}
-									value={userRole}
-									disabled={busy}
-									onValueChange={(value) =>
-										value && setUserRole(value as MemberRole)
-									}
+						{mode === "user" ? (
+							<>
+								<Field
+									data-invalid={fieldErrors.email ? true : undefined}
+									data-disabled={busy || undefined}
 								>
-									<SelectTrigger aria-label={m.member_role()}>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											{roles.map((role) => (
-												<SelectItem key={role.value} value={role.value}>
-													{role.label()}
-												</SelectItem>
-											))}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-							</Field>
-						</>
-					) : (
-						<>
-							<Field>
-								<FieldLabel>{m.member_agent()}</FieldLabel>
-								<Select
-									items={pickable.map((agent) => ({
-										value: agent.id,
-										label: agent.name,
-									}))}
-									value={agentId || null}
-									disabled={busy || pickable.length === 0}
-									onValueChange={(value) => {
-										setAgentId(value ?? "");
-										if (fieldErrors.agentId)
-											setFieldErrors({ ...fieldErrors, agentId: undefined });
-										if (error) setError("");
-									}}
-								>
-									<SelectTrigger
-										aria-label={m.member_agent()}
-										aria-invalid={fieldErrors.agentId ? true : undefined}
-									>
-										<SelectValue placeholder={m.member_agent_none()} />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											{pickable.map((agent) => (
-												<SelectItem key={agent.id} value={agent.id}>
-													{agent.name}
-												</SelectItem>
-											))}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-								{fieldErrors.agentId && (
-									<FieldError>{fieldErrors.agentId}</FieldError>
-								)}
-							</Field>
-							<div className="flex flex-wrap gap-3">
-								<Field className="w-40">
-									<FieldLabel>{m.member_role()}</FieldLabel>
+									<FieldLabel htmlFor="add-member-email">
+										{m.member_email()}
+									</FieldLabel>
+									<Input
+										id="add-member-email"
+										type="email"
+										value={email}
+										placeholder={m.member_email_placeholder()}
+										disabled={busy}
+										aria-invalid={fieldErrors.email ? true : undefined}
+										onChange={(event) => {
+											setEmail(event.currentTarget.value);
+											if (fieldErrors.email)
+												setFieldErrors({ ...fieldErrors, email: undefined });
+											if (error) setError("");
+										}}
+									/>
+									{fieldErrors.email && (
+										<FieldError>{fieldErrors.email}</FieldError>
+									)}
+								</Field>
+								<Field className="w-40" data-disabled={busy || undefined}>
+									<FieldLabel htmlFor="add-member-role">
+										{m.member_role()}
+									</FieldLabel>
 									<Select
 										items={roles.map((role) => ({
 											value: role.value,
 											label: role.label(),
 										}))}
-										value={agentRole}
+										value={userRole}
 										disabled={busy}
 										onValueChange={(value) =>
-											value && setAgentRole(value as MemberRole)
+											value && setUserRole(value as MemberRole)
 										}
 									>
-										<SelectTrigger aria-label={m.member_role()}>
+										<SelectTrigger
+											id="add-member-role"
+											aria-label={m.member_role()}
+										>
 											<SelectValue />
 										</SelectTrigger>
 										<SelectContent>
@@ -612,42 +631,135 @@ function AddMemberDialog({
 										</SelectContent>
 									</Select>
 								</Field>
-								<Field className="min-w-40 flex-1">
-									<FieldLabel>{m.member_sponsor()}</FieldLabel>
+							</>
+						) : (
+							<>
+								<Field
+									data-invalid={fieldErrors.agentId ? true : undefined}
+									data-disabled={busy || pickable.length === 0 || undefined}
+								>
+									<FieldLabel htmlFor="add-member-agent">
+										{m.member_agent()}
+									</FieldLabel>
 									<Select
-										items={sponsors.map((member) => ({
-											value: member.actorId,
-											label: memberLabel(member),
+										items={pickable.map((agent) => ({
+											value: agent.id,
+											label: agent.name,
 										}))}
-										value={sponsorValue || null}
-										disabled={busy || sponsors.length === 0}
-										onValueChange={(value) => value && setSponsorUserId(value)}
+										value={agentId || null}
+										disabled={busy || pickable.length === 0}
+										onValueChange={(value) => {
+											setAgentId(value ?? "");
+											if (fieldErrors.agentId)
+												setFieldErrors({ ...fieldErrors, agentId: undefined });
+											if (error) setError("");
+										}}
 									>
-										<SelectTrigger aria-label={m.member_sponsor()}>
-											<SelectValue />
+										<SelectTrigger
+											id="add-member-agent"
+											aria-label={m.member_agent()}
+											aria-invalid={fieldErrors.agentId ? true : undefined}
+										>
+											<SelectValue placeholder={m.member_agent_none()} />
 										</SelectTrigger>
 										<SelectContent>
 											<SelectGroup>
-												{sponsors.map((member) => (
-													<SelectItem
-														key={member.actorId}
-														value={member.actorId}
-													>
-														{memberLabel(member)}
+												{pickable.map((agent) => (
+													<SelectItem key={agent.id} value={agent.id}>
+														{agent.name}
 													</SelectItem>
 												))}
 											</SelectGroup>
 										</SelectContent>
 									</Select>
-									<p className="text-xs text-muted-foreground">
-										{m.member_sponsor_default()}
-									</p>
+									{fieldErrors.agentId && (
+										<FieldError>{fieldErrors.agentId}</FieldError>
+									)}
 								</Field>
-							</div>
-						</>
-					)}
+								<div className="flex flex-wrap gap-3">
+									<Field className="w-40" data-disabled={busy || undefined}>
+										<FieldLabel htmlFor="add-member-agent-role">
+											{m.member_role()}
+										</FieldLabel>
+										<Select
+											items={roles.map((role) => ({
+												value: role.value,
+												label: role.label(),
+											}))}
+											value={agentRole}
+											disabled={busy}
+											onValueChange={(value) =>
+												value && setAgentRole(value as MemberRole)
+											}
+										>
+											<SelectTrigger
+												id="add-member-agent-role"
+												aria-label={m.member_role()}
+											>
+												<SelectValue />
+											</SelectTrigger>
+											<SelectContent>
+												<SelectGroup>
+													{roles.map((role) => (
+														<SelectItem key={role.value} value={role.value}>
+															{role.label()}
+														</SelectItem>
+													))}
+												</SelectGroup>
+											</SelectContent>
+										</Select>
+									</Field>
+									<Field
+										className="min-w-40 flex-1"
+										data-disabled={busy || sponsors.length === 0 || undefined}
+									>
+										<FieldLabel htmlFor="add-member-sponsor">
+											{m.member_sponsor()}
+										</FieldLabel>
+										<Select
+											items={sponsors.map((member) => ({
+												value: member.actorId,
+												label: memberLabel(member),
+											}))}
+											value={sponsorValue || null}
+											disabled={busy || sponsors.length === 0}
+											onValueChange={(value) =>
+												value && setSponsorUserId(value)
+											}
+										>
+											<SelectTrigger
+												id="add-member-sponsor"
+												aria-label={m.member_sponsor()}
+											>
+												<SelectValue />
+											</SelectTrigger>
+											<SelectContent>
+												<SelectGroup>
+													{sponsors.map((member) => (
+														<SelectItem
+															key={member.actorId}
+															value={member.actorId}
+														>
+															{memberLabel(member)}
+														</SelectItem>
+													))}
+												</SelectGroup>
+											</SelectContent>
+										</Select>
+										<FieldDescription>
+											{m.member_sponsor_default()}
+										</FieldDescription>
+									</Field>
+								</div>
+							</>
+						)}
+					</FieldGroup>
 
-					{error && <FieldError>{error}</FieldError>}
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
 					<DialogFooter>
 						<Button
 							type="button"

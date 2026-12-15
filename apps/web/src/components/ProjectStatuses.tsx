@@ -5,6 +5,7 @@ import {
 	CircleCheckIcon,
 	CircleIcon,
 	CircleXIcon,
+	ContrastIcon,
 	GripVerticalIcon,
 	MoreHorizontalIcon,
 	PencilIcon,
@@ -12,8 +13,27 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import {
+	Card,
+	CardAction,
+	CardContent,
+	CardDescription,
+	CardHeader,
+	CardTitle,
+} from "#/components/ui/card";
 import {
 	Dialog,
 	DialogContent,
@@ -25,11 +45,18 @@ import {
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
-import { Field, FieldError, FieldLabel } from "#/components/ui/field";
+import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import {
+	Field,
+	FieldError,
+	FieldGroup,
+	FieldLabel,
+} from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -52,7 +79,7 @@ import { m } from "#/paraglide/messages";
 
 const types = Object.keys(statusTypeLabels) as StatusType[];
 
-/** The Status type glyph: todo ring, active half-filled circle, done check, canceled x. */
+/** The Status type glyph: todo ring, active half-filled circle (ContrastIcon), done check, canceled x. */
 function StatusTypeIcon({ type }: { type: StatusType }) {
 	const label = statusTypeLabels[type]();
 	return (
@@ -64,19 +91,7 @@ function StatusTypeIcon({ type }: { type: StatusType }) {
 		>
 			{type === "todo" && <CircleIcon className="size-4" aria-hidden="true" />}
 			{type === "active" && (
-				<svg
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					strokeWidth="2"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-					className="size-4"
-					aria-hidden="true"
-				>
-					<circle cx="12" cy="12" r="9" />
-					<path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" />
-				</svg>
+				<ContrastIcon className="size-4" aria-hidden="true" />
 			)}
 			{type === "done" && (
 				<CircleCheckIcon className="size-4" aria-hidden="true" />
@@ -167,76 +182,80 @@ export function ProjectStatuses({
 	}
 
 	return (
-		<section className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<div className="min-w-0">
-					<h2 className="text-base font-medium">{m.status_tab()}</h2>
-					<p className="pt-1 text-sm text-muted-foreground">
-						{m.status_hint()}
-					</p>
-				</div>
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.status_tab()}</CardTitle>
+				<CardDescription>{m.status_hint()}</CardDescription>
 				{canWrite && (
-					<Button type="button" onClick={() => setCreateOpen(true)}>
-						<PlusIcon data-icon="inline-start" />
-						{m.status_new()}
-					</Button>
+					<CardAction>
+						<Button type="button" onClick={() => setCreateOpen(true)}>
+							<PlusIcon data-icon="inline-start" />
+							{m.status_new()}
+						</Button>
+					</CardAction>
 				)}
-			</div>
-			{readOnlyNotice && (
-				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
-					{readOnlyNotice}
-				</p>
-			)}
-			{error && (
-				<p role="alert" className="text-sm text-destructive">
-					{error}
-				</p>
-			)}
+			</CardHeader>
+			<CardContent className="flex flex-col gap-4">
+				{readOnlyNotice && (
+					<Alert>
+						<AlertDescription>{readOnlyNotice}</AlertDescription>
+					</Alert>
+				)}
+				{error && (
+					<Alert variant="destructive">
+						<AlertDescription>{error}</AlertDescription>
+					</Alert>
+				)}
 
-			<ul className="flex flex-col divide-y rounded-xl border">
-				{ordered.length === 0 && (
-					<li className="px-4 py-6 text-center text-sm text-muted-foreground">
-						{m.status_empty()}
-					</li>
+				{ordered.length === 0 ? (
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyTitle>{m.status_empty()}</EmptyTitle>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<ul className="flex flex-col divide-y rounded-xl border">
+						{ordered.map((status, index) => (
+							<StatusRow
+								key={status.id}
+								projectId={projectId}
+								status={status}
+								canWrite={canWrite}
+								busy={busy}
+								first={index === 0}
+								last={index === ordered.length - 1}
+								dragging={draggingId === status.id}
+								dragOver={dragOverId === status.id}
+								onMove={(delta) => moveStatus(index, index + delta)}
+								onEdit={setEditTarget}
+								onDelete={setDeleteTarget}
+								onDragStart={() => setDraggingId(status.id)}
+								onDragEnd={() => {
+									setDraggingId(null);
+									setDragOverId(null);
+								}}
+								onDragOver={(event) => {
+									if (!canWrite) return;
+									event.preventDefault();
+									event.dataTransfer.dropEffect = "move";
+									if (draggingId && draggingId !== status.id)
+										setDragOverId(status.id);
+								}}
+								onDrop={(event) => {
+									if (!canWrite) return;
+									event.preventDefault();
+									const draggedId =
+										event.dataTransfer.getData("text/status-id");
+									const from = ordered.findIndex((row) => row.id === draggedId);
+									if (from >= 0) moveStatus(from, index);
+									setDraggingId(null);
+									setDragOverId(null);
+								}}
+							/>
+						))}
+					</ul>
 				)}
-				{ordered.map((status, index) => (
-					<StatusRow
-						key={status.id}
-						projectId={projectId}
-						status={status}
-						canWrite={canWrite}
-						busy={busy}
-						first={index === 0}
-						last={index === ordered.length - 1}
-						dragging={draggingId === status.id}
-						dragOver={dragOverId === status.id}
-						onMove={(delta) => moveStatus(index, index + delta)}
-						onEdit={setEditTarget}
-						onDelete={setDeleteTarget}
-						onDragStart={() => setDraggingId(status.id)}
-						onDragEnd={() => {
-							setDraggingId(null);
-							setDragOverId(null);
-						}}
-						onDragOver={(event) => {
-							if (!canWrite) return;
-							event.preventDefault();
-							event.dataTransfer.dropEffect = "move";
-							if (draggingId && draggingId !== status.id)
-								setDragOverId(status.id);
-						}}
-						onDrop={(event) => {
-							if (!canWrite) return;
-							event.preventDefault();
-							const draggedId = event.dataTransfer.getData("text/status-id");
-							const from = ordered.findIndex((row) => row.id === draggedId);
-							if (from >= 0) moveStatus(from, index);
-							setDraggingId(null);
-							setDragOverId(null);
-						}}
-					/>
-				))}
-			</ul>
+			</CardContent>
 
 			{canWrite && createOpen && (
 				<StatusFormDialog
@@ -261,41 +280,36 @@ export function ProjectStatuses({
 			)}
 
 			{canWrite && deleteTarget && (
-				<Dialog
+				<AlertDialog
 					open
 					onOpenChange={(open) => {
 						if (!open && !deleting) setDeleteTarget(null);
 					}}
 				>
-					<DialogContent>
-						<DialogHeader>
-							<DialogTitle>{m.status_delete()}</DialogTitle>
-							<DialogDescription>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.status_delete()}</AlertDialogTitle>
+							<AlertDialogDescription>
 								{m.status_delete_confirm({ name: deleteTarget.name })}
-							</DialogDescription>
-						</DialogHeader>
-						<DialogFooter>
-							<Button
-								type="button"
-								variant="outline"
-								disabled={deleting}
-								onClick={() => setDeleteTarget(null)}
-							>
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel disabled={deleting}>
 								{m.cancel()}
-							</Button>
-							<Button
+							</AlertDialogCancel>
+							<AlertDialogAction
 								type="button"
 								variant="destructive"
 								disabled={deleting}
 								onClick={() => void confirmDelete()}
 							>
 								{m.delete()}
-							</Button>
-						</DialogFooter>
-					</DialogContent>
-				</Dialog>
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
 			)}
-		</section>
+		</Card>
 	);
 }
 
@@ -434,7 +448,11 @@ function StatusRow({
 			)}
 			<StatusTypeIcon type={status.type} />
 			{canWrite ? (
-				<div className="flex min-w-0 flex-1 flex-col">
+				<Field
+					data-invalid={inlineError ? true : undefined}
+					data-disabled={disabled || undefined}
+					className="min-w-0 flex-1 gap-1"
+				>
 					<Input
 						aria-label={m.status_name()}
 						aria-invalid={inlineError ? true : undefined}
@@ -451,11 +469,9 @@ function StatusRow({
 						onKeyDown={handleKeyDown}
 					/>
 					{inlineError && (
-						<p role="alert" className="px-1.5 text-xs text-destructive">
-							{inlineError}
-						</p>
+						<FieldError className="px-1.5 text-xs">{inlineError}</FieldError>
 					)}
-				</div>
+				</Field>
 			) : (
 				<span className="min-w-0 flex-1 truncate font-medium">
 					{status.name}
@@ -478,36 +494,40 @@ function StatusRow({
 						<MoreHorizontalIcon />
 					</DropdownMenuTrigger>
 					<DropdownMenuContent align="end">
-						<DropdownMenuItem
-							disabled={disabled}
-							onClick={() => onEdit(status)}
-						>
-							<PencilIcon />
-							{m.edit()}
-						</DropdownMenuItem>
-						<DropdownMenuItem
-							disabled={disabled || first}
-							onClick={() => onMove(-1)}
-						>
-							<ArrowUpIcon />
-							{m.status_move_up()}
-						</DropdownMenuItem>
-						<DropdownMenuItem
-							disabled={disabled || last}
-							onClick={() => onMove(1)}
-						>
-							<ArrowDownIcon />
-							{m.status_move_down()}
-						</DropdownMenuItem>
+						<DropdownMenuGroup>
+							<DropdownMenuItem
+								disabled={disabled}
+								onClick={() => onEdit(status)}
+							>
+								<PencilIcon />
+								{m.edit()}
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								disabled={disabled || first}
+								onClick={() => onMove(-1)}
+							>
+								<ArrowUpIcon />
+								{m.status_move_up()}
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								disabled={disabled || last}
+								onClick={() => onMove(1)}
+							>
+								<ArrowDownIcon />
+								{m.status_move_down()}
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
 						<DropdownMenuSeparator />
-						<DropdownMenuItem
-							variant="destructive"
-							disabled={disabled}
-							onClick={() => onDelete(status)}
-						>
-							<Trash2Icon />
-							{m.status_delete()}
-						</DropdownMenuItem>
+						<DropdownMenuGroup>
+							<DropdownMenuItem
+								variant="destructive"
+								disabled={disabled}
+								onClick={() => onDelete(status)}
+							>
+								<Trash2Icon />
+								{m.status_delete()}
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
 					</DropdownMenuContent>
 				</DropdownMenu>
 			)}
@@ -593,48 +613,62 @@ function StatusFormDialog({
 					</DialogDescription>
 				</DialogHeader>
 				<form onSubmit={submit} className="flex flex-col gap-4">
-					<Field>
-						<FieldLabel htmlFor={inputId}>{m.status_name()}</FieldLabel>
-						<Input
-							id={inputId}
-							value={name}
-							maxLength={50}
-							disabled={busy}
-							aria-invalid={nameError ? true : undefined}
-							onChange={(event) => {
-								setName(event.currentTarget.value);
-								if (nameError) setNameError("");
-								if (error) setError("");
-							}}
-						/>
-						{nameError && <FieldError>{nameError}</FieldError>}
-					</Field>
-					<Field>
-						<FieldLabel>{m.status_type()}</FieldLabel>
-						<Select
-							items={types.map((value) => ({
-								value,
-								label: statusTypeLabels[value](),
-							}))}
-							value={type}
-							disabled={busy}
-							onValueChange={(value) => value && setType(value as StatusType)}
+					<FieldGroup className="gap-4">
+						<Field
+							data-invalid={nameError ? true : undefined}
+							data-disabled={busy || undefined}
 						>
-							<SelectTrigger aria-label={m.status_type()}>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectGroup>
-									{types.map((value) => (
-										<SelectItem key={value} value={value}>
-											{statusTypeLabels[value]()}
-										</SelectItem>
-									))}
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-					</Field>
-					{error && <FieldError>{error}</FieldError>}
+							<FieldLabel htmlFor={inputId}>{m.status_name()}</FieldLabel>
+							<Input
+								id={inputId}
+								value={name}
+								maxLength={50}
+								disabled={busy}
+								aria-invalid={nameError ? true : undefined}
+								onChange={(event) => {
+									setName(event.currentTarget.value);
+									if (nameError) setNameError("");
+									if (error) setError("");
+								}}
+							/>
+							{nameError && <FieldError>{nameError}</FieldError>}
+						</Field>
+						<Field data-disabled={busy || undefined}>
+							<FieldLabel htmlFor={`${inputId}-type`}>
+								{m.status_type()}
+							</FieldLabel>
+							<Select
+								items={types.map((value) => ({
+									value,
+									label: statusTypeLabels[value](),
+								}))}
+								value={type}
+								disabled={busy}
+								onValueChange={(value) => value && setType(value as StatusType)}
+							>
+								<SelectTrigger
+									id={`${inputId}-type`}
+									aria-label={m.status_type()}
+								>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										{types.map((value) => (
+											<SelectItem key={value} value={value}>
+												{statusTypeLabels[value]()}
+											</SelectItem>
+										))}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Field>
+					</FieldGroup>
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
 					<DialogFooter>
 						<Button
 							type="button"
