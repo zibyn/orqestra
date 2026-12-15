@@ -421,6 +421,33 @@ const pillTriggerClass =
 	"h-7 gap-1 rounded-full border-input px-2.5 py-0 text-xs shadow-none data-[size=sm]:h-7";
 const pillLabelClass = "text-muted-foreground";
 
+/** A Field's internal form slot: the server-assigned id is path-safe for TanStack Form. */
+const fieldSlot = (field: TypeField) => field.id;
+
+/** Stored Field values keyed by Field key, translated to internal form slots. */
+function slotFormValues(
+	fields: TypeField[],
+	values: Record<string, unknown>,
+): Record<string, unknown> {
+	const slots: Record<string, unknown> = {};
+	for (const field of fields)
+		if (Object.hasOwn(values, field.key))
+			slots[fieldSlot(field)] = values[field.key];
+	return slots;
+}
+
+/** Internal form slot values, translated back to the Field keys the api takes. */
+function keyedFieldValues(
+	fields: TypeField[],
+	slots: Record<string, unknown>,
+): Record<string, unknown> {
+	const values: Record<string, unknown> = {};
+	for (const field of fields)
+		if (Object.hasOwn(slots, fieldSlot(field)))
+			values[field.key] = slots[fieldSlot(field)];
+	return values;
+}
+
 /** The form rules: a trimmed title, a Type and Status, a date or empty due date, and required custom Fields of the picked Type. */
 function issueSchema(typeFields: TypeFields) {
 	return z
@@ -451,7 +478,7 @@ function issueSchema(typeFields: TypeFields) {
 		})
 		.superRefine((value, ctx) => {
 			for (const field of typeFields[value.typeId] ?? []) {
-				const fieldValue = value.values[field.key];
+				const fieldValue = value.values[fieldSlot(field)];
 				if (
 					field.type === "multi_select" &&
 					fieldValue !== undefined &&
@@ -460,7 +487,7 @@ function issueSchema(typeFields: TypeFields) {
 				) {
 					ctx.addIssue({
 						code: "custom",
-						path: ["values", field.key],
+						path: ["values", fieldSlot(field)],
 						message: m.field_error_invalid(),
 					});
 					continue;
@@ -468,7 +495,7 @@ function issueSchema(typeFields: TypeFields) {
 				if (field.required && fieldMissing(field.type, fieldValue))
 					ctx.addIssue({
 						code: "custom",
-						path: ["values", field.key],
+						path: ["values", fieldSlot(field)],
 						message: m.field_error_required(),
 					});
 			}
@@ -666,7 +693,10 @@ export function IssueForm({
 							}),
 							leadUserId: value.leadUserId ?? undefined,
 							fields: typeFieldsForType.length
-								? issueFieldParams(typeFieldsForType, value.values)
+								? issueFieldParams(
+										typeFieldsForType,
+										keyedFieldValues(typeFieldsForType, value.values),
+									)
 								: undefined,
 						}),
 				);
@@ -694,8 +724,10 @@ export function IssueForm({
 						key === "parentId"
 					)
 						fieldErrors[key] = { message };
-					else if (typeFieldsForType.some((field) => field.key === key))
-						fieldErrors[`values.${key}`] = { message };
+					else {
+						const field = typeFieldsForType.find((item) => item.key === key);
+						if (field) fieldErrors[`values.${fieldSlot(field)}`] = { message };
+					}
 				}
 				formApi.setErrorMap({
 					onSubmit: { form: { message }, fields: fieldErrors },
@@ -707,7 +739,8 @@ export function IssueForm({
 			const titleMissing = !values.title.trim();
 			const missing = (typeFields[values.typeId] ?? []).filter(
 				(field) =>
-					field.required && fieldMissing(field.type, values.values[field.key]),
+					field.required &&
+					fieldMissing(field.type, values.values[fieldSlot(field)]),
 			);
 			const target = titleMissing
 				? "new-issue-title"
@@ -755,7 +788,10 @@ export function IssueForm({
 		form.setFieldValue("statusId", prefill.statusId);
 		form.setFieldValue("priority", prefill.priority);
 		form.setFieldValue("body", prefill.body);
-		form.setFieldValue("values", prefill.values);
+		form.setFieldValue(
+			"values",
+			slotFormValues(typeFields[prefill.typeId] ?? [], prefill.values),
+		);
 		setTypeTouched(
 			prefill.templateId !== null && template?.typeId === prefill.typeId,
 		);
@@ -791,7 +827,7 @@ export function IssueForm({
 		return (
 			<form.Field
 				key={field.id}
-				name={`values.${field.key}` as `values.${string}`}
+				name={`values.${fieldSlot(field)}` as `values.${string}`}
 			>
 				{(formField) => {
 					const isInvalid =
