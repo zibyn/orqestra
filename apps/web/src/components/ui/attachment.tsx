@@ -153,7 +153,10 @@ function AttachmentAction({
       data-slot="attachment-action"
       variant={variant ?? "ghost"}
       size={size}
-      className={cn(className)}
+      className={cn(
+        size === "icon-xs" && "pointer-coarse:size-8",
+        className
+      )}
       {...props}
     />
   )

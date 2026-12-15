@@ -36,7 +36,9 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 			},
 			{
 				name: "viewport",
-				content: "width=device-width, initial-scale=1",
+				// resizes-content keeps the app shell above the keyboard on Android browsers
+				content:
+					"width=device-width, initial-scale=1, interactive-widget=resizes-content",
 			},
 			{
 				title: "Orqestra",

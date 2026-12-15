@@ -120,6 +120,7 @@ export function Composer({
 		fileIds: string[];
 	}>({ issueIds: [], fileIds: [] });
 	const picker = useRef<HTMLInputElement>(null);
+	const textarea = useRef<HTMLTextAreaElement>(null);
 	const skillList = useRef<HTMLDivElement>(null);
 	const [picked, setPicked] = useState<Choice>(initial ?? {});
 	const [error, setError] = useState("");
@@ -148,8 +149,14 @@ export function Composer({
 	const [dismissed, setDismissed] = useState(false);
 	const showSkills = matches.length > 0 && !dismissed;
 	const pick = (name: string) => {
-		setText(`/skill:${name} `);
+		const next = `/skill:${name} `;
+		setText(next);
 		setDismissed(false);
+		// focus within the tap so a touch keyboard reopens, then put the caret after the new text
+		textarea.current?.focus();
+		requestAnimationFrame(() => {
+			textarea.current?.setSelectionRange(next.length, next.length);
+		});
 	};
 	const chips = [
 		...selected.issueIds.map((id) => ({
@@ -172,7 +179,7 @@ export function Composer({
 		}));
 
 	return (
-		<div className="mx-auto w-full max-w-3xl px-4 pb-4">
+		<div className="mx-auto w-full max-w-3xl px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
 			{usedUp && (
 				<Alert variant="destructive" className="mb-2">
 					<AlertDescription>
@@ -256,6 +263,7 @@ export function Composer({
 												<CommandItem
 													key={s.name}
 													value={s.name}
+													className="pointer-coarse:py-2.5"
 													onMouseDown={(e) => e.preventDefault()}
 													onSelect={() => pick(s.name)}
 												>
@@ -275,6 +283,7 @@ export function Composer({
 					</Popover>
 				)}
 				<PromptInputTextarea
+					ref={textarea}
 					aria-label={m.composer_placeholder()}
 					placeholder={m.composer_placeholder()}
 					value={text}
@@ -394,7 +403,7 @@ export function Composer({
 					<InputGroupButton
 						size="icon-sm"
 						variant="outline"
-						className="rounded-full"
+						className="rounded-full pointer-coarse:size-10"
 						aria-label={m.attach_files()}
 						onClick={() => picker.current?.click()}
 					>
@@ -408,7 +417,7 @@ export function Composer({
 										<InputGroupButton
 											size="icon-sm"
 											variant="outline"
-											className="rounded-full"
+											className="rounded-full pointer-coarse:size-10"
 											aria-label={m.reference_add()}
 										/>
 									}
@@ -417,7 +426,7 @@ export function Composer({
 								</DropdownMenuTrigger>
 								<DropdownMenuContent
 									align="start"
-									className="max-h-64 overflow-y-auto"
+									className="max-h-[min(16rem,var(--available-height))] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto"
 								>
 									{references.issues.length > 0 && (
 										<DropdownMenuGroup>
@@ -429,6 +438,7 @@ export function Composer({
 													key={issue.id}
 													checked={selected.issueIds.includes(issue.id)}
 													onCheckedChange={() => toggle("issueIds", issue.id)}
+													className="pointer-coarse:py-2.5"
 												>
 													<span className="truncate">{issue.title}</span>
 												</DropdownMenuCheckboxItem>
@@ -449,6 +459,7 @@ export function Composer({
 														key={file.id}
 														checked={selected.fileIds.includes(file.id)}
 														onCheckedChange={() => toggle("fileIds", file.id)}
+														className="pointer-coarse:py-2.5"
 													>
 														<span className="truncate">{file.name}</span>
 													</DropdownMenuCheckboxItem>
@@ -460,17 +471,18 @@ export function Composer({
 							</DropdownMenu>
 						)}
 					{manyAgents && (
-						<span className="truncate px-2 text-sm text-muted-foreground">
+						<span className="min-w-0 truncate px-1 text-sm text-muted-foreground sm:px-2">
 							{agent.name}
 						</span>
 					)}
 					{/* the message's own picks sit by Send */}
-					<div className="ml-auto flex items-center gap-1">
+					<div className="ml-auto flex min-w-0 items-center gap-1">
 						{options.models.length > 1 && (
 							<PromptInputMenu
 								label={m.agent_models()}
 								value={model.ref}
 								onChange={(ref) => setPicked({ ...picked, model: ref })}
+								shrinkable
 								items={options.models.map((x) => ({
 									value: x.ref,
 									label: x.name,

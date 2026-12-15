@@ -27,8 +27,8 @@ export function PromptInput({
 	...props
 }: ComponentProps<"form">) {
 	return (
-		<form className={className} {...props}>
-			<InputGroup className="h-auto flex-col items-stretch rounded-xl bg-background">
+		<form className={cn("touch-manipulation", className)} {...props}>
+			<InputGroup className="h-auto flex-col items-stretch rounded-2xl bg-background">
 				{children}
 			</InputGroup>
 		</form>
@@ -49,7 +49,10 @@ export function PromptInputHeader({
 	);
 }
 
-/** Enter submits the form; Shift+Enter adds a line. */
+/**
+ * Enter submits the form on a mouse-and-keyboard device; Shift+Enter adds a line.
+ * A touch keyboard has no Shift, so Return adds a line there and Send sends.
+ */
 export function PromptInputTextarea({
 	className,
 	onKeyDown,
@@ -57,14 +60,15 @@ export function PromptInputTextarea({
 }: ComponentProps<typeof InputGroupTextarea>) {
 	return (
 		<InputGroupTextarea
-			className={cn("max-h-48 min-h-16 p-3", className)}
+			className={cn("max-h-32 min-h-16 p-3 sm:max-h-48", className)}
 			onKeyDown={(e) => {
 				onKeyDown?.(e);
 				if (
 					e.key === "Enter" &&
 					!e.shiftKey &&
 					!e.nativeEvent.isComposing &&
-					!e.defaultPrevented
+					!e.defaultPrevented &&
+					!window.matchMedia("(pointer: coarse)").matches
 				) {
 					e.preventDefault();
 					e.currentTarget.form?.requestSubmit();
@@ -82,7 +86,7 @@ export function PromptInputFooter({
 	return (
 		<InputGroupAddon
 			align="block-end"
-			className={cn("gap-1", className)}
+			className={cn("min-w-0 gap-1 pointer-coarse:gap-1.5", className)}
 			{...props}
 		/>
 	);
@@ -95,6 +99,7 @@ export function PromptInputMenu({
 	onChange,
 	items,
 	showLabel,
+	shrinkable,
 }: {
 	label: string;
 	value: string;
@@ -102,6 +107,8 @@ export function PromptInputMenu({
 	items: { value: string; label: string }[];
 	/** Name the pick on the button too, where its value alone says little ("低"). */
 	showLabel?: boolean;
+	/** Let the trigger shrink and truncate its value when the toolbar runs out of room. */
+	shrinkable?: boolean;
 }) {
 	const current = items.find((i) => i.value === value)?.label ?? value;
 	return (
@@ -112,14 +119,26 @@ export function PromptInputMenu({
 						size="sm"
 						variant="ghost"
 						aria-label={`${label}: ${current}`}
+						className={cn(
+							"px-1.5 pointer-coarse:h-10 sm:px-2.5",
+							shrinkable && "min-w-0 shrink",
+						)}
 					/>
 				}
 			>
-				{showLabel && <span className="text-muted-foreground">{label}</span>}
-				<span className="max-w-40 truncate">{current}</span>
+				{showLabel && (
+					<span className="hidden text-muted-foreground sm:inline">
+						{label}
+					</span>
+				)}
+				<span className="min-w-0 max-w-40 truncate">{current}</span>
 				<ChevronDownIcon />
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end" side="top" className="w-auto min-w-40">
+			<DropdownMenuContent
+				align="end"
+				side="top"
+				className="w-auto min-w-40 max-w-[calc(100vw-2rem)]"
+			>
 				<DropdownMenuGroup>
 					<DropdownMenuLabel>{label}</DropdownMenuLabel>
 					<DropdownMenuRadioGroup
@@ -131,6 +150,7 @@ export function PromptInputMenu({
 								key={item.value}
 								value={item.value}
 								closeOnClick
+								className="pointer-coarse:py-2.5"
 							>
 								{item.label}
 							</DropdownMenuRadioItem>
@@ -162,7 +182,7 @@ export function PromptInputSubmit({
 					size="icon-sm"
 					variant="outline"
 					aria-label={m.stop()}
-					className="rounded-full"
+					className="rounded-full pointer-coarse:size-10"
 					onClick={onStop}
 				>
 					<SquareIcon className="fill-current" />
@@ -173,7 +193,7 @@ export function PromptInputSubmit({
 				size="icon-sm"
 				variant="default"
 				aria-label={m.send()}
-				className="rounded-full"
+				className="rounded-full pointer-coarse:size-10"
 				disabled={disabled || busy}
 			>
 				{busy ? <Spinner /> : <ArrowUpIcon />}
