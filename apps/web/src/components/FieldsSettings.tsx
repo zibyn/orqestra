@@ -7,8 +7,27 @@ import {
 	XIcon,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import {
+	Card,
+	CardAction,
+	CardContent,
+	CardDescription,
+	CardHeader,
+	CardTitle,
+} from "#/components/ui/card";
 import {
 	Dialog,
 	DialogContent,
@@ -20,11 +39,19 @@ import {
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
-import { Field, FieldError, FieldLabel } from "#/components/ui/field";
+import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import {
+	Field,
+	FieldDescription,
+	FieldError,
+	FieldGroup,
+	FieldLabel,
+} from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -98,99 +125,108 @@ export function FieldsSettings({
 	}
 
 	return (
-		<section className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<div className="min-w-0">
-					<h2 className="text-base font-medium">{m.field_settings()}</h2>
-					<p className="pt-1 text-sm text-muted-foreground">
-						{m.field_controlled_hint()}
-					</p>
-					<p className="pt-1 text-xs text-muted-foreground">
-						{m.field_hidden_note()}
-					</p>
-				</div>
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.field_settings()}</CardTitle>
+				<CardDescription className="flex flex-col gap-1">
+					<span>{m.field_controlled_hint()}</span>
+					<span className="text-xs">{m.field_hidden_note()}</span>
+				</CardDescription>
 				{canWrite && (
-					<Button type="button" onClick={() => setCreateOpen(true)}>
-						<PlusIcon data-icon="inline-start" />
-						{m.field_new()}
-					</Button>
+					<CardAction>
+						<Button type="button" onClick={() => setCreateOpen(true)}>
+							<PlusIcon data-icon="inline-start" />
+							{m.field_new()}
+						</Button>
+					</CardAction>
 				)}
-			</div>
-			{readOnlyNotice && (
-				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
-					{readOnlyNotice}
-				</p>
-			)}
+			</CardHeader>
+			<CardContent className="flex flex-col gap-4">
+				{readOnlyNotice && (
+					<Alert>
+						<AlertDescription>{readOnlyNotice}</AlertDescription>
+					</Alert>
+				)}
 
-			<ul className="flex flex-col divide-y rounded-xl border">
-				{fields.length === 0 && (
-					<li className="px-4 py-6 text-center text-sm text-muted-foreground">
-						{m.field_none()}
-					</li>
-				)}
-				{fields.map((field) => (
-					<li
-						key={field.id}
-						className="flex flex-wrap items-center gap-2 px-3 py-2"
-					>
-						<span className="min-w-0 flex-1 truncate text-sm font-medium">
-							{field.name}
-						</span>
-						<Badge variant="outline">{field.key}</Badge>
-						<Badge variant="ghost">{fieldTypeLabels[field.type]()}</Badge>
-						{selectTypes.includes(field.type) && (
-							<span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-								<span className="shrink-0">
-									{m.field_options_count({ count: field.options.length })}
+				{fields.length === 0 ? (
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyTitle>{m.field_none()}</EmptyTitle>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<ul className="flex flex-col divide-y rounded-xl border">
+						{fields.map((field) => (
+							<li
+								key={field.id}
+								className="flex flex-wrap items-center gap-2 px-3 py-2"
+							>
+								<span className="min-w-0 flex-1 truncate text-sm font-medium">
+									{field.name}
 								</span>
-								{field.options.length > 0 && (
-									<span className="truncate">
-										·{" "}
-										{field.options
-											.slice(0, 3)
-											.map((option) => option.label)
-											.join(" · ")}
-										{field.options.length > 3 ? " …" : ""}
+								<Badge variant="outline">{field.key}</Badge>
+								<Badge variant="ghost">{fieldTypeLabels[field.type]()}</Badge>
+								{selectTypes.includes(field.type) && (
+									<span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+										<span className="shrink-0">
+											{m.field_options_count({
+												count: field.options.length,
+											})}
+										</span>
+										{field.options.length > 0 && (
+											<span className="truncate">
+												·{" "}
+												{field.options
+													.slice(0, 3)
+													.map((option) => option.label)
+													.join(" · ")}
+												{field.options.length > 3 ? " …" : ""}
+											</span>
+										)}
 									</span>
 								)}
-							</span>
-						)}
-						{canWrite && (
-							<DropdownMenu>
-								<DropdownMenuTrigger
-									render={
-										<Button
-											type="button"
-											variant="ghost"
-											size="icon-sm"
-											aria-label={`${m.field_actions()} ${field.name}`}
-										/>
-									}
-								>
-									<MoreHorizontalIcon />
-								</DropdownMenuTrigger>
-								<DropdownMenuContent align="end">
-									<DropdownMenuItem onClick={() => setEditTarget(field)}>
-										<PencilIcon />
-										{m.edit()}
-									</DropdownMenuItem>
-									<DropdownMenuSeparator />
-									<DropdownMenuItem
-										variant="destructive"
-										onClick={() => {
-											setDeleteError("");
-											setDeleteTarget(field);
-										}}
-									>
-										<Trash2Icon />
-										{m.field_delete()}
-									</DropdownMenuItem>
-								</DropdownMenuContent>
-							</DropdownMenu>
-						)}
-					</li>
-				))}
-			</ul>
+								{canWrite && (
+									<DropdownMenu>
+										<DropdownMenuTrigger
+											render={
+												<Button
+													type="button"
+													variant="ghost"
+													size="icon-sm"
+													aria-label={`${m.field_actions()} ${field.name}`}
+												/>
+											}
+										>
+											<MoreHorizontalIcon />
+										</DropdownMenuTrigger>
+										<DropdownMenuContent align="end">
+											<DropdownMenuGroup>
+												<DropdownMenuItem onClick={() => setEditTarget(field)}>
+													<PencilIcon />
+													{m.edit()}
+												</DropdownMenuItem>
+											</DropdownMenuGroup>
+											<DropdownMenuSeparator />
+											<DropdownMenuGroup>
+												<DropdownMenuItem
+													variant="destructive"
+													onClick={() => {
+														setDeleteError("");
+														setDeleteTarget(field);
+													}}
+												>
+													<Trash2Icon />
+													{m.field_delete()}
+												</DropdownMenuItem>
+											</DropdownMenuGroup>
+										</DropdownMenuContent>
+									</DropdownMenu>
+								)}
+							</li>
+						))}
+					</ul>
+				)}
+			</CardContent>
 
 			{canWrite && createOpen && (
 				<FieldDialog
@@ -215,7 +251,7 @@ export function FieldsSettings({
 			)}
 
 			{canWrite && deleteTarget && (
-				<Dialog
+				<AlertDialog
 					open
 					onOpenChange={(open) => {
 						if (!open && !deleting) {
@@ -224,39 +260,35 @@ export function FieldsSettings({
 						}
 					}}
 				>
-					<DialogContent>
-						<DialogHeader>
-							<DialogTitle>{m.field_delete()}</DialogTitle>
-							<DialogDescription>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.field_delete()}</AlertDialogTitle>
+							<AlertDialogDescription>
 								{m.field_delete_confirm({ name: deleteTarget.name })}
-							</DialogDescription>
-						</DialogHeader>
-						{deleteError && <FieldError>{deleteError}</FieldError>}
-						<DialogFooter>
-							<Button
-								type="button"
-								variant="outline"
-								disabled={deleting}
-								onClick={() => {
-									setDeleteTarget(null);
-									setDeleteError("");
-								}}
-							>
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						{deleteError && (
+							<Alert variant="destructive">
+								<AlertDescription>{deleteError}</AlertDescription>
+							</Alert>
+						)}
+						<AlertDialogFooter>
+							<AlertDialogCancel disabled={deleting}>
 								{m.cancel()}
-							</Button>
-							<Button
+							</AlertDialogCancel>
+							<AlertDialogAction
 								type="button"
 								variant="destructive"
 								disabled={deleting}
 								onClick={() => void confirmDelete()}
 							>
 								{m.delete()}
-							</Button>
-						</DialogFooter>
-					</DialogContent>
-				</Dialog>
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
 			)}
-		</section>
+		</Card>
 	);
 }
 
@@ -408,154 +440,170 @@ function FieldDialog({
 					</DialogDescription>
 				</DialogHeader>
 				<form onSubmit={submit} className="flex flex-col gap-4">
-					<Field>
-						<FieldLabel htmlFor={nameId}>{m.field_name()}</FieldLabel>
-						<Input
-							id={nameId}
-							value={name}
-							maxLength={80}
-							disabled={busy}
-							aria-invalid={nameError ? true : undefined}
-							onChange={(event) => {
-								setName(event.currentTarget.value);
-								if (nameError) setNameError("");
-								if (error) setError("");
-							}}
-						/>
-						{nameError && <FieldError>{nameError}</FieldError>}
-					</Field>
-					<Field>
-						<FieldLabel htmlFor={keyId}>{m.field_key()}</FieldLabel>
-						<Input
-							id={keyId}
-							value={key}
-							maxLength={40}
-							disabled={busy || !!field}
-							aria-invalid={keyError ? true : undefined}
-							onChange={(event) => {
-								setKey(event.currentTarget.value);
-								if (keyError) setKeyError("");
-								if (error) setError("");
-							}}
-						/>
-						<p className="text-xs text-muted-foreground">
-							{m.field_key_hint()}
-						</p>
-						{keyError && <FieldError>{keyError}</FieldError>}
-					</Field>
-					<Field>
-						<FieldLabel>{m.field_type()}</FieldLabel>
-						<Select
-							items={fieldTypes.map((value) => ({
-								value,
-								label: fieldTypeLabels[value](),
-							}))}
-							value={type}
-							disabled={busy}
-							onValueChange={(value) => {
-								if (!value) return;
-								setType(value as FieldType);
-								setOptionsError("");
-								if (error) setError("");
-							}}
+					<FieldGroup className="gap-4">
+						<Field
+							data-invalid={nameError ? true : undefined}
+							data-disabled={busy || undefined}
 						>
-							<SelectTrigger aria-label={m.field_type()}>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectGroup>
-									{fieldTypes.map((value) => (
-										<SelectItem key={value} value={value}>
-											{fieldTypeLabels[value]()}
-										</SelectItem>
-									))}
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-					</Field>
-					{selectTypes.includes(type) && (
-						<Field>
-							<div className="flex items-center justify-between gap-2">
-								<FieldLabel>{m.field_options()}</FieldLabel>
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									disabled={busy}
-									onClick={addRow}
+							<FieldLabel htmlFor={nameId}>{m.field_name()}</FieldLabel>
+							<Input
+								id={nameId}
+								value={name}
+								maxLength={80}
+								disabled={busy}
+								aria-invalid={nameError ? true : undefined}
+								onChange={(event) => {
+									setName(event.currentTarget.value);
+									if (nameError) setNameError("");
+									if (error) setError("");
+								}}
+							/>
+							{nameError && <FieldError>{nameError}</FieldError>}
+						</Field>
+						<Field
+							data-invalid={keyError ? true : undefined}
+							data-disabled={busy || !!field || undefined}
+						>
+							<FieldLabel htmlFor={keyId}>{m.field_key()}</FieldLabel>
+							<Input
+								id={keyId}
+								value={key}
+								maxLength={40}
+								disabled={busy || !!field}
+								aria-invalid={keyError ? true : undefined}
+								onChange={(event) => {
+									setKey(event.currentTarget.value);
+									if (keyError) setKeyError("");
+									if (error) setError("");
+								}}
+							/>
+							<FieldDescription>{m.field_key_hint()}</FieldDescription>
+							{keyError && <FieldError>{keyError}</FieldError>}
+						</Field>
+						<Field data-disabled={busy || undefined}>
+							<FieldLabel htmlFor={`${nameId}-type`}>
+								{m.field_type()}
+							</FieldLabel>
+							<Select
+								items={fieldTypes.map((value) => ({
+									value,
+									label: fieldTypeLabels[value](),
+								}))}
+								value={type}
+								disabled={busy}
+								onValueChange={(value) => {
+									if (!value) return;
+									setType(value as FieldType);
+									setOptionsError("");
+									if (error) setError("");
+								}}
+							>
+								<SelectTrigger
+									id={`${nameId}-type`}
+									aria-label={m.field_type()}
 								>
-									<PlusIcon data-icon="inline-start" />
-									{m.field_option_add()}
-								</Button>
-							</div>
-							<div className="flex flex-col gap-2">
-								{rows.length === 0 && (
-									<p className="text-xs text-muted-foreground">
-										{m.field_options_none()}
-									</p>
-								)}
-								{rows.map((row, index) => (
-									<div key={row.key} className="flex items-center gap-2">
-										<Input
-											type="color"
-											aria-label={`${m.field_option_color()} ${index + 1}`}
-											title={m.field_option_color()}
-											value={row.color || "#64748b"}
-											disabled={busy}
-											className="h-8 w-10 shrink-0 cursor-pointer p-1"
-											onChange={(event) =>
-												updateRow(row.key, {
-													color: event.currentTarget.value,
-												})
-											}
-										/>
-										{row.color && (
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										{fieldTypes.map((value) => (
+											<SelectItem key={value} value={value}>
+												{fieldTypeLabels[value]()}
+											</SelectItem>
+										))}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Field>
+						{selectTypes.includes(type) && (
+							<Field
+								data-invalid={optionsError ? true : undefined}
+								data-disabled={busy || undefined}
+							>
+								<div className="flex items-center justify-between gap-2">
+									<FieldLabel>{m.field_options()}</FieldLabel>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										disabled={busy}
+										onClick={addRow}
+									>
+										<PlusIcon data-icon="inline-start" />
+										{m.field_option_add()}
+									</Button>
+								</div>
+								<div className="flex flex-col gap-2">
+									{rows.length === 0 && (
+										<FieldDescription>
+											{m.field_options_none()}
+										</FieldDescription>
+									)}
+									{rows.map((row, index) => (
+										<div key={row.key} className="flex items-center gap-2">
+											<Input
+												type="color"
+												aria-label={`${m.field_option_color()} ${index + 1}`}
+												title={m.field_option_color()}
+												value={row.color || "#64748b"}
+												disabled={busy}
+												className="h-8 w-10 shrink-0 cursor-pointer p-1"
+												onChange={(event) =>
+													updateRow(row.key, {
+														color: event.currentTarget.value,
+													})
+												}
+											/>
+											{row.color && (
+												<Button
+													type="button"
+													variant="ghost"
+													size="icon-sm"
+													aria-label={`${m.field_option_color_clear()} ${index + 1}`}
+													disabled={busy}
+													onClick={() => updateRow(row.key, { color: "" })}
+												>
+													<XIcon />
+												</Button>
+											)}
+											<Input
+												aria-label={`${m.field_option_label()} ${index + 1}`}
+												placeholder={m.field_option_label()}
+												value={row.label}
+												maxLength={80}
+												disabled={busy}
+												aria-invalid={
+													optionsError && !row.label.trim() ? true : undefined
+												}
+												onChange={(event) =>
+													updateRow(row.key, {
+														label: event.currentTarget.value,
+													})
+												}
+											/>
 											<Button
 												type="button"
 												variant="ghost"
 												size="icon-sm"
-												aria-label={`${m.field_option_color_clear()} ${index + 1}`}
+												aria-label={`${m.field_option_remove()} ${index + 1}`}
 												disabled={busy}
-												onClick={() => updateRow(row.key, { color: "" })}
+												onClick={() => removeRow(row.key)}
 											>
-												<XIcon />
+												<Trash2Icon />
 											</Button>
-										)}
-										<Input
-											aria-label={`${m.field_option_label()} ${index + 1}`}
-											placeholder={m.field_option_label()}
-											value={row.label}
-											maxLength={80}
-											disabled={busy}
-											aria-invalid={
-												optionsError && !row.label.trim() ? true : undefined
-											}
-											onChange={(event) =>
-												updateRow(row.key, {
-													label: event.currentTarget.value,
-												})
-											}
-										/>
-										<Button
-											type="button"
-											variant="ghost"
-											size="icon-sm"
-											aria-label={`${m.field_option_remove()} ${index + 1}`}
-											disabled={busy}
-											onClick={() => removeRow(row.key)}
-										>
-											<Trash2Icon />
-										</Button>
-									</div>
-								))}
-							</div>
-							<p className="text-xs text-muted-foreground">
-								{m.field_options_hint()}
-							</p>
-							{optionsError && <FieldError>{optionsError}</FieldError>}
-						</Field>
+										</div>
+									))}
+								</div>
+								<FieldDescription>{m.field_options_hint()}</FieldDescription>
+								{optionsError && <FieldError>{optionsError}</FieldError>}
+							</Field>
+						)}
+					</FieldGroup>
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
 					)}
-					{error && <FieldError>{error}</FieldError>}
 					<DialogFooter>
 						<Button
 							type="button"
