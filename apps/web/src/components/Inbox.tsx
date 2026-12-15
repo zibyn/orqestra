@@ -1,7 +1,6 @@
 import { Link, useRouter } from "@tanstack/react-router";
 import { CheckCheckIcon, InboxIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
-import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	Empty,
@@ -53,13 +52,11 @@ const all = "all";
 export function InboxView({
 	items,
 	projects,
-	titles,
 	filter,
 	onFilter,
 }: {
 	items: AttentionItem[];
 	projects: { id: string; name: string }[];
-	titles: Record<string, string>;
 	filter: InboxFilter;
 	onFilter: (filter: InboxFilter) => void;
 }) {
@@ -255,9 +252,11 @@ export function InboxView({
 								key={item.id}
 								item={item}
 								projectName={
-									item.projectId ? projectNames.get(item.projectId) : undefined
+									item.projectName ??
+									(item.projectId
+										? projectNames.get(item.projectId)
+										: undefined)
 								}
-								title={inboxTitle(item, titles)}
 								locale={locale}
 							/>
 						))}
@@ -278,29 +277,26 @@ export function InboxView({
 	);
 }
 
-/** The Issue or Conversation title an Attention is about, when the loader found it. */
-function inboxTitle(item: AttentionItem, titles: Record<string, string>) {
-	if (item.subjectKind === "issue") return titles[`issue:${item.subjectId}`];
-	if (item.issueId) return titles[`issue:${item.issueId}`];
-	if (item.conversationId) return titles[`conversation:${item.conversationId}`];
-	return titles[`${item.subjectKind}:${item.subjectId}`];
-}
-
-/** One Attention: why it was recorded, its subject, the Project and when; opening it marks it read. */
+/** One Attention: who did what, its Issue or Conversation, the Project and when; opening it marks it read. */
 function InboxRow({
 	item,
 	projectName,
-	title,
 	locale,
 }: {
 	item: AttentionItem;
 	projectName?: string;
-	title?: string;
 	locale: string;
 }) {
 	const router = useRouter();
 	const timeZone = useTimeZone();
 	const unread = !item.readAt;
+	const actorName =
+		item.actorName ??
+		(item.actorKind === "system" ? m.inbox_actor_system() : item.actorId);
+	const title =
+		item.issueNumber !== null && item.issueTitle !== null
+			? `#${item.issueNumber} ${item.issueTitle}`
+			: (item.conversationTitle ?? m.untitled_conversation());
 	const body = (
 		<>
 			<span
@@ -310,25 +306,20 @@ function InboxRow({
 				)}
 			/>
 			<ItemContent className="min-w-0 gap-1">
-				<ItemTitle className="flex-wrap">
-					{attentionReasonLabels[item.reason]()}
-					<Badge variant="outline" title={item.actorId}>
-						{item.actorKind === "agent"
-							? m.inbox_actor_agent()
-							: item.actorKind === "user"
-								? m.inbox_actor_user()
-								: m.inbox_actor_system()}
-					</Badge>
+				<ItemTitle className="flex-wrap items-baseline gap-x-1.5">
+					<span className="font-medium">{actorName}</span>
+					<span className="text-muted-foreground">
+						{attentionReasonLabels[item.reason]()}
+					</span>
 				</ItemTitle>
 				<ItemDescription className="truncate">
-					{title ?? m.untitled_conversation()}
+					{title}
 					{projectName ? ` · ${projectName}` : ""}
 				</ItemDescription>
 			</ItemContent>
 			<time className="shrink-0 text-xs text-muted-foreground">
 				{threadTime(item.createdAt, locale, timeZone)}
 			</time>
-			{unread && <Badge variant="default">{m.inbox_unread()}</Badge>}
 		</>
 	);
 

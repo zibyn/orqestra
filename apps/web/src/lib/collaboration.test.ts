@@ -25,8 +25,13 @@ const attention = (
 	conversationId: null,
 	messageId: null,
 	issueId: "i1",
+	projectName: "Project",
+	issueNumber: 1,
+	issueTitle: `Issue ${id}`,
+	conversationTitle: null,
 	actorKind: "user",
 	actorId: "u1",
+	actorName: "User",
 	readAt: read ? "2026-01-01T00:00:00.000Z" : null,
 	createdAt: "2026-01-01T00:00:00.000Z",
 });
