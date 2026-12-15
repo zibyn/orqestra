@@ -597,6 +597,7 @@ function AddMemberDialog({
 					<DialogDescription>{m.member_add_hint()}</DialogDescription>
 				</DialogHeader>
 				<form
+					noValidate
 					onSubmit={(event) => {
 						event.preventDefault();
 						if (!isSubmitting) void form.handleSubmit();

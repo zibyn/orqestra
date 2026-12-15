@@ -385,7 +385,6 @@ export function TaskForm({
 									<Input
 										id="task-name"
 										name={field.name}
-										required
 										maxLength={100}
 										value={field.state.value}
 										onBlur={field.handleBlur}
@@ -409,7 +408,6 @@ export function TaskForm({
 									<Textarea
 										id="task-prompt"
 										name={field.name}
-										required
 										className="min-h-28"
 										value={field.state.value}
 										onBlur={field.handleBlur}
@@ -537,7 +535,6 @@ export function TaskForm({
 												type="datetime-local"
 												aria-label={m.task_once()}
 												aria-invalid={isInvalid}
-												required
 												value={field.state.value}
 												onBlur={field.handleBlur}
 												onChange={(e) =>
@@ -562,8 +559,6 @@ export function TaskForm({
 													type="number"
 													aria-label={m.task_every()}
 													aria-invalid={isInvalid}
-													min={1}
-													required
 													className="w-24"
 													value={field.state.value}
 													onBlur={field.handleBlur}
@@ -607,7 +602,6 @@ export function TaskForm({
 												aria-label={m.task_cron()}
 												aria-invalid={isInvalid}
 												className="font-mono"
-												required
 												value={field.state.value}
 												onBlur={field.handleBlur}
 												onChange={(e) =>
