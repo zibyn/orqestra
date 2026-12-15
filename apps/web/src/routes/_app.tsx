@@ -1,6 +1,7 @@
 import { createFileRoute, Outlet } from "@tanstack/react-router";
 import { AppSidebar } from "#/components/AppSidebar";
 import { CommandMenuProvider } from "#/components/CommandMenu";
+import { RouteError, RoutePending } from "#/components/RouteState";
 import {
 	SidebarInset,
 	SidebarProvider,
@@ -36,6 +37,8 @@ export const Route = createFileRoute("/_app")({
 			attention: attention.items.length,
 		};
 	},
+	pendingComponent: RoutePending,
+	errorComponent: RouteError,
 	component: AppLayout,
 });
 
