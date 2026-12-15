@@ -1,4 +1,5 @@
 import { slugify } from "@orqestra/agents/shared";
+import { useForm, useSelector } from "@tanstack/react-form";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import {
 	CheckCircle2Icon,
@@ -11,6 +12,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
 import {
 	ConsolePage,
 	DeleteButton,
@@ -21,6 +23,16 @@ import {
 	useSheet,
 } from "#/components/ConsolePage";
 import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -48,7 +60,9 @@ import {
 	TableRow,
 } from "#/components/ui/table";
 import { api, ok } from "#/lib/api";
-import { errorText, saved, saveErrorTexts } from "#/lib/save-errors";
+import { formErrorMessage, formErrors } from "#/lib/form-errors";
+import { errorText, saved } from "#/lib/save-errors";
+import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -82,6 +96,7 @@ function McpServers() {
 	const [error, setError] = useState("");
 	// the connection test of the server saved last, shown under its row
 	const [tested, setTested] = useState<{ id: string; result: McpTestResult }>();
+	const [confirming, setConfirming] = useState<string>();
 
 	async function act(key: string, action: () => Promise<unknown>) {
 		setBusy(key);
@@ -163,12 +178,7 @@ function McpServers() {
 									<DeleteButton
 										busy={busy === `delete-${s.id}`}
 										disabled={!!busy}
-										onClick={() => {
-											if (confirm(m.delete_mcp_server_confirm()))
-												void act(`delete-${s.id}`, () =>
-													ok(api().api["mcp-servers"]({ id: s.id }).delete()),
-												);
-										}}
+										onClick={() => setConfirming(s.id)}
 									/>
 								</>
 							)
@@ -200,11 +210,16 @@ function McpServers() {
 					</Item>
 				))}
 			</ItemList>
-			<FieldError>{error}</FieldError>
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
 			<FormSheet
 				open={sheet.open}
 				onClose={sheet.close}
 				title={sheet.item?.name ?? m.add_mcp_server()}
+				description={<span className="sr-only">{m.mcp_servers_hint()}</span>}
 			>
 				<McpServerForm
 					existing={sheet.item}
@@ -214,8 +229,149 @@ function McpServers() {
 					}}
 				/>
 			</FormSheet>
+			<AlertDialog
+				open={confirming !== undefined}
+				onOpenChange={(open) => {
+					if (!open) setConfirming(undefined);
+				}}
+			>
+				{confirming !== undefined && (
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.delete()}</AlertDialogTitle>
+							<AlertDialogDescription>
+								{m.delete_mcp_server_confirm()}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+							<AlertDialogAction
+								variant="destructive"
+								onClick={() => {
+									const id = confirming;
+									setConfirming(undefined);
+									void act(`delete-${id}`, () =>
+										ok(api().api["mcp-servers"]({ id }).delete()),
+									);
+								}}
+							>
+								{m.delete()}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				)}
+			</AlertDialog>
 		</ConsolePage>
 	);
+}
+
+type HeaderDraft = { name: string; value: string };
+type GitDraft = { host: string; username: string; tokenEnv: string };
+
+const hostPattern = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/;
+const usernamePattern = /^[A-Za-z0-9._-]+$/;
+// as the api checks it: none orrery or git's config uses
+const tokenEnvPattern =
+	/^(?!(LD_|ORRERY_|GIT_CONFIG_)|(PATH|HOME)$)[A-Z_][A-Z0-9_]*$/;
+const mcpIdPattern = /^[a-z0-9][a-z0-9-]*$/;
+
+function mcpSchema(existing?: McpServer) {
+	const positiveInt = (value: string, ctx: z.RefinementCtx) => {
+		if (value === "") return;
+		const n = Number(value);
+		if (!Number.isInteger(n) || n < 1)
+			ctx.addIssue({ code: "custom", message: m.field_error_invalid() });
+	};
+	return z.object({
+		name: z.string().superRefine((value, ctx) => {
+			if (!value.trim())
+				ctx.addIssue({ code: "custom", message: m.save_required() });
+		}),
+		id: z.string().superRefine((value, ctx) => {
+			if (!value) ctx.addIssue({ code: "custom", message: m.save_required() });
+			else if (!mcpIdPattern.test(value))
+				ctx.addIssue({ code: "custom", message: m.save_id_invalid() });
+		}),
+		url: z.string().superRefine((value, ctx) => {
+			if (!value.trim()) {
+				ctx.addIssue({ code: "custom", message: m.save_required() });
+				return;
+			}
+			if (
+				!/^https?:\/\//.test(value) ||
+				!z.url({ protocol: /^https?$/ }).safeParse(value).success
+			)
+				ctx.addIssue({ code: "custom", message: m.field_error_invalid() });
+		}),
+		requestsPerMinute: z.string().superRefine(positiveInt),
+		burst: z.string().superRefine(positiveInt),
+		headers: z
+			.array(z.object({ name: z.string(), value: z.string() }))
+			.superRefine((headers, ctx) => {
+				headers.forEach((header, index) => {
+					if (!header.name.trim())
+						ctx.addIssue({
+							code: "custom",
+							message: m.save_required(),
+							path: [index, "name"],
+						});
+					const stored = existing?.headers.find((h) => h.name === header.name);
+					if (!header.value && !stored?.readable)
+						ctx.addIssue({
+							code: "custom",
+							message: m.save_required(),
+							path: [index, "value"],
+						});
+				});
+			}),
+		clientId: z.string(),
+		clientSecret: z.string(),
+		git: z
+			.object({
+				host: z.string(),
+				username: z.string(),
+				tokenEnv: z.string(),
+			})
+			.superRefine((git, ctx) => {
+				if (!(git.host || git.username || git.tokenEnv)) return;
+				if (!git.host)
+					ctx.addIssue({
+						code: "custom",
+						message: m.save_required(),
+						path: ["host"],
+					});
+				else if (!hostPattern.test(git.host))
+					ctx.addIssue({
+						code: "custom",
+						message: m.field_error_invalid(),
+						path: ["host"],
+					});
+				if (!git.username)
+					ctx.addIssue({
+						code: "custom",
+						message: m.save_required(),
+						path: ["username"],
+					});
+				else if (!usernamePattern.test(git.username))
+					ctx.addIssue({
+						code: "custom",
+						message: m.field_error_invalid(),
+						path: ["username"],
+					});
+				if (!git.tokenEnv)
+					ctx.addIssue({
+						code: "custom",
+						message: m.save_required(),
+						path: ["tokenEnv"],
+					});
+				else if (!tokenEnvPattern.test(git.tokenEnv))
+					ctx.addIssue({
+						code: "custom",
+						message: m.field_error_invalid(),
+						path: ["tokenEnv"],
+					});
+			}),
+	});
 }
 
 /** Adds an MCP Server or edits `existing`; a blank header value keeps the stored one. */
@@ -228,121 +384,184 @@ function McpServerForm({
 }) {
 	const { callbackUrl } = Route.useLoaderData();
 	const router = useRouter();
-	const [name, setName] = useState(existing?.name ?? "");
-	const [id, setId] = useState(existing?.id ?? "");
 	const [idEdited, setIdEdited] = useState(false);
-	const [url, setUrl] = useState(existing?.url ?? "");
-	const [requestsPerMinute, setRequestsPerMinute] = useState(
-		existing?.requestsPerMinute?.toString() ?? "",
-	);
-	const [burst, setBurst] = useState(existing?.burst?.toString() ?? "");
-	const [headers, setHeaders] = useState(
-		() => existing?.headers.map((h) => ({ name: h.name, value: "" })) ?? [],
-	);
-	const [clientId, setClientId] = useState(existing?.oauthClientId ?? "");
-	const [clientSecret, setClientSecret] = useState("");
-	const [git, setGit] = useState(
-		existing?.git ?? { host: "", username: "", tokenEnv: "" },
-	);
-	// all three or none
-	const gitSet = !!(git.host || git.username || git.tokenEnv);
 	const [advancedOpen, setAdvancedOpen] = useState(
 		!!existing?.oauthClientId || !!existing?.headers.length || !!existing?.git,
 	);
-	const [busy, setBusy] = useState(false);
-	const [errors, setErrors] = useState<Record<string, string>>({});
-	const fieldId = (field: string) => `mcp-${existing?.id ?? "new"}-${field}`;
-	const setHeader = (i: number, fields: Partial<(typeof headers)[number]>) =>
-		setHeaders(headers.map((h, j) => (j === i ? { ...h, ...fields } : h)));
-
-	async function save() {
-		setBusy(true);
-		try {
-			const result = await saveMcpServer({
-				id,
-				create: !existing,
-				name,
-				url,
-				enabled: existing?.enabled ?? true,
-				oauthClientId: clientId,
-				oauthClientSecret: clientSecret,
-				headers,
-				git: gitSet ? git : null,
-				requestsPerMinute:
-					requestsPerMinute === "" ? null : Number(requestsPerMinute),
-				burst: burst === "" ? null : Number(burst),
-			});
-			setErrors(saveErrorTexts(result.errors));
-			if (result.errors.id || result.errors.headers || result.errors.git)
-				setAdvancedOpen(true);
-			if (!Object.keys(result.errors).length) {
+	const form = useForm({
+		defaultValues: {
+			name: existing?.name ?? "",
+			id: existing?.id ?? "",
+			url: existing?.url ?? "",
+			requestsPerMinute: existing?.requestsPerMinute?.toString() ?? "",
+			burst: existing?.burst?.toString() ?? "",
+			headers: existing?.headers.map((h) => ({
+				name: h.name,
+				value: "",
+			})) as HeaderDraft[],
+			clientId: existing?.oauthClientId ?? "",
+			clientSecret: "",
+			git: (existing?.git
+				? { ...existing.git }
+				: { host: "", username: "", tokenEnv: "" }) as GitDraft,
+		},
+		validators: { onSubmit: mcpSchema(existing) },
+		onSubmit: async ({ value, formApi }) => {
+			const gitSet = !!(
+				value.git.host ||
+				value.git.username ||
+				value.git.tokenEnv
+			);
+			try {
+				const result = await saveMcpServer({
+					id: value.id,
+					create: !existing,
+					name: value.name,
+					url: value.url,
+					enabled: existing?.enabled ?? true,
+					oauthClientId: value.clientId,
+					oauthClientSecret: value.clientSecret,
+					headers: value.headers,
+					git: gitSet ? value.git : null,
+					requestsPerMinute:
+						value.requestsPerMinute === ""
+							? null
+							: Number(value.requestsPerMinute),
+					burst: value.burst === "" ? null : Number(value.burst),
+				});
+				if (Object.keys(result.errors).length) {
+					if (result.errors.id || result.errors.headers || result.errors.git)
+						setAdvancedOpen(true);
+					formApi.setErrorMap({ onSubmit: formErrors(result.errors) });
+					return;
+				}
 				await router.invalidate();
-				onSaved(id, result.test);
+				onSaved(value.id, result.test);
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: { form: { message: errorText(e) }, fields: {} },
+				});
 			}
-		} catch (e) {
-			setErrors({ "": errorText(e) });
-		} finally {
-			setBusy(false);
-		}
-	}
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+	const name = useSelector(form.store, (state) => state.values.name);
+	const id = useSelector(form.store, (state) => state.values.id);
+	const fieldId = (field: string) => `mcp-${existing?.id ?? "new"}-${field}`;
 
 	return (
 		<SheetForm
-			onSubmit={() => void save()}
-			busy={busy}
+			onSubmit={() => {
+				if (!isSubmitting) void form.handleSubmit();
+			}}
+			busy={isSubmitting}
 			submitLabel={existing ? m.save() : m.add_mcp_server()}
 		>
 			<FieldGroup className="gap-5">
-				<Field>
-					<FieldLabel htmlFor={fieldId("name")}>
-						{m.mcp_server_name()}
-					</FieldLabel>
-					<Input
-						id={fieldId("name")}
-						required
-						value={name}
-						onChange={(e) => {
-							setName(e.target.value);
-							if (!existing && !idEdited) setId(slugify(e.target.value));
-						}}
-					/>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={fieldId("url")}>{m.mcp_server_url()}</FieldLabel>
-					<Input
-						id={fieldId("url")}
-						type="url"
-						required
-						pattern="https?://.*"
-						value={url}
-						onChange={(e) => setUrl(e.target.value)}
-					/>
-					<FieldDescription>{m.mcp_auth_detected_hint()}</FieldDescription>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={fieldId("rpm")}>
-						{m.requests_per_minute()}
-					</FieldLabel>
-					<Input
-						id={fieldId("rpm")}
-						type="number"
-						min={1}
-						value={requestsPerMinute}
-						onChange={(e) => setRequestsPerMinute(e.target.value)}
-					/>
-					<FieldDescription>{m.requests_per_minute_hint()}</FieldDescription>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={fieldId("burst")}>{m.burst()}</FieldLabel>
-					<Input
-						id={fieldId("burst")}
-						type="number"
-						min={1}
-						value={burst}
-						onChange={(e) => setBurst(e.target.value)}
-					/>
-					<FieldDescription>{m.burst_hint()}</FieldDescription>
-				</Field>
+				<form.Field name="name">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor={fieldId("name")}>
+									{m.mcp_server_name()}
+								</FieldLabel>
+								<Input
+									id={fieldId("name")}
+									name={field.name}
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => {
+										field.handleChange(e.currentTarget.value);
+										if (!existing && !idEdited)
+											form.setFieldValue("id", slugify(e.currentTarget.value));
+									}}
+									aria-invalid={isInvalid}
+								/>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				<form.Field name="url">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor={fieldId("url")}>
+									{m.mcp_server_url()}
+								</FieldLabel>
+								<Input
+									id={fieldId("url")}
+									name={field.name}
+									type="text"
+									inputMode="url"
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => field.handleChange(e.currentTarget.value)}
+									aria-invalid={isInvalid}
+								/>
+								<FieldDescription>
+									{m.mcp_auth_detected_hint()}
+								</FieldDescription>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				<form.Field name="requestsPerMinute">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor={fieldId("rpm")}>
+									{m.requests_per_minute()}
+								</FieldLabel>
+								<Input
+									id={fieldId("rpm")}
+									name={field.name}
+									type="number"
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => field.handleChange(e.currentTarget.value)}
+									aria-invalid={isInvalid}
+								/>
+								<FieldDescription>
+									{m.requests_per_minute_hint()}
+								</FieldDescription>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				<form.Field name="burst">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor={fieldId("burst")}>{m.burst()}</FieldLabel>
+								<Input
+									id={fieldId("burst")}
+									name={field.name}
+									type="number"
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => field.handleChange(e.currentTarget.value)}
+									aria-invalid={isInvalid}
+								/>
+								<FieldDescription>{m.burst_hint()}</FieldDescription>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
 				{/* only a per-User OAuth server has Connections to lose */}
 				{existing?.auth === "oauth" && (
 					<Alert>
@@ -354,35 +573,48 @@ function McpServerForm({
 					open={advancedOpen || (!existing && !!name && !id)}
 					onOpenChange={setAdvancedOpen}
 				>
-					<CollapsibleTrigger className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+					<CollapsibleTrigger className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground [&_svg]:size-4">
 						<ChevronDownIcon
-							className={`size-4 transition-transform ${advancedOpen ? "" : "-rotate-90"}`}
+							className={cn(
+								"transition-transform",
+								!advancedOpen && "-rotate-90",
+							)}
 						/>
 						{m.mcp_advanced()}
 					</CollapsibleTrigger>
-					<CollapsibleContent className="flex flex-col gap-5 pt-4">
-						<Field data-invalid={!!errors.id || undefined}>
-							<FieldLabel htmlFor={fieldId("id")}>
-								{m.mcp_server_id()}
-							</FieldLabel>
-							<Input
-								id={fieldId("id")}
-								required
-								disabled={!!existing}
-								className="font-mono"
-								aria-invalid={!!errors.id || undefined}
-								pattern="[a-z0-9][a-z0-9\-]*"
-								value={id}
-								onChange={(e) => {
-									setId(e.target.value);
-									setIdEdited(true);
-								}}
-							/>
-							{!existing && (
-								<FieldDescription>{m.mcp_server_id_hint()}</FieldDescription>
-							)}
-							<FieldError>{errors.id}</FieldError>
-						</Field>
+					<CollapsibleContent keepMounted className="flex flex-col gap-5 pt-4">
+						<form.Field name="id">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field data-invalid={isInvalid}>
+										<FieldLabel htmlFor={fieldId("id")}>
+											{m.mcp_server_id()}
+										</FieldLabel>
+										<Input
+											id={fieldId("id")}
+											name={field.name}
+											disabled={!!existing}
+											className="font-mono"
+											value={field.state.value}
+											onBlur={field.handleBlur}
+											onChange={(e) => {
+												field.handleChange(e.currentTarget.value);
+												setIdEdited(true);
+											}}
+											aria-invalid={isInvalid}
+										/>
+										{!existing && (
+											<FieldDescription>
+												{m.mcp_server_id_hint()}
+											</FieldDescription>
+										)}
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
 						<FieldSet className="gap-3">
 							<FieldLegend variant="label">{m.mcp_oauth_client()}</FieldLegend>
 							<FieldDescription>{m.mcp_oauth_client_hint()}</FieldDescription>
@@ -410,79 +642,117 @@ function McpServerForm({
 									</Button>
 								</div>
 							</Field>
-							<Field>
-								<FieldLabel htmlFor={fieldId("client-id")}>
-									{m.mcp_oauth_client_id()}
-								</FieldLabel>
-								<Input
-									id={fieldId("client-id")}
-									className="font-mono"
-									value={clientId}
-									onChange={(e) => setClientId(e.target.value)}
-								/>
-							</Field>
-							<Field>
-								<FieldLabel htmlFor={fieldId("client-secret")}>
-									{m.mcp_oauth_client_secret()}
-								</FieldLabel>
-								<Input
-									id={fieldId("client-secret")}
-									type="password"
-									autoComplete="off"
-									placeholder={
-										existing?.oauthClientSecret?.readable
-											? m.mcp_oauth_client_secret_set()
-											: undefined
-									}
-									value={clientSecret}
-									onChange={(e) => setClientSecret(e.target.value)}
-								/>
-							</Field>
+							<form.Field name="clientId">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field data-invalid={isInvalid}>
+											<FieldLabel htmlFor={fieldId("client-id")}>
+												{m.mcp_oauth_client_id()}
+											</FieldLabel>
+											<Input
+												id={fieldId("client-id")}
+												name={field.name}
+												className="font-mono"
+												value={field.state.value}
+												onBlur={field.handleBlur}
+												onChange={(e) =>
+													field.handleChange(e.currentTarget.value)
+												}
+												aria-invalid={isInvalid}
+											/>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
+							<form.Field name="clientSecret">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field data-invalid={isInvalid}>
+											<FieldLabel htmlFor={fieldId("client-secret")}>
+												{m.mcp_oauth_client_secret()}
+											</FieldLabel>
+											<Input
+												id={fieldId("client-secret")}
+												name={field.name}
+												type="password"
+												autoComplete="off"
+												placeholder={
+													existing?.oauthClientSecret?.readable
+														? m.mcp_oauth_client_secret_set()
+														: undefined
+												}
+												value={field.state.value}
+												onBlur={field.handleBlur}
+												onChange={(e) =>
+													field.handleChange(e.currentTarget.value)
+												}
+												aria-invalid={isInvalid}
+											/>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
 						</FieldSet>
 						<FieldSet className="gap-3">
 							<FieldLegend variant="label">{m.mcp_git_host()}</FieldLegend>
 							<FieldDescription>{m.mcp_git_host_hint()}</FieldDescription>
-							{(
-								[
-									[
-										"host",
-										m.mcp_git_host_name(),
-										"github.com",
-										"[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?(:[0-9]{1,5})?",
-									],
-									[
-										"username",
-										m.mcp_git_username(),
-										"x-access-token",
-										"[A-Za-z0-9._\\-]+",
-									],
-									[
-										"tokenEnv",
-										m.mcp_git_token_env(),
-										"GH_TOKEN",
-										// as the api checks it: none orrery or git's config uses
-										"(?!(LD_|ORRERY_|GIT_CONFIG_)|(PATH|HOME)$)[A-Z_][A-Z0-9_]*",
-									],
-								] as const
-							).map(([field, label, placeholder, pattern]) => (
-								<Field key={field}>
-									<FieldLabel htmlFor={fieldId(`git-${field}`)}>
-										{label}
-									</FieldLabel>
-									<Input
-										id={fieldId(`git-${field}`)}
-										className="font-mono"
-										required={gitSet}
-										pattern={pattern}
-										placeholder={placeholder}
-										value={git[field]}
-										onChange={(e) =>
-											setGit({ ...git, [field]: e.target.value })
-										}
-									/>
-								</Field>
-							))}
-							<FieldError>{errors.git}</FieldError>
+							<form.Field name="git">
+								{(gitField) => {
+									const gitInvalid =
+										gitField.state.meta.isTouched &&
+										!gitField.state.meta.isValid;
+									return (
+										<>
+											{(
+												[
+													["host", m.mcp_git_host_name(), "github.com"],
+													["username", m.mcp_git_username(), "x-access-token"],
+													["tokenEnv", m.mcp_git_token_env(), "GH_TOKEN"],
+												] as const
+											).map(([key, label, placeholder]) => (
+												<form.Field key={key} name={`git.${key}`}>
+													{(field) => {
+														const isInvalid =
+															field.state.meta.isTouched &&
+															!field.state.meta.isValid;
+														return (
+															<Field data-invalid={isInvalid}>
+																<FieldLabel htmlFor={fieldId(`git-${key}`)}>
+																	{label}
+																</FieldLabel>
+																<Input
+																	id={fieldId(`git-${key}`)}
+																	name={field.name}
+																	className="font-mono"
+																	placeholder={placeholder}
+																	value={field.state.value}
+																	onBlur={field.handleBlur}
+																	onChange={(e) =>
+																		field.handleChange(e.currentTarget.value)
+																	}
+																	aria-invalid={isInvalid}
+																/>
+																<FieldError errors={field.state.meta.errors} />
+															</Field>
+														);
+													}}
+												</form.Field>
+											))}
+											{gitField.state.meta.errors.length > 0 && (
+												<Field data-invalid={gitInvalid || undefined}>
+													<FieldError errors={gitField.state.meta.errors} />
+												</Field>
+											)}
+										</>
+									);
+								}}
+							</form.Field>
 						</FieldSet>
 						<FieldSet className="gap-3">
 							<FieldLegend variant="label">{m.mcp_headers()}</FieldLegend>
@@ -490,64 +760,117 @@ function McpServerForm({
 							{existing && (
 								<FieldDescription>{m.mcp_headers_hint()}</FieldDescription>
 							)}
-							{headers.map((h, i) => {
-								const stored = existing?.headers.find((s) => s.name === h.name);
-								return (
-									// biome-ignore lint/suspicious/noArrayIndexKey: rows have no id until saved
-									<div key={i} className="flex items-center gap-2">
-										<Input
-											aria-label={m.header_name()}
-											placeholder={m.header_name()}
-											className="w-40 font-mono"
-											required
-											value={h.name}
-											onChange={(e) => setHeader(i, { name: e.target.value })}
-										/>
-										<Input
-											aria-label={m.header_value()}
-											type="password"
-											autoComplete="off"
-											className="flex-1"
-											required={!stored?.readable}
-											placeholder={
-												stored?.readable
-													? m.header_value_set()
-													: m.header_value()
-											}
-											value={h.value}
-											onChange={(e) => setHeader(i, { value: e.target.value })}
-										/>
+							<form.Field name="headers">
+								{(headersField) => (
+									<>
+										{headersField.state.value.map((h, i) => {
+											const stored = existing?.headers.find(
+												(s) => s.name === h.name,
+											);
+											return (
+												// biome-ignore lint/suspicious/noArrayIndexKey: rows have no id until saved
+												<div key={i} className="flex items-start gap-2">
+													<form.Field name={`headers[${i}].name`}>
+														{(field) => {
+															const isInvalid =
+																field.state.meta.isTouched &&
+																!field.state.meta.isValid;
+															return (
+																<Field
+																	data-invalid={isInvalid}
+																	className="w-40"
+																>
+																	<Input
+																		aria-label={m.header_name()}
+																		placeholder={m.header_name()}
+																		className="font-mono"
+																		value={field.state.value}
+																		onBlur={field.handleBlur}
+																		onChange={(e) =>
+																			field.handleChange(e.currentTarget.value)
+																		}
+																		aria-invalid={isInvalid}
+																	/>
+																	<FieldError
+																		errors={field.state.meta.errors}
+																	/>
+																</Field>
+															);
+														}}
+													</form.Field>
+													<form.Field name={`headers[${i}].value`}>
+														{(field) => {
+															const isInvalid =
+																field.state.meta.isTouched &&
+																!field.state.meta.isValid;
+															return (
+																<Field
+																	data-invalid={isInvalid}
+																	className="flex-1"
+																>
+																	<Input
+																		aria-label={m.header_value()}
+																		type="password"
+																		autoComplete="off"
+																		placeholder={
+																			stored?.readable
+																				? m.header_value_set()
+																				: m.header_value()
+																		}
+																		value={field.state.value}
+																		onBlur={field.handleBlur}
+																		onChange={(e) =>
+																			field.handleChange(e.currentTarget.value)
+																		}
+																		aria-invalid={isInvalid}
+																	/>
+																	<FieldError
+																		errors={field.state.meta.errors}
+																	/>
+																</Field>
+															);
+														}}
+													</form.Field>
+													<Button
+														type="button"
+														size="icon-sm"
+														variant="ghost"
+														aria-label={m.remove()}
+														onClick={() => headersField.removeValue(i)}
+													>
+														<XIcon />
+													</Button>
+												</div>
+											);
+										})}
 										<Button
 											type="button"
-											size="icon-sm"
-											variant="ghost"
-											aria-label={m.remove()}
+											size="sm"
+											variant="outline"
+											className="self-start"
 											onClick={() =>
-												setHeaders(headers.filter((_, j) => j !== i))
+												headersField.pushValue({ name: "", value: "" })
 											}
 										>
-											<XIcon />
+											<PlusIcon data-icon="inline-start" />
+											{m.add_header()}
 										</Button>
-									</div>
-								);
-							})}
-							<Button
-								type="button"
-								size="sm"
-								variant="outline"
-								className="self-start"
-								onClick={() =>
-									setHeaders([...headers, { name: "", value: "" }])
-								}
-							>
-								<PlusIcon data-icon="inline-start" />
-								{m.add_header()}
-							</Button>
-							<FieldError>{errors.headers}</FieldError>
+										{headersField.state.meta.errors.length > 0 && (
+											<Field data-invalid>
+												<FieldError errors={headersField.state.meta.errors} />
+											</Field>
+										)}
+									</>
+								)}
+							</form.Field>
 						</FieldSet>
 					</CollapsibleContent>
 				</Collapsible>
-				<FieldError>{errors[""]}</FieldError>
+				{formError && (
+					<Alert variant="destructive">
+						<AlertDescription>{formError}</AlertDescription>
+					</Alert>
+				)}
 			</FieldGroup>
 		</SheetForm>
 	);
@@ -563,11 +886,11 @@ function ConnectedUsers({
 	const [open, setOpen] = useState(false);
 	return (
 		<Collapsible open={open} onOpenChange={setOpen}>
-			<CollapsibleTrigger className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+			<CollapsibleTrigger className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground [&_svg]:size-4">
 				<ChevronDownIcon
-					className={`size-4 transition-transform ${open ? "" : "-rotate-90"}`}
+					className={cn("transition-transform", !open && "-rotate-90")}
 				/>
-				<UsersIcon className="size-4" />
+				<UsersIcon />
 				{m.mcp_connected_users({ count: connections.length })}
 			</CollapsibleTrigger>
 			<CollapsibleContent className="flex flex-col gap-2 pt-2">

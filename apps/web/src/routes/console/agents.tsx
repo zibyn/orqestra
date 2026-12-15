@@ -1,8 +1,15 @@
-import { type AgentDefinitionInput, slugify } from "@orqestra/agents/shared";
+import {
+	type AgentDefinitionInput,
+	slugify,
+	toolRef,
+} from "@orqestra/agents/shared";
+import type { SaveErrors } from "@orqestra/api";
 import { mcpServerOf, mcpToolRef, toolName } from "@orqestra/tools/shared";
+import { useForm, useSelector } from "@tanstack/react-form";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { PlusIcon, TriangleAlertIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
+import { z } from "zod";
 import { MessageResponse } from "#/components/ai-elements/message";
 import { levelLabels } from "#/components/Composer";
 import {
@@ -16,9 +23,20 @@ import {
 } from "#/components/ConsolePage";
 import { Picker } from "#/components/Picker";
 import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
+	Field,
 	FieldContent,
 	FieldDescription,
 	FieldError,
@@ -27,13 +45,13 @@ import {
 	FieldLegend,
 	FieldSeparator,
 	FieldSet,
-	Field as UiField,
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { Switch } from "#/components/ui/switch";
 import { Textarea } from "#/components/ui/textarea";
 import { api, ok } from "#/lib/api";
-import { errorText, saved, saveErrorTexts } from "#/lib/save-errors";
+import { formErrorMessage, formErrors } from "#/lib/form-errors";
+import { errorText, saved } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
 const listAgents = async () => {
@@ -84,6 +102,7 @@ function Agents() {
 				onClose={sheet.close}
 				className="data-[side=right]:sm:max-w-2xl"
 				title={sheet.item?.definition.name ?? m.new_agent()}
+				description={<span className="sr-only">{m.agents_hint()}</span>}
 			>
 				<AgentForm agent={sheet.item} onDone={sheet.close} />
 			</FormSheet>
@@ -105,6 +124,7 @@ function AgentItem({
 	const router = useRouter();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
+	const [confirming, setConfirming] = useState(false);
 	const def = agent.definition;
 	// no `tools` means every available one, so only named Tools can be missing
 	const missingTools = (def.tools ?? []).filter(
@@ -122,6 +142,18 @@ function AgentItem({
 			.filter((skill) => !availableSkills.includes(skill))
 			.map((skill) => m.skill_unavailable({ skill })),
 	];
+
+	async function remove() {
+		setBusy(true);
+		try {
+			await ok(api().api.agents({ id: agent.id }).delete());
+			await router.invalidate();
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setBusy(false);
+		}
+	}
 
 	return (
 		<Item
@@ -144,21 +176,7 @@ function AgentItem({
 						{m.edit()}
 					</Button>
 					{!def.default && (
-						<DeleteButton
-							busy={busy}
-							onClick={async () => {
-								if (!confirm(m.delete_agent_confirm())) return;
-								setBusy(true);
-								try {
-									await ok(api().api.agents({ id: agent.id }).delete());
-									await router.invalidate();
-								} catch (e) {
-									setError(errorText(e));
-								} finally {
-									setBusy(false);
-								}
-							}}
-						/>
+						<DeleteButton busy={busy} onClick={() => setConfirming(true)} />
 					)}
 				</>
 			}
@@ -175,7 +193,33 @@ function AgentItem({
 					</AlertDescription>
 				</Alert>
 			)}
-			<FieldError>{error}</FieldError>
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
+			<AlertDialog open={confirming} onOpenChange={setConfirming}>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.delete()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{m.delete_agent_confirm()}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							onClick={() => {
+								setConfirming(false);
+								void remove();
+							}}
+						>
+							{m.delete()}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</Item>
 	);
 }
@@ -191,49 +235,104 @@ const empty: AgentDefinitionInput = {
 /** The Picker value for "as its parent": a Subagent runs on its parent's Model or level. */
 const INHERIT = "inherit";
 
+function agentFormErrors(errors: SaveErrors) {
+	const own: SaveErrors = {};
+	for (const [key, error] of Object.entries(errors)) {
+		const field = key.split(".")[0];
+		if (!(field in own)) own[field] = error;
+	}
+	return formErrors(own);
+}
+
+function agentSchema() {
+	const required = (value: string, ctx: z.RefinementCtx) => {
+		if (!value.trim())
+			ctx.addIssue({ code: "custom", message: m.save_required() });
+	};
+	return z.object({
+		id: z.string().superRefine((value, ctx) => {
+			if (!value) ctx.addIssue({ code: "custom", message: m.save_required() });
+			else if (!/^[a-z0-9][a-z0-9-]*$/.test(value))
+				ctx.addIssue({ code: "custom", message: m.save_id_invalid() });
+		}),
+		name: z.string().superRefine(required),
+		description: z.string().superRefine(required),
+		instructions: z.string(),
+		tools: z.union([z.array(toolRef), z.undefined()]),
+		skills: z.union([z.array(z.string()), z.undefined()]),
+		model: z.union([z.string(), z.undefined()]),
+		thinking: z.union([
+			z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+			z.undefined(),
+		]),
+		pickable: z.boolean(),
+		default: z.boolean(),
+	});
+}
+
 /** Creates an Agent, or edits `agent`; its id is fixed once created. */
 function AgentForm({ agent, onDone }: { agent?: Listed; onDone: () => void }) {
 	const router = useRouter();
 	const { mcpServers, skills, availableSkills, availableTools, models } =
 		Route.useLoaderData();
-	const [def, setDef] = useState<AgentDefinitionInput>(
-		agent?.definition ?? empty,
-	);
-	const [id, setId] = useState(agent?.id ?? "");
-	// the id follows the name until edited by hand
+	const initial = agent?.definition ?? empty;
 	const [idEdited, setIdEdited] = useState(false);
 	const [preview, setPreview] = useState(false);
-	const [errors, setErrors] = useState<Record<string, string>>({});
-	const [busy, setBusy] = useState(false);
-	const update = (patch: Partial<AgentDefinitionInput>) =>
-		setDef((d) => ({ ...d, ...patch }));
+	const form = useForm({
+		defaultValues: {
+			id: agent?.id ?? "",
+			name: initial.name,
+			description: initial.description,
+			instructions: initial.instructions,
+			tools: initial.tools,
+			skills: initial.skills,
+			model: initial.model,
+			thinking: initial.thinking,
+			pickable: initial.pickable ?? true,
+			default: initial.default ?? false,
+		},
+		validators: { onSubmit: agentSchema() },
+		onSubmit: async ({ value, formApi }) => {
+			const { id, ...definition } = value;
+			try {
+				const result = await saved(
+					api().api.agents.post({ id, create: !agent, definition }),
+				);
+				if (Object.keys(result.errors).length) {
+					formApi.setErrorMap({ onSubmit: agentFormErrors(result.errors) });
+					return;
+				}
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: { form: { message: errorText(e) }, fields: {} },
+				});
+				return;
+			}
+			await router.invalidate();
+			onDone();
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+	const modelValue = useSelector(form.store, (state) => state.values.model);
 	const fieldId = (name: string) => `${agent?.id ?? "new"}-${name}`;
-	const fieldError = (field: string) =>
-		Object.entries(errors).find(
-			([key]) => key === field || key.startsWith(`${field}.`),
-		)?.[1];
-	// the block below renders only when `tools` is set; this keeps the callback typed without a fallback
-	const listedTools = def.tools ?? [];
 
-	// a Skill deleted meanwhile stays listed, so the Admin can see and drop it
-	const skillChoices = [
-		...skills,
-		...(def.skills ?? []).filter((name) => !skills.includes(name)),
-	];
 	// a Model disabled or deleted meanwhile stays listed, so the Admin can see and change it
 	const modelChoices = [
 		{ value: INHERIT, label: m.agent_model_inherit() },
 		...models.map((x) => ({ value: x.ref, label: x.name })),
-		...(def.model && !models.some((x) => x.ref === def.model)
+		...(modelValue && !models.some((x) => x.ref === modelValue)
 			? [
 					{
-						value: def.model,
-						label: m.agent_model_unavailable({ model: def.model }),
+						value: modelValue,
+						label: m.agent_model_unavailable({ model: modelValue }),
 					},
 				]
 			: []),
 	];
-	const subagentModel = models.find((x) => x.ref === def.model);
+	const subagentModel = models.find((x) => x.ref === modelValue);
 	const toggle = <T,>(list: T[] | undefined, item: T, on: boolean) => {
 		const next = on
 			? [...(list ?? []), item]
@@ -241,249 +340,347 @@ function AgentForm({ agent, onDone }: { agent?: Listed; onDone: () => void }) {
 		return next.length ? next : undefined;
 	};
 
-	async function save() {
-		setBusy(true);
-		try {
-			const result = await saved(
-				api().api.agents.post({ id, create: !agent, definition: def }),
-			);
-			setErrors(saveErrorTexts(result.errors));
-			if (!Object.keys(result.errors).length) {
-				await router.invalidate();
-				onDone();
-			}
-		} catch (e) {
-			setErrors({ "": errorText(e) });
-		} finally {
-			setBusy(false);
-		}
-	}
-
 	return (
-		<SheetForm onSubmit={() => void save()} busy={busy} submitLabel={m.save()}>
+		<SheetForm
+			onSubmit={() => {
+				if (!isSubmitting) void form.handleSubmit();
+			}}
+			busy={isSubmitting}
+			submitLabel={m.save()}
+		>
 			<FieldGroup className="gap-6">
 				<div className="grid gap-6 @md:grid-cols-2">
-					<Field
-						id={fieldId("name")}
-						label={m.agent_name()}
-						error={fieldError("name")}
-					>
-						<Input
-							id={fieldId("name")}
-							required
-							value={def.name}
-							onChange={(e) => {
-								update({ name: e.target.value });
-								if (!agent && !idEdited) setId(slugify(e.target.value));
-							}}
-						/>
-					</Field>
-					<Field
-						id={fieldId("id")}
-						label={m.agent_id()}
-						error={fieldError("id")}
-					>
-						<Input
-							id={fieldId("id")}
-							required
-							disabled={!!agent}
-							pattern="[a-z0-9][a-z0-9\-]*"
-							value={id}
-							onChange={(e) => {
-								setId(e.target.value);
-								setIdEdited(true);
-							}}
-						/>
-					</Field>
-				</div>
-				<Field
-					id={fieldId("description")}
-					label={m.agent_description()}
-					hint={m.agent_description_hint()}
-					error={fieldError("description")}
-				>
-					<Textarea
-						id={fieldId("description")}
-						required
-						placeholder={m.agent_description_placeholder()}
-						value={def.description}
-						onChange={(e) => update({ description: e.target.value })}
-					/>
-				</Field>
-				<UiField>
-					<div className="flex items-center justify-between">
-						<FieldLabel htmlFor={fieldId("instructions")}>
-							{m.agent_instructions()}
-						</FieldLabel>
-						<div className="flex gap-1">
-							<Button
-								type="button"
-								size="sm"
-								variant={preview ? "ghost" : "secondary"}
-								aria-pressed={!preview}
-								onClick={() => setPreview(false)}
-							>
-								{m.edit()}
-							</Button>
-							<Button
-								type="button"
-								size="sm"
-								variant={preview ? "secondary" : "ghost"}
-								aria-pressed={preview}
-								onClick={() => setPreview(true)}
-							>
-								{m.preview()}
-							</Button>
-						</div>
-					</div>
-					{preview ? (
-						<div className="min-h-16 rounded-md border px-2.5 py-2">
-							<MessageResponse>{def.instructions}</MessageResponse>
-						</div>
-					) : (
-						<Textarea
-							id={fieldId("instructions")}
-							className="min-h-48 font-mono"
-							value={def.instructions}
-							onChange={(e) => update({ instructions: e.target.value })}
-						/>
-					)}
-				</UiField>
-				<FieldSeparator />
-				<SwitchField
-					id={fieldId("all-tools")}
-					label={m.agent_all_tools()}
-					hint={m.agent_all_tools_hint()}
-					checked={def.tools === undefined}
-					onChange={(all) =>
-						update({ tools: all ? undefined : availableTools })
-					}
-				/>
-				{def.tools !== undefined && (
-					<Toggles
-						label={m.agent_tools()}
-						error={fieldError("tools")}
-						items={[
-							...toolName.options.map((t) => ({ value: t, label: t })),
-							...mcpServers.map((s) => ({
-								value: mcpToolRef(s.id),
-								label: m.mcp_server_tool({ name: s.name }),
-							})),
-						]}
-						checked={listedTools}
-						onToggle={(tool, on) => {
-							update({
-								tools: on
-									? [...listedTools, tool]
-									: listedTools.filter((t) => t !== tool),
-							});
+					<form.Field name="name">
+						{(field) => {
+							const isInvalid =
+								field.state.meta.isTouched && !field.state.meta.isValid;
+							return (
+								<Field data-invalid={isInvalid}>
+									<FieldLabel htmlFor={fieldId("name")}>
+										{m.agent_name()}
+									</FieldLabel>
+									<Input
+										id={fieldId("name")}
+										name={field.name}
+										value={field.state.value}
+										onBlur={field.handleBlur}
+										onChange={(e) => {
+											field.handleChange(e.currentTarget.value);
+											if (!agent && !idEdited)
+												form.setFieldValue(
+													"id",
+													slugify(e.currentTarget.value),
+												);
+										}}
+										aria-invalid={isInvalid}
+									/>
+									<FieldError errors={field.state.meta.errors} />
+								</Field>
+							);
 						}}
-						idPrefix={fieldId("tool")}
-					/>
-				)}
-				<Toggles
-					label={m.agent_skills()}
-					hint={m.agent_skills_hint()}
-					error={fieldError("skills")}
-					items={skillChoices.map((name) => ({
-						value: name,
-						label: availableSkills.includes(name)
-							? name
-							: m.skill_unavailable_label({ name }),
-					}))}
-					checked={def.skills ?? []}
-					onToggle={(name, on) =>
-						update({ skills: toggle(def.skills, name, on) })
-					}
-					idPrefix={fieldId("skill")}
-				/>
+					</form.Field>
+					<form.Field name="id">
+						{(field) => {
+							const isInvalid =
+								field.state.meta.isTouched && !field.state.meta.isValid;
+							return (
+								<Field data-invalid={isInvalid}>
+									<FieldLabel htmlFor={fieldId("id")}>
+										{m.agent_id()}
+									</FieldLabel>
+									<Input
+										id={fieldId("id")}
+										name={field.name}
+										disabled={!!agent}
+										value={field.state.value}
+										onBlur={field.handleBlur}
+										onChange={(e) => {
+											field.handleChange(e.currentTarget.value);
+											setIdEdited(true);
+										}}
+										aria-invalid={isInvalid}
+									/>
+									<FieldError errors={field.state.meta.errors} />
+								</Field>
+							);
+						}}
+					</form.Field>
+				</div>
+				<form.Field name="description">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor={fieldId("description")}>
+									{m.agent_description()}
+								</FieldLabel>
+								<Textarea
+									id={fieldId("description")}
+									name={field.name}
+									placeholder={m.agent_description_placeholder()}
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => field.handleChange(e.currentTarget.value)}
+									aria-invalid={isInvalid}
+								/>
+								<FieldDescription>
+									{m.agent_description_hint()}
+								</FieldDescription>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				<form.Field name="instructions">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<div className="flex items-center justify-between">
+									<FieldLabel htmlFor={fieldId("instructions")}>
+										{m.agent_instructions()}
+									</FieldLabel>
+									<div className="flex gap-1">
+										<Button
+											type="button"
+											size="sm"
+											variant={preview ? "ghost" : "secondary"}
+											aria-pressed={!preview}
+											onClick={() => setPreview(false)}
+										>
+											{m.edit()}
+										</Button>
+										<Button
+											type="button"
+											size="sm"
+											variant={preview ? "secondary" : "ghost"}
+											aria-pressed={preview}
+											onClick={() => setPreview(true)}
+										>
+											{m.preview()}
+										</Button>
+									</div>
+								</div>
+								{preview ? (
+									<div className="min-h-16 rounded-md border px-2.5 py-2">
+										<MessageResponse>{field.state.value}</MessageResponse>
+									</div>
+								) : (
+									<Textarea
+										id={fieldId("instructions")}
+										name={field.name}
+										className="min-h-48 font-mono"
+										value={field.state.value}
+										onBlur={field.handleBlur}
+										onChange={(e) => field.handleChange(e.currentTarget.value)}
+										aria-invalid={isInvalid}
+									/>
+								)}
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				<FieldSeparator />
+				<form.Field name="tools">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						const listedTools = field.state.value ?? [];
+						return (
+							<>
+								<SwitchField
+									id={fieldId("all-tools")}
+									label={m.agent_all_tools()}
+									hint={m.agent_all_tools_hint()}
+									errors={
+										field.state.value === undefined
+											? field.state.meta.errors
+											: undefined
+									}
+									invalid={
+										field.state.value === undefined ? isInvalid : undefined
+									}
+									checked={field.state.value === undefined}
+									onChange={(all) =>
+										field.handleChange(all ? undefined : availableTools)
+									}
+								/>
+								{field.state.value !== undefined && (
+									<Toggles
+										label={m.agent_tools()}
+										errors={field.state.meta.errors}
+										invalid={isInvalid}
+										items={[
+											...toolName.options.map((t) => ({
+												value: t,
+												label: t,
+											})),
+											...mcpServers.map((s) => ({
+												value: mcpToolRef(s.id),
+												label: m.mcp_server_tool({ name: s.name }),
+											})),
+										]}
+										checked={listedTools}
+										onToggle={(tool, on) =>
+											field.handleChange(
+												on
+													? [...listedTools, tool]
+													: listedTools.filter((t) => t !== tool),
+											)
+										}
+										idPrefix={fieldId("tool")}
+									/>
+								)}
+							</>
+						);
+					}}
+				</form.Field>
+				<form.Field name="skills">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						const selected = field.state.value ?? [];
+						// a Skill deleted meanwhile stays listed, so the Admin can see and drop it
+						const skillChoices = [
+							...skills,
+							...selected.filter((name) => !skills.includes(name)),
+						];
+						return (
+							<Toggles
+								label={m.agent_skills()}
+								hint={m.agent_skills_hint()}
+								errors={field.state.meta.errors}
+								invalid={isInvalid}
+								items={skillChoices.map((name) => ({
+									value: name,
+									label: availableSkills.includes(name)
+										? name
+										: m.skill_unavailable_label({ name }),
+								}))}
+								checked={selected}
+								onToggle={(name, on) =>
+									field.handleChange(toggle(selected, name, on))
+								}
+								idPrefix={fieldId("skill")}
+							/>
+						);
+					}}
+				</form.Field>
 				<div className="flex flex-wrap gap-4">
-					<Picker
-						label={m.agent_model()}
-						hint={m.agent_model_hint()}
-						error={fieldError("model")}
-						value={def.model ?? INHERIT}
-						onChange={(v) =>
-							// a level one Model offers may not be another's
-							update({
-								model: v === INHERIT ? undefined : v,
-								thinking: undefined,
-							})
-						}
-						items={modelChoices}
-					/>
+					<form.Field name="model">
+						{(field) => {
+							const isInvalid =
+								field.state.meta.isTouched && !field.state.meta.isValid;
+							const error = isInvalid
+								? field.state.meta.errors
+										.map((e) => formErrorMessage(e))
+										.filter(Boolean)
+										.join(" ")
+								: undefined;
+							return (
+								<Picker
+									label={m.agent_model()}
+									hint={m.agent_model_hint()}
+									error={error}
+									value={field.state.value ?? INHERIT}
+									onChange={(v) => {
+										// a level one Model offers may not be another's
+										field.handleChange(v === INHERIT ? undefined : v);
+										form.setFieldValue("thinking", undefined);
+									}}
+									items={modelChoices}
+								/>
+							);
+						}}
+					</form.Field>
 					{subagentModel && subagentModel.thinking.allowed.length > 1 && (
-						<Picker
-							label={m.agent_thinking()}
-							error={fieldError("thinking")}
-							value={def.thinking ?? INHERIT}
-							onChange={(v) =>
-								update({
-									thinking:
-										v === INHERIT
-											? undefined
-											: (v as (typeof subagentModel.thinking.allowed)[number]),
-								})
-							}
-							items={[
-								{ value: INHERIT, label: m.agent_model_inherit() },
-								...subagentModel.thinking.allowed.map((l) => ({
-									value: l,
-									label: levelLabels[l](),
-								})),
-							]}
-						/>
+						<form.Field name="thinking">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								const error = isInvalid
+									? field.state.meta.errors
+											.map((e) => formErrorMessage(e))
+											.filter(Boolean)
+											.join(" ")
+									: undefined;
+								return (
+									<Picker
+										label={m.agent_thinking()}
+										error={error}
+										value={field.state.value ?? INHERIT}
+										onChange={(v) =>
+											field.handleChange(
+												v === INHERIT
+													? undefined
+													: (v as (typeof subagentModel.thinking.allowed)[number]),
+											)
+										}
+										items={[
+											{ value: INHERIT, label: m.agent_model_inherit() },
+											...subagentModel.thinking.allowed.map((l) => ({
+												value: l,
+												label: levelLabels[l](),
+											})),
+										]}
+									/>
+								);
+							}}
+						</form.Field>
 					)}
 				</div>
 				<FieldSeparator />
-				<SwitchField
-					id={fieldId("pickable")}
-					label={m.agent_pickable()}
-					hint={m.agent_pickable_hint()}
-					error={fieldError("pickable")}
-					checked={def.pickable ?? true}
-					onChange={(pickable) => update({ pickable })}
-				/>
-				<SwitchField
-					id={fieldId("default")}
-					label={m.agent_default()}
-					error={fieldError("default")}
-					checked={def.default ?? false}
-					onChange={(on) => update({ default: on })}
-				/>
-				<FieldError>{errors[""]}</FieldError>
+				<form.Field name="pickable">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<SwitchField
+								id={fieldId("pickable")}
+								label={m.agent_pickable()}
+								hint={m.agent_pickable_hint()}
+								errors={field.state.meta.errors}
+								invalid={isInvalid}
+								checked={field.state.value}
+								onChange={(pickable) => field.handleChange(pickable)}
+							/>
+						);
+					}}
+				</form.Field>
+				<form.Field name="default">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<SwitchField
+								id={fieldId("default")}
+								label={m.agent_default()}
+								errors={field.state.meta.errors}
+								invalid={isInvalid}
+								checked={field.state.value}
+								onChange={(on) => field.handleChange(on)}
+							/>
+						);
+					}}
+				</form.Field>
+				{formError && (
+					<Alert variant="destructive">
+						<AlertDescription>{formError}</AlertDescription>
+					</Alert>
+				)}
 			</FieldGroup>
 		</SheetForm>
-	);
-}
-
-function Field({
-	id,
-	label,
-	hint,
-	error,
-	children,
-}: {
-	id: string;
-	label: string;
-	hint?: string;
-	error?: string;
-	children: ReactNode;
-}) {
-	return (
-		<UiField data-invalid={!!error || undefined}>
-			<FieldLabel htmlFor={id}>{label}</FieldLabel>
-			{children}
-			{hint && <FieldDescription>{hint}</FieldDescription>}
-			<FieldError>{error}</FieldError>
-		</UiField>
 	);
 }
 
 function Toggles<T extends string>({
 	label,
 	hint,
-	error,
+	errors,
+	invalid,
 	items,
 	checked,
 	onToggle,
@@ -491,7 +688,8 @@ function Toggles<T extends string>({
 }: {
 	label: string;
 	hint?: string;
-	error?: string;
+	errors?: Array<{ message?: string } | undefined>;
+	invalid?: boolean;
 	items: { value: T; label: string }[];
 	checked: readonly T[];
 	onToggle: (value: T, on: boolean) => void;
@@ -506,11 +704,16 @@ function Toggles<T extends string>({
 			{items.length > 0 && (
 				<div className="grid max-h-72 gap-3 overflow-y-auto rounded-lg border p-3 @md:grid-cols-2 @xl:grid-cols-3">
 					{items.map((item) => (
-						<UiField key={item.value} orientation="horizontal">
+						<Field
+							key={item.value}
+							orientation="horizontal"
+							data-invalid={invalid || undefined}
+						>
 							<Switch
 								id={`${idPrefix}-${item.value}`}
 								checked={checked.includes(item.value)}
 								onCheckedChange={(on) => onToggle(item.value, on)}
+								aria-invalid={invalid || undefined}
 							/>
 							<FieldLabel
 								htmlFor={`${idPrefix}-${item.value}`}
@@ -518,11 +721,15 @@ function Toggles<T extends string>({
 							>
 								{item.label}
 							</FieldLabel>
-						</UiField>
+						</Field>
 					))}
 				</div>
 			)}
-			<FieldError>{error}</FieldError>
+			{errors && errors.length > 0 && (
+				<Field data-invalid={invalid || undefined}>
+					<FieldError errors={errors} />
+				</Field>
+			)}
 		</FieldSet>
 	);
 }
@@ -531,25 +738,32 @@ function SwitchField({
 	id,
 	label,
 	hint,
-	error,
+	errors,
+	invalid,
 	checked,
 	onChange,
 }: {
 	id: string;
 	label: string;
 	hint?: string;
-	error?: string;
+	errors?: Array<{ message?: string } | undefined>;
+	invalid?: boolean;
 	checked: boolean;
 	onChange: (on: boolean) => void;
 }) {
 	return (
-		<UiField orientation="horizontal" data-invalid={!!error || undefined}>
+		<Field orientation="horizontal" data-invalid={invalid || undefined}>
 			<FieldContent>
 				<FieldLabel htmlFor={id}>{label}</FieldLabel>
 				{hint && <FieldDescription>{hint}</FieldDescription>}
-				<FieldError>{error}</FieldError>
+				<FieldError errors={errors} />
 			</FieldContent>
-			<Switch id={id} checked={checked} onCheckedChange={onChange} />
-		</UiField>
+			<Switch
+				id={id}
+				checked={checked}
+				onCheckedChange={onChange}
+				aria-invalid={invalid || undefined}
+			/>
+		</Field>
 	);
 }
