@@ -1,6 +1,7 @@
 import { db } from "@orqestra/db";
 import {
 	agent,
+	attention,
 	conversation,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
@@ -901,6 +902,14 @@ export async function removeMember(
 				);
 		// a User's private Project Conversations lose their Project context; the transcript stays theirs
 		if (input.actorKind === "user") {
+			await tx
+				.delete(attention)
+				.where(
+					and(
+						eq(attention.projectId, projectId),
+						eq(attention.userId, input.actorId),
+					),
+				);
 			await tx
 				.update(conversation)
 				.set({ contextProjectId: null })

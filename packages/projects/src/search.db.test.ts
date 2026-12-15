@@ -164,6 +164,24 @@ describe.skipIf(!url)("Workspace search (Postgres)", () => {
 		expect(result.issues).toHaveLength(10);
 	});
 
+	it("falls back to title matching when a numeric query exceeds the Issue number range", async () => {
+		const projectId = await createProject("owner", { name: "Paper Lab" });
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Ticket #13800138000 follow-up",
+		});
+
+		expect(
+			(await searchWorkspace("owner", "13800138000")).issues.map(
+				(row) => row.id,
+			),
+		).toEqual([issue.id]);
+		expect(
+			(await searchWorkspace("owner", "#13800138000")).issues.map(
+				(row) => row.id,
+			),
+		).toEqual([issue.id]);
+	});
+
 	it("returns empty groups for blank or unmatched queries", async () => {
 		const projectId = await createProject("owner", { name: "Paper Lab" });
 		await createIssue("user", "owner", projectId, { title: "Fix bug" });
