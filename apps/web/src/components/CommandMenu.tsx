@@ -136,11 +136,7 @@ type SearchResults = {
 		number: number;
 		title: string;
 	}[];
-	conversations: {
-		id: string;
-		title: string;
-		projectName?: string | null;
-	}[];
+	conversations: { id: string; title: string }[];
 };
 
 const emptySearch: SearchResults = {
@@ -461,11 +457,7 @@ function CommandMenu({
 		(conversation) => ({
 			id: `search-conversation-${conversation.id}`,
 			label: conversation.title,
-			keywords: conversation.projectName
-				? `${conversation.projectName} ${conversation.title}`
-				: conversation.title,
-			meta: conversation.projectName ?? undefined,
-			metaAsBadge: true,
+			keywords: conversation.title,
 			run: () => {
 				close();
 				void navigate({

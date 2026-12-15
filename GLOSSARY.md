@@ -19,7 +19,7 @@ A User allowed to sign in to Orqestra who is not an Admin.
 _Avoid_: Normal user, regular user
 
 **Project**:
-A durable shared space where Members and Agents work together: it owns its Members, Issues, Status definitions, Files, a Brief, Activity, Attention and Usage. Every Issue has one comment conversation, and a User may hold private Project Conversations about the Project. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. Project Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
+A durable shared space where Members and Agents work together: it owns its Members, Issues, Status definitions, Files, a Brief, Activity, Attention and Usage. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. Project Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
 _Avoid_: Workspace, Space (the domain term is Project), Folder, Team, Organization
 
 **Shared Context**:
@@ -39,7 +39,7 @@ A named saved configuration of a Project's Issues page: the layout (list or boar
 _Avoid_: Filter, saved search, bookmark, dashboard
 
 **Project Member**:
-A User or an Agent in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, always a User and enforced by the database; Editor and Viewer may be a User or an Agent. The same role has the same permissions whether its holder is a User or an Agent: an Editor creates Issues, writes, adds Participants, changes Status and comments, and a Viewer reads without writing. The Owner adds and removes Members, changes roles and transfers ownership. Admins have no content access to a Project unless they are Members, and an Owner has no access to another User's private Project Conversation.
+A User or an Agent in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, always a User and enforced by the database; Editor and Viewer may be a User or an Agent. The same role has the same permissions whether its holder is a User or an Agent: an Editor creates Issues, writes, adds Participants, changes Status and comments, and a Viewer reads without writing. The Owner adds and removes Members, changes roles and transfers ownership. Admins have no content access to a Project unless they are Members.
 _Avoid_: Collaborator (the v1 term), participant (a Participant is an Issue's)
 
 **Project Owner**:
@@ -59,7 +59,7 @@ What an Agent Member is told about how to work in one Project, set per Project a
 _Avoid_: Agent profile, persona, permissions (the Project role decides those)
 
 **Issue**:
-An optional contract in a Project: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, an optional Issue Lead, Participants, a priority, an optional due time, custom Field Values, an optional Parent Issue with its own Sub-issues, display-only Issue Relations to other Issues in the same Project, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is not the Project's entry point: Project Conversations exist without it, and an Issue is created from a Project Conversation or on its own. Any Project Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Project for life and never moves; its Parent Issue is in the same Project and the tree nests at most eight levels deep. Its creator or the Project Owner may delete it; deleting it leaves its direct Sub-issues alive and unparented, and deletes its comment conversation, while any Project Conversation it was copied from stays. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
+An optional contract in a Project: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, an optional Issue Lead, Participants, a priority, an optional due time, custom Field Values, an optional Parent Issue with its own Sub-issues, display-only Issue Relations to other Issues in the same Project, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is created on its own or from a personal Conversation that references it. Any Project Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Project for life and never moves; its Parent Issue is in the same Project and the tree nests at most eight levels deep. Its creator or the Project Owner may delete it; deleting it leaves its direct Sub-issues alive and unparented, and deletes its comment conversation. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
 _Avoid_: Task (unless it is an Issue Type's name), ticket, card
 
 **Issue Lead**:
@@ -113,12 +113,8 @@ _Avoid_: State (a fixed state machine), workflow stage, column
 A message in an Issue's comment conversation: a linear feed of top-level comments and one-level replies, with @mentions, Attachments and the assigned Agent's replies. Every Project Member may read it; an Owner or Editor may write one, and a Viewer may not. Every comment records its author (User or Agent); a reply cannot be replied to, and a deleted parent leaves its replies as top-level comments. Mentioning the Agent or asking it wakes its Run; a comment that does not wake it is read by the Agent's next Run. An Issue's Run uses no personal Memory or Recall. Deleting the Issue deletes its comment conversation.
 _Avoid_: Thread, discussion, chat, message (a comment is a message in the Issue's conversation)
 
-**Project Conversation**:
-A private conversation a User holds with an Agent about a Project: a title, messages, references to Issues and Files, and an optional Agent. A User may have many per Project; each is owner-only, including against the Project's Owner and Admins. It carries the Project Brief and no personal Memory or Recall, and writes no Project Activity or Usage; it uses personal Unread and Alert. Creating an Issue from it copies only the User-approved title and body, with no link back.
-_Avoid_: Thread, Project Chat, chat room, temporary chat
-
 **Activity**:
-An immutable Project event: an Issue created, deleted, its Status, Lead or Parent Issue changed, an Issue Relation added or removed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, an Agent Member's Project Agent Config changed, or a Project Update posted. Comments are not Activities; they are messages in an Issue's comment conversation, and private Project Conversations write none. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Project event: an Issue created, deleted, its Status, Lead or Parent Issue changed, an Issue Relation added or removed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, an Agent Member's Project Agent Config changed, or a Project Update posted. Comments are not Activities; they are messages in an Issue's comment conversation. The Project Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:
@@ -156,7 +152,7 @@ What Orqestra sends to a User's browser, once they have turned Alerts on there, 
 _Avoid_: Notification (that is a Subagent's or Background Call's result), Attention (that is a Project Inbox entry), push, notice, message
 
 **Unread**:
-How a top-level Conversation stands once a Run has ended with a reply the User has not seen, until they open it. A Run the User stopped, or an Unattended Run that ended with nothing to report, leaves it as it was, and a Subagent's Conversation is never unread itself. A Project Conversation's unread is per User (`conversation_read`), counted from the last message they read; an Issue has no Unread of its own: its attention is its Activity and its Status.
+How a top-level Conversation stands once a Run has ended with a reply the User has not seen, until they open it. A Run the User stopped, or an Unattended Run that ended with nothing to report, leaves it as it was, and a Subagent's Conversation is never unread itself. An Issue has no Unread of its own: its attention is its Activity and its Status.
 _Avoid_: New, unseen, badge
 
 **Timer**:
@@ -280,8 +276,8 @@ The most a User may spend on Model requests in a calendar month, reset at the st
 _Avoid_: Quota, budget, balance, credit
 
 **Conversation**:
-An ordered series of messages, the substrate of a personal conversation, an Issue comment conversation, or a Project Conversation. An Issue's Conversation is its hidden comment feed; a Project Conversation is a private, per-user chat about a Project, with `context_project_id`. A personal Conversation is owned by and visible only to its User. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
-_Avoid_: Session, chat (a chat is a Project Conversation)
+An ordered series of messages, the substrate of a personal conversation or an Issue comment conversation. An Issue's Conversation is its hidden comment feed and belongs to its Project. A personal Conversation is owned by and visible only to its User; its messages may reference Issues and Files the User can read, from their own Library or from Projects they are Members of. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
+_Avoid_: Session, chat
 
 **File**:
 A file a User owns, whether they uploaded it with a message or an Agent attached it. It has a name, size, kind, origin and a scope: `pending` while it is only uploaded into a Composer and not yet sent, `library` once it belongs to the User's Library, and `conversation` when an Incognito Conversation produced it. Its bytes are kept in object storage, apart from any Sandbox, so it outlives a Sandbox and needs none; when the Agent works on it in a Sandbox, it works on a copy, and one the Agent attaches is the file as it was when attached. One File may be shown by more than one Attachment.

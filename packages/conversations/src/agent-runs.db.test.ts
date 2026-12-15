@@ -39,7 +39,8 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 		return projectId;
 	}
 
-	async function privateConversation(
+	/** A top-level Project Agent session; its issueId stays null, which the read model allows. */
+	async function session(
 		projectId: string,
 		values: Partial<typeof schema.conversation.$inferInsert>,
 	) {
@@ -48,7 +49,7 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 			.values({
 				userId: "owner",
 				actorId: "owner",
-				contextProjectId: projectId,
+				projectId,
 				agentId: "faux",
 				...values,
 			})
@@ -58,20 +59,20 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 
 	it("maps existing state to running, waiting, failed and idle and filters by status", async () => {
 		const projectId = await project();
-		const running = await privateConversation(projectId, {
+		const running = await session(projectId, {
 			title: "running",
 			status: "running",
 		});
-		const waiting = await privateConversation(projectId, {
+		const waiting = await session(projectId, {
 			title: "waiting",
 			awaitingReply: true,
 		});
-		const failed = await privateConversation(projectId, {
+		const failed = await session(projectId, {
 			title: "failed",
 			status: "failed",
 			failure: "spending_limit",
 		});
-		const idle = await privateConversation(projectId, { title: "idle" });
+		const idle = await session(projectId, { title: "idle" });
 
 		const page = await conversations.listAgentRuns("owner", { projectId });
 		expect(
@@ -127,15 +128,15 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 
 	it("pages newest first with a limit and opaque cursor", async () => {
 		const projectId = await project();
-		const oldest = await privateConversation(projectId, {
+		const oldest = await session(projectId, {
 			title: "oldest",
 			updatedAt: new Date("2026-01-01T10:00:00Z"),
 		});
-		const middle = await privateConversation(projectId, {
+		const middle = await session(projectId, {
 			title: "middle",
 			updatedAt: new Date("2026-01-01T11:00:00Z"),
 		});
-		const newest = await privateConversation(projectId, {
+		const newest = await session(projectId, {
 			title: "newest",
 			updatedAt: new Date("2026-01-01T12:00:00Z"),
 		});
@@ -157,34 +158,19 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 
 	it("summarizes sessions per Project and Agent with waiting > failed > running > idle and active/total counts", async () => {
 		const projectId = await project();
-		await privateConversation(projectId, {
-			agentId: "faux",
-			status: "running",
-		});
-		await privateConversation(projectId, {
-			agentId: "faux",
-			awaitingReply: true,
-		});
-		await privateConversation(projectId, {
+		await session(projectId, { agentId: "faux", status: "running" });
+		await session(projectId, { agentId: "faux", awaitingReply: true });
+		await session(projectId, {
 			agentId: "faux",
 			status: "failed",
 			failure: "spending_limit",
 		});
-		await privateConversation(projectId, { agentId: "faux" });
-		await privateConversation(projectId, {
-			agentId: "other",
-			status: "failed",
-		});
-		await privateConversation(projectId, {
-			agentId: "other",
-			status: "running",
-		});
-		await privateConversation(projectId, {
-			agentId: "scout",
-			status: "running",
-		});
-		await privateConversation(projectId, { agentId: "scout" });
-		await privateConversation(projectId, { agentId: "quiet" });
+		await session(projectId, { agentId: "faux" });
+		await session(projectId, { agentId: "other", status: "failed" });
+		await session(projectId, { agentId: "other", status: "running" });
+		await session(projectId, { agentId: "scout", status: "running" });
+		await session(projectId, { agentId: "scout" });
+		await session(projectId, { agentId: "quiet" });
 
 		const summaries = await conversations.summarizeAgentRuns("owner");
 
@@ -224,37 +210,27 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 
 	it("aggregates only top-level Project Agent sessions the caller may see", async () => {
 		const paper = await project();
-		const parent = await privateConversation(paper, { title: "idle parent" });
-		await privateConversation(paper, {
-			title: "waiting issue session",
-			projectId: paper,
-			contextProjectId: null,
+		const parent = await session(paper, { title: "idle parent" });
+		await session(paper, {
+			title: "waiting session",
 			awaitingReply: true,
 		});
-		await privateConversation(paper, {
+		await session(paper, {
 			title: "subagent",
 			parentId: parent,
 			status: "running",
 		});
-		await privateConversation(paper, {
-			title: "someone else's private chat",
+		const secret = await createProject("eve", { name: "Secret" });
+		await session(secret, {
+			title: "not a member",
 			userId: "eve",
 			actorId: "eve",
-			awaitingReply: true,
-		});
-		const secret = await createProject("eve", { name: "Secret" });
-		await privateConversation(secret, {
-			title: "not a member",
-			projectId: secret,
-			contextProjectId: null,
-			userId: "owner",
-			actorId: "owner",
 			status: "failed",
 		});
 		const doomed = await project();
 		await archiveProject("owner", doomed);
 		await markDeleting("owner", doomed);
-		await privateConversation(doomed, {
+		await session(doomed, {
 			title: "deleting project",
 			status: "running",
 		});
@@ -276,13 +252,13 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 			Array.from({ length: 101 }, (_, index) => ({
 				userId: "owner",
 				actorId: "owner",
-				contextProjectId: projectId,
+				projectId,
 				agentId: "faux",
 				title: `idle ${index}`,
 				updatedAt: new Date(Date.UTC(2026, 0, 2, 0, 0, index)),
 			})),
 		);
-		await privateConversation(projectId, {
+		await session(projectId, {
 			title: "older waiting",
 			awaitingReply: true,
 			updatedAt: new Date("2026-01-01T00:00:00Z"),

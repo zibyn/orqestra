@@ -8,12 +8,7 @@ import {
 	useRouter,
 	useRouterState,
 } from "@tanstack/react-router";
-import {
-	ChevronDownIcon,
-	ClipboardListIcon,
-	MessageSquareIcon,
-	SettingsIcon,
-} from "lucide-react";
+import { ClipboardListIcon, SettingsIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueBoard } from "#/components/IssueBoard";
@@ -32,23 +27,7 @@ import {
 } from "#/components/ProjectSettings";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
-import {
-	Breadcrumb,
-	BreadcrumbItem,
-	BreadcrumbLink,
-	BreadcrumbList,
-	BreadcrumbPage,
-	BreadcrumbSeparator,
-} from "#/components/ui/breadcrumb";
 import { Button } from "#/components/ui/button";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuGroup,
-	DropdownMenuItem,
-	DropdownMenuLabel,
-	DropdownMenuTrigger,
-} from "#/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { ViewTabs } from "#/components/ViewTabs";
@@ -73,7 +52,6 @@ import {
 	patchIssueView,
 	resolveIssueView,
 } from "#/lib/project-view";
-import { errorText } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
 const isSettingsSection = (value: unknown): value is SettingsSection =>
@@ -220,8 +198,6 @@ function ProjectView() {
 	const { context, section } = search;
 	const tab = resolveProjectTab(search);
 	const [newIssue, setNewIssue] = useState(false);
-	const [creatingChat, setCreatingChat] = useState(false);
-	const [chatError, setChatError] = useState("");
 	const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(
 		null,
 	);
@@ -296,36 +272,6 @@ function ProjectView() {
 				.map((member) => member.actorId),
 		[members, user.id],
 	);
-	// the Project's pickable Agent Members, the private chats' Agents
-	const chatAgents = agents.filter(
-		(agent) =>
-			agent.pickable &&
-			members.some(
-				(member) => member.actorKind === "agent" && member.actorId === agent.id,
-			),
-	);
-	const canChat = project.state === "active" && chatAgents.length > 0;
-
-	async function startProjectChat(agentId: string) {
-		if (creatingChat) return;
-		setCreatingChat(true);
-		setChatError("");
-		try {
-			const { id } = await ok(
-				api().api.projects({ id: project.id }).conversations.post({ agentId }),
-			);
-			await router.invalidate();
-			await navigate({
-				to: "/c/$conversationId",
-				params: { conversationId: id },
-			});
-		} catch (e) {
-			setChatError(errorText(e));
-		} finally {
-			setCreatingChat(false);
-		}
-	}
-
 	const filteredIssues = useMemo(
 		() =>
 			filterIssues(issues, issueView, {
@@ -483,92 +429,34 @@ function ProjectView() {
 	return (
 		<div className="relative flex min-h-0 w-full flex-1 flex-col">
 			<div className="min-h-0 w-full flex-1 overflow-y-auto">
-				<div className="flex flex-col gap-6 px-4 py-8">
-					<header className="flex flex-col gap-3">
-						<Breadcrumb>
-							<BreadcrumbList>
-								<BreadcrumbItem>
-									<BreadcrumbLink render={<Link to="/projects" />}>
-										{m.projects()}
-									</BreadcrumbLink>
-								</BreadcrumbItem>
-								<BreadcrumbSeparator />
-								<BreadcrumbItem>
-									<BreadcrumbPage>{project.name}</BreadcrumbPage>
-								</BreadcrumbItem>
-							</BreadcrumbList>
-						</Breadcrumb>
-						<div className="flex flex-wrap items-start justify-between gap-3">
-							<div className="flex min-w-0 flex-col gap-1">
-								<div className="flex flex-wrap items-center gap-2">
-									<h1 className="text-2xl font-semibold">{project.name}</h1>
+				<div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-6 md:py-5">
+					<header className="flex flex-wrap items-start justify-between gap-3">
+						<div className="flex min-w-0 flex-col gap-1">
+							<div className="flex flex-wrap items-center gap-2">
+								<h1 className="text-2xl font-semibold">{project.name}</h1>
+								<Badge variant="outline">{roleLabels[project.myRole]()}</Badge>
+								{project.state !== "active" && (
 									<Badge variant="outline">
-										{roleLabels[project.myRole]()}
+										{project.state === "archived"
+											? m.project_archived()
+											: project.state}
 									</Badge>
-									{project.state !== "active" && (
-										<Badge variant="outline">
-											{project.state === "archived"
-												? m.project_archived()
-												: project.state}
-										</Badge>
-									)}
-								</div>
-								{project.description && (
-									<p className="text-sm text-muted-foreground">
-										{project.description}
-									</p>
 								)}
 							</div>
-							<div className="flex flex-wrap items-center gap-2">
-								{canWrite && (
-									<Button onClick={openCreateIssue}>
-										<ClipboardListIcon data-icon="inline-start" />
-										{m.issue_new()}
-									</Button>
-								)}
-								{canChat &&
-									(chatAgents.length === 1 ? (
-										<Button
-											variant="outline"
-											disabled={creatingChat}
-											onClick={() => void startProjectChat(chatAgents[0].id)}
-										>
-											<MessageSquareIcon data-icon="inline-start" />
-											{m.project_chat_new()}
-										</Button>
-									) : (
-										<DropdownMenu>
-											<DropdownMenuTrigger
-												render={
-													<Button
-														variant="outline"
-														aria-label={m.project_chat_new()}
-														disabled={creatingChat}
-													/>
-												}
-											>
-												<MessageSquareIcon data-icon="inline-start" />
-												{m.project_chat_new()}
-												<ChevronDownIcon className="size-3.5" />
-											</DropdownMenuTrigger>
-											<DropdownMenuContent align="end">
-												<DropdownMenuGroup>
-													<DropdownMenuLabel>
-														{m.project_chat_pick_agent()}
-													</DropdownMenuLabel>
-													{chatAgents.map((agent) => (
-														<DropdownMenuItem
-															key={agent.id}
-															disabled={creatingChat}
-															onClick={() => void startProjectChat(agent.id)}
-														>
-															{agent.name}
-														</DropdownMenuItem>
-													))}
-												</DropdownMenuGroup>
-											</DropdownMenuContent>
-										</DropdownMenu>
-									))}
+							{project.description && (
+								<p className="text-sm text-muted-foreground">
+									{project.description}
+								</p>
+							)}
+						</div>
+						<div className="flex flex-wrap items-center gap-2">
+							{canWrite && (
+								<Button onClick={openCreateIssue}>
+									<ClipboardListIcon data-icon="inline-start" />
+									{m.issue_new()}
+								</Button>
+							)}
+							{tab !== "settings" && (
 								<Button
 									variant="outline"
 									nativeButton={false}
@@ -583,15 +471,23 @@ function ProjectView() {
 									<SettingsIcon data-icon="inline-start" />
 									{m.project_settings()}
 								</Button>
-							</div>
+							)}
 						</div>
 					</header>
 
-					{chatError && (
-						<Alert variant="destructive">
-							<AlertDescription>{chatError}</AlertDescription>
+					{project.state !== "active" ? (
+						<Alert>
+							<AlertDescription>
+								{m.project_archived_read_only()}
+							</AlertDescription>
 						</Alert>
-					)}
+					) : project.myRole === "viewer" ? (
+						<Alert>
+							<AlertDescription>
+								{m.project_viewer_read_only()}
+							</AlertDescription>
+						</Alert>
+					) : null}
 
 					{tab === "settings" ? (
 						<ProjectSettings
@@ -610,7 +506,7 @@ function ProjectView() {
 							templates={templates}
 						/>
 					) : (
-						<Tabs value={tab} className="gap-6">
+						<Tabs value={tab} className="gap-4">
 							<TabsList
 								variant="line"
 								aria-label={m.project_tabs()}
@@ -642,10 +538,7 @@ function ProjectView() {
 									</TabsTrigger>
 								))}
 							</TabsList>
-							<TabsContent
-								value="overview"
-								className="mx-auto w-full max-w-5xl"
-							>
+							<TabsContent value="overview" className="w-full">
 								<ProjectOverview
 									project={project}
 									updates={updates}
@@ -780,10 +673,7 @@ function ProjectView() {
 								</section>
 							</TabsContent>
 
-							<TabsContent
-								value="activity"
-								className="mx-auto w-full max-w-4xl"
-							>
+							<TabsContent value="activity" className="w-full">
 								<ProjectActivity
 									events={activity}
 									members={members}
@@ -792,20 +682,6 @@ function ProjectView() {
 							</TabsContent>
 						</Tabs>
 					)}
-
-					{project.state !== "active" ? (
-						<Alert>
-							<AlertDescription className="text-center">
-								{m.project_archived_read_only()}
-							</AlertDescription>
-						</Alert>
-					) : project.myRole === "viewer" ? (
-						<Alert>
-							<AlertDescription className="text-center">
-								{m.project_viewer_read_only()}
-							</AlertDescription>
-						</Alert>
-					) : null}
 				</div>
 			</div>
 			<NewIssueDialog

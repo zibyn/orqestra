@@ -65,10 +65,15 @@ export const pickModel = (options: ModelOptions, ref?: string) =>
 	options.models[0];
 export type Choice = { model?: string; thinking?: Level };
 
-/** The Issues and Project Files a private Project Conversation may reference. */
+/** The personal Files and readable Projects' Issues and Files a Conversation may reference. */
 export type ReferenceOptions = {
-	issues: { id: string; title: string }[];
-	files: { id: string; name: string }[];
+	personalFiles: { id: string; name: string }[];
+	projects: {
+		id: string;
+		name: string;
+		issues: { id: string; title: string }[];
+		files: { id: string; name: string }[];
+	}[];
 };
 
 export const levelLabels: Record<Level, () => string> = {
@@ -102,7 +107,7 @@ export function Composer({
 	/** Last message's pick; a Model no longer enabled falls back to the default one. */
 	initial?: Choice;
 	running: boolean;
-	/** The Issues and Project Files this Conversation may reference; none for a personal Conversation. */
+	/** The personal Files and readable Projects' Issues and Files this Conversation may reference. */
 	references?: ReferenceOptions;
 	onSend: (
 		message: Required<Choice> & {
@@ -158,18 +163,35 @@ export function Composer({
 			textarea.current?.setSelectionRange(next.length, next.length);
 		});
 	};
+	const issueTitles = new Map(
+		references?.projects.flatMap((project) =>
+			project.issues.map((issue) => [issue.id, issue.title] as const),
+		) ?? [],
+	);
+	const fileNames = new Map(
+		[
+			...(references?.personalFiles ?? []),
+			...(references?.projects.flatMap((project) => project.files) ?? []),
+		].map((file) => [file.id, file.name] as const),
+	);
 	const chips = [
 		...selected.issueIds.map((id) => ({
 			kind: "issue" as const,
 			id,
-			title: references?.issues.find((issue) => issue.id === id)?.title ?? "",
+			title: issueTitles.get(id) ?? "",
 		})),
 		...selected.fileIds.map((id) => ({
 			kind: "file" as const,
 			id,
-			title: references?.files.find((file) => file.id === id)?.name ?? "",
+			title: fileNames.get(id) ?? "",
 		})),
 	];
+	const hasReferences =
+		!!references &&
+		(references.personalFiles.length > 0 ||
+			references.projects.some(
+				(project) => project.issues.length > 0 || project.files.length > 0,
+			));
 	const toggle = (kind: "issueIds" | "fileIds", id: string) =>
 		setSelected((current) => ({
 			...current,
@@ -409,52 +431,62 @@ export function Composer({
 					>
 						<PlusIcon />
 					</InputGroupButton>
-					{references &&
-						(references.issues.length > 0 || references.files.length > 0) && (
-							<DropdownMenu>
-								<DropdownMenuTrigger
-									render={
-										<InputGroupButton
-											size="icon-sm"
-											variant="outline"
-											className="rounded-full pointer-coarse:size-10"
-											aria-label={m.reference_add()}
-										/>
-									}
-								>
-									<BookmarkIcon />
-								</DropdownMenuTrigger>
-								<DropdownMenuContent
-									align="start"
-									className="max-h-[min(16rem,var(--available-height))] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto"
-								>
-									{references.issues.length > 0 && (
-										<DropdownMenuGroup>
-											<DropdownMenuLabel>
-												{m.reference_issues()}
-											</DropdownMenuLabel>
-											{references.issues.map((issue) => (
-												<DropdownMenuCheckboxItem
-													key={issue.id}
-													checked={selected.issueIds.includes(issue.id)}
-													onCheckedChange={() => toggle("issueIds", issue.id)}
-													className="pointer-coarse:py-2.5"
-												>
-													<span className="truncate">{issue.title}</span>
-												</DropdownMenuCheckboxItem>
-											))}
-										</DropdownMenuGroup>
-									)}
-									{references.files.length > 0 && (
-										<>
-											{references.issues.length > 0 && (
-												<DropdownMenuSeparator />
-											)}
-											<DropdownMenuGroup>
-												<DropdownMenuLabel>
-													{m.reference_files()}
-												</DropdownMenuLabel>
-												{references.files.map((file) => (
+					{hasReferences && references && (
+						<DropdownMenu>
+							<DropdownMenuTrigger
+								render={
+									<InputGroupButton
+										size="icon-sm"
+										variant="outline"
+										className="rounded-full pointer-coarse:size-10"
+										aria-label={m.reference_add()}
+									/>
+								}
+							>
+								<BookmarkIcon />
+							</DropdownMenuTrigger>
+							<DropdownMenuContent
+								align="start"
+								className="max-h-[min(20rem,var(--available-height))] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto"
+							>
+								{references.personalFiles.length > 0 && (
+									<DropdownMenuGroup>
+										<DropdownMenuLabel>
+											{m.reference_personal_files()}
+										</DropdownMenuLabel>
+										{references.personalFiles.map((file) => (
+											<DropdownMenuCheckboxItem
+												key={file.id}
+												checked={selected.fileIds.includes(file.id)}
+												onCheckedChange={() => toggle("fileIds", file.id)}
+												className="pointer-coarse:py-2.5"
+											>
+												<span className="truncate">{file.name}</span>
+											</DropdownMenuCheckboxItem>
+										))}
+									</DropdownMenuGroup>
+								)}
+								{references.projects.map(
+									(project) =>
+										(project.issues.length > 0 || project.files.length > 0) && (
+											<DropdownMenuGroup key={project.id}>
+												{references.personalFiles.length > 0 && (
+													<DropdownMenuSeparator />
+												)}
+												<DropdownMenuLabel>{project.name}</DropdownMenuLabel>
+												{project.issues.map((issue) => (
+													<DropdownMenuCheckboxItem
+														key={issue.id}
+														checked={selected.issueIds.includes(issue.id)}
+														onCheckedChange={() => toggle("issueIds", issue.id)}
+														className="pointer-coarse:py-2.5"
+													>
+														<span className="truncate">{issue.title}</span>
+													</DropdownMenuCheckboxItem>
+												))}
+												{project.issues.length > 0 &&
+													project.files.length > 0 && <DropdownMenuSeparator />}
+												{project.files.map((file) => (
 													<DropdownMenuCheckboxItem
 														key={file.id}
 														checked={selected.fileIds.includes(file.id)}
@@ -465,11 +497,11 @@ export function Composer({
 													</DropdownMenuCheckboxItem>
 												))}
 											</DropdownMenuGroup>
-										</>
-									)}
-								</DropdownMenuContent>
-							</DropdownMenu>
-						)}
+										),
+								)}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					)}
 					{manyAgents && (
 						<span className="min-w-0 truncate px-1 text-sm text-muted-foreground sm:px-2">
 							{agent.name}

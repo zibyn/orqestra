@@ -37,6 +37,10 @@ export const conversationRoutes = (
 		})
 		.get("/agent-options", () => conversations.agentOptions())
 		.get("/model-options", () => conversations.modelOptions())
+		/** The personal Files and readable Projects' Issues and Files a Conversation may reference. */
+		.get("/reference-options", ({ user }) =>
+			conversations.referenceOptions(user.id),
+		)
 		.get("/conversations", ({ user }) => conversations.list(user.id))
 		/** An empty Conversation to upload attachments into before its first message. */
 		.post(
@@ -104,7 +108,7 @@ export const conversationRoutes = (
 					// names the uploads route answered
 					attachments: z.array(z.string()).max(20).optional(),
 					incognito: z.boolean().optional(),
-					/** The Issues and Project Files a private Project Conversation's message references. */
+					/** The Issues and Files a personal Conversation's message references. */
 					references: z
 						.object({
 							issueIds: z.array(z.uuid()).max(100).optional(),
@@ -162,21 +166,6 @@ export const conversationRoutes = (
 					return status(404, notFound);
 			},
 			{ params: idParams },
-		)
-		/** A private Project Conversation's unread count: how far its owner has read, never backwards. */
-		.post(
-			"/conversations/:id/read",
-			async ({ user, params, body }) => {
-				await conversations.markConversationRead(
-					user.id,
-					params.id,
-					body.lastReadMessageId,
-				);
-			},
-			{
-				params: idParams,
-				body: z.object({ lastReadMessageId: z.number().int().positive() }),
-			},
 		)
 		/** Reverses the Memory change of one of the Agent's Tool calls in the Conversation. */
 		.post(

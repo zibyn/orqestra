@@ -295,7 +295,6 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 describe.skipIf(!url)("collaboration schema exports", () => {
 	it("exports the collaboration tables and types", () => {
 		const tables = [
-			"conversationRead",
 			"messageMention",
 			"issueType",
 			"fieldDefinition",
@@ -367,7 +366,6 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			"issue_status",
 			"issue",
 			"issue_participant",
-			"conversation_read",
 			"message_mention",
 			"link",
 			"attention",
@@ -396,7 +394,8 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 				        to_regclass('public.decision') as decision,
 				        to_regclass('public.project_pin') as project_pin,
 				        to_regclass('public.thread_participant') as thread_participant,
-				        to_regclass('public.thread_read') as thread_read`,
+				        to_regclass('public.thread_read') as thread_read,
+				        to_regclass('public.conversation_read') as conversation_read`,
 			);
 			expect(tables.rows[0]).toEqual({
 				issue_review: null,
@@ -404,6 +403,7 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 				project_pin: null,
 				thread_participant: null,
 				thread_read: null,
+				conversation_read: null,
 			});
 			const columns = await client.query(
 				`select table_name, column_name from information_schema.columns
@@ -413,6 +413,7 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 				     ('issue', 'review_state'),
 				     ('conversation', 'decision_id'),
 				     ('conversation', 'visibility'),
+				     ('conversation', 'context_project_id'),
 				     ('link', 'file_id'),
 				     ('link', 'metadata'),
 				     ('link', 'version'),
@@ -506,7 +507,7 @@ describe.skipIf(!url)("collaboration backfill (0051 to 0052)", () => {
 		]);
 	});
 
-	it("turns a top-level Project Conversation into an Issue comment conversation", async () => {
+	it("keeps a v1 Conversation as a personal one and drops the Project Conversation scope", async () => {
 		const conversation = await client.query(
 			`select issue_id from conversation where id = $1`,
 			[conversationId],
@@ -520,7 +521,7 @@ describe.skipIf(!url)("collaboration backfill (0051 to 0052)", () => {
 		expect(tables.rows[0]).toEqual({
 			thread_participant: null,
 			thread_read: null,
-			conversation_read: "conversation_read",
+			conversation_read: null,
 		});
 	});
 

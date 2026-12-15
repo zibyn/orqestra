@@ -20,7 +20,6 @@ import {
 	PlugIcon,
 	SquarePenIcon,
 	Trash2Icon,
-	XCircleIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { NavUser } from "#/components/NavUser";
@@ -37,11 +36,6 @@ import {
 } from "#/components/ui/alert-dialog";
 import { Button } from "#/components/ui/button";
 import {
-	Collapsible,
-	CollapsibleContent,
-	CollapsibleTrigger,
-} from "#/components/ui/collapsible";
-import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuGroup,
@@ -54,23 +48,18 @@ import {
 	SidebarFooter,
 	SidebarGroup,
 	SidebarGroupLabel,
+	SidebarHeader,
 	SidebarInput,
 	SidebarMenu,
 	SidebarMenuAction,
 	SidebarMenuBadge,
 	SidebarMenuButton,
 	SidebarMenuItem,
-	SidebarMenuSub,
-	SidebarMenuSubButton,
-	SidebarMenuSubItem,
 } from "#/components/ui/sidebar";
 import { Spinner } from "#/components/ui/spinner";
-import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
-import type { Task } from "#/lib/tasks";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
-import { getLocale } from "#/paraglide/runtime";
 
 type Listed = NonNullable<
 	Awaited<
@@ -96,7 +85,7 @@ type NavItem = {
 	badge?: number;
 };
 
-/** A Conversation-list row as the sidebar reads it: a personal Conversation or a private Project Conversation. */
+/** A Conversation-list row as the sidebar reads it. */
 type SidebarConversation = {
 	id: string;
 	title: string | null;
@@ -104,14 +93,9 @@ type SidebarConversation = {
 	unread: boolean;
 	awaitingReply: boolean;
 	background: boolean;
-	/** The Project a private Project Conversation is about; null for a personal Conversation. */
-	contextProjectName: string | null;
 };
 
-/**
- * The row the api returns, narrowed for the sidebar: a personal Conversation or a private Project Conversation,
- * with `unread` and `awaitingReply`.
- */
+/** The row the api returns, narrowed for the sidebar, with `unread` and `awaitingReply`. */
 function sidebarConversation(value: Listed): SidebarConversation {
 	const row = value as Partial<SidebarConversation>;
 	return {
@@ -121,10 +105,6 @@ function sidebarConversation(value: Listed): SidebarConversation {
 		unread: row.unread === true,
 		awaitingReply: row.awaitingReply === true,
 		background: row.background === true,
-		contextProjectName:
-			typeof row.contextProjectName === "string"
-				? row.contextProjectName
-				: null,
 	};
 }
 
@@ -132,13 +112,11 @@ export function AppSidebar({
 	user,
 	conversations,
 	projects,
-	tasks,
 	attention,
 }: {
 	user: User;
 	conversations: Listed[];
 	projects: Project[];
-	tasks: Task[];
 	attention: number;
 }) {
 	const { pathname } = useLocation();
@@ -150,13 +128,9 @@ export function AppSidebar({
 		{ to: "/my-work", label: m.my_work_page(), icon: ListTodoIcon },
 		{ to: "/agents", label: m.agents_page(), icon: BotIcon },
 	];
-	const libraryNav: NavItem[] = [
+	const toolsNav: NavItem[] = [
 		{ to: "/library", label: m.library_page(), icon: LibraryIcon },
-	];
-	const tasksNav: NavItem[] = [
 		{ to: "/tasks", label: m.tasks_page(), icon: CalendarClockIcon },
-	];
-	const morePersonalNav: NavItem[] = [
 		{ to: "/memory", label: m.memory_page(), icon: BrainIcon },
 		{ to: "/connections", label: m.connections_page(), icon: PlugIcon },
 	];
@@ -179,10 +153,25 @@ export function AppSidebar({
 		));
 	return (
 		<Sidebar variant="inset">
+			<SidebarHeader>
+				<Button
+					variant="secondary"
+					className="w-full justify-start"
+					nativeButton={false}
+					render={<Link to="/" />}
+				>
+					<SquarePenIcon />
+					{m.new_conversation()}
+				</Button>
+			</SidebarHeader>
 			<SidebarContent>
 				<SidebarGroup>
 					<SidebarGroupLabel>{m.sidebar_group_work()}</SidebarGroupLabel>
 					<SidebarMenu>{navItems(workNav)}</SidebarMenu>
+				</SidebarGroup>
+				<SidebarGroup>
+					<SidebarGroupLabel>{m.sidebar_group_tools()}</SidebarGroupLabel>
+					<SidebarMenu>{navItems(toolsNav)}</SidebarMenu>
 				</SidebarGroup>
 				<SidebarGroup>
 					<SidebarGroupLabel>{m.projects()}</SidebarGroupLabel>
@@ -214,35 +203,19 @@ export function AppSidebar({
 					)}
 				</SidebarGroup>
 				<SidebarGroup>
-					<SidebarGroupLabel>{m.sidebar_group_personal()}</SidebarGroupLabel>
+					<SidebarGroupLabel>{m.conversations()}</SidebarGroupLabel>
 					<SidebarMenu>
-						<SidebarMenuItem>
-							<Button
-								variant="secondary"
-								className="w-full justify-start"
-								nativeButton={false}
-								render={<Link to="/" />}
-							>
-								<SquarePenIcon />
-								{m.new_conversation()}
-							</Button>
-						</SidebarMenuItem>
-					</SidebarMenu>
-					<SidebarGroupLabel className="mt-2">
-						{m.conversations()}
-					</SidebarGroupLabel>
-					<SidebarMenu>
-						{rows.map((row) => (
-							<ConversationItem key={row.id} conversation={row} />
-						))}
-					</SidebarMenu>
-					<SidebarMenu className="mt-1">
-						{navItems(libraryNav)}
-						{navItems(tasksNav)}
-						{tasks.map((t) => (
-							<TaskItem key={t.id} task={t} />
-						))}
-						{navItems(morePersonalNav)}
+						{rows.length ? (
+							rows.map((row) => (
+								<ConversationItem key={row.id} conversation={row} />
+							))
+						) : (
+							<SidebarMenuItem>
+								<p className="px-2 py-1.5 text-xs text-muted-foreground">
+									{m.conversations_empty()}
+								</p>
+							</SidebarMenuItem>
+						)}
 					</SidebarMenu>
 				</SidebarGroup>
 			</SidebarContent>
@@ -269,56 +242,6 @@ function ProjectItem({ project }: { project: Project }) {
 				<span className="truncate">{project.name}</span>
 			</SidebarMenuButton>
 		</SidebarMenuItem>
-	);
-}
-
-/** A Scheduled Task, folded open on its latest Firings' Conversations: bold while any of its Firings' is Unread, an error icon once it paused itself. */
-function TaskItem({ task }: { task: Task }) {
-	const params = useParams({ strict: false });
-	const timeZone = useTimeZone();
-	return (
-		<Collapsible defaultOpen render={<SidebarMenuItem />}>
-			<CollapsibleTrigger render={<SidebarMenuButton />}>
-				<CalendarClockIcon className="text-muted-foreground" />
-				<span className={cn("truncate", task.unread && "font-medium")}>
-					{task.name}
-				</span>
-				{task.state === "auto_paused" && (
-					<XCircleIcon
-						role="img"
-						aria-label={m.task_state_auto_paused()}
-						className="ml-auto text-destructive"
-					/>
-				)}
-			</CollapsibleTrigger>
-			<CollapsibleContent>
-				<SidebarMenuSub>
-					{task.conversations.map((c) => (
-						<SidebarMenuSubItem key={c.id}>
-							<SidebarMenuSubButton
-								isActive={params.conversationId === c.id}
-								render={
-									<Link
-										to="/c/$conversationId"
-										params={{ conversationId: c.id }}
-									/>
-								}
-							>
-								<span className={cn("truncate", c.unread && "font-medium")}>
-									{c.title ??
-										new Date(c.firedAt).toLocaleString(getLocale(), {
-											dateStyle: "short",
-											timeStyle: "short",
-											timeZone,
-										})}
-								</span>
-								<UnreadMark unread={c.unread} awaitingReply={c.awaitingReply} />
-							</SidebarMenuSubButton>
-						</SidebarMenuSubItem>
-					))}
-				</SidebarMenuSub>
-			</CollapsibleContent>
-		</Collapsible>
 	);
 }
 
@@ -389,12 +312,6 @@ function ConversationItem({
 				<span className={cn(conversation.unread && "font-medium")}>
 					{title}
 				</span>
-				{conversation.contextProjectName && (
-					<span className="ml-2 flex min-w-0 shrink items-center gap-1 text-xs text-muted-foreground">
-						<FolderKanbanIcon className="size-3 shrink-0" />
-						<span className="truncate">{conversation.contextProjectName}</span>
-					</span>
-				)}
 				{conversation.background ? (
 					<Spinner
 						aria-label={m.background_subagents()}

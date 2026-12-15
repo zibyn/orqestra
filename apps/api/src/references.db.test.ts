@@ -18,6 +18,7 @@ import { db } from "@orqestra/db";
 import * as schema from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
 import { createIssue } from "@orqestra/projects";
+import { eq } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
 import { seedGeneralAgent } from "./test-agent.ts";
@@ -73,12 +74,6 @@ const cara: User = {
 	email: "cara@x.io",
 	admin: false,
 };
-const admin: User = {
-	id: "admin",
-	name: "Admin",
-	email: "admin@x.io",
-	admin: true,
-};
 
 const addUser = (user: User) =>
 	db.execute(`insert into "user" (id, name, email, last_active_at)
@@ -133,7 +128,30 @@ const userText = (message: unknown) => {
 	return String((content[0] as { text?: unknown })?.text ?? "");
 };
 
-describe.skipIf(!url)("Private project conversations through the api", () => {
+async function libraryFile(
+	userId: string,
+	projectId: string | null,
+	name: string,
+	content: string,
+) {
+	const key = `files/${crypto.randomUUID()}`;
+	store.objects.set(key, new TextEncoder().encode(content));
+	const [file] = await db
+		.insert(schema.libraryFile)
+		.values({
+			userId,
+			projectId,
+			name,
+			size: content.length,
+			key,
+			origin: "upload",
+			scope: "library",
+		})
+		.returning({ id: schema.libraryFile.id });
+	return file;
+}
+
+describe.skipIf(!url)("Conversation references through the api", () => {
 	let stopWorker: () => Promise<void>;
 	beforeAll(async () => {
 		stopWorker = await conversations.serveRuns(async (run) => {
@@ -150,7 +168,7 @@ describe.skipIf(!url)("Private project conversations through the api", () => {
 		await seedGeneralAgent(db);
 	});
 
-	/** A Project owned by `owner` with `viewer` as a Viewer and the `faux` Agent Member. */
+	/** A Project owned by `owner` with `bob` as a Viewer and the `faux` Agent Member. */
 	async function project(call: ReturnType<typeof app>) {
 		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
 			.body.id as string;
@@ -167,194 +185,84 @@ describe.skipIf(!url)("Private project conversations through the api", () => {
 		return projectId;
 	}
 
-	it("creates many chats per User and lists only the caller's", async () => {
+	it("lists personal Files and readable Projects' Issues and Files as reference options", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		await addUser(cara);
-		await addUser(admin);
 		const call = app(ada);
 		const projectId = await project(call);
-
-		const first = await call(
-			"POST",
-			`/api/projects/${projectId}/conversations`,
-			{
-				agentId: "faux",
-			},
-		);
-		expect(first.status).toBe(200);
-		const second = await call(
-			"POST",
-			`/api/projects/${projectId}/conversations`,
-			{ agentId: "faux" },
-		);
-		expect(second.body.id).not.toBe(first.body.id);
-
-		const listed = await call(
-			"GET",
-			`/api/projects/${projectId}/conversations`,
-		);
-		expect(listed.body.map((c: { id: string }) => c.id)).toEqual([
-			second.body.id,
-			first.body.id,
-		]);
-		expect(listed.body[0]).toMatchObject({
-			title: null,
-			agentId: "faux",
-			agent: { id: "faux", name: "faux" },
-			unread: false,
-			unreadCount: 0,
+		const issue = await createIssue("user", "ada", projectId, {
+			title: "Discuss the brief",
 		});
+		const notes = await libraryFile("ada", projectId, "notes.md", "notes");
+		const mine = await libraryFile("ada", null, "mine.md", "mine");
+		const bobFile = await libraryFile("bob", null, "bob.md", "bob");
 
-		// the Viewer writes their own and sees only it
-		const viewer = app(bob);
-		const own = await viewer(
-			"POST",
-			`/api/projects/${projectId}/conversations`,
-			{ agentId: "faux" },
-		);
-		expect(
-			(
-				await viewer("GET", `/api/projects/${projectId}/conversations`)
-			).body.map((c: { id: string }) => c.id),
-		).toEqual([own.body.id]);
-
-		// the chat is personal: another Member, the Owner and an Admin cannot read it
-		expect(
-			(await viewer("GET", `/api/conversations/${first.body.id}`)).status,
-		).toBe(404);
-		expect(
-			(await app(admin)("GET", `/api/conversations/${first.body.id}`)).status,
-		).toBe(404);
-		const view = await call("GET", `/api/conversations/${first.body.id}`);
-		expect(view.body).toMatchObject({
-			id: first.body.id,
-			private: true,
-			contextProjectId: projectId,
-			project: {
-				id: projectId,
-				name: "Paper",
-				role: "owner",
-				state: "active",
-			},
+		const options = await call("GET", "/api/reference-options");
+		expect(options.status).toBe(200);
+		expect(options.body).toEqual({
+			personalFiles: [{ id: mine.id, name: "mine.md" }],
+			projects: [
+				{
+					id: projectId,
+					name: "Paper",
+					issues: [{ id: issue.id, title: "Discuss the brief" }],
+					files: [{ id: notes.id, name: "notes.md" }],
+				},
+			],
 		});
+		expect(
+			(options.body as { personalFiles: { id: string }[] }).personalFiles,
+		).not.toContainEqual({ id: bobFile.id, name: "bob.md" });
 
-		// a non-Member reads the Project as missing
-		expect(
-			(await app(cara)("GET", `/api/projects/${projectId}/conversations`))
-				.status,
-		).toBe(404);
-		expect(
-			(
-				await app(cara)("POST", `/api/projects/${projectId}/conversations`, {
-					agentId: "faux",
-				})
-			).status,
-		).toBe(404);
-		// an Agent that is not a Project Agent Member cannot be picked
-		expect(
-			(
-				await call("POST", `/api/projects/${projectId}/conversations`, {
-					agentId: "other",
-				})
-			).status,
-		).toBe(422);
+		// a Viewer sees the Project's resources; a non-Member sees none of them
+		const viewerOptions = await app(bob)("GET", "/api/reference-options");
+		expect(viewerOptions.body).toMatchObject({
+			projects: [
+				expect.objectContaining({
+					id: projectId,
+					issues: [{ id: issue.id, title: "Discuss the brief" }],
+				}),
+			],
+		});
+		expect((await app(cara)("GET", "/api/reference-options")).body).toEqual({
+			personalFiles: [],
+			projects: [],
+		});
 	});
 
-	it("marks a private chat read for its owner, never backwards", async () => {
+	it("sends references from a personal Conversation and records them", async () => {
 		await addUser(ada);
 		await addUser(bob);
-		const call = app(ada);
-		const projectId = await project(call);
-		const created = await call(
-			"POST",
-			`/api/projects/${projectId}/conversations`,
-			{ agentId: "faux" },
-		);
-		const conversationId = created.body.id as string;
-		const [first] = await db
-			.insert(schema.message)
-			.values({
-				conversationId,
-				message: { role: "user", content: "one", timestamp: Date.now() },
-				model: "faux/faux-1",
-				thinkingLevel: "off",
-			})
-			.returning({ id: schema.message.id });
-		const [second] = await db
-			.insert(schema.message)
-			.values({
-				conversationId,
-				message: { role: "user", content: "two", timestamp: Date.now() },
-				model: "faux/faux-1",
-				thinkingLevel: "off",
-			})
-			.returning({ id: schema.message.id });
-		const unreadCount = async () =>
-			(
-				(await call("GET", `/api/projects/${projectId}/conversations`))
-					.body as { unreadCount: number }[]
-			)[0].unreadCount;
-		expect(await unreadCount()).toBe(2);
-
-		expect(
-			(
-				await call("POST", `/api/conversations/${conversationId}/read`, {
-					lastReadMessageId: second.id,
-				})
-			).status,
-		).toBe(200);
-		expect(await unreadCount()).toBe(0);
-		// a mark never moves backwards
-		await call("POST", `/api/conversations/${conversationId}/read`, {
-			lastReadMessageId: first.id,
-		});
-		expect(await unreadCount()).toBe(0);
-		// only its owner may mark it read
-		expect(
-			(
-				await app(bob)("POST", `/api/conversations/${conversationId}/read`, {
-					lastReadMessageId: second.id,
-				})
-			).status,
-		).toBe(404);
-	});
-
-	it("sends a message with references and refuses them outside a Project conversation", async () => {
-		await addUser(ada);
 		const call = app(ada);
 		const projectId = await project(call);
 		const issue = await createIssue("user", "ada", projectId, {
 			title: "Discuss the brief",
 			body: "The body of the Issue",
 		});
-		const key = `files/${crypto.randomUUID()}`;
-		store.objects.set(key, new TextEncoder().encode("file content"));
-		const [file] = await db
-			.insert(schema.libraryFile)
-			.values({
-				userId: "ada",
-				projectId,
-				name: "notes.md",
-				size: 12,
-				key,
-				origin: "upload",
-				scope: "library",
-			})
-			.returning({ id: schema.libraryFile.id });
-
-		const created = await call(
-			"POST",
-			`/api/projects/${projectId}/conversations`,
-			{ agentId: "faux" },
+		const notes = await libraryFile(
+			"ada",
+			projectId,
+			"notes.md",
+			"file content",
 		);
-		const conversationId = created.body.id as string;
+		const personal = await libraryFile(
+			"ada",
+			null,
+			"mine.md",
+			"personal content",
+		);
+
 		const sent = await call("POST", "/api/messages", {
-			conversationId,
+			agentId: "faux",
 			text: "look at these",
-			references: { issueIds: [issue.id], fileIds: [file.id] },
+			references: {
+				issueIds: [issue.id],
+				fileIds: [notes.id, personal.id],
+			},
 		});
 		expect(sent.status).toBe(200);
+		const conversationId = sent.body.conversationId as string;
 		const view = await waitFor(
 			async () =>
 				(await call("GET", `/api/conversations/${conversationId}`)).body,
@@ -370,39 +278,79 @@ describe.skipIf(!url)("Private project conversations through the api", () => {
 		expect(block).toContain("The body of the Issue");
 		expect(block).toContain("Todo");
 		expect(block).toContain("file content");
+		expect(block).toContain("personal content");
 		expect((message.message as { references?: unknown }).references).toEqual([
 			{ subjectKind: "issue", subjectId: issue.id, title: "Discuss the brief" },
-			{ subjectKind: "file", subjectId: file.id, title: "notes.md" },
+			{ subjectKind: "file", subjectId: notes.id, title: "notes.md" },
+			{ subjectKind: "file", subjectId: personal.id, title: "mine.md" },
 		]);
+		const rows = await db
+			.select()
+			.from(schema.messageReference)
+			.where(eq(schema.messageReference.messageId, message.id));
+		expect(rows.map((r) => [r.subjectKind, r.subjectId])).toEqual([
+			["issue", issue.id],
+			["file", notes.id],
+			["file", personal.id],
+		]);
+	}, 15_000);
 
-		// a personal Conversation may not reference anything
+	it("refuses references the User cannot read and Issue comment references", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		const call = app(ada);
+		const projectId = await project(call);
+		const other = (await app(bob)("POST", "/api/projects", { name: "Other" }))
+			.body.id as string;
+		const foreignIssue = await createIssue("user", "bob", other, {
+			title: "Elsewhere",
+		});
+		const foreignFile = await libraryFile("bob", other, "other.md", "other");
+		const bobFile = await libraryFile("bob", null, "bob.md", "bob");
+		const issue = await createIssue("user", "ada", projectId, {
+			title: "Comment target",
+		});
+
 		const personal = await call("POST", "/api/conversations", {
 			agentId: "faux",
 			incognito: false,
 		});
+		const conversationId = personal.body.id as string;
+		for (const references of [
+			{ issueIds: [foreignIssue.id] },
+			{ fileIds: [foreignFile.id] },
+			{ fileIds: [bobFile.id] },
+		])
+			expect(
+				(
+					await call("POST", "/api/messages", {
+						conversationId,
+						text: "bad",
+						references,
+					})
+				).status,
+			).toBe(404);
+
+		// an Issue's comment conversation does not take references
+		await call("POST", `/api/projects/${projectId}/issues/${issue.id}/assign`, {
+			agentId: "faux",
+		});
+		const comments = await call(
+			"GET",
+			`/api/projects/${projectId}/issues/${issue.id}/comments`,
+		);
 		expect(
 			(
 				await call("POST", "/api/messages", {
-					conversationId: personal.body.id,
-					text: "not allowed",
+					conversationId: comments.body.conversationId,
+					text: "bad",
 					references: { issueIds: [issue.id] },
 				})
 			).status,
 		).toBe(422);
-		// another Project's Issue reads as missing
-		const other = (await call("POST", "/api/projects", { name: "Other" })).body
-			.id as string;
-		const foreign = await createIssue("user", "ada", other, {
-			title: "Elsewhere",
-		});
+		// the old Project conversation routes are gone
 		expect(
-			(
-				await call("POST", "/api/messages", {
-					conversationId,
-					text: "bad",
-					references: { issueIds: [foreign.id] },
-				})
-			).status,
+			(await call("GET", `/api/projects/${projectId}/conversations`)).status,
 		).toBe(404);
-	}, 15_000);
+	});
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { messageReferences, referenceLabel } from "./project-conversations";
+import { messageReferences, referenceLabel } from "./conversation-references";
 
 describe("messageReferences", () => {
 	it("keeps only well-formed reference chips", () => {

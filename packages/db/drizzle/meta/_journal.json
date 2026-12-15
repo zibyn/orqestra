@@ -484,6 +484,13 @@
       "when": 1797298211536,
       "tag": "0068_early_the_professor",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1797330768408,
+      "tag": "0069_drop_project_conversations",
+      "breakpoints": true
     }
   ]
 }
