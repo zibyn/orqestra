@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, getRouteApi } from "@tanstack/react-router";
 import { InboxView } from "#/components/Inbox";
 import { api, ok } from "#/lib/api";
 import {
@@ -36,7 +36,6 @@ export const Route = createFileRoute("/_app/inbox")({
 				},
 			}),
 		);
-		const projects = await ok(api().api.projects.get());
 		// each row links to its Issue; the titles make the list readable
 		const titles: Record<string, string> = {};
 		const projectIds = [
@@ -56,24 +55,26 @@ export const Route = createFileRoute("/_app/inbox")({
 		);
 		return {
 			items: inbox.items as unknown as AttentionItem[],
-			projects: projects.map((project) => ({
-				id: project.id,
-				name: project.name,
-			})),
 			titles,
 		};
 	},
 	component: InboxPage,
 });
 
+const app = getRouteApi("/_app");
+
 function InboxPage() {
-	const { items, projects, titles } = Route.useLoaderData();
+	const { items, titles } = Route.useLoaderData();
+	const { projects } = app.useLoaderData();
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	return (
 		<InboxView
 			items={items}
-			projects={projects}
+			projects={projects.map((project) => ({
+				id: project.id,
+				name: project.name,
+			}))}
 			titles={titles}
 			filter={search}
 			onFilter={(filter) =>
