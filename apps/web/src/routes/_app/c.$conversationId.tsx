@@ -50,6 +50,7 @@ import { Reasoning } from "#/components/ai-elements/reasoning";
 import { type Choice, Composer } from "#/components/Composer";
 import { FormSheet, useSheet } from "#/components/ConsolePage";
 import { TaskForm } from "#/components/TaskForm";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
 	Attachment,
 	AttachmentContent,
@@ -1088,7 +1089,11 @@ function MemoryChange({
 						{m.memory_undo()}
 					</Button>
 				)}
-				{error && <p className="text-xs text-destructive">{error}</p>}
+				{error && (
+					<Alert variant="destructive" className="w-full px-3 py-2">
+						<AlertDescription className="text-xs">{error}</AlertDescription>
+					</Alert>
+				)}
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
 	);
@@ -1626,9 +1631,11 @@ function AgentReply({
 					<p className="text-xs text-muted-foreground">{m.stopped()}</p>
 				)}
 				{message.stopReason === "error" && (
-					<p className="text-sm text-destructive">
-						{message.errorMessage ?? m.run_failed()}
-					</p>
+					<Alert variant="destructive">
+						<AlertDescription>
+							{message.errorMessage ?? m.run_failed()}
+						</AlertDescription>
+					</Alert>
 				)}
 			</MessageContent>
 		</Message>

@@ -913,6 +913,8 @@
   "integration_linked_users": "Users linked: {count}",
   "integration_disabled": "Disabled",
   "integration_setup_open": "Open",
+  "integration_setup_heading": "Integration setup",
+  "integration_setup_description": "Steps to set up the app in the Integration, connect it and choose whether it is enabled.",
   "integration_setup_linear_1": "In Linear, under Settings → API → OAuth applications, create a new application.",
   "integration_setup_linear_2": "Add both of these as its callback URLs: the first is where a Linear workspace admin installs the app, the second where each User connects their Linear account (scope read,write, which also gives the Agent Linear's MCP Tools as them).",
   "integration_setup_linear_3": "Turn on webhooks, set this as the webhook URL and tick Agent session events.",
