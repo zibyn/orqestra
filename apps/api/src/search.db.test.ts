@@ -103,6 +103,30 @@ describe.skipIf(!url)("Search through the api", () => {
 		}
 	});
 
+	it("returns 200 for a numeric query too large for an Issue number", async () => {
+		const projectId = await createProject("ada", { name: "Search Lab" });
+		const issue = await createIssue("user", "ada", projectId, {
+			title: "Ticket 13800138000 follow-up",
+		});
+
+		const { status, body } = await app(ada)("GET", "/api/search?q=13800138000");
+
+		expect(status).toBe(200);
+		expect(body).toEqual({
+			projects: [],
+			issues: [
+				{
+					id: issue.id,
+					projectId,
+					projectName: "Search Lab",
+					number: issue.number,
+					title: "Ticket 13800138000 follow-up",
+				},
+			],
+			conversations: [],
+		});
+	});
+
 	it("returns empty groups when nothing matches", async () => {
 		const { status, body } = await app(ada)("GET", "/api/search?q=nothing");
 		expect(status).toBe(200);

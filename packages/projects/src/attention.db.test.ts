@@ -19,6 +19,7 @@ const {
 	recordAssignedAttention,
 	recordMentionAttention,
 	recordReplyAttention,
+	removeMember,
 	updateIssue,
 } = await import("./index.ts");
 
@@ -498,6 +499,43 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		expect(
 			(await listAttention("bob", { unread: true })).items.map((r) => r.id),
 		).toEqual([bobAssigned.id]);
+	});
+
+	it("drops a removed User's Attention for the Project and keeps other Projects' rows", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		const otherProjectId = await createProject("owner", { name: "Other" });
+		for (const id of [projectId, otherProjectId])
+			await addUserMember("owner", id, {
+				email: "ada@x.io",
+				role: "editor",
+			});
+		await createIssue("user", "owner", projectId, {
+			title: "Assigned here",
+			leadUserId: "ada",
+		});
+		const otherIssue = await createIssue("user", "owner", otherProjectId, {
+			title: "Assigned elsewhere",
+			leadUserId: "ada",
+		});
+
+		expect(
+			(await listAttention("ada")).items.map((row) => row.projectId).sort(),
+		).toEqual([projectId, otherProjectId].sort());
+
+		await removeMember("owner", projectId, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+
+		const remaining = await listAttention("ada");
+		expect(
+			remaining.items.map((row) => ({
+				projectId: row.projectId,
+				subjectId: row.subjectId,
+			})),
+		).toEqual([{ projectId: otherProjectId, subjectId: otherIssue.id }]);
 	});
 
 	it("does not notify a User who makes themselves Lead", async () => {

@@ -16,17 +16,20 @@ describe("allProjectJumps", () => {
 		expect(jumps).toHaveLength(2);
 		expect(
 			jumps.map((jump) => ({
+				id: jump.id,
 				projectId: jump.projectId,
 				label: jump.label,
 				search: jump.search,
 			})),
 		).toEqual([
 			{
+				id: project.id,
 				projectId: project.id,
 				label: project.name,
 				search: { tab: "overview" },
 			},
 			{
+				id: other.id,
 				projectId: other.id,
 				label: other.name,
 				search: { tab: "overview" },

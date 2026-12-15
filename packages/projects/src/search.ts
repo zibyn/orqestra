@@ -13,7 +13,7 @@ function issueNumber(query: string): number | undefined {
 	const match = /^#?(\d+)$/.exec(query);
 	if (!match) return undefined;
 	const number = Number(match[1]);
-	return Number.isSafeInteger(number) ? number : undefined;
+	return number >= 1 && number <= 2_147_483_647 ? number : undefined;
 }
 
 /** A Project the workspace search returns: its id and name. */
