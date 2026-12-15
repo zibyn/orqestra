@@ -59,24 +59,28 @@ export function NavUser({ user }: { user: User }) {
 							</DropdownMenuLabel>
 						</DropdownMenuGroup>
 						<DropdownMenuSeparator />
-						<ThemeSwitcher />
-						<ParaglideLocaleSwitcher />
-						<AlertSwitch />
-						<DropdownMenuItem render={<Link to="/usage" />}>
-							<CoinsIcon />
-							{m.usage_page()}
-						</DropdownMenuItem>
-						{user.admin && (
-							<DropdownMenuItem render={<Link to="/console" />}>
-								<SettingsIcon />
-								{m.console()}
+						<DropdownMenuGroup>
+							<ThemeSwitcher />
+							<ParaglideLocaleSwitcher />
+							<AlertSwitch />
+							<DropdownMenuItem render={<Link to="/usage" />}>
+								<CoinsIcon />
+								{m.usage_page()}
 							</DropdownMenuItem>
-						)}
+							{user.admin && (
+								<DropdownMenuItem render={<Link to="/console" />}>
+									<SettingsIcon />
+									{m.console()}
+								</DropdownMenuItem>
+							)}
+						</DropdownMenuGroup>
 						<DropdownMenuSeparator />
-						<DropdownMenuItem onClick={signOut}>
-							<LogOutIcon />
-							{m.sign_out()}
-						</DropdownMenuItem>
+						<DropdownMenuGroup>
+							<DropdownMenuItem onClick={signOut}>
+								<LogOutIcon />
+								{m.sign_out()}
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
 					</DropdownMenuContent>
 				</DropdownMenu>
 			</SidebarMenuItem>
