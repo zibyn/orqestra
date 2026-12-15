@@ -22,6 +22,12 @@ import {
 	AttachmentTitle,
 } from "#/components/ui/attachment";
 import {
+	Command,
+	CommandGroup,
+	CommandItem,
+	CommandList,
+} from "#/components/ui/command";
+import {
 	DropdownMenu,
 	DropdownMenuCheckboxItem,
 	DropdownMenuContent,
@@ -31,6 +37,11 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
 import { InputGroupButton } from "#/components/ui/input-group";
+import {
+	Popover,
+	PopoverContent,
+	PopoverTrigger,
+} from "#/components/ui/popover";
 import { type Api, api, ok } from "#/lib/api";
 import { tooLarge, UploadError } from "#/lib/uploads";
 import { resetDate } from "#/lib/usage";
@@ -109,6 +120,7 @@ export function Composer({
 		fileIds: string[];
 	}>({ issueIds: [], fileIds: [] });
 	const picker = useRef<HTMLInputElement>(null);
+	const skillList = useRef<HTMLDivElement>(null);
 	const [picked, setPicked] = useState<Choice>(initial ?? {});
 	const [error, setError] = useState("");
 	const [sending, setSending] = useState(false);
@@ -133,9 +145,12 @@ export function Composer({
 		typed === undefined
 			? []
 			: agent.skills.filter((s) => `skill:${s.name}`.startsWith(typed));
-	const [active, setActive] = useState(0);
-	const highlighted = matches[Math.min(active, matches.length - 1)];
-	const pick = (name: string) => setText(`/skill:${name} `);
+	const [dismissed, setDismissed] = useState(false);
+	const showSkills = matches.length > 0 && !dismissed;
+	const pick = (name: string) => {
+		setText(`/skill:${name} `);
+		setDismissed(false);
+	};
 	const chips = [
 		...selected.issueIds.map((id) => ({
 			kind: "issue" as const,
@@ -207,58 +222,91 @@ export function Composer({
 					}
 				}}
 			>
-				{highlighted && (
-					<PromptInputHeader
-						id="composer-skills"
-						role="listbox"
-						aria-label={m.composer_skills()}
-						className="flex-col items-stretch gap-0 border-b px-1 py-1"
+				{showSkills && (
+					<Popover
+						open
+						onOpenChange={(open) => {
+							if (!open) setDismissed(true);
+						}}
 					>
-						{matches.map((s) => (
-							<button
-								key={s.name}
-								id={`composer-skill-${s.name}`}
-								type="button"
-								role="option"
-								aria-selected={s === highlighted}
-								tabIndex={-1}
-								className="flex flex-col items-start rounded-md px-2 py-1.5 text-left font-normal text-foreground aria-selected:bg-accent"
-								onMouseDown={(e) => e.preventDefault()}
-								onClick={() => pick(s.name)}
-							>
-								<span className="font-medium">/skill:{s.name}</span>
-								<span className="line-clamp-1 text-muted-foreground text-xs">
-									{s.description}
-								</span>
-							</button>
-						))}
-					</PromptInputHeader>
+						<PopoverTrigger
+							render={<span className="sr-only" aria-hidden="true" />}
+						/>
+						<PopoverContent
+							align="start"
+							side="top"
+							sideOffset={6}
+							initialFocus={false}
+							finalFocus={false}
+							className="w-72 max-w-[min(20rem,calc(100vw-2rem))] gap-0 p-0"
+						>
+							<div ref={skillList}>
+								<Command
+									shouldFilter={false}
+									loop
+									aria-label={m.composer_skills()}
+									className="rounded-xl bg-transparent"
+								>
+									<CommandList
+										aria-label={m.composer_skills()}
+										className="max-h-48"
+									>
+										<CommandGroup>
+											{matches.map((s) => (
+												<CommandItem
+													key={s.name}
+													value={s.name}
+													onMouseDown={(e) => e.preventDefault()}
+													onSelect={() => pick(s.name)}
+												>
+													<span className="flex min-w-0 flex-col items-start">
+														<span className="font-medium">/skill:{s.name}</span>
+														<span className="line-clamp-1 text-muted-foreground text-xs">
+															{s.description}
+														</span>
+													</span>
+												</CommandItem>
+											))}
+										</CommandGroup>
+									</CommandList>
+								</Command>
+							</div>
+						</PopoverContent>
+					</Popover>
 				)}
 				<PromptInputTextarea
 					aria-label={m.composer_placeholder()}
 					placeholder={m.composer_placeholder()}
 					value={text}
-					role={highlighted ? "combobox" : undefined}
-					aria-expanded={highlighted ? true : undefined}
-					aria-controls={highlighted ? "composer-skills" : undefined}
-					aria-activedescendant={
-						highlighted ? `composer-skill-${highlighted.name}` : undefined
-					}
 					onChange={(e) => {
 						setText(e.target.value);
-						setActive(0);
+						setDismissed(false);
 					}}
 					onKeyDown={(e) => {
-						if (!highlighted || e.nativeEvent.isComposing) return;
-						const i = matches.indexOf(highlighted);
-						if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+						if (!showSkills || e.nativeEvent.isComposing) return;
+						if (e.key === "Escape") {
 							e.preventDefault();
-							const step = e.key === "ArrowDown" ? 1 : -1;
-							setActive((i + step + matches.length) % matches.length);
-						} else if (e.key === "Enter" || e.key === "Tab") {
-							// picks the Skill instead of sending
+							setDismissed(true);
+							return;
+						}
+						if (
+							e.key === "ArrowDown" ||
+							e.key === "ArrowUp" ||
+							e.key === "Enter" ||
+							e.key === "Tab"
+						) {
+							const root =
+								skillList.current?.querySelector<HTMLElement>("[cmdk-root]");
+							if (!root) return;
 							e.preventDefault();
-							pick(highlighted.name);
+							root.dispatchEvent(
+								new KeyboardEvent("keydown", {
+									// picks the Skill instead of sending or moving focus
+									key: e.key === "Tab" ? "Enter" : e.key,
+									bubbles: true,
+									cancelable: true,
+								}),
+							);
 						}
 					}}
 				/>
@@ -452,7 +500,11 @@ export function Composer({
 					</div>
 				</PromptInputFooter>
 			</PromptInput>
-			{error && <p className="mt-2 text-sm text-destructive">{error}</p>}
+			{error && (
+				<Alert variant="destructive" className="mt-2">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
 		</div>
 	);
 }

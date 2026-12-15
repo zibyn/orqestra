@@ -913,6 +913,8 @@
   "integration_linked_users": "{count} 个 User 已关联账号",
   "integration_disabled": "已停用",
   "integration_setup_open": "打开",
+  "integration_setup_heading": "集成设置",
+  "integration_setup_description": "在集成中配置应用、连接并设置是否启用的步骤。",
   "integration_setup_linear_1": "在 Linear 的 Settings → API → OAuth applications 下新建一个应用。",
   "integration_setup_linear_2": "把下面两个都加为它的 Callback URLs：第一个用于 Linear workspace 管理员安装应用，第二个用于每个 User 连接自己的 Linear 账号（scope 为 read,write，同时让 Agent 以他们的身份使用 Linear 的 MCP Tools）。",
   "integration_setup_linear_3": "开启 Webhooks，把下面的地址填为 Webhook URL，并勾选 Agent session events。",

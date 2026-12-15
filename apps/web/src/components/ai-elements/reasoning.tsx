@@ -1,5 +1,6 @@
-import { BrainIcon, Loader2Icon } from "lucide-react";
+import { BrainIcon } from "lucide-react";
 import { useState } from "react";
+import { Spinner } from "#/components/ui/spinner";
 import {
 	TraceCollapsible,
 	TraceCollapsibleContent,
@@ -23,11 +24,7 @@ export function Reasoning({
 	const line = (
 		<TraceLine status={isStreaming ? "running" : undefined}>
 			<TraceIcon>
-				{isStreaming ? (
-					<Loader2Icon className="animate-spin text-signal" />
-				) : (
-					<BrainIcon />
-				)}
+				{isStreaming ? <Spinner className="text-signal" /> : <BrainIcon />}
 			</TraceIcon>
 			<TraceTitle>
 				{isStreaming ? m.thinking_live() : m.thinking_done()}

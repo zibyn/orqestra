@@ -1,9 +1,4 @@
-import {
-	ArrowUpIcon,
-	ChevronDownIcon,
-	Loader2Icon,
-	SquareIcon,
-} from "lucide-react";
+import { ArrowUpIcon, ChevronDownIcon, SquareIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import {
 	DropdownMenu,
@@ -20,6 +15,7 @@ import {
 	InputGroupButton,
 	InputGroupTextarea,
 } from "#/components/ui/input-group";
+import { Spinner } from "#/components/ui/spinner";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
@@ -180,7 +176,7 @@ export function PromptInputSubmit({
 				className="rounded-full"
 				disabled={disabled || busy}
 			>
-				{busy ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
+				{busy ? <Spinner /> : <ArrowUpIcon />}
 			</InputGroupButton>
 		</>
 	);
