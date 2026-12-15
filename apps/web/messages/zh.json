@@ -1061,6 +1061,7 @@
   "attention_assigned": "指派给你",
   "attention_question": "智能体提问",
   "attention_run_failed": "运行失败",
+  "my_work_project": "项目",
   "my_work_page": "我的工作",
   "my_work_hint": "你担任 Lead、参与或创建的议题，以及你赞助的智能体参与的议题。",
   "my_work_tabs": "我的工作分组",
