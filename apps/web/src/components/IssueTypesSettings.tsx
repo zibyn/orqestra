@@ -1,3 +1,4 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { useRouter } from "@tanstack/react-router";
 import {
 	ArrowDownIcon,
@@ -10,6 +11,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
 import { TypeMark } from "#/components/IssueCard";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
@@ -70,6 +72,11 @@ import { Switch } from "#/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { api, ok } from "#/lib/api";
 import {
+	type FormError,
+	type FormErrors,
+	formErrorMessage,
+} from "#/lib/form-errors";
+import {
 	type FieldDefinition,
 	fieldTypeLabels,
 	type IssueType,
@@ -80,6 +87,42 @@ import {
 } from "#/lib/issues";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
+
+const issueTypeSchema = z.object({
+	name: z.string().trim().min(1, m.issue_error_required()),
+	icon: z.string(),
+	color: z.string(),
+});
+
+const attachFieldSchema = z.object({
+	fieldId: z.string().min(1, m.issue_error_required()),
+	required: z.boolean(),
+});
+
+const issueTypeFieldNames = new Set(["name", "icon", "color"]);
+const attachFieldFieldNames = new Set(["fieldId"]);
+
+/** A failed Issue Type or attachment save as form errors, with known fields keyed by the form's fields. */
+function issueFormErrors(
+	error: unknown,
+	fieldNames: ReadonlySet<string>,
+): FormErrors {
+	const errors = (
+		error as { value?: { errors?: Record<string, unknown> } } | null
+	)?.value?.errors;
+	if (!errors || !Object.keys(errors).length)
+		return { form: { message: issueErrorText(error) }, fields: {} };
+	const fields: Record<string, FormError> = {};
+	let form: FormError | undefined;
+	for (const [field, value] of Object.entries(errors)) {
+		const fieldError = {
+			message: issueErrorText({ value: { errors: { [field]: value } } }),
+		};
+		if (fieldNames.has(field)) fields[field] = fieldError;
+		else form = fieldError;
+	}
+	return form ? { form, fields } : { fields };
+}
 
 /** The Settings tab's Issue Types: a Type list beside the selected Type and its attached Fields. */
 export function IssueTypesSettings({
@@ -740,65 +783,60 @@ function IssueTypeDialog({
 	onCreated?: (typeId: string) => void;
 }) {
 	const router = useRouter();
-	const [name, setName] = useState(type?.name ?? "");
-	const [icon, setIcon] = useState(type?.icon ?? "");
-	const [color, setColor] = useState(type?.color ?? "#64748b");
-	const [nameError, setNameError] = useState("");
-	const [error, setError] = useState("");
-	const [busy, setBusy] = useState(false);
 	const nameId = type ? `edit-type-${type.id}-name` : "new-type-name";
 	const iconId = type ? `edit-type-${type.id}-icon` : "new-type-icon";
 	const colorId = type ? `edit-type-${type.id}-color` : "new-type-color";
+	const form = useForm({
+		defaultValues: {
+			name: type?.name ?? "",
+			icon: type?.icon ?? "",
+			color: type?.color ?? "#64748b",
+		},
+		validators: { onSubmit: issueTypeSchema },
+		onSubmit: async ({ value, formApi }) => {
+			try {
+				if (type) {
+					throwEdenError(
+						await api()
+							.api.projects({ id: projectId })
+							["issue-types"]({ typeId: type.id })
+							.patch({
+								name: value.name.trim(),
+								icon: value.icon.trim() || null,
+								color: value.color || null,
+							}),
+					);
+					await router.invalidate();
+					onOpenChange(false);
+				} else {
+					const created = await ok(
+						api()
+							.api.projects({ id: projectId })
+							["issue-types"].post({
+								name: value.name.trim(),
+								icon: value.icon.trim() || null,
+								color: value.color || null,
+							}),
+					);
+					await router.invalidate();
+					onCreated?.(created.id);
+					onOpenChange(false);
+				}
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: issueFormErrors(e, issueTypeFieldNames),
+				});
+			}
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const error = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
 
 	function close() {
-		if (busy) return;
+		if (isSubmitting) return;
 		onOpenChange(false);
-	}
-
-	async function submit(event: React.FormEvent) {
-		event.preventDefault();
-		if (busy) return;
-		const trimmed = name.trim();
-		if (!trimmed) {
-			setNameError(m.issue_error_required());
-			return;
-		}
-		setNameError("");
-		setError("");
-		setBusy(true);
-		try {
-			if (type) {
-				throwEdenError(
-					await api()
-						.api.projects({ id: projectId })
-						["issue-types"]({ typeId: type.id })
-						.patch({
-							name: trimmed,
-							icon: icon.trim() || null,
-							color: color || null,
-						}),
-				);
-				await router.invalidate();
-				onOpenChange(false);
-			} else {
-				const created = await ok(
-					api()
-						.api.projects({ id: projectId })
-						["issue-types"].post({
-							name: trimmed,
-							icon: icon.trim() || null,
-							color: color || null,
-						}),
-				);
-				await router.invalidate();
-				onCreated?.(created.id);
-				onOpenChange(false);
-			}
-		} catch (e) {
-			setError(issueErrorText(e));
-		} finally {
-			setBusy(false);
-		}
 	}
 
 	return (
@@ -818,57 +856,105 @@ function IssueTypeDialog({
 						{type ? m.issue_type_edit_hint() : m.issue_type_new_hint()}
 					</DialogDescription>
 				</DialogHeader>
-				<form onSubmit={submit} className="flex flex-col gap-4">
+				<form
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (!isSubmitting) void form.handleSubmit();
+					}}
+					className="flex flex-col gap-4"
+				>
 					<FieldGroup className="gap-4">
-						<Field
-							data-invalid={nameError ? true : undefined}
-							data-disabled={busy || undefined}
-						>
-							<FieldLabel htmlFor={nameId}>{m.issue_type_name()}</FieldLabel>
-							<Input
-								id={nameId}
-								value={name}
-								maxLength={50}
-								disabled={busy}
-								aria-invalid={nameError ? true : undefined}
-								onChange={(event) => {
-									setName(event.currentTarget.value);
-									if (nameError) setNameError("");
-									if (error) setError("");
-								}}
-							/>
-							{nameError && <FieldError>{nameError}</FieldError>}
-						</Field>
+						<form.Field name="name">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid}
+										data-disabled={isSubmitting || undefined}
+									>
+										<FieldLabel htmlFor={nameId}>
+											{m.issue_type_name()}
+										</FieldLabel>
+										<Input
+											id={nameId}
+											name={field.name}
+											value={field.state.value}
+											maxLength={50}
+											disabled={isSubmitting}
+											aria-invalid={isInvalid}
+											onBlur={field.handleBlur}
+											onChange={(event) =>
+												field.handleChange(event.currentTarget.value)
+											}
+										/>
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
 						<div className="flex flex-wrap gap-3">
-							<Field className="w-28" data-disabled={busy || undefined}>
-								<FieldLabel htmlFor={iconId}>{m.issue_type_icon()}</FieldLabel>
-								<Input
-									id={iconId}
-									value={icon}
-									maxLength={8}
-									placeholder="🐞"
-									disabled={busy}
-									onChange={(event) => {
-										setIcon(event.currentTarget.value);
-										if (error) setError("");
-									}}
-								/>
-							</Field>
-							<Field className="w-28" data-disabled={busy || undefined}>
-								<FieldLabel htmlFor={colorId}>
-									{m.issue_type_color()}
-								</FieldLabel>
-								<Input
-									id={colorId}
-									type="color"
-									value={color}
-									disabled={busy}
-									onChange={(event) => {
-										setColor(event.currentTarget.value);
-										if (error) setError("");
-									}}
-								/>
-							</Field>
+							<form.Field name="icon">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field
+											className="w-28"
+											data-invalid={isInvalid}
+											data-disabled={isSubmitting || undefined}
+										>
+											<FieldLabel htmlFor={iconId}>
+												{m.issue_type_icon()}
+											</FieldLabel>
+											<Input
+												id={iconId}
+												name={field.name}
+												value={field.state.value}
+												maxLength={8}
+												placeholder="🐞"
+												disabled={isSubmitting}
+												aria-invalid={isInvalid}
+												onBlur={field.handleBlur}
+												onChange={(event) =>
+													field.handleChange(event.currentTarget.value)
+												}
+											/>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
+							<form.Field name="color">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field
+											className="w-28"
+											data-invalid={isInvalid}
+											data-disabled={isSubmitting || undefined}
+										>
+											<FieldLabel htmlFor={colorId}>
+												{m.issue_type_color()}
+											</FieldLabel>
+											<Input
+												id={colorId}
+												name={field.name}
+												type="color"
+												value={field.state.value}
+												disabled={isSubmitting}
+												aria-invalid={isInvalid}
+												onBlur={field.handleBlur}
+												onChange={(event) =>
+													field.handleChange(event.currentTarget.value)
+												}
+											/>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
 						</div>
 						<FieldDescription>{m.issue_type_icon_hint()}</FieldDescription>
 					</FieldGroup>
@@ -881,12 +967,12 @@ function IssueTypeDialog({
 						<Button
 							type="button"
 							variant="outline"
-							disabled={busy}
+							disabled={isSubmitting}
 							onClick={close}
 						>
 							{m.cancel()}
 						</Button>
-						<Button type="submit" disabled={busy}>
+						<Button type="submit" disabled={isSubmitting}>
 							{type ? m.save() : m.issue_type_create()}
 						</Button>
 					</DialogFooter>
@@ -913,38 +999,40 @@ function AttachFieldDialog({
 	onOpenChange: (open: boolean) => void;
 }) {
 	const router = useRouter();
-	const [fieldId, setFieldId] = useState("");
-	const [required, setRequired] = useState(false);
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
-
-	function close() {
-		if (busy) return;
-		onOpenChange(false);
-	}
-
-	async function submit() {
-		if (busy || !fieldId) return;
-		setBusy(true);
-		setError("");
-		try {
-			throwEdenError(
-				await api()
-					.api.projects({ id: projectId })
-					["issue-types"]({ typeId })
-					.fields.post({
-						fieldId,
-						required,
-						position: attachedCount,
-					}),
-			);
+	const form = useForm({
+		defaultValues: { fieldId: "", required: false },
+		validators: { onSubmit: attachFieldSchema },
+		onSubmit: async ({ value, formApi }) => {
+			try {
+				throwEdenError(
+					await api()
+						.api.projects({ id: projectId })
+						["issue-types"]({ typeId })
+						.fields.post({
+							fieldId: value.fieldId,
+							required: value.required,
+							position: attachedCount,
+						}),
+				);
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: issueFormErrors(e, attachFieldFieldNames),
+				});
+				return;
+			}
 			await router.invalidate();
 			onOpenChange(false);
-		} catch (e) {
-			setError(issueErrorText(e));
-		} finally {
-			setBusy(false);
-		}
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const fieldId = useSelector(form.store, (state) => state.values.fieldId);
+	const error = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+
+	function close() {
+		if (isSubmitting) return;
+		onOpenChange(false);
 	}
 
 	return (
@@ -973,68 +1061,86 @@ function AttachFieldDialog({
 						<>
 							<FieldSet className="gap-2">
 								<FieldLegend variant="label">{m.field_settings()}</FieldLegend>
-								<RadioGroup
-									aria-label={m.issue_type_field_add()}
-									value={fieldId || null}
-									disabled={busy}
-									onValueChange={(value) => {
-										setFieldId(typeof value === "string" ? value : "");
-										if (error) setError("");
-									}}
-									className="max-h-64 gap-1 overflow-y-auto rounded-lg border p-2"
-								>
-									{fields.map((field) => {
-										const id = `attach-field-${field.id}`;
+								<form.Field name="fieldId">
+									{(fieldState) => {
+										const isInvalid =
+											fieldState.state.meta.isTouched &&
+											!fieldState.state.meta.isValid;
 										return (
-											<Field
-												key={field.id}
-												orientation="horizontal"
-												data-disabled={busy || undefined}
-												className="gap-2"
-											>
-												<RadioGroupItem
-													id={id}
-													value={field.id}
-													disabled={busy}
-												/>
-												<FieldLabel
-													htmlFor={id}
-													className="min-w-0 flex-1 justify-between gap-2 font-normal"
+											<Field data-invalid={isInvalid} className="gap-2">
+												<RadioGroup
+													aria-label={m.issue_type_field_add()}
+													aria-invalid={isInvalid}
+													value={fieldState.state.value || null}
+													disabled={isSubmitting}
+													onValueChange={(value) =>
+														fieldState.handleChange(
+															typeof value === "string" ? value : "",
+														)
+													}
+													className="max-h-64 gap-1 overflow-y-auto rounded-lg border p-2"
 												>
-													<span className="min-w-0 flex-1 truncate">
-														{field.name}
-													</span>
-													<span className="flex shrink-0 items-center gap-1">
-														<Badge variant="outline">{field.key}</Badge>
-														<Badge variant="ghost">
-															{fieldTypeLabels[field.type]()}
-														</Badge>
-													</span>
-												</FieldLabel>
+													{fields.map((field) => {
+														const id = `attach-field-${field.id}`;
+														return (
+															<Field
+																key={field.id}
+																orientation="horizontal"
+																data-disabled={isSubmitting || undefined}
+																className="gap-2"
+															>
+																<RadioGroupItem
+																	id={id}
+																	value={field.id}
+																	disabled={isSubmitting}
+																/>
+																<FieldLabel
+																	htmlFor={id}
+																	className="min-w-0 flex-1 justify-between gap-2 font-normal"
+																>
+																	<span className="min-w-0 flex-1 truncate">
+																		{field.name}
+																	</span>
+																	<span className="flex shrink-0 items-center gap-1">
+																		<Badge variant="outline">{field.key}</Badge>
+																		<Badge variant="ghost">
+																			{fieldTypeLabels[field.type]()}
+																		</Badge>
+																	</span>
+																</FieldLabel>
+															</Field>
+														);
+													})}
+												</RadioGroup>
+												<FieldError errors={fieldState.state.meta.errors} />
 											</Field>
 										);
-									})}
-								</RadioGroup>
+									}}
+								</form.Field>
 							</FieldSet>
-							<Field
-								orientation="horizontal"
-								data-disabled={busy || undefined}
-								className="w-auto gap-2"
-							>
-								<Switch
-									id="attach-field-required"
-									size="sm"
-									checked={required}
-									disabled={busy}
-									onCheckedChange={setRequired}
-								/>
-								<FieldLabel
-									htmlFor="attach-field-required"
-									className="font-normal"
-								>
-									{m.issue_type_field_required()}
-								</FieldLabel>
-							</Field>
+							<form.Field name="required">
+								{(field) => (
+									<Field
+										orientation="horizontal"
+										data-disabled={isSubmitting || undefined}
+										className="w-auto gap-2"
+									>
+										<Switch
+											id="attach-field-required"
+											size="sm"
+											checked={field.state.value}
+											disabled={isSubmitting}
+											onCheckedChange={(checked) => field.handleChange(checked)}
+										/>
+										<FieldLabel
+											htmlFor="attach-field-required"
+											className="font-normal"
+										>
+											{m.issue_type_field_required()}
+										</FieldLabel>
+									</Field>
+								)}
+							</form.Field>
 						</>
 					)}
 				</FieldGroup>
@@ -1047,15 +1153,17 @@ function AttachFieldDialog({
 					<Button
 						type="button"
 						variant="outline"
-						disabled={busy}
+						disabled={isSubmitting}
 						onClick={close}
 					>
 						{m.cancel()}
 					</Button>
 					<Button
 						type="button"
-						disabled={busy || !fieldId}
-						onClick={() => void submit()}
+						disabled={isSubmitting || !fieldId}
+						onClick={() => {
+							if (!isSubmitting) void form.handleSubmit();
+						}}
 					>
 						{m.issue_type_field_add()}
 					</Button>

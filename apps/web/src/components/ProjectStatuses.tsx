@@ -1,3 +1,4 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { useRouter } from "@tanstack/react-router";
 import {
 	ArrowDownIcon,
@@ -13,6 +14,7 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { z } from "zod";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
 	AlertDialog,
@@ -68,6 +70,11 @@ import {
 } from "#/components/ui/select";
 import { api } from "#/lib/api";
 import { statusErrorText } from "#/lib/collaboration";
+import {
+	type FormError,
+	type FormErrors,
+	formErrorMessage,
+} from "#/lib/form-errors";
 import {
 	type ProjectStatus,
 	type StatusType,
@@ -535,6 +542,36 @@ function StatusRow({
 	);
 }
 
+const statusSchema = z.object({
+	name: z
+		.string()
+		.trim()
+		.min(1, m.status_error_required())
+		.max(50, m.status_error_too_long()),
+	type: z.enum(types as [StatusType, ...StatusType[]]),
+});
+
+const statusFieldNames = new Set(["name", "type"]);
+
+/** A failed Status save as form errors, with known fields keyed by the form's fields. */
+function statusFormErrors(error: unknown): FormErrors {
+	const errors = (
+		error as { value?: { errors?: Record<string, unknown> } } | null
+	)?.value?.errors;
+	if (!errors || !Object.keys(errors).length)
+		return { form: { message: statusErrorText(error) }, fields: {} };
+	const fields: Record<string, FormError> = {};
+	let form: FormError | undefined;
+	for (const [field, value] of Object.entries(errors)) {
+		const fieldError = {
+			message: statusErrorText({ value: { errors: { [field]: value } } }),
+		};
+		if (statusFieldNames.has(field)) fields[field] = fieldError;
+		else form = fieldError;
+	}
+	return form ? { form, fields } : { fields };
+}
+
 /** The New status and Edit status dialog: a name and a Status type. */
 function StatusFormDialog({
 	projectId,
@@ -548,51 +585,45 @@ function StatusFormDialog({
 	onOpenChange: (open: boolean) => void;
 }) {
 	const router = useRouter();
-	const [name, setName] = useState(status?.name ?? "");
-	const [type, setType] = useState<StatusType>(status?.type ?? "todo");
-	const [nameError, setNameError] = useState("");
-	const [error, setError] = useState("");
-	const [busy, setBusy] = useState(false);
 	const inputId = status ? `edit-status-name-${status.id}` : "new-status-name";
-
-	function close() {
-		if (busy) return;
-		onOpenChange(false);
-	}
-
-	async function submit(event: React.FormEvent) {
-		event.preventDefault();
-		if (busy) return;
-		const trimmed = name.trim();
-		if (!trimmed) {
-			setNameError(m.status_error_required());
-			return;
-		}
-		setNameError("");
-		setError("");
-		setBusy(true);
-		try {
-			if (status) {
-				throwEdenError(
-					await api()
-						.api.projects({ id: projectId })
-						.statuses({ statusId: status.id })
-						.patch({ name: trimmed, type }),
-				);
-			} else {
-				throwEdenError(
-					await api()
-						.api.projects({ id: projectId })
-						.statuses.post({ name: trimmed, type }),
-				);
+	const form = useForm({
+		defaultValues: {
+			name: status?.name ?? "",
+			type: status?.type ?? "todo",
+		},
+		validators: { onSubmit: statusSchema },
+		onSubmit: async ({ value, formApi }) => {
+			try {
+				if (status) {
+					throwEdenError(
+						await api()
+							.api.projects({ id: projectId })
+							.statuses({ statusId: status.id })
+							.patch({ name: value.name.trim(), type: value.type }),
+					);
+				} else {
+					throwEdenError(
+						await api()
+							.api.projects({ id: projectId })
+							.statuses.post({ name: value.name.trim(), type: value.type }),
+					);
+				}
+			} catch (e) {
+				formApi.setErrorMap({ onSubmit: statusFormErrors(e) });
+				return;
 			}
 			await router.invalidate();
 			onOpenChange(false);
-		} catch (e) {
-			setError(statusErrorText(e));
-		} finally {
-			setBusy(false);
-		}
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const error = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+
+	function close() {
+		if (isSubmitting) return;
+		onOpenChange(false);
 	}
 
 	return (
@@ -612,57 +643,86 @@ function StatusFormDialog({
 						{status ? m.status_edit_hint() : m.status_add_hint()}
 					</DialogDescription>
 				</DialogHeader>
-				<form onSubmit={submit} className="flex flex-col gap-4">
+				<form
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (!isSubmitting) void form.handleSubmit();
+					}}
+					className="flex flex-col gap-4"
+				>
 					<FieldGroup className="gap-4">
-						<Field
-							data-invalid={nameError ? true : undefined}
-							data-disabled={busy || undefined}
-						>
-							<FieldLabel htmlFor={inputId}>{m.status_name()}</FieldLabel>
-							<Input
-								id={inputId}
-								value={name}
-								maxLength={50}
-								disabled={busy}
-								aria-invalid={nameError ? true : undefined}
-								onChange={(event) => {
-									setName(event.currentTarget.value);
-									if (nameError) setNameError("");
-									if (error) setError("");
-								}}
-							/>
-							{nameError && <FieldError>{nameError}</FieldError>}
-						</Field>
-						<Field data-disabled={busy || undefined}>
-							<FieldLabel htmlFor={`${inputId}-type`}>
-								{m.status_type()}
-							</FieldLabel>
-							<Select
-								items={types.map((value) => ({
-									value,
-									label: statusTypeLabels[value](),
-								}))}
-								value={type}
-								disabled={busy}
-								onValueChange={(value) => value && setType(value as StatusType)}
-							>
-								<SelectTrigger
-									id={`${inputId}-type`}
-									aria-label={m.status_type()}
-								>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										{types.map((value) => (
-											<SelectItem key={value} value={value}>
-												{statusTypeLabels[value]()}
-											</SelectItem>
-										))}
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</Field>
+						<form.Field name="name">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid}
+										data-disabled={isSubmitting || undefined}
+									>
+										<FieldLabel htmlFor={inputId}>{m.status_name()}</FieldLabel>
+										<Input
+											id={inputId}
+											name={field.name}
+											value={field.state.value}
+											maxLength={50}
+											disabled={isSubmitting}
+											aria-invalid={isInvalid}
+											onBlur={field.handleBlur}
+											onChange={(event) =>
+												field.handleChange(event.currentTarget.value)
+											}
+										/>
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
+						<form.Field name="type">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid}
+										data-disabled={isSubmitting || undefined}
+									>
+										<FieldLabel htmlFor={`${inputId}-type`}>
+											{m.status_type()}
+										</FieldLabel>
+										<Select
+											items={types.map((value) => ({
+												value,
+												label: statusTypeLabels[value](),
+											}))}
+											value={field.state.value}
+											disabled={isSubmitting}
+											onValueChange={(value) =>
+												value && field.handleChange(value as StatusType)
+											}
+										>
+											<SelectTrigger
+												id={`${inputId}-type`}
+												aria-label={m.status_type()}
+												aria-invalid={isInvalid}
+											>
+												<SelectValue />
+											</SelectTrigger>
+											<SelectContent>
+												<SelectGroup>
+													{types.map((value) => (
+														<SelectItem key={value} value={value}>
+															{statusTypeLabels[value]()}
+														</SelectItem>
+													))}
+												</SelectGroup>
+											</SelectContent>
+										</Select>
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
 					</FieldGroup>
 					{error && (
 						<Alert variant="destructive">
@@ -673,12 +733,12 @@ function StatusFormDialog({
 						<Button
 							type="button"
 							variant="outline"
-							disabled={busy}
+							disabled={isSubmitting}
 							onClick={close}
 						>
 							{m.cancel()}
 						</Button>
-						<Button type="submit" disabled={busy}>
+						<Button type="submit" disabled={isSubmitting}>
 							{status ? m.save() : m.status_create()}
 						</Button>
 					</DialogFooter>
