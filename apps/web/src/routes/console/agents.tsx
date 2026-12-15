@@ -49,6 +49,7 @@ import {
 import { Input } from "#/components/ui/input";
 import { Switch } from "#/components/ui/switch";
 import { Textarea } from "#/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
 import { errorText, saved } from "#/lib/save-errors";
@@ -442,26 +443,21 @@ function AgentForm({ agent, onDone }: { agent?: Listed; onDone: () => void }) {
 									<FieldLabel htmlFor={fieldId("instructions")}>
 										{m.agent_instructions()}
 									</FieldLabel>
-									<div className="flex gap-1">
-										<Button
-											type="button"
-											size="sm"
-											variant={preview ? "ghost" : "secondary"}
-											aria-pressed={!preview}
-											onClick={() => setPreview(false)}
-										>
-											{m.edit()}
-										</Button>
-										<Button
-											type="button"
-											size="sm"
-											variant={preview ? "secondary" : "ghost"}
-											aria-pressed={preview}
-											onClick={() => setPreview(true)}
-										>
+									<ToggleGroup
+										variant="outline"
+										size="sm"
+										spacing={0}
+										value={[preview ? "preview" : "edit"]}
+										onValueChange={([next]) => {
+											if (next === "edit" || next === "preview")
+												setPreview(next === "preview");
+										}}
+									>
+										<ToggleGroupItem value="edit">{m.edit()}</ToggleGroupItem>
+										<ToggleGroupItem value="preview">
 											{m.preview()}
-										</Button>
-									</div>
+										</ToggleGroupItem>
+									</ToggleGroup>
 								</div>
 								{preview ? (
 									<div className="min-h-16 rounded-md border px-2.5 py-2">

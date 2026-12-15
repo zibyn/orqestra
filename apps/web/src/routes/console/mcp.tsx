@@ -395,7 +395,7 @@ function McpServerForm({
 			url: existing?.url ?? "",
 			requestsPerMinute: existing?.requestsPerMinute?.toString() ?? "",
 			burst: existing?.burst?.toString() ?? "",
-			headers: existing?.headers.map((h) => ({
+			headers: (existing?.headers ?? []).map((h) => ({
 				name: h.name,
 				value: "",
 			})) as HeaderDraft[],
