@@ -361,11 +361,6 @@ export function issueTools(
 			subjectKind: lit("issue"),
 			subjectId: str(),
 			url: str({ description: "The Link's URL" }),
-			kind: opt(
-				union([lit("url"), lit("pull_request"), lit("document")], {
-					description: "url by default",
-				}),
-			),
 			title: opt(str()),
 		}),
 		execute: async (_id, input) => {

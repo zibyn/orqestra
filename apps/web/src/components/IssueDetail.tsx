@@ -20,7 +20,6 @@ import { MessageResponse } from "#/components/ai-elements/message";
 import { IssueTimeline } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
-import { Links } from "#/components/Links";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Badge } from "#/components/ui/badge";
@@ -1094,13 +1093,6 @@ export function IssueDetailView({
 								)}
 							</section>
 						)}
-
-						<Links
-							projectId={project.id}
-							issueId={issue.id}
-							links={detail.links}
-							canWrite={canWrite}
-						/>
 
 						<IssueTimeline
 							key={issue.id}

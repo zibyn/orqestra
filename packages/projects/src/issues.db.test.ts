@@ -734,7 +734,6 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				subjectKind: "issue",
 				subjectId: shared.id,
 				url: "https://example.com/pull/1",
-				kind: "pull_request",
 				createdByKind: "user",
 				createdById: "owner",
 			},
@@ -743,7 +742,6 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 				subjectKind: "issue",
 				subjectId: shared.id,
 				url: "https://example.com/pull/2",
-				kind: "pull_request",
 				createdByKind: "user",
 				createdById: "owner",
 			},
@@ -1466,7 +1464,6 @@ describe.skipIf(!url)("Project Issues (Postgres)", () => {
 			subjectKind: "issue",
 			subjectId: issue.id,
 			url: "https://example.com/pull/1",
-			kind: "pull_request",
 			createdByKind: "user",
 			createdById: "owner",
 		});

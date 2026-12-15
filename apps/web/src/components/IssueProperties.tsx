@@ -3,6 +3,7 @@ import { BotIcon, ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
 import { Fragment, useState } from "react";
 import { IssueFieldInputs, IssuePicker } from "#/components/IssueForm";
 import { IssueRelations } from "#/components/IssueRelations";
+import { Links } from "#/components/Links";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -156,7 +157,7 @@ function fieldText(
 	return String(value);
 }
 
-/** The Properties rail: compact controls that save on change, People and the custom Fields. */
+/** The Properties rail: compact controls that save on change, People, custom Fields, Relations and Links. */
 export function IssueProperties({
 	detail,
 	members,
@@ -702,6 +703,12 @@ export function IssueProperties({
 				error={relationsError}
 				onAddRelation={onAddRelation}
 				onRemoveRelation={onRemoveRelation}
+			/>
+			<Links
+				projectId={issue.projectId}
+				issueId={issue.id}
+				links={detail.links}
+				canWrite={canWrite}
 			/>
 			<div className="flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
 				<p>{m.issue_created_by({ name: createdBy })}</p>

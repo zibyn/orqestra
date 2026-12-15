@@ -15,7 +15,6 @@ import type {
 	FieldType,
 	IssuePriority,
 	IssueStatusType,
-	LinkKind,
 	ProjectEventKind,
 	ProjectMemberKind,
 } from "./schema.ts";
@@ -227,28 +226,22 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 		);
 	});
 
-	it("rejects a bad Link subject, kind, empty URL and author", async () => {
+	it("rejects a bad Link subject, empty URL and author", async () => {
 		const conversation = await client.query<{ id: string }>(
 			`insert into conversation (user_id, project_id) values ('user-1', $1) returning id`,
 			[projectId],
 		);
-		const insert = (
-			subjectKind: string,
-			kind: string,
-			url: string,
-			byKind: string,
-		) =>
+		const insert = (subjectKind: string, url: string, byKind: string) =>
 			client.query(
 				`insert into link
-				 (project_id, subject_kind, subject_id, kind, url, created_by_kind, created_by_id)
-				 values ($1, $2, $3, $4, $5, $6, 'user-1')`,
-				[projectId, subjectKind, conversation.rows[0].id, kind, url, byKind],
+				 (project_id, subject_kind, subject_id, url, created_by_kind, created_by_id)
+				 values ($1, $2, $3, $4, $5, 'user-1')`,
+				[projectId, subjectKind, conversation.rows[0].id, url, byKind],
 			);
-		await rejects(insert("project", "url", "https://example.com", "user"));
-		await rejects(insert("issue", "file", "https://example.com", "user"));
-		await rejects(insert("issue", "url", "", "user"));
-		await rejects(insert("issue", "url", "https://example.com", "system"));
-		await insert("issue", "pull_request", "https://example.com/pr/1", "agent");
+		await rejects(insert("project", "https://example.com", "user"));
+		await rejects(insert("issue", "", "user"));
+		await rejects(insert("issue", "https://example.com", "system"));
+		await insert("issue", "https://example.com/pr/1", "agent");
 	});
 
 	it("rejects a bad Attention reason, subject and actor", async () => {
@@ -330,7 +323,6 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			"question",
 			"run_failed",
 		];
-		const linkKinds: LinkKind[] = ["url", "pull_request", "document"];
 		const fieldTypes: FieldType[] = [
 			"text",
 			"number",
@@ -360,10 +352,9 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			statusTypes.length,
 			priorities.length,
 			reasons.length,
-			linkKinds.length,
 			fieldTypes.length,
 			eventKinds.length,
-		]).toEqual([2, 4, 4, 5, 3, 8, 12]);
+		]).toEqual([2, 4, 4, 5, 8, 12]);
 	});
 
 	it("creates every collaboration table", async () => {

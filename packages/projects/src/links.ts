@@ -1,7 +1,6 @@
 import { db } from "@orqestra/db";
 import {
 	issue,
-	type LinkKind,
 	link,
 	type ProjectMemberKind,
 	projectEvent,
@@ -18,7 +17,6 @@ export type ProjectLink = typeof link.$inferSelect;
 export type AddLinkInput = {
 	subjectKind: LinkSubjectKind;
 	subjectId: string;
-	kind?: LinkKind;
 	url: string;
 	title?: string;
 };
@@ -28,22 +26,22 @@ export type ListLinksQuery = {
 	subjectId: string;
 };
 
-const LINK_KINDS = new Set<LinkKind>(["url", "pull_request", "document"]);
-
-function linkKind(raw: LinkKind): LinkKind {
-	if (!LINK_KINDS.has(raw))
-		throw new ProjectError(
-			"The kind must be url, pull_request or document",
-			"kind",
-			"invalid_link",
-		);
-	return raw;
-}
-
 function linkUrl(raw: string): string {
 	const url = raw.trim();
 	if (!url)
 		throw new ProjectError("The URL is required", "url", "invalid_link");
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		throw new ProjectError("The URL is not valid", "url", "invalid_link");
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+		throw new ProjectError(
+			"The URL must be http or https",
+			"url",
+			"invalid_link",
+		);
 	return url;
 }
 
@@ -72,7 +70,6 @@ export async function addLink(
 	input: AddLinkInput,
 ): Promise<ProjectLink> {
 	await requireWriter(actorKind, actorId, projectId);
-	const kind = linkKind(input.kind ?? "url");
 	const url = linkUrl(input.url);
 	return db.transaction(async (tx) => {
 		await requireSubject(tx, projectId, input.subjectKind, input.subjectId);
@@ -82,7 +79,6 @@ export async function addLink(
 				projectId,
 				subjectKind: input.subjectKind,
 				subjectId: input.subjectId,
-				kind,
 				url,
 				title: input.title ?? "",
 				createdByKind: actorKind,

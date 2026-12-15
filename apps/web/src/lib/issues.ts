@@ -20,8 +20,6 @@ export type FieldType =
 	| "person"
 	| "url"
 	| "checkbox";
-export type LinkKind = "url" | "pull_request" | "document";
-
 export type ProjectStatus = {
 	id: string;
 	name: string;
@@ -114,7 +112,6 @@ export type IssueLink = {
 	projectId: string;
 	subjectKind: "thread" | "issue";
 	subjectId: string;
-	kind: LinkKind;
 	url: string;
 	title: string;
 	createdByKind: ActorKind;
@@ -226,12 +223,6 @@ export const fieldTypeLabels: Record<FieldType, () => string> = {
 	person: m.field_type_person,
 	url: m.field_type_url,
 	checkbox: m.field_type_checkbox,
-};
-
-export const linkKindLabels: Record<LinkKind, () => string> = {
-	url: m.link_kind_url,
-	pull_request: m.link_kind_pull_request,
-	document: m.link_kind_document,
 };
 
 /** What the sentinel Select value means for a cleared Lead. */

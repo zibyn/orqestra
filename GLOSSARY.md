@@ -122,7 +122,7 @@ An immutable Project event: an Issue created, deleted, its Status, Lead or Paren
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:
-A titled URL, pull request or document attached to exactly one Issue. It carries no version, lineage or metadata; those stay in the source system (Git/CI/release, MLflow/W&B/DVC, DOI/Zenodo). The same URL attached to a second object is a second Link. Files are not Links: a file is an Attachment in a message (or a Project File).
+A URL attached to exactly one Issue, optionally titled. It carries no version, lineage or metadata; those stay in the source system (Git/CI/release, MLflow/W&B/DVC, DOI/Zenodo). The same URL attached to a second object is a second Link. Files are not Links: a file is an Attachment in a message (or a Project File).
 _Avoid_: Artifact, evidence store, versioned link
 
 **Attention**:

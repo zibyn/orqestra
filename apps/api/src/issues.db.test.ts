@@ -463,13 +463,12 @@ describe.skipIf(!url)("Issues through the api", () => {
 		const link = await call(
 			"POST",
 			`/api/projects/${projectId}/links?subjectKind=issue&subjectId=${issueId}`,
-			{ url: "https://example.com/pr/1", kind: "pull_request", title: "PR 1" },
+			{ url: "https://example.com/pr/1", title: "PR 1" },
 		);
 		expect(link.status).toBe(200);
 		expect(link.body).toMatchObject({
 			subjectKind: "issue",
 			subjectId: issueId,
-			kind: "pull_request",
 			title: "PR 1",
 		});
 		expect(
@@ -477,10 +476,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 				await call(
 					"POST",
 					`/api/projects/${projectId}/issues/${issueId}/links`,
-					{
-						url: "https://example.com/doc",
-						kind: "document",
-					},
+					{ url: "https://example.com/doc" },
 				)
 			).status,
 		).toBe(200);

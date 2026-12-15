@@ -24,7 +24,6 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 		const created = await addLink("user", "owner", projectId, {
 			subjectKind: "issue",
 			subjectId: issue.id,
-			kind: "pull_request",
 			url: "https://example.com/pr/1",
 			title: "Fix it",
 		});
@@ -33,7 +32,6 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 				projectId,
 				subjectKind: "issue",
 				subjectId: issue.id,
-				kind: "pull_request",
 				url: "https://example.com/pr/1",
 				title: "Fix it",
 				createdByKind: "user",
@@ -59,7 +57,7 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 		).toEqual(["link_added"]);
 	});
 
-	it("requires a URL and a known kind", async () => {
+	it("requires a valid http or https URL", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		const issue = await createIssue("user", "owner", projectId, {
 			title: "Link shape",
@@ -76,10 +74,16 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 			addLink("user", "owner", projectId, {
 				subjectKind: "issue",
 				subjectId: issue.id,
-				kind: "video" as never,
-				url: "https://example.com/1",
+				url: "not a url",
 			}),
-		).rejects.toMatchObject({ field: "kind", code: "invalid_link" });
+		).rejects.toMatchObject({ field: "url", code: "invalid_link" });
+		await expect(
+			addLink("user", "owner", projectId, {
+				subjectKind: "issue",
+				subjectId: issue.id,
+				url: "javascript:alert(1)",
+			}),
+		).rejects.toMatchObject({ field: "url", code: "invalid_link" });
 	});
 
 	it("attaches to an Issue of the same Project, and only one subject each", async () => {
@@ -104,7 +108,7 @@ describe.skipIf(!url)("Project Links (Postgres)", () => {
 			expect.objectContaining({
 				subjectKind: "issue",
 				subjectId: issue.id,
-				kind: "url",
+				url: "https://example.com/issue",
 			}),
 		);
 		expect(
