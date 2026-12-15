@@ -6,7 +6,6 @@ import {
 	FileTextIcon,
 	MoreHorizontalIcon,
 	PencilLineIcon,
-	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
 import { Fragment, useState } from "react";
@@ -215,7 +214,7 @@ function UpdateActions({
 }
 
 /**
- * The Project's Overview: quick actions, the latest status update with its history and composer, the Brief
+ * The Project's Overview: status update actions, the latest status update with its history and composer, the Brief
  * summary, exact Issue counts, Members and Agents, and recent Activity.
  */
 export function ProjectOverview({
@@ -228,7 +227,6 @@ export function ProjectOverview({
 	issues,
 	canWrite,
 	currentUserId,
-	onNewIssue,
 }: {
 	project: { id: string; brief: string };
 	updates: ProjectUpdate[];
@@ -239,7 +237,6 @@ export function ProjectOverview({
 	issues: IssueSummary[];
 	canWrite: boolean;
 	currentUserId: string;
-	onNewIssue: () => void;
 }) {
 	const router = useRouter();
 	const locale = getLocale();
@@ -361,12 +358,6 @@ export function ProjectOverview({
 		<div className="flex flex-col gap-6">
 			<div className="flex flex-wrap items-center gap-2">
 				{canWrite && (
-					<Button onClick={onNewIssue}>
-						<PlusIcon data-icon="inline-start" />
-						{m.issue_new()}
-					</Button>
-				)}
-				{canWrite && (
 					<Button variant="outline" onClick={openWrite}>
 						<PencilLineIcon data-icon="inline-start" />
 						{m.project_update_write()}
@@ -379,7 +370,7 @@ export function ProjectOverview({
 						<Link
 							to="/projects/$projectId"
 							params={{ projectId: project.id }}
-							search={{ tab: "brief" }}
+							search={{ tab: "context", context: "brief" }}
 						/>
 					}
 				>
@@ -595,7 +586,7 @@ export function ProjectOverview({
 								<Link
 									to="/projects/$projectId"
 									params={{ projectId: project.id }}
-									search={{ tab: "brief" }}
+									search={{ tab: "context", context: "brief" }}
 									className="text-xs text-muted-foreground hover:text-foreground"
 								>
 									{m.project_overview_open_brief()}

@@ -37,14 +37,7 @@ export function ProjectBriefPage({
 
 	return (
 		<div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
-			<header className="flex flex-col gap-1">
-				<h2 className="text-2xl font-semibold tracking-tight">
-					{m.project_brief()}
-				</h2>
-				<p className="text-sm text-muted-foreground">
-					{m.project_brief_hint()}
-				</p>
-			</header>
+			<p className="text-sm text-muted-foreground">{m.project_brief_hint()}</p>
 			{canWrite ? (
 				<MarkdownEditor
 					id="project-brief"

@@ -8,7 +8,12 @@ import {
 	useRouter,
 	useRouterState,
 } from "@tanstack/react-router";
-import { ClipboardListIcon, PlusIcon, SettingsIcon } from "lucide-react";
+import {
+	ChevronDownIcon,
+	ClipboardListIcon,
+	MessageSquareIcon,
+	SettingsIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueBoard } from "#/components/IssueBoard";
@@ -45,24 +50,16 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
-import {
-	Item,
-	ItemActions,
-	ItemContent,
-	ItemGroup,
-	ItemTitle,
-} from "#/components/ui/item";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { ViewTabs } from "#/components/ViewTabs";
 import { api, ok } from "#/lib/api";
 import type { IssueListSummary, TypeFields } from "#/lib/issues";
 import {
-	conversationTitle,
-	emptyState,
-	groupConversations,
-	type ProjectConversation,
-} from "#/lib/project-conversations";
-import { type ContentTab, contentTabs } from "#/lib/project-tabs";
+	contentTabs,
+	contextTabs,
+	parseProjectTab,
+	resolveProjectTab,
+} from "#/lib/project-tabs";
 import {
 	filterIssues,
 	groupIssues,
@@ -77,58 +74,27 @@ import {
 import { errorText } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
-type Tab = ContentTab | "settings";
-
 const isSettingsSection = (value: unknown): value is SettingsSection =>
 	typeof value === "string" &&
 	settingsSections.includes(value as SettingsSection);
 
-/**
- * The `tab` search contract. The six content tabs are Overview, Issues, Brief, Chats, Activity and Files;
- * Settings is a separate view. Old links map onto it: conversations opens Chats, members/statuses/settings
- * open Settings, and the old Settings Brief section opens the Brief tab.
- */
-function parseTab(search: Record<string, unknown>): {
-	tab?: Tab;
-	section?: SettingsSection;
-} {
-	const value = typeof search.tab === "string" ? search.tab : undefined;
-	if (value === "conversations") return { tab: "chats" };
-	if (value === "members") return { tab: "settings", section: "members" };
-	if (value === "statuses") return { tab: "settings", section: "statuses" };
-	if (value === "settings") {
-		if (search.section === "brief") return { tab: "brief" };
-		return {
-			tab: "settings",
-			section: isSettingsSection(search.section) ? search.section : "general",
-		};
-	}
-	if (
-		value === "overview" ||
-		value === "issues" ||
-		value === "brief" ||
-		value === "chats" ||
-		value === "activity" ||
-		value === "files"
-	)
-		return { tab: value };
-	return {};
-}
-
 export const Route = createFileRoute("/_app/projects_/$projectId")({
-	// the sidebar links to the Project; the default is Issues
-	validateSearch: (search: Record<string, unknown>) => ({
-		...parseTab(search),
-		// keep only valid, non-default Issue view params so the URL and Back stay clean
-		...issueViewSearch(parseIssueView(search)),
-	}),
+	// the sidebar links to the Project; no tab opens Overview
+	validateSearch: (search: Record<string, unknown>) => {
+		const { tab, context, section } = parseProjectTab(search);
+		return {
+			...(tab ? { tab } : {}),
+			...(context ? { context } : {}),
+			...(tab === "settings"
+				? { section: isSettingsSection(section) ? section : "general" }
+				: {}),
+			// keep only valid, non-default Issue view params so the URL and Back stay clean
+			...issueViewSearch(parseIssueView(search)),
+		};
+	},
 	loader: async ({ params }) => {
 		const projectApi = api().api.projects({ id: params.projectId });
-		const projectCall = projectApi.get();
-		const projectConversationsCall = projectApi.conversations.get();
-		// if the Project 404s below, the sibling is never awaited; network failures must not go unhandled
-		void projectConversationsCall.catch(() => {});
-		const project = await projectCall;
+		const project = await projectApi.get();
 		// not a Member, or no such Project
 		if (project.error) {
 			if (project.error.status === 404) throw notFound();
@@ -164,7 +130,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		void typeFieldsCall.catch(() => {});
 		void agentConfigsCall.catch(() => {});
 		const [
-			projectConversations,
 			members,
 			issuePage,
 			activity,
@@ -178,7 +143,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			typeFields,
 			agentConfigs,
 		] = await Promise.all([
-			ok(projectConversationsCall),
 			membersCall,
 			ok(projectApi.issues.get({ query: { limit: 100 } })),
 			ok(projectApi.activity.get({ query: { limit: 100 } })),
@@ -195,7 +159,6 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const issues: IssueListSummary[] = issuePage.issues;
 		return {
 			project: project.data,
-			projectConversations,
 			members,
 			agentConfigs,
 			issues,
@@ -225,7 +188,6 @@ const roleLabels = {
 function ProjectView() {
 	const {
 		project,
-		projectConversations,
 		members,
 		agentConfigs,
 		issues,
@@ -246,9 +208,11 @@ function ProjectView() {
 	const router = useRouter();
 	const routeNavigate = Route.useNavigate();
 	const search = Route.useSearch();
-	const { tab: tabParam, section } = search;
-	const tab = tabParam ?? "issues";
+	const { context, section } = search;
+	const tab = resolveProjectTab(search);
 	const [newIssue, setNewIssue] = useState(false);
+	const [creatingChat, setCreatingChat] = useState(false);
+	const [chatError, setChatError] = useState("");
 	const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(
 		null,
 	);
@@ -267,6 +231,7 @@ function ProjectView() {
 			void routeNavigate({
 				search: (prev) => ({
 					tab: prev.tab,
+					context: prev.context,
 					section: prev.section,
 					...issueViewSearch(next),
 				}),
@@ -284,6 +249,7 @@ function ProjectView() {
 			void routeNavigate({
 				search: (prev) => ({
 					tab: prev.tab,
+					context: prev.context,
 					section: prev.section,
 					...issueViewSearch(target),
 				}),
@@ -329,6 +295,26 @@ function ProjectView() {
 				(member) => member.actorKind === "agent" && member.actorId === agent.id,
 			),
 	);
+	const canChat = project.state === "active" && chatAgents.length > 0;
+
+	async function startProjectChat(agentId: string) {
+		if (creatingChat) return;
+		setCreatingChat(true);
+		setChatError("");
+		try {
+			const { id } = await ok(
+				api().api.projects({ id: project.id }).conversations.post({ agentId }),
+			);
+			await navigate({
+				to: "/c/$conversationId",
+				params: { conversationId: id },
+			});
+		} catch (e) {
+			setChatError(errorText(e));
+		} finally {
+			setCreatingChat(false);
+		}
+	}
 
 	const filteredIssues = useMemo(
 		() =>
@@ -523,17 +509,58 @@ function ProjectView() {
 									</p>
 								)}
 							</div>
-							<div className="flex items-center gap-2">
+							<div className="flex flex-wrap items-center gap-2">
 								{canWrite && (
 									<Button onClick={openCreateIssue}>
 										<ClipboardListIcon data-icon="inline-start" />
 										{m.issue_new()}
 									</Button>
 								)}
+								{canChat &&
+									(chatAgents.length === 1 ? (
+										<Button
+											variant="outline"
+											disabled={creatingChat}
+											onClick={() => void startProjectChat(chatAgents[0].id)}
+										>
+											<MessageSquareIcon data-icon="inline-start" />
+											{m.project_chat_new()}
+										</Button>
+									) : (
+										<DropdownMenu>
+											<DropdownMenuTrigger
+												render={
+													<Button
+														variant="outline"
+														aria-label={m.project_chat_new()}
+														disabled={creatingChat}
+													/>
+												}
+											>
+												<MessageSquareIcon data-icon="inline-start" />
+												{m.project_chat_new()}
+												<ChevronDownIcon className="size-3.5" />
+											</DropdownMenuTrigger>
+											<DropdownMenuContent align="end">
+												<DropdownMenuGroup>
+													<DropdownMenuLabel>
+														{m.project_chat_pick_agent()}
+													</DropdownMenuLabel>
+													{chatAgents.map((agent) => (
+														<DropdownMenuItem
+															key={agent.id}
+															disabled={creatingChat}
+															onClick={() => void startProjectChat(agent.id)}
+														>
+															{agent.name}
+														</DropdownMenuItem>
+													))}
+												</DropdownMenuGroup>
+											</DropdownMenuContent>
+										</DropdownMenu>
+									))}
 								<Button
 									variant="outline"
-									size="icon"
-									aria-label={m.project_settings()}
 									nativeButton={false}
 									render={
 										<Link
@@ -543,11 +570,18 @@ function ProjectView() {
 										/>
 									}
 								>
-									<SettingsIcon />
+									<SettingsIcon data-icon="inline-start" />
+									{m.project_settings()}
 								</Button>
 							</div>
 						</div>
 					</header>
+
+					{chatError && (
+						<Alert variant="destructive">
+							<AlertDescription>{chatError}</AlertDescription>
+						</Alert>
+					)}
 
 					{tab === "settings" ? (
 						<ProjectSettings
@@ -585,6 +619,10 @@ function ProjectView() {
 												search={(prev) => ({
 													...prev,
 													tab: item.value,
+													context:
+														item.value === "context"
+															? (prev.context ?? "brief")
+															: undefined,
 													section: undefined,
 												})}
 											/>
@@ -608,25 +646,57 @@ function ProjectView() {
 									issues={issues}
 									canWrite={canWrite}
 									currentUserId={user.id}
-									onNewIssue={openCreateIssue}
 								/>
 							</TabsContent>
 
-							<TabsContent value="brief" className="mx-auto w-full max-w-4xl">
-								<ProjectBriefPage
-									projectId={project.id}
-									brief={project.brief}
-									canWrite={canWrite}
-								/>
-							</TabsContent>
-
-							<TabsContent value="chats" className="mx-auto w-full max-w-4xl">
-								<ProjectChats
-									projectId={project.id}
-									conversations={projectConversations}
-									agents={chatAgents}
-									canChat={project.state === "active"}
-								/>
+							<TabsContent value="context" className="w-full">
+								<Tabs value={context ?? "brief"} className="gap-4">
+									<TabsList
+										variant="line"
+										aria-label={m.project_context_tabs()}
+										className="w-full justify-start gap-1 border-b"
+									>
+										{contextTabs.map((item) => (
+											<TabsTrigger
+												key={item.value}
+												value={item.value}
+												nativeButton={false}
+												className="flex-none"
+												render={
+													<Link
+														to="/projects/$projectId"
+														params={{ projectId: project.id }}
+														search={(prev) => ({
+															...prev,
+															tab: "context",
+															context: item.value,
+														})}
+													/>
+												}
+											>
+												{item.label()}
+											</TabsTrigger>
+										))}
+									</TabsList>
+									<TabsContent value="brief">
+										<ProjectBriefPage
+											projectId={project.id}
+											brief={project.brief}
+											canWrite={canWrite}
+										/>
+									</TabsContent>
+									<TabsContent value="files" className="w-full">
+										<section className="flex flex-col gap-3">
+											<p className="text-sm text-muted-foreground">
+												{m.project_files_hint()}
+											</p>
+											<LibraryFiles
+												projectId={project.id}
+												canDelete={canWrite}
+											/>
+										</section>
+									</TabsContent>
+								</Tabs>
 							</TabsContent>
 
 							<TabsContent value="issues" className="w-full">
@@ -709,20 +779,6 @@ function ProjectView() {
 									issues={issues}
 								/>
 							</TabsContent>
-
-							<TabsContent value="files" className="w-full">
-								<section className="flex flex-col gap-3">
-									<div>
-										<h2 className="text-sm font-medium text-muted-foreground">
-											{m.project_files()}
-										</h2>
-										<p className="text-sm text-muted-foreground">
-											{m.project_files_hint()}
-										</p>
-									</div>
-									<LibraryFiles projectId={project.id} canDelete={canWrite} />
-								</section>
-							</TabsContent>
 						</Tabs>
 					)}
 
@@ -765,134 +821,5 @@ function ProjectView() {
 			/>
 			<Outlet />
 		</div>
-	);
-}
-
-/** The caller's private Conversations about the Project, and the action that starts another with an Agent Member. */
-function ProjectChats({
-	projectId,
-	conversations,
-	agents,
-	canChat,
-}: {
-	projectId: string;
-	conversations: ProjectConversation[];
-	agents: { id: string; name: string }[];
-	canChat: boolean;
-}) {
-	const navigate = useNavigate();
-	const [creating, setCreating] = useState(false);
-	const [error, setError] = useState("");
-	const groups = groupConversations(conversations);
-	const empty = emptyState(conversations);
-
-	async function start(agentId: string) {
-		if (creating) return;
-		setCreating(true);
-		setError("");
-		try {
-			const { id } = await ok(
-				api().api.projects({ id: projectId }).conversations.post({ agentId }),
-			);
-			await navigate({
-				to: "/c/$conversationId",
-				params: { conversationId: id },
-			});
-		} catch (e) {
-			setError(errorText(e));
-		} finally {
-			setCreating(false);
-		}
-	}
-
-	return (
-		<section className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-start justify-end gap-3">
-				{canChat && agents.length > 0 && (
-					<DropdownMenu>
-						<DropdownMenuTrigger
-							render={
-								<Button
-									variant="outline"
-									aria-label={m.project_chat_new()}
-									disabled={creating}
-								/>
-							}
-						>
-							<PlusIcon data-icon="inline-start" />
-							{m.project_chat_new()}
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end">
-							<DropdownMenuGroup>
-								<DropdownMenuLabel>
-									{m.project_chat_pick_agent()}
-								</DropdownMenuLabel>
-								{agents.map((agent) => (
-									<DropdownMenuItem
-										key={agent.id}
-										disabled={creating}
-										onClick={() => void start(agent.id)}
-									>
-										{agent.name}
-									</DropdownMenuItem>
-								))}
-							</DropdownMenuGroup>
-						</DropdownMenuContent>
-					</DropdownMenu>
-				)}
-			</div>
-			{error && (
-				<Alert variant="destructive">
-					<AlertDescription>{error}</AlertDescription>
-				</Alert>
-			)}
-			{empty ? (
-				<Empty className="border">
-					<EmptyHeader>
-						<EmptyTitle>{empty}</EmptyTitle>
-					</EmptyHeader>
-				</Empty>
-			) : (
-				groups.map((group) => (
-					<div key={group.agentId} className="flex flex-col gap-2">
-						<h2 className="text-sm font-medium text-muted-foreground">
-							{group.name}
-						</h2>
-						<ItemGroup className="gap-1">
-							{group.conversations.map((conversation) => (
-								<Item
-									key={conversation.id}
-									variant="outline"
-									size="sm"
-									className="text-left hover:bg-muted"
-									render={
-										<button
-											type="button"
-											onClick={() =>
-												void navigate({
-													to: "/c/$conversationId",
-													params: { conversationId: conversation.id },
-												})
-											}
-										/>
-									}
-								>
-									<ItemContent>
-										<ItemTitle className="w-full">
-											{conversationTitle(conversation)}
-										</ItemTitle>
-									</ItemContent>
-									{conversation.unread && (
-										<ItemActions>
-											<Badge variant="secondary">{m.unread()}</Badge>
-										</ItemActions>
-									)}
-								</Item>
-							))}
-						</ItemGroup>
-					</div>
-				))
-			)}
-		</section>
 	);
 }

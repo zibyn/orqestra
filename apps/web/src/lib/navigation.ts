@@ -1,4 +1,8 @@
-import { type ContentTab, contentTabs } from "#/lib/project-tabs";
+import {
+	type ContentTab,
+	type ContextTab,
+	contentTabs,
+} from "#/lib/project-tabs";
 import { m } from "#/paraglide/messages";
 
 /** The Project fields a navigation jump needs. */
@@ -15,6 +19,7 @@ export type ProjectJump = {
 	keywords: string;
 	search: {
 		tab: ContentTab | "settings";
+		context?: ContextTab;
 		section?: "general" | "templates" | "agents";
 	};
 };
@@ -57,7 +62,11 @@ export function projectJumps(
 			projectId: project.id,
 			label: label(tab.label()),
 			keywords: keywords(tab.value),
-			search: { tab: tab.value, section: undefined },
+			search: {
+				tab: tab.value,
+				...(tab.value === "context" ? { context: "brief" as const } : {}),
+				section: undefined,
+			},
 		})),
 		...settingsJumps.map(
 			(jump): ProjectJump => ({

@@ -8,17 +8,20 @@ describe("projectJumps", () => {
 	it("jumps to every Project content tab, Settings, Templates and Agents", () => {
 		const jumps = projectJumps(project);
 		expect(
-			jumps.map((jump) => [jump.search.tab, jump.search.section, jump.label]),
+			jumps.map((jump) => [
+				jump.search.tab,
+				jump.search.context,
+				jump.search.section,
+				jump.label,
+			]),
 		).toEqual([
-			["overview", undefined, m.project_overview()],
-			["issues", undefined, m.project_tab_issues()],
-			["brief", undefined, m.project_tab_brief()],
-			["chats", undefined, m.project_tab_chats()],
-			["activity", undefined, m.project_tab_activity()],
-			["files", undefined, m.project_tab_files()],
-			["settings", "general", m.project_settings()],
-			["settings", "templates", m.project_settings_templates()],
-			["settings", "agents", m.project_settings_agents()],
+			["overview", undefined, undefined, m.project_overview()],
+			["issues", undefined, undefined, m.project_tab_issues()],
+			["context", "brief", undefined, m.project_tab_context()],
+			["activity", undefined, undefined, m.project_tab_activity()],
+			["settings", undefined, "general", m.project_settings()],
+			["settings", undefined, "templates", m.project_settings_templates()],
+			["settings", undefined, "agents", m.project_settings_agents()],
 		]);
 		expect(new Set(jumps.map((jump) => jump.id)).size).toBe(jumps.length);
 		expect(jumps.every((jump) => jump.projectId === project.id)).toBe(true);
