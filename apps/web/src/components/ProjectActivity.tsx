@@ -1,5 +1,7 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Badge } from "#/components/ui/badge";
+import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import { Item, ItemGroup, ItemSeparator } from "#/components/ui/item";
 import {
 	Select,
 	SelectContent,
@@ -150,31 +152,33 @@ export function ProjectActivity({
 				</Select>
 			</div>
 			{visible.length ? (
-				<ul className="flex flex-col divide-y rounded-xl border">
-					{visible.map((event) => (
-						<li
-							key={event.id}
-							className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm"
-						>
-							<span className="font-medium">
-								{event.actorKind === "system"
-									? m.activity_system()
-									: memberName(members, event.actorKind, event.actorId)}
-							</span>
-							{activityKindLabel(event.kind)}
-							<Badge variant="outline">
-								{activitySubjectTitle(event, members, issues)}
-							</Badge>
-							<span className="ml-auto text-xs text-muted-foreground">
-								{threadTime(event.createdAt, locale)}
-							</span>
-						</li>
+				<ItemGroup className="gap-0 rounded-xl border">
+					{visible.map((event, index) => (
+						<Fragment key={event.id}>
+							{index > 0 && <ItemSeparator className="my-0" />}
+							<Item size="sm" className="flex-wrap px-4 py-3">
+								<span className="font-medium">
+									{event.actorKind === "system"
+										? m.activity_system()
+										: memberName(members, event.actorKind, event.actorId)}
+								</span>
+								{activityKindLabel(event.kind)}
+								<Badge variant="outline">
+									{activitySubjectTitle(event, members, issues)}
+								</Badge>
+								<span className="ml-auto text-xs text-muted-foreground">
+									{threadTime(event.createdAt, locale)}
+								</span>
+							</Item>
+						</Fragment>
 					))}
-				</ul>
+				</ItemGroup>
 			) : (
-				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-					{m.activity_empty()}
-				</p>
+				<Empty className="border">
+					<EmptyHeader>
+						<EmptyTitle>{m.activity_empty()}</EmptyTitle>
+					</EmptyHeader>
+				</Empty>
 			)}
 		</section>
 	);

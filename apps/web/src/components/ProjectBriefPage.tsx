@@ -1,6 +1,9 @@
 import { useRouter } from "@tanstack/react-router";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
+import { Alert, AlertAction, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import { Spinner } from "#/components/ui/spinner";
 import { api } from "#/lib/api";
 import { useDebouncedSave } from "#/lib/use-debounced-save";
 import { m } from "#/paraglide/messages";
@@ -60,7 +63,8 @@ export function ProjectBriefPage({
 							className="flex min-h-7 flex-wrap items-center gap-2 text-sm"
 						>
 							{status === "saving" && (
-								<span className="text-muted-foreground">
+								<span className="flex items-center gap-2 text-muted-foreground">
+									<Spinner />
 									{m.settings_saving()}
 								</span>
 							)}
@@ -70,19 +74,21 @@ export function ProjectBriefPage({
 								</span>
 							)}
 							{status === "failed" && (
-								<>
-									<span className="text-destructive">
+								<Alert variant="destructive">
+									<AlertDescription>
 										{m.project_brief_failed()}
-									</span>
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										onClick={flush}
-									>
-										{m.settings_retry()}
-									</Button>
-								</>
+									</AlertDescription>
+									<AlertAction>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											onClick={flush}
+										>
+											{m.settings_retry()}
+										</Button>
+									</AlertAction>
+								</Alert>
 							)}
 						</div>
 					}
@@ -97,9 +103,11 @@ export function ProjectBriefPage({
 					/>
 				</div>
 			) : (
-				<p className="text-sm text-muted-foreground">
-					{m.project_brief_empty()}
-				</p>
+				<Empty className="border">
+					<EmptyHeader>
+						<EmptyTitle>{m.project_brief_empty()}</EmptyTitle>
+					</EmptyHeader>
+				</Empty>
 			)}
 		</div>
 	);
