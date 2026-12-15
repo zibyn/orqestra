@@ -5,6 +5,7 @@ import { Button } from "#/components/ui/button";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuSub,
 	DropdownMenuSubContent,
@@ -46,13 +47,16 @@ export function IssueFilters({
 }) {
 	const [text, setText] = useState(view.q);
 	const emitted = useRef(view.q);
+	const [previousViewQ, setPreviousViewQ] = useState(view.q);
 
 	// a URL change such as Back updates the box; our own debounced write does not clobber typing
-	useEffect(() => {
-		if (view.q === emitted.current) return;
-		emitted.current = view.q;
-		setText(view.q);
-	}, [view.q]);
+	if (view.q !== previousViewQ) {
+		setPreviousViewQ(view.q);
+		if (view.q !== emitted.current) {
+			emitted.current = view.q;
+			setText(view.q);
+		}
+	}
 
 	useEffect(() => {
 		if (text === view.q) return;
@@ -126,89 +130,103 @@ export function IssueFilters({
 					{m.issue_add_filter()}
 				</DropdownMenuTrigger>
 				<DropdownMenuContent align="start">
-					<DropdownMenuSub>
-						<DropdownMenuSubTrigger>
-							{m.issue_filter_type()}
-						</DropdownMenuSubTrigger>
-						<DropdownMenuSubContent>
-							<DropdownMenuItem onClick={() => onChange({ type: null })}>
-								{m.issue_filter_all_types()}
-							</DropdownMenuItem>
-							{types.map((type) => (
-								<DropdownMenuItem
-									key={type.id}
-									onClick={() => onChange({ type: type.id })}
-								>
-									{typeLabel(type)}
-								</DropdownMenuItem>
-							))}
-						</DropdownMenuSubContent>
-					</DropdownMenuSub>
-					<DropdownMenuSub>
-						<DropdownMenuSubTrigger>{m.issue_status()}</DropdownMenuSubTrigger>
-						<DropdownMenuSubContent>
-							<DropdownMenuItem onClick={() => onChange({ status: null })}>
-								{m.issue_filter_all_statuses()}
-							</DropdownMenuItem>
-							{statuses.map((status) => (
-								<DropdownMenuItem
-									key={status.id}
-									onClick={() => onChange({ status: status.id })}
-								>
-									{status.name}
-								</DropdownMenuItem>
-							))}
-						</DropdownMenuSubContent>
-					</DropdownMenuSub>
-					<DropdownMenuSub>
-						<DropdownMenuSubTrigger>
-							{m.issue_priority()}
-						</DropdownMenuSubTrigger>
-						<DropdownMenuSubContent>
-							<DropdownMenuItem onClick={() => onChange({ priority: null })}>
-								{m.issue_filter_all_priorities()}
-							</DropdownMenuItem>
-							{priorities.map((priority) => (
-								<DropdownMenuItem
-									key={priority}
-									onClick={() => onChange({ priority })}
-								>
-									{priorityLabels[priority]()}
-								</DropdownMenuItem>
-							))}
-						</DropdownMenuSubContent>
-					</DropdownMenuSub>
-					<DropdownMenuSub>
-						<DropdownMenuSubTrigger>
-							{m.issue_filter_person()}
-						</DropdownMenuSubTrigger>
-						<DropdownMenuSubContent>
-							<DropdownMenuItem onClick={() => onChange({ person: "all" })}>
-								{m.issue_filter_all_people()}
-							</DropdownMenuItem>
-							<DropdownMenuItem onClick={() => onChange({ person: "me" })}>
-								{m.issue_filter_mine()}
-							</DropdownMenuItem>
-							<DropdownMenuItem
-								onClick={() => onChange({ person: "my-agents" })}
-							>
-								{m.issue_filter_my_agents()}
-							</DropdownMenuItem>
-						</DropdownMenuSubContent>
-					</DropdownMenuSub>
+					<DropdownMenuGroup>
+						<DropdownMenuSub>
+							<DropdownMenuSubTrigger>
+								{m.issue_filter_type()}
+							</DropdownMenuSubTrigger>
+							<DropdownMenuSubContent>
+								<DropdownMenuGroup>
+									<DropdownMenuItem onClick={() => onChange({ type: null })}>
+										{m.issue_filter_all_types()}
+									</DropdownMenuItem>
+									{types.map((type) => (
+										<DropdownMenuItem
+											key={type.id}
+											onClick={() => onChange({ type: type.id })}
+										>
+											{typeLabel(type)}
+										</DropdownMenuItem>
+									))}
+								</DropdownMenuGroup>
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
+						<DropdownMenuSub>
+							<DropdownMenuSubTrigger>
+								{m.issue_status()}
+							</DropdownMenuSubTrigger>
+							<DropdownMenuSubContent>
+								<DropdownMenuGroup>
+									<DropdownMenuItem onClick={() => onChange({ status: null })}>
+										{m.issue_filter_all_statuses()}
+									</DropdownMenuItem>
+									{statuses.map((status) => (
+										<DropdownMenuItem
+											key={status.id}
+											onClick={() => onChange({ status: status.id })}
+										>
+											{status.name}
+										</DropdownMenuItem>
+									))}
+								</DropdownMenuGroup>
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
+						<DropdownMenuSub>
+							<DropdownMenuSubTrigger>
+								{m.issue_priority()}
+							</DropdownMenuSubTrigger>
+							<DropdownMenuSubContent>
+								<DropdownMenuGroup>
+									<DropdownMenuItem
+										onClick={() => onChange({ priority: null })}
+									>
+										{m.issue_filter_all_priorities()}
+									</DropdownMenuItem>
+									{priorities.map((priority) => (
+										<DropdownMenuItem
+											key={priority}
+											onClick={() => onChange({ priority })}
+										>
+											{priorityLabels[priority]()}
+										</DropdownMenuItem>
+									))}
+								</DropdownMenuGroup>
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
+						<DropdownMenuSub>
+							<DropdownMenuSubTrigger>
+								{m.issue_filter_person()}
+							</DropdownMenuSubTrigger>
+							<DropdownMenuSubContent>
+								<DropdownMenuGroup>
+									<DropdownMenuItem onClick={() => onChange({ person: "all" })}>
+										{m.issue_filter_all_people()}
+									</DropdownMenuItem>
+									<DropdownMenuItem onClick={() => onChange({ person: "me" })}>
+										{m.issue_filter_mine()}
+									</DropdownMenuItem>
+									<DropdownMenuItem
+										onClick={() => onChange({ person: "my-agents" })}
+									>
+										{m.issue_filter_my_agents()}
+									</DropdownMenuItem>
+								</DropdownMenuGroup>
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
+					</DropdownMenuGroup>
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{chips.map((chip) => (
-				<Badge key={chip.key} variant="outline" className="gap-1 pr-1">
+				<Badge key={chip.key} variant="outline" className="gap-1 pr-0.5">
 					{chip.label}
-					<button
-						type="button"
-						className="rounded-full p-0.5 hover:bg-muted"
+					<Button
+						variant="ghost"
+						size="icon-xs"
 						aria-label={m.issue_filter_remove({ name: chip.label })}
 						onClick={chip.clear}
 					>
-						<XIcon className="size-3" />
-					</button>
+						<XIcon />
+					</Button>
 				</Badge>
 			))}
 		</div>

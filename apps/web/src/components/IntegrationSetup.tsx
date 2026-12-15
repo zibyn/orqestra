@@ -2,7 +2,13 @@ import { useRouter } from "@tanstack/react-router";
 import { ExternalLinkIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { CopyField } from "#/components/CopyField";
-import { Card, CardContent } from "#/components/ui/card";
+import {
+	Card,
+	CardContent,
+	CardDescription,
+	CardHeader,
+	CardTitle,
+} from "#/components/ui/card";
 import {
 	Field,
 	FieldContent,
@@ -57,6 +63,10 @@ export function IntegrationSetup({
 
 	return (
 		<Card>
+			<CardHeader className="sr-only">
+				<CardTitle>{m.integration_setup_heading()}</CardTitle>
+				<CardDescription>{m.integration_setup_description()}</CardDescription>
+			</CardHeader>
 			<CardContent className="flex flex-col gap-6">
 				<ol className="flex flex-col gap-5">
 					{setup.map((step, i) => (

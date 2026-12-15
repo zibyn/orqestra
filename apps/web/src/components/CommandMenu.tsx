@@ -2,22 +2,31 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
 import {
 	createContext,
-	type KeyboardEvent as ReactKeyboardEvent,
 	type ReactNode,
+	use,
 	useCallback,
-	useContext,
-	useEffect,
 	useMemo,
+	useRef,
 	useState,
 } from "react";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
+import {
+	Command,
+	CommandEmpty,
+	CommandGroup,
+	CommandInput,
+	CommandItem,
+	CommandList,
+} from "#/components/ui/command";
 import {
 	Dialog,
 	DialogClose,
 	DialogContent,
+	DialogDescription,
 	DialogTitle,
 } from "#/components/ui/dialog";
-import { Input } from "#/components/ui/input";
+import { Separator } from "#/components/ui/separator";
 import { useGlobalShortcuts } from "#/hooks/use-global-shortcuts";
 import { api, ok } from "#/lib/api";
 import type { IssuePatch } from "#/lib/issue-editor";
@@ -36,7 +45,6 @@ import {
 	type ProjectJump,
 	projectJumps,
 } from "#/lib/navigation";
-import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
 /** The Project facts the command menu needs; the Project route supplies them. */
@@ -65,7 +73,7 @@ const CommandMenuContext = createContext<CommandMenuApi | null>(null);
 
 /** The registration surface the Project route and the Issue overlay use to teach the menu their context. */
 export function useCommandMenu() {
-	const value = useContext(CommandMenuContext);
+	const value = use(CommandMenuContext);
 	if (!value)
 		throw new Error("useCommandMenu must be used inside CommandMenuProvider");
 	return value;
@@ -100,7 +108,7 @@ export function CommandMenuProvider({
 		[],
 	);
 	return (
-		<CommandMenuContext.Provider value={registration}>
+		<CommandMenuContext value={registration}>
 			{children}
 			<CommandMenu
 				open={menuOpen}
@@ -110,7 +118,7 @@ export function CommandMenuProvider({
 				openIssueId={openIssueId}
 			/>
 			<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-		</CommandMenuContext.Provider>
+		</CommandMenuContext>
 	);
 }
 
@@ -132,14 +140,6 @@ const pickerTitle = (picker: Picker) =>
 			? m.command_set_priority()
 			: m.command_assign();
 
-const matches = (option: CommandOption, query: string) => {
-	const text = query.trim().toLowerCase();
-	if (!text) return true;
-	return `${option.label} ${option.keywords ?? ""}`
-		.toLowerCase()
-		.includes(text);
-};
-
 /** The filterable command menu: navigation, Project targets and the highlighted or open Issue's actions. */
 function CommandMenu({
 	open,
@@ -158,32 +158,39 @@ function CommandMenu({
 	const router = useRouter();
 	const [query, setQuery] = useState("");
 	const [picker, setPicker] = useState<Picker | null>(null);
-	const [activeIndex, setActiveIndex] = useState(0);
 	const [error, setError] = useState("");
 	const issueId = openIssueId ?? context?.highlightedIssueId ?? null;
+	const sessionRef = useRef(0);
 
-	const close = useCallback(() => onOpenChange(false), [onOpenChange]);
-
-	// every opening starts clean, and so does every picker
-	useEffect(() => {
-		if (!open) return;
+	// every closing starts the menu over, and so does every picker change
+	const reset = useCallback(() => {
+		sessionRef.current += 1;
 		setQuery("");
 		setPicker(null);
-		setActiveIndex(0);
 		setError("");
-	}, [open]);
+	}, []);
 
-	// entering or leaving a picker starts over, though the effect reads no state
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the picker's options replace the command list
-	useEffect(() => {
+	const close = useCallback(() => {
+		reset();
+		onOpenChange(false);
+	}, [onOpenChange, reset]);
+
+	function handleOpenChange(next: boolean) {
+		reset();
+		onOpenChange(next);
+	}
+
+	function changePicker(next: Picker | null) {
+		sessionRef.current += 1;
+		setPicker(next);
 		setQuery("");
-		setActiveIndex(0);
 		setError("");
-	}, [picker]);
+	}
 
 	const applyPatch = useCallback(
 		async (patch: IssuePatch) => {
 			if (!context || !issueId) return;
+			const session = sessionRef.current;
 			setError("");
 			try {
 				await ok(
@@ -195,7 +202,7 @@ function CommandMenu({
 				await router.invalidate();
 				close();
 			} catch (e) {
-				setError(issueErrorText(e));
+				if (sessionRef.current === session) setError(issueErrorText(e));
 			}
 		},
 		[close, context, issueId, router],
@@ -204,6 +211,7 @@ function CommandMenu({
 	const assign = useCallback(
 		async (agentId: string) => {
 			if (!context || !issueId) return;
+			const session = sessionRef.current;
 			setError("");
 			try {
 				await ok(
@@ -215,7 +223,7 @@ function CommandMenu({
 				await router.invalidate();
 				close();
 			} catch (e) {
-				setError(issueErrorText(e));
+				if (sessionRef.current === session) setError(issueErrorText(e));
 			}
 		},
 		[close, context, issueId, router],
@@ -223,13 +231,14 @@ function CommandMenu({
 
 	const copyIssueUrl = useCallback(async () => {
 		if (!context || !issueId) return;
+		const session = sessionRef.current;
 		setError("");
 		try {
 			const url = `${window.location.origin}/projects/${context.project.id}/issues/${issueId}`;
 			await navigator.clipboard.writeText(url);
 			close();
 		} catch {
-			setError(m.command_copy_failed());
+			if (sessionRef.current === session) setError(m.command_copy_failed());
 		}
 	}, [close, context, issueId]);
 
@@ -333,17 +342,17 @@ function CommandMenu({
 								{
 									id: "issue-status",
 									label: m.command_change_status(),
-									run: () => setPicker("status"),
+									run: () => changePicker("status"),
 								},
 								{
 									id: "issue-priority",
 									label: m.command_set_priority(),
-									run: () => setPicker("priority"),
+									run: () => changePicker("priority"),
 								},
 								{
 									id: "issue-assign",
 									label: m.command_assign(),
-									run: () => setPicker("assign"),
+									run: () => changePicker("assign"),
 								},
 							]
 						: []),
@@ -392,132 +401,91 @@ function CommandMenu({
 		}));
 	})();
 
-	const options = picker
-		? pickerCommands
-		: [
-				...navigationCommands,
-				...projectCommands,
-				...issueCommands,
-				...globalProjectCommands,
-			];
-	const filtered = options.filter((option) => matches(option, query));
-	const active = filtered.length
-		? Math.min(Math.max(activeIndex, 0), filtered.length - 1)
-		: -1;
 	const title = picker ? pickerTitle(picker) : m.command_menu();
 
-	useEffect(() => {
-		if (active < 0) return;
-		document
-			.getElementById(`command-option-${active}`)
-			?.scrollIntoView({ block: "nearest" });
-	}, [active]);
+	const valueCounts = new Map<string, number>();
+	const renderOption = (option: CommandOption) => {
+		const count = (valueCounts.get(option.label) ?? 0) + 1;
+		valueCounts.set(option.label, count);
+		const value = count === 1 ? option.label : `${option.label} ${count}`;
+		return (
+			<CommandItem
+				key={option.id}
+				value={value}
+				keywords={option.keywords?.split(/\s+/).filter(Boolean)}
+				disabled={option.disabled}
+				onSelect={() => void option.run()}
+			>
+				{option.label}
+			</CommandItem>
+		);
+	};
 
-	function onKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
-		if (event.nativeEvent.isComposing) return;
-		if (event.key === "ArrowDown") {
-			event.preventDefault();
-			setActiveIndex(
-				active < 0 ? 0 : Math.min(filtered.length - 1, active + 1),
-			);
-		} else if (event.key === "ArrowUp") {
-			event.preventDefault();
-			setActiveIndex(active <= 0 ? 0 : active - 1);
-		} else if (event.key === "Enter" && active >= 0) {
-			event.preventDefault();
-			const option = filtered[active];
-			if (!option.disabled) void option.run();
-		}
-	}
+	const groups = (
+		picker
+			? [{ key: picker, options: pickerCommands }]
+			: [
+					{ key: "navigation", options: navigationCommands },
+					{ key: "project", options: projectCommands },
+					{ key: "issue", options: issueCommands },
+					{ key: "projects", options: globalProjectCommands },
+				]
+	).filter((group) => group.options.length > 0);
 
 	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
+		<Dialog open={open} onOpenChange={handleOpenChange}>
 			<DialogContent
-				initialFocus={() => document.getElementById("command-menu-input")}
+				initialFocus={() =>
+					document.querySelector<HTMLElement>(
+						'[data-slot="dialog-content"] [cmdk-input]',
+					)
+				}
 				showCloseButton={false}
 				className="top-[18%] flex max-h-[min(32rem,calc(100dvh-4rem))] translate-y-0 flex-col gap-2 p-2 sm:max-w-[38rem]"
 			>
 				<DialogTitle className="sr-only">{title}</DialogTitle>
-				<div className="flex items-center gap-2">
+				<Command
+					label={picker ? title : m.command_filter()}
+					className="min-h-0 gap-1 rounded-lg! bg-transparent p-0"
+				>
 					{picker && (
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							aria-label={m.command_back()}
-							onClick={() => setPicker(null)}
-						>
-							<ArrowLeftIcon />
-						</Button>
+						<div className="p-1 pb-0">
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								aria-label={m.command_back()}
+								onClick={() => changePicker(null)}
+							>
+								<ArrowLeftIcon />
+							</Button>
+						</div>
 					)}
-					<Input
-						id="command-menu-input"
-						role="combobox"
-						aria-label={picker ? title : m.command_filter()}
-						aria-expanded={true}
-						aria-controls="command-menu-listbox"
-						aria-activedescendant={
-							active >= 0 ? `command-option-${active}` : undefined
-						}
-						aria-autocomplete="list"
-						autoComplete="off"
+					<CommandInput
 						placeholder={m.command_placeholder()}
 						value={query}
-						onChange={(event) => {
-							setQuery(event.currentTarget.value);
-							setActiveIndex(0);
-						}}
-						onKeyDown={onKeyDown}
+						onValueChange={setQuery}
 					/>
-				</div>
-				<div
-					id="command-menu-listbox"
-					role="listbox"
-					aria-label={title}
-					className="flex min-h-0 flex-col gap-0.5 overflow-y-auto"
-				>
-					{filtered.map((option, index) => (
-						<button
-							key={option.id}
-							id={`command-option-${index}`}
-							type="button"
-							role="option"
-							aria-selected={index === active}
-							aria-disabled={option.disabled || undefined}
-							tabIndex={-1}
-							className={cn(
-								"w-full rounded-md px-2.5 py-1.5 text-left text-sm",
-								index === active && "bg-accent text-accent-foreground",
-								option.disabled && "text-muted-foreground opacity-60",
-							)}
-							onMouseDown={(event) => event.preventDefault()}
-							onMouseEnter={() => setActiveIndex(index)}
-							onClick={() => {
-								if (!option.disabled) void option.run();
-							}}
-						>
-							{option.label}
-						</button>
-					))}
-				</div>
-				{filtered.length === 0 && (
+					<CommandList label={title} className="max-h-none min-h-0 flex-1">
+						<CommandEmpty>{m.command_no_results()}</CommandEmpty>
+						{groups.map((group) => (
+							<CommandGroup key={group.key} value={group.key}>
+								{group.options.map(renderOption)}
+							</CommandGroup>
+						))}
+					</CommandList>
+					{error && (
+						<Alert variant="destructive" className="mx-1 px-3 py-2">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
+					<Separator />
 					<p
-						role="status"
-						className="px-2.5 py-6 text-center text-sm text-muted-foreground"
+						aria-hidden="true"
+						className="px-2.5 pb-1 text-xs text-muted-foreground"
 					>
-						{m.command_no_results()}
+						{m.command_hint()}
 					</p>
-				)}
-				{error && (
-					<p role="alert" className="px-2.5 text-sm text-destructive">
-						{error}
-					</p>
-				)}
-				<p
-					aria-hidden="true"
-					className="border-t px-2.5 pt-2 text-xs text-muted-foreground"
-				>
-					{m.command_hint()}
-				</p>
+				</Command>
 			</DialogContent>
 		</Dialog>
 	);
@@ -547,6 +515,9 @@ function ShortcutsDialog({
 				className="flex flex-col gap-4 p-4 sm:max-w-[28rem]"
 			>
 				<DialogTitle>{m.shortcuts_title()}</DialogTitle>
+				<DialogDescription className="sr-only">
+					{m.shortcut_help()}
+				</DialogDescription>
 				<dl className="flex flex-col gap-2 text-sm">
 					{shortcuts.map((shortcut) => (
 						<div

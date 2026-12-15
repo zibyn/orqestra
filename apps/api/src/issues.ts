@@ -60,7 +60,6 @@ const fieldType = z.enum([
 	"url",
 	"checkbox",
 ]);
-const linkKind = z.enum(["url", "pull_request", "document"]);
 const limit = z.coerce.number().int().positive().max(100).optional();
 const participant = z.object({
 	actorKind: actor,
@@ -115,7 +114,6 @@ const issuePatch = z.object({
 });
 
 const linkInput = z.object({
-	kind: linkKind.optional(),
 	url: z.string().trim().min(1),
 	title: z.string().max(200).optional(),
 });

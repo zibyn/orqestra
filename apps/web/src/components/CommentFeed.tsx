@@ -2,7 +2,6 @@ import { useRouter } from "@tanstack/react-router";
 import {
 	BotIcon,
 	FileIcon,
-	Loader2Icon,
 	PlusIcon,
 	ReplyIcon,
 	WrenchIcon,
@@ -11,15 +10,26 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { MessageResponse } from "#/components/ai-elements/message";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
 	Attachment,
+	AttachmentAction,
+	AttachmentActions,
 	AttachmentContent,
 	AttachmentGroup,
 	AttachmentMedia,
 	AttachmentTitle,
 } from "#/components/ui/attachment";
 import { Badge } from "#/components/ui/badge";
+import { Bubble, BubbleContent } from "#/components/ui/bubble";
 import { Button } from "#/components/ui/button";
+import {
+	Command,
+	CommandGroup,
+	CommandItem,
+	CommandList,
+} from "#/components/ui/command";
+import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Marker, MarkerContent } from "#/components/ui/marker";
 import {
 	Message,
@@ -28,6 +38,12 @@ import {
 	MessageGroup,
 	MessageHeader,
 } from "#/components/ui/message";
+import {
+	Popover,
+	PopoverContent,
+	PopoverTrigger,
+} from "#/components/ui/popover";
+import { Spinner } from "#/components/ui/spinner";
 import {
 	Trace,
 	TraceCollapsible,
@@ -141,62 +157,64 @@ function CommentItem({
 					<div className="flex w-full flex-col items-start gap-3">
 						{replyText && <MessageResponse>{replyText}</MessageResponse>}
 						{activity?.question && (
-							<div
+							<Bubble
 								id={isLatestQuestion ? "issue-question" : undefined}
 								tabIndex={isLatestQuestion ? -1 : undefined}
-								className="flex flex-col items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2 outline-none"
+								variant="outline"
+								className="max-w-full self-start outline-none"
 							>
-								<div className="flex flex-wrap items-center gap-2">
-									<p className="text-xs font-medium text-muted-foreground">
-										{m.comment_question()}
-									</p>
-									{questionStatus && (
-										<Badge
-											variant={
-												questionStatus === "waiting" ? "default" : "outline"
-											}
-										>
-											{questionStatus === "waiting"
-												? m.comment_question_waiting()
-												: m.comment_question_answered()}
-										</Badge>
-									)}
-								</div>
-								<MessageResponse>{activity.question.question}</MessageResponse>
-								{(activity.question.suggestions?.length ?? 0) > 0 && (
+								<BubbleContent className="flex w-full flex-col items-start gap-2">
 									<div className="flex flex-wrap items-center gap-2">
-										<span className="text-xs text-muted-foreground">
-											{m.comment_suggested_replies()}
-										</span>
-										{activity.question.suggestions?.map((suggestion, i) =>
-											questionStatus === "waiting" ? (
-												<Button
-													// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
-													key={`${suggestion}-${i}`}
-													type="button"
-													variant="outline"
-													size="sm"
-													disabled={!canWrite || answering !== null}
-													onClick={() => onAnswer(suggestion)}
-												>
-													{answering === suggestion && (
-														<Loader2Icon
-															data-icon="inline-start"
-															className="animate-spin"
-														/>
-													)}
-													{suggestion}
-												</Button>
-											) : (
-												// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
-												<Badge key={`${suggestion}-${i}`} variant="outline">
-													{suggestion}
-												</Badge>
-											),
+										<p className="text-xs font-medium text-muted-foreground">
+											{m.comment_question()}
+										</p>
+										{questionStatus && (
+											<Badge
+												variant={
+													questionStatus === "waiting" ? "default" : "outline"
+												}
+											>
+												{questionStatus === "waiting"
+													? m.comment_question_waiting()
+													: m.comment_question_answered()}
+											</Badge>
 										)}
 									</div>
-								)}
-							</div>
+									<MessageResponse>
+										{activity.question.question}
+									</MessageResponse>
+									{(activity.question.suggestions?.length ?? 0) > 0 && (
+										<div className="flex flex-wrap items-center gap-2">
+											<span className="text-xs text-muted-foreground">
+												{m.comment_suggested_replies()}
+											</span>
+											{activity.question.suggestions?.map((suggestion, i) =>
+												questionStatus === "waiting" ? (
+													<Button
+														// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+														key={`${suggestion}-${i}`}
+														type="button"
+														variant="outline"
+														size="sm"
+														disabled={!canWrite || answering !== null}
+														onClick={() => onAnswer(suggestion)}
+													>
+														{answering === suggestion && (
+															<Spinner data-icon="inline-start" />
+														)}
+														{suggestion}
+													</Button>
+												) : (
+													// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+													<Badge key={`${suggestion}-${i}`} variant="outline">
+														{suggestion}
+													</Badge>
+												),
+											)}
+										</div>
+									)}
+								</BubbleContent>
+							</Bubble>
 						)}
 						{activity && activity.tools.length > 0 && (
 							<Trace>
@@ -338,7 +356,10 @@ export function IssueTimeline({
 				payload.type === "saved" ||
 				payload.type === "end"
 			)
-				void router.invalidate();
+				void router.invalidate({
+					filter: (match) =>
+						match.routeId === "/_app/projects_/$projectId/issues/$issueId",
+				});
 		};
 		return () => source.close();
 	}, [page.conversationId, router]);
@@ -379,18 +400,22 @@ export function IssueTimeline({
 						disabled={loadingMore}
 						onClick={() => void loadMore()}
 					>
-						{loadingMore && (
-							<Loader2Icon data-icon="inline-start" className="animate-spin" />
-						)}
+						{loadingMore && <Spinner data-icon="inline-start" />}
 						{m.comment_load_earlier()}
 					</Button>
-					{moreError && <p className="text-sm text-destructive">{moreError}</p>}
+					{moreError && (
+						<Alert variant="destructive" className="w-full">
+							<AlertDescription>{moreError}</AlertDescription>
+						</Alert>
+					)}
 				</div>
 			)}
 			{timeline.length === 0 && (
-				<p className="py-10 text-center text-sm text-muted-foreground">
-					{m.issue_activity_none()}
-				</p>
+				<Empty className="p-6">
+					<EmptyHeader>
+						<EmptyDescription>{m.issue_activity_none()}</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
 			)}
 			<MessageGroup className="gap-6">
 				{timeline.map((item) =>
@@ -462,7 +487,7 @@ export function IssueTimeline({
 				<p className="flex items-center gap-2 text-sm text-muted-foreground">
 					{status === "working" ? (
 						<>
-							<Loader2Icon className="size-4 animate-spin text-signal" />
+							<Spinner className="text-signal" />
 							{m.comment_agent_working({
 								name: page.agent?.name ?? m.comment_agent_none(),
 							})}
@@ -477,7 +502,11 @@ export function IssueTimeline({
 					)}
 				</p>
 			)}
-			{answerError && <p className="text-sm text-destructive">{answerError}</p>}
+			{answerError && (
+				<Alert variant="destructive">
+					<AlertDescription>{answerError}</AlertDescription>
+				</Alert>
+			)}
 			{canWrite ? (
 				<CommentComposer
 					projectId={projectId}
@@ -521,6 +550,7 @@ export function CommentComposer({
 	const router = useRouter();
 	const picker = useRef<HTMLInputElement>(null);
 	const textarea = useRef<HTMLTextAreaElement>(null);
+	const mentionList = useRef<HTMLDivElement>(null);
 	const [text, setText] = useState("");
 	const [files, setFiles] = useState<File[]>([]);
 	const [mention, setMention] = useState<{
@@ -601,13 +631,15 @@ export function CommentComposer({
 				<div className="flex items-center gap-2 text-sm text-muted-foreground">
 					<ReplyIcon className="size-4" />
 					{m.comment_reply_to({ name: replyName })}
-					<button
+					<Button
 						type="button"
+						variant="ghost"
+						size="icon-xs"
 						aria-label={m.comment_cancel_reply()}
 						onClick={onCancelReply}
 					>
-						<XIcon className="size-3" />
-					</button>
+						<XIcon />
+					</Button>
 				</div>
 			)}
 			<MarkdownEditor
@@ -634,53 +666,112 @@ export function CommentComposer({
 					if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
 						event.preventDefault();
 						void send();
+						return;
+					}
+					if (
+						mention &&
+						matches.length > 0 &&
+						(event.key === "ArrowDown" ||
+							event.key === "ArrowUp" ||
+							event.key === "Enter")
+					) {
+						const root =
+							mentionList.current?.querySelector<HTMLElement>("[cmdk-root]");
+						if (!root) return;
+						event.preventDefault();
+						root.dispatchEvent(
+							new KeyboardEvent("keydown", {
+								key: event.key,
+								bubbles: true,
+								cancelable: true,
+							}),
+						);
 					}
 				}}
 				footer={
 					<>
 						{mention && matches.length > 0 && (
-							<div
-								aria-label={m.comment_mention()}
-								role="listbox"
-								className="flex max-h-48 flex-col overflow-y-auto rounded-md border bg-popover p-1 text-sm shadow-md"
+							<Popover
+								open
+								onOpenChange={(open) => {
+									if (!open) setMention(null);
+								}}
 							>
-								{matches.map((member) => (
-									<button
-										key={`${member.actorKind}:${member.actorId}`}
-										type="button"
-										role="option"
-										aria-selected={false}
-										className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted"
-										onMouseDown={(event) => event.preventDefault()}
-										onClick={() => chooseMention(member)}
-									>
-										{member.actorKind === "agent" && (
-											<BotIcon className="size-3.5" />
-										)}
-										<span>
-											{memberName(members, member.actorKind, member.actorId)}
-										</span>
-									</button>
-								))}
-							</div>
+								<PopoverTrigger
+									render={<span className="sr-only" aria-hidden="true" />}
+								/>
+								<PopoverContent
+									align="start"
+									side="top"
+									initialFocus={false}
+									finalFocus={false}
+									className="w-64 gap-0 p-0"
+								>
+									<div ref={mentionList}>
+										<Command
+											shouldFilter={false}
+											aria-label={m.comment_mention()}
+											className="rounded-xl bg-transparent"
+										>
+											<CommandList
+												aria-label={m.comment_mention()}
+												className="max-h-48"
+											>
+												<CommandGroup>
+													{matches.map((member) => (
+														<CommandItem
+															key={`${member.actorKind}:${member.actorId}`}
+															value={`${member.actorKind}:${member.actorId}`}
+															onSelect={() => chooseMention(member)}
+														>
+															{member.actorKind === "agent" && <BotIcon />}
+															<span>
+																{memberName(
+																	members,
+																	member.actorKind,
+																	member.actorId,
+																)}
+															</span>
+														</CommandItem>
+													))}
+												</CommandGroup>
+											</CommandList>
+										</Command>
+									</div>
+								</PopoverContent>
+							</Popover>
 						)}
 						{files.length > 0 && (
-							<div className="flex flex-wrap gap-2">
-								{files.map((file, i) => (
-									// biome-ignore lint/suspicious/noArrayIndexKey: two picks of one file share every other key
-									<Badge key={`${file.name}-${i}`} variant="outline">
-										<FileIcon />
-										{file.name}
-										<button
-											type="button"
-											aria-label={m.remove_attachment({ name: file.name })}
-											onClick={() => setFiles(files.filter((f) => f !== file))}
+							<AttachmentGroup>
+								{files.map((file, i) => {
+									const key = `${file.name}-${i}`;
+									return (
+										<Attachment
+											key={key}
+											size="xs"
+											state={sending ? "uploading" : "idle"}
 										>
-											<XIcon className="size-3" />
-										</button>
-									</Badge>
-								))}
-							</div>
+											<AttachmentMedia>
+												<FileIcon />
+											</AttachmentMedia>
+											<AttachmentContent>
+												<AttachmentTitle>{file.name}</AttachmentTitle>
+											</AttachmentContent>
+											<AttachmentActions>
+												<AttachmentAction
+													aria-label={m.remove_attachment({ name: file.name })}
+													disabled={sending}
+													onClick={() =>
+														setFiles(files.filter((f) => f !== file))
+													}
+												>
+													<XIcon />
+												</AttachmentAction>
+											</AttachmentActions>
+										</Attachment>
+									);
+								})}
+							</AttachmentGroup>
 						)}
 						<div className="flex flex-wrap items-center gap-2">
 							<input
@@ -710,17 +801,16 @@ export function CommentComposer({
 									disabled={!text.trim() || sending}
 									onClick={() => void send()}
 								>
-									{sending && (
-										<Loader2Icon
-											className="animate-spin"
-											data-icon="inline-start"
-										/>
-									)}
+									{sending && <Spinner data-icon="inline-start" />}
 									{m.comment_submit()}
 								</Button>
 							</div>
 						</div>
-						{error && <p className="text-sm text-destructive">{error}</p>}
+						{error && (
+							<Alert variant="destructive">
+								<AlertDescription>{error}</AlertDescription>
+							</Alert>
+						)}
 					</>
 				}
 			/>

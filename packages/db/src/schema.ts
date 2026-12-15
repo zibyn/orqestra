@@ -436,9 +436,6 @@ export const issueFieldValue = pgTable(
 	(table) => [primaryKey({ columns: [table.issueId, table.fieldId] })],
 );
 
-/** What a Link points at. */
-export type LinkKind = "url" | "pull_request" | "document";
-
 /** Why a User was put in their Inbox. */
 export type AttentionReason =
 	| "mention"
@@ -782,7 +779,7 @@ export const messageReference = pgTable(
 	],
 );
 
-// A titled URL, pull request or document attached to one Issue; files are a message's Attachments
+// A titled URL attached to one Issue; files are a message's Attachments
 export const link = pgTable(
 	"link",
 	{
@@ -793,7 +790,6 @@ export const link = pgTable(
 		subjectKind: text("subject_kind").$type<"issue">().notNull(),
 		// the Issue's id; no foreign key, since it is the service that checks it
 		subjectId: uuid("subject_id").notNull(),
-		kind: text("kind").$type<LinkKind>().default("url").notNull(),
 		url: text("url").notNull(),
 		title: text("title").default("").notNull(),
 		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
@@ -804,10 +800,6 @@ export const link = pgTable(
 	},
 	(table) => [
 		check("link_subject_kind", sql`${table.subjectKind} in ('issue')`),
-		check(
-			"link_kind",
-			sql`${table.kind} in ('url', 'pull_request', 'document')`,
-		),
 		check("link_url_not_empty", sql`${table.url} <> ''`),
 		check(
 			"link_created_by_kind",

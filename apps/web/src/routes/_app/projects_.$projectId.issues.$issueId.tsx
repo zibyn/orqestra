@@ -21,21 +21,20 @@ export const Route = createFileRoute(
 )({
 	// the parent layout already loads the Project, Statuses, Types and Members; only the detail is ours
 	loader: async ({ params }) => {
-		const issue = await api()
+		const issueApi = api()
 			.api.projects({ id: params.projectId })
-			.issues({ issueId: params.issueId })
-			.get();
+			.issues({ issueId: params.issueId });
+		const issueCall = issueApi.get();
+		const commentsCall = issueApi.comments.get({ query: { limit: 100 } });
+		// if the Issue 404s below, the sibling is never awaited; network failures must not go unhandled
+		void commentsCall.catch(() => {});
+		const issue = await issueCall;
 		if (issue.error) {
 			if ((issue.error as { status?: number }).status === 404) throw notFound();
 			throw issue.error;
 		}
 		if (!issue.data) throw notFound();
-		const comments = await ok(
-			api()
-				.api.projects({ id: params.projectId })
-				.issues({ issueId: params.issueId })
-				.comments.get({ query: { limit: 100 } }),
-		);
+		const comments = await ok(commentsCall);
 		return { detail: issue.data, comments };
 	},
 	component: IssuePage,

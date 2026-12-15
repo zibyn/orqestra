@@ -45,6 +45,14 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import {
+	Item,
+	ItemActions,
+	ItemContent,
+	ItemGroup,
+	ItemTitle,
+} from "#/components/ui/item";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { ViewTabs } from "#/components/ViewTabs";
 import { api, ok } from "#/lib/api";
 import type { IssueListSummary, TypeFields } from "#/lib/issues";
@@ -67,7 +75,6 @@ import {
 	resolveIssueView,
 } from "#/lib/project-view";
 import { errorText } from "#/lib/save-errors";
-import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
 type Tab = ContentTab | "settings";
@@ -116,17 +123,48 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		...issueViewSearch(parseIssueView(search)),
 	}),
 	loader: async ({ params }) => {
-		const project = await api().api.projects({ id: params.projectId }).get();
+		const projectApi = api().api.projects({ id: params.projectId });
+		const projectCall = projectApi.get();
+		const projectConversationsCall = projectApi.conversations.get();
+		// if the Project 404s below, the sibling is never awaited; network failures must not go unhandled
+		void projectConversationsCall.catch(() => {});
+		const project = await projectCall;
 		// not a Member, or no such Project
 		if (project.error) {
 			if (project.error.status === 404) throw notFound();
 			throw project.error;
 		}
 		if (!project.data) throw notFound();
-		const projectConversations = await ok(
-			api().api.projects({ id: params.projectId }).conversations.get(),
+		const membersCall = ok(projectApi.members.get());
+		const typesCall = ok(projectApi["issue-types"].get());
+		const typeFieldsCall = typesCall.then((types) =>
+			Promise.all(
+				types.map((type) =>
+					ok(projectApi["issue-types"]({ typeId: type.id }).fields.get()),
+				),
+			).then(
+				(typeFieldLists): TypeFields =>
+					Object.fromEntries(
+						types.map((type, index) => [type.id, typeFieldLists[index]]),
+					),
+			),
 		);
+		const agentConfigsCall = membersCall.then((members) =>
+			Promise.all(
+				members
+					.filter((member) => member.actorKind === "agent")
+					.map(async (member) => {
+						const config = await ok(
+							projectApi.agents({ agentId: member.actorId }).config.get(),
+						);
+						return [member.actorId, config] as const;
+					}),
+			).then((agentConfigEntries) => Object.fromEntries(agentConfigEntries)),
+		);
+		void typeFieldsCall.catch(() => {});
+		void agentConfigsCall.catch(() => {});
 		const [
+			projectConversations,
 			members,
 			issuePage,
 			activity,
@@ -137,57 +175,23 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 			stats,
 			views,
 			templates,
+			typeFields,
+			agentConfigs,
 		] = await Promise.all([
-			ok(api().api.projects({ id: params.projectId }).members.get()),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.issues.get({ query: { limit: 100 } }),
-			),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.activity.get({ query: { limit: 100 } }),
-			),
-			ok(api().api.projects({ id: params.projectId }).statuses.get()),
-			ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
-			ok(api().api.projects({ id: params.projectId }).fields.get()),
-			ok(
-				api()
-					.api.projects({ id: params.projectId })
-					.updates.get({ query: { limit: 50 } }),
-			),
-			ok(api().api.projects({ id: params.projectId }).stats.get()),
-			ok(api().api.projects({ id: params.projectId }).views.get()),
-			ok(api().api.projects({ id: params.projectId })["issue-templates"].get()),
+			ok(projectConversationsCall),
+			membersCall,
+			ok(projectApi.issues.get({ query: { limit: 100 } })),
+			ok(projectApi.activity.get({ query: { limit: 100 } })),
+			ok(projectApi.statuses.get()),
+			typesCall,
+			ok(projectApi.fields.get()),
+			ok(projectApi.updates.get({ query: { limit: 50 } })),
+			ok(projectApi.stats.get()),
+			ok(projectApi.views.get()),
+			ok(projectApi["issue-templates"].get()),
+			typeFieldsCall,
+			agentConfigsCall,
 		]);
-		const typeFieldLists = await Promise.all(
-			types.map((type) =>
-				ok(
-					api()
-						.api.projects({ id: params.projectId })
-						["issue-types"]({ typeId: type.id })
-						.fields.get(),
-				),
-			),
-		);
-		const typeFields: TypeFields = Object.fromEntries(
-			types.map((type, index) => [type.id, typeFieldLists[index]]),
-		);
-		const agentConfigEntries = await Promise.all(
-			members
-				.filter((member) => member.actorKind === "agent")
-				.map(async (member) => {
-					const config = await ok(
-						api()
-							.api.projects({ id: params.projectId })
-							.agents({ agentId: member.actorId })
-							.config.get(),
-					);
-					return [member.actorId, config] as const;
-				}),
-		);
-		const agentConfigs = Object.fromEntries(agentConfigEntries);
 		const issues: IssueListSummary[] = issuePage.issues;
 		return {
 			project: project.data,
@@ -306,29 +310,7 @@ function ProjectView() {
 		if (!canWrite) return;
 		setNewIssue(true);
 	}, [canWrite]);
-	// the command menu is global; the Project teaches it the Project and the highlighted Issue
 	const { setProjectContext } = useCommandMenu();
-	useEffect(() => {
-		setProjectContext({
-			project,
-			statuses,
-			members,
-			types,
-			canWrite,
-			openCreateIssue,
-			highlightedIssueId,
-		});
-		return () => setProjectContext(null);
-	}, [
-		setProjectContext,
-		project,
-		statuses,
-		members,
-		types,
-		canWrite,
-		openCreateIssue,
-		highlightedIssueId,
-	]);
 	const myAgentIds = useMemo(
 		() =>
 			members
@@ -380,17 +362,40 @@ function ProjectView() {
 			group.issues.map((issue) => issue.id),
 		);
 	}, [issueView.view, statusColumns, orderedIssues, issueGroups]);
+	// a highlight outside the visible order reads as no highlight
+	const activeHighlightedIssueId =
+		highlightedIssueId && highlightOrder.includes(highlightedIssueId)
+			? highlightedIssueId
+			: null;
 
+	// the command menu is global; the Project teaches it the Project and the highlighted Issue
 	useEffect(() => {
-		if (highlightedIssueId && !highlightOrder.includes(highlightedIssueId))
-			setHighlightedIssueId(null);
-	}, [highlightedIssueId, highlightOrder]);
+		setProjectContext({
+			project,
+			statuses,
+			members,
+			types,
+			canWrite,
+			openCreateIssue,
+			highlightedIssueId: activeHighlightedIssueId,
+		});
+		return () => setProjectContext(null);
+	}, [
+		setProjectContext,
+		project,
+		statuses,
+		members,
+		types,
+		canWrite,
+		openCreateIssue,
+		activeHighlightedIssueId,
+	]);
 
 	// closing the overlay clears the highlight and returns focus to the row it was opened from
 	// biome-ignore lint/correctness/useExhaustiveDependencies: this follows the overlay opening and closing only
 	useEffect(() => {
 		if (overlayOpen) return;
-		const issueId = highlightedIssueId;
+		const issueId = activeHighlightedIssueId;
 		setHighlightedIssueId(null);
 		if (!issueId) return;
 		document
@@ -413,7 +418,7 @@ function ProjectView() {
 			const target = event.target as HTMLElement | null;
 			if (
 				target?.closest(
-					'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+					'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
 				)
 			)
 				return;
@@ -427,11 +432,11 @@ function ProjectView() {
 				setHighlightedIssueId((current) =>
 					moveHighlight(highlightOrder, current, -1),
 				);
-			} else if (event.key === "Enter" && highlightedIssueId) {
+			} else if (event.key === "Enter" && activeHighlightedIssueId) {
 				event.preventDefault();
 				void navigate({
 					to: "/projects/$projectId/issues/$issueId",
-					params: { projectId: project.id, issueId: highlightedIssueId },
+					params: { projectId: project.id, issueId: activeHighlightedIssueId },
 					search: true,
 				});
 			} else if (event.key === "Escape") {
@@ -444,7 +449,7 @@ function ProjectView() {
 		tab,
 		overlayOpen,
 		highlightOrder,
-		highlightedIssueId,
+		activeHighlightedIssueId,
 		navigate,
 		project.id,
 	]);
@@ -470,7 +475,8 @@ function ProjectView() {
 				target?.isContentEditable
 			)
 				return;
-			if (document.querySelector('[role="dialog"]')) return;
+			if (document.querySelector('[role="dialog"], [role="alertdialog"]'))
+				return;
 			event.preventDefault();
 			openCreateIssue();
 		}
@@ -560,167 +566,164 @@ function ProjectView() {
 							templates={templates}
 						/>
 					) : (
-						<>
-							<nav
+						<Tabs value={tab} className="gap-6">
+							<TabsList
+								variant="line"
 								aria-label={m.project_tabs()}
-								className="flex flex-wrap gap-1 border-b"
+								className="w-full flex-wrap justify-start gap-1 border-b"
 							>
 								{contentTabs.map((item) => (
-									<Link
+									<TabsTrigger
 										key={item.value}
-										to="/projects/$projectId"
-										params={{ projectId: project.id }}
-										search={(prev) => ({
-											...prev,
-											tab: item.value,
-											section: undefined,
-										})}
-										aria-current={tab === item.value ? "page" : undefined}
-										className={cn(
-											"-mb-px border-b-2 px-3 py-2 text-sm transition-colors",
-											tab === item.value
-												? "border-foreground font-medium text-foreground"
-												: "border-transparent text-muted-foreground hover:text-foreground",
-										)}
+										value={item.value}
+										nativeButton={false}
+										className="flex-none"
+										render={
+											<Link
+												to="/projects/$projectId"
+												params={{ projectId: project.id }}
+												search={(prev) => ({
+													...prev,
+													tab: item.value,
+													section: undefined,
+												})}
+											/>
+										}
 									>
 										{item.label()}
-									</Link>
+									</TabsTrigger>
 								))}
-							</nav>
-							<div
-								className={cn(
-									tab === "issues" || tab === "files"
-										? "w-full"
-										: tab === "overview"
-											? "mx-auto w-full max-w-5xl"
-											: "mx-auto w-full max-w-4xl",
-								)}
+							</TabsList>
+							<TabsContent
+								value="overview"
+								className="mx-auto w-full max-w-5xl"
 							>
-								{tab === "overview" && (
-									<ProjectOverview
-										project={project}
-										updates={updates}
-										updatesNext={updatesNext}
-										issueStats={issueStats}
-										members={members}
-										activity={activity}
-										issues={issues}
-										canWrite={canWrite}
+								<ProjectOverview
+									project={project}
+									updates={updates}
+									updatesNext={updatesNext}
+									issueStats={issueStats}
+									members={members}
+									activity={activity}
+									issues={issues}
+									canWrite={canWrite}
+									currentUserId={user.id}
+									onNewIssue={openCreateIssue}
+								/>
+							</TabsContent>
+
+							<TabsContent value="brief" className="mx-auto w-full max-w-4xl">
+								<ProjectBriefPage
+									projectId={project.id}
+									brief={project.brief}
+									canWrite={canWrite}
+								/>
+							</TabsContent>
+
+							<TabsContent value="chats" className="mx-auto w-full max-w-4xl">
+								<ProjectChats
+									projectId={project.id}
+									conversations={projectConversations}
+									agents={chatAgents}
+									canChat={project.state === "active"}
+								/>
+							</TabsContent>
+
+							<TabsContent value="issues" className="w-full">
+								<section className="flex flex-col gap-4">
+									<ViewTabs
+										projectId={project.id}
+										views={views}
+										view={issueView}
+										canWriteShared={canWrite}
+										canManagePersonal={project.state === "active"}
 										currentUserId={user.id}
-										onNewIssue={openCreateIssue}
+										onSelectView={selectIssueView}
 									/>
-								)}
-
-								{tab === "brief" && (
-									<ProjectBriefPage
-										projectId={project.id}
-										brief={project.brief}
-										canWrite={canWrite}
-									/>
-								)}
-
-								{tab === "chats" && (
-									<ProjectChats
-										projectId={project.id}
-										conversations={projectConversations}
-										agents={chatAgents}
-										canChat={project.state === "active"}
-									/>
-								)}
-
-								{tab === "issues" && (
-									<section className="flex flex-col gap-4">
-										<ViewTabs
-											projectId={project.id}
-											views={views}
+									<div className="flex flex-wrap items-start gap-2">
+										<IssueFilters
 											view={issueView}
-											canWriteShared={canWrite}
-											canManagePersonal={project.state === "active"}
-											currentUserId={user.id}
-											onSelectView={selectIssueView}
+											types={types}
+											statuses={statuses}
+											onChange={setIssueView}
 										/>
-										<div className="flex flex-wrap items-start gap-2">
-											<IssueFilters
-												view={issueView}
-												types={types}
-												statuses={statuses}
-												onChange={setIssueView}
-											/>
-											<IssueDisplayOptions
-												view={issueView}
-												onChange={setIssueView}
-											/>
-										</div>
-										{issues.length === 0 ? (
-											<Empty>
-												<EmptyHeader>
-													<EmptyTitle>{m.issue_none()}</EmptyTitle>
-												</EmptyHeader>
-											</Empty>
-										) : filteredIssues.length === 0 ? (
-											<Empty>
-												<EmptyHeader>
-													<EmptyTitle>
-														{m.issue_hidden_by_display_options({
-															count: issues.length,
-														})}
-													</EmptyTitle>
-												</EmptyHeader>
-												<Button
-													variant="outline"
-													size="sm"
-													onClick={clearFilters}
-												>
-													{m.issue_show_options()}
-												</Button>
-											</Empty>
-										) : issueView.view === "board" ? (
-											<IssueBoard
-												projectId={project.id}
-												statuses={statusColumns}
-												issues={orderedIssues}
-												members={members}
-												display={issueView.display}
-												highlightedId={highlightedIssueId}
-												onHighlight={setHighlightedIssueId}
-												canWrite={canWrite}
-											/>
-										) : (
-											<IssueList
-												projectId={project.id}
-												groups={issueGroups}
-												members={members}
-												display={issueView.display}
-												highlightedId={highlightedIssueId}
-												onHighlight={setHighlightedIssueId}
-											/>
-										)}
-									</section>
-								)}
+										<IssueDisplayOptions
+											view={issueView}
+											onChange={setIssueView}
+										/>
+									</div>
+									{issues.length === 0 ? (
+										<Empty>
+											<EmptyHeader>
+												<EmptyTitle>{m.issue_none()}</EmptyTitle>
+											</EmptyHeader>
+										</Empty>
+									) : filteredIssues.length === 0 ? (
+										<Empty>
+											<EmptyHeader>
+												<EmptyTitle>
+													{m.issue_hidden_by_display_options({
+														count: issues.length,
+													})}
+												</EmptyTitle>
+											</EmptyHeader>
+											<Button
+												variant="outline"
+												size="sm"
+												onClick={clearFilters}
+											>
+												{m.issue_show_options()}
+											</Button>
+										</Empty>
+									) : issueView.view === "board" ? (
+										<IssueBoard
+											projectId={project.id}
+											statuses={statusColumns}
+											issues={orderedIssues}
+											members={members}
+											display={issueView.display}
+											highlightedId={activeHighlightedIssueId}
+											onHighlight={setHighlightedIssueId}
+											canWrite={canWrite}
+										/>
+									) : (
+										<IssueList
+											projectId={project.id}
+											groups={issueGroups}
+											members={members}
+											display={issueView.display}
+											highlightedId={activeHighlightedIssueId}
+											onHighlight={setHighlightedIssueId}
+										/>
+									)}
+								</section>
+							</TabsContent>
 
-								{tab === "activity" && (
-									<ProjectActivity
-										events={activity}
-										members={members}
-										issues={issues}
-									/>
-								)}
+							<TabsContent
+								value="activity"
+								className="mx-auto w-full max-w-4xl"
+							>
+								<ProjectActivity
+									events={activity}
+									members={members}
+									issues={issues}
+								/>
+							</TabsContent>
 
-								{tab === "files" && (
-									<section className="flex flex-col gap-3">
-										<div>
-											<h2 className="text-sm font-medium text-muted-foreground">
-												{m.project_files()}
-											</h2>
-											<p className="text-sm text-muted-foreground">
-												{m.project_files_hint()}
-											</p>
-										</div>
-										<LibraryFiles projectId={project.id} canDelete={canWrite} />
-									</section>
-								)}
-							</div>
-						</>
+							<TabsContent value="files" className="w-full">
+								<section className="flex flex-col gap-3">
+									<div>
+										<h2 className="text-sm font-medium text-muted-foreground">
+											{m.project_files()}
+										</h2>
+										<p className="text-sm text-muted-foreground">
+											{m.project_files_hint()}
+										</p>
+									</div>
+									<LibraryFiles projectId={project.id} canDelete={canWrite} />
+								</section>
+							</TabsContent>
+						</Tabs>
 					)}
 
 					{project.state !== "active" ? (
@@ -804,10 +807,7 @@ function ProjectChats({
 
 	return (
 		<section className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<p className="max-w-prose text-sm text-muted-foreground">
-					{m.project_chat_hint()}
-				</p>
+			<div className="flex flex-wrap items-start justify-end gap-3">
 				{canChat && agents.length > 0 && (
 					<DropdownMenu>
 						<DropdownMenuTrigger
@@ -841,40 +841,55 @@ function ProjectChats({
 					</DropdownMenu>
 				)}
 			</div>
-			{error && <p className="text-sm text-destructive">{error}</p>}
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
 			{empty ? (
-				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-					{empty}
-				</p>
+				<Empty className="border">
+					<EmptyHeader>
+						<EmptyTitle>{empty}</EmptyTitle>
+					</EmptyHeader>
+				</Empty>
 			) : (
 				groups.map((group) => (
 					<div key={group.agentId} className="flex flex-col gap-2">
 						<h2 className="text-sm font-medium text-muted-foreground">
 							{group.name}
 						</h2>
-						<ul className="flex flex-col gap-1">
+						<ItemGroup className="gap-1">
 							{group.conversations.map((conversation) => (
-								<li key={conversation.id}>
-									<button
-										type="button"
-										className="flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm hover:bg-accent"
-										onClick={() =>
-											void navigate({
-												to: "/c/$conversationId",
-												params: { conversationId: conversation.id },
-											})
-										}
-									>
-										<span className="min-w-0 flex-1 truncate">
+								<Item
+									key={conversation.id}
+									variant="outline"
+									size="sm"
+									className="text-left hover:bg-muted"
+									render={
+										<button
+											type="button"
+											onClick={() =>
+												void navigate({
+													to: "/c/$conversationId",
+													params: { conversationId: conversation.id },
+												})
+											}
+										/>
+									}
+								>
+									<ItemContent>
+										<ItemTitle className="w-full">
 											{conversationTitle(conversation)}
-										</span>
-										{conversation.unread && (
+										</ItemTitle>
+									</ItemContent>
+									{conversation.unread && (
+										<ItemActions>
 											<Badge variant="secondary">{m.unread()}</Badge>
-										)}
-									</button>
-								</li>
+										</ItemActions>
+									)}
+								</Item>
 							))}
-						</ul>
+						</ItemGroup>
 					</div>
 				))
 			)}

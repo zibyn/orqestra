@@ -5,6 +5,7 @@ import {
 	Dialog,
 	DialogClose,
 	DialogContent,
+	DialogDescription,
 	DialogHeader,
 	DialogTitle,
 } from "#/components/ui/dialog";
@@ -60,6 +61,9 @@ export function NewIssueDialog({
 					<DialogTitle className="text-sm font-medium text-muted-foreground">
 						{initialParent ? m.issue_sub_issue_new() : m.issue_new()}
 					</DialogTitle>
+					<DialogDescription className="sr-only">
+						{m.issue_create_hint()}
+					</DialogDescription>
 					<DialogClose
 						render={
 							<Button

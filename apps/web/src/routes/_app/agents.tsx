@@ -9,12 +9,19 @@ import {
 	CircleStopIcon,
 	FolderKanbanIcon,
 	InboxIcon,
-	Loader2Icon,
-	RefreshCwIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { RouteError } from "#/components/RouteState";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import {
+	Empty,
+	EmptyDescription,
+	EmptyHeader,
+	EmptyMedia,
+	EmptyTitle,
+} from "#/components/ui/empty";
 import {
 	Select,
 	SelectContent,
@@ -23,6 +30,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { Spinner } from "#/components/ui/spinner";
 import {
 	type AgentRun,
 	type AgentRunStatus,
@@ -91,34 +99,9 @@ export const Route = createFileRoute("/_app/agents")({
 			next: page.next,
 		};
 	},
-	pendingComponent: AgentsPending,
-	errorComponent: AgentsError,
+	errorComponent: RouteError,
 	component: AgentsPage,
 });
-
-function AgentsPending() {
-	return (
-		<div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-			<Loader2Icon className="size-4 animate-spin" />
-			{m.agents_loading()}
-		</div>
-	);
-}
-
-function AgentsError({ reset }: { error: unknown; reset: () => void }) {
-	return (
-		<div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-10 text-center">
-			<p className="text-lg font-medium">{m.agents_load_failed_title()}</p>
-			<p className="text-sm text-muted-foreground">
-				{m.agents_load_failed_hint()}
-			</p>
-			<Button variant="outline" size="sm" onClick={() => reset()}>
-				<RefreshCwIcon data-icon="inline-start" />
-				{m.agents_retry()}
-			</Button>
-		</div>
-	);
-}
 
 const app = getRouteApi("/_app");
 
@@ -340,13 +323,15 @@ function AgentsPage() {
 						))}
 					</ul>
 				) : (
-					<div className="flex flex-col items-center gap-2 rounded-xl border border-dashed py-12 text-center">
-						<BotIcon className="size-8 text-muted-foreground" />
-						<p className="text-lg font-medium">{m.agents_empty_title()}</p>
-						<p className="max-w-md text-sm text-muted-foreground">
-							{m.agents_empty_hint()}
-						</p>
-					</div>
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyMedia variant="icon">
+								<BotIcon />
+							</EmptyMedia>
+							<EmptyTitle>{m.agents_empty_title()}</EmptyTitle>
+							<EmptyDescription>{m.agents_empty_hint()}</EmptyDescription>
+						</EmptyHeader>
+					</Empty>
 				)}
 
 				{next && (
@@ -356,16 +341,13 @@ function AgentsPage() {
 							disabled={active?.loading ?? false}
 							onClick={() => void loadMore()}
 						>
-							{active?.loading && (
-								<Loader2Icon
-									data-icon="inline-start"
-									className="animate-spin"
-								/>
-							)}
+							{active?.loading && <Spinner data-icon="inline-start" />}
 							{m.agents_load_more()}
 						</Button>
 						{active?.error && (
-							<p className="text-sm text-destructive">{active.error}</p>
+							<Alert variant="destructive" className="w-full max-w-md">
+								<AlertDescription>{active.error}</AlertDescription>
+							</Alert>
 						)}
 					</div>
 				)}
@@ -375,8 +357,8 @@ function AgentsPage() {
 }
 
 const statusDots: Record<AgentRunStatus, string> = {
-	running: "animate-pulse bg-signal",
-	waiting: "bg-amber-500",
+	running: "bg-signal",
+	waiting: "bg-warning",
 	failed: "bg-destructive",
 	idle: "bg-muted-foreground/50",
 };
@@ -398,11 +380,11 @@ function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 		<>
 			<div className="flex min-w-0 flex-wrap items-center gap-2">
 				<Badge variant="outline" className="gap-1">
-					<BotIcon className="size-3" />
+					<BotIcon />
 					{run.agentName}
 				</Badge>
 				<Badge variant="outline" className="gap-1">
-					<FolderKanbanIcon className="size-3" />
+					<FolderKanbanIcon />
 					{run.projectName}
 				</Badge>
 				{run.projectState === "archived" && (
@@ -482,10 +464,7 @@ function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 							onClick={() => void stop()}
 						>
 							{stopping ? (
-								<Loader2Icon
-									data-icon="inline-start"
-									className="animate-spin"
-								/>
+								<Spinner data-icon="inline-start" />
 							) : (
 								<CircleStopIcon data-icon="inline-start" />
 							)}
@@ -494,7 +473,11 @@ function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 					)}
 				</div>
 			</div>
-			{error && <p className="text-xs text-destructive">{error}</p>}
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
 		</div>
 	);
 }

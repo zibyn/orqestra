@@ -3,6 +3,8 @@ import { BotIcon, ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
 import { Fragment, useState } from "react";
 import { IssueFieldInputs, IssuePicker } from "#/components/IssueForm";
 import { IssueRelations } from "#/components/IssueRelations";
+import { Links } from "#/components/Links";
+import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -15,9 +17,9 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
+import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import {
 	Field,
-	FieldError,
 	FieldGroup,
 	FieldLabel,
 	FieldLegend,
@@ -32,6 +34,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { Separator } from "#/components/ui/separator";
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
@@ -156,7 +159,7 @@ function fieldText(
 	return String(value);
 }
 
-/** The Properties rail: compact controls that save on change, People and the custom Fields. */
+/** The Properties rail: compact controls that save on change, People, custom Fields, Relations and Links. */
 export function IssueProperties({
 	detail,
 	members,
@@ -411,7 +414,7 @@ export function IssueProperties({
 									align="end"
 									className="shrink-0"
 									triggerClassName="size-7 px-0"
-									triggerContent={<ChevronDownIcon className="size-3.5" />}
+									triggerContent={<ChevronDownIcon />}
 								/>
 								<Button
 									variant="ghost"
@@ -420,7 +423,7 @@ export function IssueProperties({
 									aria-label={m.issue_parent_clear()}
 									onClick={() => onChange({ parentId: null })}
 								>
-									<XIcon className="size-3.5" />
+									<XIcon />
 								</Button>
 							</div>
 						) : (
@@ -502,9 +505,18 @@ export function IssueProperties({
 					)}
 				</Field>
 			</FieldGroup>
-			{fieldError && <FieldError>{fieldError}</FieldError>}
-			{leadError && <FieldError>{leadError}</FieldError>}
-			<FieldSet className="flex flex-col gap-2 border-t pt-3">
+			{fieldError && (
+				<Alert variant="destructive">
+					<AlertDescription>{fieldError}</AlertDescription>
+				</Alert>
+			)}
+			{leadError && (
+				<Alert variant="destructive">
+					<AlertDescription>{leadError}</AlertDescription>
+				</Alert>
+			)}
+			<Separator />
+			<FieldSet className="flex flex-col gap-2">
 				<FieldLegend
 					variant="label"
 					className="mb-0 flex w-full items-center justify-between gap-2"
@@ -524,7 +536,7 @@ export function IssueProperties({
 										/>
 									}
 								>
-									<PlusIcon className="size-4" />
+									<PlusIcon />
 								</DropdownMenuTrigger>
 								<DropdownMenuContent align="end">
 									<DropdownMenuGroup>
@@ -536,9 +548,7 @@ export function IssueProperties({
 												key={`${member.actorKind}:${member.actorId}`}
 												onClick={() => onAddParticipant(member)}
 											>
-												{member.actorKind === "agent" && (
-													<BotIcon className="size-4" />
-												)}
+												{member.actorKind === "agent" && <BotIcon />}
 												{memberLabel(member)}
 											</DropdownMenuItem>
 										))}
@@ -564,12 +574,14 @@ export function IssueProperties({
 									{m.issue_assign()}
 								</DropdownMenuTrigger>
 								<DropdownMenuContent align="end">
-									<DropdownMenuCheckboxItem
-										checked={wake}
-										onCheckedChange={(checked) => setWake(checked === true)}
-									>
-										{m.issue_assign_wake()}
-									</DropdownMenuCheckboxItem>
+									<DropdownMenuGroup>
+										<DropdownMenuCheckboxItem
+											checked={wake}
+											onCheckedChange={(checked) => setWake(checked === true)}
+										>
+											{m.issue_assign_wake()}
+										</DropdownMenuCheckboxItem>
+									</DropdownMenuGroup>
 									<DropdownMenuSeparator />
 									<DropdownMenuGroup>
 										<DropdownMenuLabel>
@@ -589,11 +601,17 @@ export function IssueProperties({
 						</span>
 					)}
 				</FieldLegend>
-				{peopleError && <FieldError>{peopleError}</FieldError>}
+				{peopleError && (
+					<Alert variant="destructive">
+						<AlertDescription>{peopleError}</AlertDescription>
+					</Alert>
+				)}
 				{persons.length === 0 ? (
-					<p className="text-sm text-muted-foreground">
-						{m.issue_participants_none()}
-					</p>
+					<Empty className="p-4">
+						<EmptyHeader>
+							<EmptyDescription>{m.issue_participants_none()}</EmptyDescription>
+						</EmptyHeader>
+					</Empty>
 				) : (
 					<ul className="flex flex-wrap gap-2">
 						{persons.map((person) => (
@@ -628,17 +646,18 @@ export function IssueProperties({
 										</span>
 									)}
 									{canWrite && (
-										<button
+										<Button
 											type="button"
-											className="rounded-full text-muted-foreground hover:text-foreground"
+											variant="ghost"
+											size="icon-xs"
 											aria-label={m.issue_participants_remove({
 												name: person.name,
 											})}
 											disabled={peopleBusy}
 											onClick={() => onRemoveParticipant(person)}
 										>
-											<XIcon className="size-3" />
-										</button>
+											<XIcon />
+										</Button>
 									)}
 								</Badge>
 							</li>
@@ -649,48 +668,54 @@ export function IssueProperties({
 			{(canWrite ? fields.length > 0 : detail.fields.length > 0) ||
 			fieldsError ||
 			missingFields.length > 0 ? (
-				<div className="flex flex-col gap-2 border-t pt-3">
-					<h3 className="text-sm font-medium">{m.issue_fields()}</h3>
-					{canWrite ? (
-						<IssueFieldInputs
-							compact
-							fields={fields}
-							values={draft.fields}
-							members={members}
-							onChange={onFieldChange}
-						/>
-					) : (
-						<dl className="grid grid-cols-[minmax(4rem,auto)_1fr] gap-x-4 gap-y-2 text-sm">
-							{detail.fields.map((field) => (
-								<Fragment key={field.id}>
-									<dt className="text-muted-foreground">
-										{field.name}
-										{field.required && (
-											<span className="text-destructive"> *</span>
-										)}
-									</dt>
-									<dd className="min-w-0 break-words">
-										{fieldText(field, members, locale)}
-									</dd>
-								</Fragment>
-							))}
-						</dl>
-					)}
-					{fieldsError && <FieldError>{fieldsError}</FieldError>}
-					{missingFields.length > 0 && (
-						<div
-							role="alert"
-							className="flex flex-col gap-1 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm text-destructive"
-						>
-							<p>{m.issue_change_type_required()}</p>
-							<ul className="list-inside list-disc">
-								{missingFields.map((field) => (
-									<li key={field.id}>{field.name}</li>
+				<>
+					<Separator />
+					<div className="flex flex-col gap-2">
+						<h3 className="text-sm font-medium">{m.issue_fields()}</h3>
+						{canWrite ? (
+							<IssueFieldInputs
+								compact
+								fields={fields}
+								values={draft.fields}
+								members={members}
+								onChange={onFieldChange}
+							/>
+						) : (
+							<dl className="grid grid-cols-[minmax(4rem,auto)_1fr] gap-x-4 gap-y-2 text-sm">
+								{detail.fields.map((field) => (
+									<Fragment key={field.id}>
+										<dt className="text-muted-foreground">
+											{field.name}
+											{field.required && (
+												<span className="text-destructive"> *</span>
+											)}
+										</dt>
+										<dd className="min-w-0 break-words">
+											{fieldText(field, members, locale)}
+										</dd>
+									</Fragment>
 								))}
-							</ul>
-						</div>
-					)}
-				</div>
+							</dl>
+						)}
+						{fieldsError && (
+							<Alert variant="destructive">
+								<AlertDescription>{fieldsError}</AlertDescription>
+							</Alert>
+						)}
+						{missingFields.length > 0 && (
+							<Alert variant="destructive">
+								<AlertTitle>{m.issue_change_type_required()}</AlertTitle>
+								<AlertDescription>
+									<ul className="list-inside list-disc">
+										{missingFields.map((field) => (
+											<li key={field.id}>{field.name}</li>
+										))}
+									</ul>
+								</AlertDescription>
+							</Alert>
+						)}
+					</div>
+				</>
 			) : null}
 			<IssueRelations
 				projectId={issue.projectId}
@@ -703,7 +728,14 @@ export function IssueProperties({
 				onAddRelation={onAddRelation}
 				onRemoveRelation={onRemoveRelation}
 			/>
-			<div className="flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
+			<Links
+				projectId={issue.projectId}
+				issueId={issue.id}
+				links={detail.links}
+				canWrite={canWrite}
+			/>
+			<Separator />
+			<div className="flex flex-col gap-1 text-xs text-muted-foreground">
 				<p>{m.issue_created_by({ name: createdBy })}</p>
 				<p>{threadTime(issue.createdAt, locale)}</p>
 				<p>{m.issue_updated({ time: threadTime(issue.updatedAt, locale) })}</p>

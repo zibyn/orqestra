@@ -90,7 +90,7 @@ ${issue.issue.body ? `\n<body>\n${inside(issue.issue.body)}\n</body>` : ""}${
 }
 Links: ${
 				issue.links.length
-					? issue.links.map((link) => `${link.url} (${link.kind})`).join(", ")
+					? issue.links.map((link) => link.url).join(", ")
 					: "none"
 			}
 Recent activity:
