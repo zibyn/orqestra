@@ -41,7 +41,9 @@ export const activityRoutes = (signedIn: SignedIn) =>
 			{
 				params: idParams,
 				query: z.object({
-					subjectKind: z.enum(["issue", "link", "member"]).optional(),
+					subjectKind: z
+						.enum(["issue", "link", "member", "project_update"])
+						.optional(),
 					subjectId: z.string().min(1).optional(),
 					cursor: z.string().optional(),
 					limit: z.coerce.number().int().positive().max(100).optional(),

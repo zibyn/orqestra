@@ -7,6 +7,7 @@ import {
 	useRouter,
 } from "@tanstack/react-router";
 import {
+	BotIcon,
 	BrainIcon,
 	CalendarClockIcon,
 	EyeOffIcon,
@@ -44,7 +45,6 @@ import {
 	SidebarFooter,
 	SidebarGroup,
 	SidebarGroupLabel,
-	SidebarHeader,
 	SidebarInput,
 	SidebarMenu,
 	SidebarMenuAction,
@@ -75,6 +75,7 @@ type NavItem = {
 	to:
 		| "/inbox"
 		| "/my-work"
+		| "/agents"
 		| "/library"
 		| "/tasks"
 		| "/memory"
@@ -133,57 +134,41 @@ export function AppSidebar({
 	const rows = conversations.map(sidebarConversation);
 	const activeProjects = projects.filter((p) => p.state !== "archived");
 	const archivedProjects = projects.filter((p) => p.state === "archived");
-	const nav: NavItem[] = [
+	const workNav: NavItem[] = [
 		{ to: "/inbox", label: m.inbox_page(), icon: InboxIcon, badge: attention },
 		{ to: "/my-work", label: m.my_work_page(), icon: ListTodoIcon },
+		{ to: "/agents", label: m.agents_page(), icon: BotIcon },
+	];
+	const personalNav: NavItem[] = [
 		{ to: "/library", label: m.library_page(), icon: LibraryIcon },
 		{ to: "/tasks", label: m.tasks_page(), icon: CalendarClockIcon },
 		{ to: "/memory", label: m.memory_page(), icon: BrainIcon },
 		{ to: "/connections", label: m.connections_page(), icon: PlugIcon },
 	];
+	const navItems = (items: NavItem[]) =>
+		items.map((item) => (
+			<SidebarMenuItem key={item.to}>
+				<SidebarMenuButton
+					isActive={pathname.startsWith(item.to)}
+					render={<Link to={item.to} />}
+				>
+					<item.icon />
+					{item.label}
+				</SidebarMenuButton>
+				{!!item.badge && (
+					<SidebarMenuBadge>
+						{item.badge > 99 ? "99+" : item.badge}
+					</SidebarMenuBadge>
+				)}
+			</SidebarMenuItem>
+		));
 	return (
 		<Sidebar variant="inset">
-			<SidebarHeader>
-				<Button
-					variant="secondary"
-					className="w-full justify-start"
-					nativeButton={false}
-					render={<Link to="/" />}
-				>
-					<SquarePenIcon />
-					{m.new_conversation()}
-				</Button>
-				<SidebarMenu>
-					{nav.map((item) => (
-						<SidebarMenuItem key={item.to}>
-							<SidebarMenuButton
-								isActive={pathname.startsWith(item.to)}
-								render={<Link to={item.to} />}
-							>
-								<item.icon />
-								{item.label}
-							</SidebarMenuButton>
-							{!!item.badge && (
-								<SidebarMenuBadge>
-									{item.badge > 99 ? "99+" : item.badge}
-								</SidebarMenuBadge>
-							)}
-						</SidebarMenuItem>
-					))}
-				</SidebarMenu>
-			</SidebarHeader>
 			<SidebarContent>
-				{!!tasks.length && (
-					<SidebarGroup>
-						<SidebarMenu>
-							{tasks.map((t) => (
-								<TaskItem key={t.id} task={t} />
-							))}
-						</SidebarMenu>
-					</SidebarGroup>
-				)}
 				<SidebarGroup>
-					<SidebarGroupLabel>{m.projects()}</SidebarGroupLabel>
+					<SidebarGroupLabel>{m.sidebar_group_work()}</SidebarGroupLabel>
+					<SidebarMenu>{navItems(workNav)}</SidebarMenu>
+					<SidebarGroupLabel className="mt-2">{m.projects()}</SidebarGroupLabel>
 					<SidebarMenu>
 						<SidebarMenuItem>
 							<SidebarMenuButton
@@ -198,19 +183,45 @@ export function AppSidebar({
 							<ProjectItem key={project.id} project={project} />
 						))}
 					</SidebarMenu>
+					{!!archivedProjects.length && (
+						<>
+							<SidebarGroupLabel className="mt-2">
+								{m.project_archived()}
+							</SidebarGroupLabel>
+							<SidebarMenu>
+								{archivedProjects.map((project) => (
+									<ProjectItem key={project.id} project={project} />
+								))}
+							</SidebarMenu>
+						</>
+					)}
 				</SidebarGroup>
-				{!!archivedProjects.length && (
-					<SidebarGroup>
-						<SidebarGroupLabel>{m.project_archived()}</SidebarGroupLabel>
-						<SidebarMenu>
-							{archivedProjects.map((project) => (
-								<ProjectItem key={project.id} project={project} />
+				<SidebarGroup>
+					<SidebarGroupLabel>{m.sidebar_group_personal()}</SidebarGroupLabel>
+					<SidebarMenu>
+						<SidebarMenuItem>
+							<Button
+								variant="secondary"
+								className="w-full justify-start"
+								nativeButton={false}
+								render={<Link to="/" />}
+							>
+								<SquarePenIcon />
+								{m.new_conversation()}
+							</Button>
+						</SidebarMenuItem>
+						{navItems(personalNav)}
+					</SidebarMenu>
+					{!!tasks.length && (
+						<SidebarMenu className="mt-1">
+							{tasks.map((t) => (
+								<TaskItem key={t.id} task={t} />
 							))}
 						</SidebarMenu>
-					</SidebarGroup>
-				)}
-				<SidebarGroup>
-					<SidebarGroupLabel>{m.conversations()}</SidebarGroupLabel>
+					)}
+					<SidebarGroupLabel className="mt-2">
+						{m.conversations()}
+					</SidebarGroupLabel>
 					<SidebarMenu>
 						{rows.map((row) => (
 							<ConversationItem key={row.id} conversation={row} />

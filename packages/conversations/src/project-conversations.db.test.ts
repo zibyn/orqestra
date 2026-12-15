@@ -25,6 +25,7 @@ const {
 	createProject,
 	removeMember,
 	updateProject,
+	updateProjectAgentConfig,
 } = await import("@orqestra/projects");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -40,12 +41,17 @@ const agent = (id: string, pickable = true): AgentDefinition => ({
 	tools: [],
 	skills: [],
 });
+const plain = { ...agent("plain"), skills: ["pdf", "doc"] };
 const config = {
-	agents: [agent("plain"), agent("other"), agent("retired", false)],
+	agents: [plain, agent("other"), agent("retired", false)],
 	models: faux.models,
 	streamSimple: piModels.streamSimple.bind(piModels),
-	defaultAgent: agent("plain"),
-	skills: {},
+	defaultAgent: plain,
+	skills: {
+		pdf: { versionId: 1, description: "PDFs", disableModelInvocation: false },
+		doc: { versionId: 2, description: "Docs", disableModelInvocation: false },
+	},
+	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 	tools: {},
 	mcpServers: {},
 	limits: { ...DEFAULT_LIMITS },
@@ -56,7 +62,17 @@ const conversations = createConversations({
 	capabilities: {
 		...noMcpServerDeletes,
 		current: async () => config,
-		skillFiles: async () => [],
+		skillFiles: async (versionId, path) =>
+			[
+				{
+					path: "SKILL.md",
+					content: new TextEncoder().encode(
+						versionId === 1
+							? "---\nname: pdf\n---\nPDF steps."
+							: "---\nname: doc\n---\nDoc steps.",
+					),
+				},
+			].filter((file) => path === undefined || file.path === path),
 	},
 	store: store.store,
 });
@@ -276,6 +292,114 @@ describe.skipIf(!url)("Private project conversations (Postgres)", () => {
 		expect(usage).toHaveLength(1);
 		expect(usage[0].projectId).toBeNull();
 	}, 15_000);
+
+	it("puts the Agent Member's Project config on a private Project Conversation's Run", async () => {
+		const projectId = await project();
+		const definition = {
+			name: "plain",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: ["pdf", "doc"],
+		};
+		await db
+			.insert(schema.agent)
+			.values({ id: "plain", definition })
+			.onConflictDoUpdate({ target: schema.agent.id, set: { definition } });
+		await updateProjectAgentConfig("owner", projectId, "plain", {
+			guidance: "Private guidance.",
+			runMode: "auto_until_review",
+			allowedSkillIds: ["doc"],
+		});
+		const seen: {
+			guidance?: string;
+			runMode?: string;
+			skills: string[];
+		}[] = [];
+		stopWorker = await conversations.serveRuns(async (run) => {
+			seen.push({
+				guidance: run.project?.guidance,
+				runMode: run.project?.runMode,
+				skills: run.turn.agent.skills,
+			});
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const { id } = await conversations.createProjectConversation(
+			"ada",
+			projectId,
+			{ agentId: "plain" },
+		);
+		await conversations.send("ada", { conversationId: id, text: "hi" });
+		await waitFor(() => conversations.get("ada", id), idle(2));
+
+		expect(seen).toEqual([
+			{
+				guidance: "Private guidance.",
+				runMode: "auto_until_review",
+				skills: ["doc"],
+			},
+		]);
+	});
+
+	it("refuses a /skill the Project Agent Config excludes before expanding it, while personal Conversations keep the Definition's Skills", async () => {
+		const projectId = await project();
+		const definition = {
+			name: "plain",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: ["pdf", "doc"],
+		};
+		await db
+			.insert(schema.agent)
+			.values({ id: "plain", definition })
+			.onConflictDoUpdate({ target: schema.agent.id, set: { definition } });
+		await updateProjectAgentConfig("owner", projectId, "plain", {
+			allowedSkillIds: ["doc"],
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const { id } = await conversations.createProjectConversation(
+			"ada",
+			projectId,
+			{ agentId: "plain" },
+		);
+		await expect(
+			conversations.send("ada", {
+				conversationId: id,
+				text: "/skill:pdf do it",
+			}),
+		).rejects.toThrow("This Skill is unavailable");
+		expect((await conversations.get("ada", id))?.messages).toEqual([]);
+
+		await conversations.send("ada", {
+			conversationId: id,
+			text: "/skill:doc do it",
+		});
+		await waitFor(() => conversations.get("ada", id), idle(2));
+		const [projectQuestion] =
+			(await conversations.get("ada", id))?.messages ?? [];
+		expect(userText(projectQuestion.message)).toBe(
+			'<skill name="doc" location="/workspace/.skills/doc/SKILL.md">\nReferences are relative to /workspace/.skills/doc.\n\nDoc steps.\n</skill>\n\ndo it',
+		);
+
+		// a personal Conversation keeps the Agent Definition's full Skills
+		const personal = await conversations.send("ada", {
+			agentId: "plain",
+			text: "/skill:pdf do it",
+		});
+		await waitFor(() => conversations.get("ada", personal), idle(2));
+		const [personalQuestion] =
+			(await conversations.get("ada", personal))?.messages ?? [];
+		expect(userText(personalQuestion.message)).toBe(
+			'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\nPDF steps.\n</skill>\n\ndo it',
+		);
+	});
 
 	it("injects referenced Issues and Files and records the reference rows", async () => {
 		const projectId = await project();

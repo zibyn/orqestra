@@ -8,9 +8,16 @@ import {
 	addUserMember,
 	archiveProject,
 	createProject,
+	createProjectUpdate,
+	createProjectView,
+	deleteProjectUpdate,
+	deleteProjectView,
 	getProject,
+	getProjectIssueStats,
 	listMembers,
 	listProjects,
+	listProjectUpdates,
+	listProjectViews,
 	markDeleting,
 	ProjectError,
 	removeMember,
@@ -18,6 +25,9 @@ import {
 	unarchiveProject,
 	updateMemberRole,
 	updateProject,
+	updateProjectAgentConfig,
+	updateProjectUpdate,
+	updateProjectView,
 } from "@orqestra/projects";
 import { Elysia } from "elysia";
 import { z } from "zod";
@@ -26,11 +36,58 @@ import type { SignedIn } from "./app.ts";
 import { instant } from "./usage.ts";
 
 const idParams = z.object({ id: z.uuid() });
+const viewParams = idParams.extend({ viewId: z.uuid() });
+const viewInput = z.object({
+	name: z.string(),
+	scope: z.enum(["shared", "personal"]),
+	config: z.unknown(),
+	isDefault: z.boolean().optional(),
+});
+const viewPatch = z.object({
+	name: z.string().optional(),
+	config: z.unknown().optional(),
+	position: z.number().int().min(0).optional(),
+	isDefault: z.boolean().optional(),
+});
 const memberParams = idParams.extend({
 	kind: z.enum(["user", "agent"]),
 	actorId: z.string().min(1),
 });
+const agentConfigParams = idParams.extend({ agentId: z.string().min(1) });
+const agentConfigInput = z.object({
+	guidance: z.string().max(20_000).optional(),
+	runMode: z
+		.enum(["plan_first", "ask_sensitive", "auto_until_review"])
+		.optional(),
+	allowedSkillIds: z.array(z.string()).nullable().optional(),
+});
 const role = z.enum(["editor", "viewer"]);
+
+const updateQuery = z.object({
+	limit: z.coerce.number().int().positive().max(100).optional(),
+	cursor: z.string().optional(),
+});
+
+const updateParams = idParams.extend({ updateId: z.uuid() });
+
+const updateInput = z.object({
+	health: z.enum(["on_track", "at_risk", "off_track"]),
+	body: z
+		.string()
+		.min(1)
+		.max(20_000)
+		.refine((value) => value.trim().length > 0),
+});
+
+const updatePatch = z.object({
+	health: z.enum(["on_track", "at_risk", "off_track"]).optional(),
+	body: z
+		.string()
+		.min(1)
+		.max(20_000)
+		.refine((value) => value.trim().length > 0)
+		.optional(),
+});
 
 /** A Project's Usage over a range: by the Member who ran each request, or by Model. */
 const projectUsageQuery = z.object({
@@ -136,6 +193,65 @@ export const projectRoutes = (
 			},
 			{ params: idParams },
 		)
+		/** A Project's status updates, newest first, page by page; every Member may read them. */
+		.get(
+			"/projects/:id/updates",
+			({ user, params, query }) =>
+				listProjectUpdates(user.id, params.id, query),
+			{ params: idParams, query: updateQuery },
+		)
+		/** Posts a health + Markdown update as the signed-in User; an Owner or Editor of an active Project only. */
+		.post(
+			"/projects/:id/updates",
+			({ user, params, body }) => createProjectUpdate(user.id, params.id, body),
+			{ params: idParams, body: updateInput },
+		)
+		/** Edits a Project Update's health or body; only its creator, while they may write to an active Project. */
+		.patch(
+			"/projects/:id/updates/:updateId",
+			({ user, params, body }) =>
+				updateProjectUpdate(user.id, params.id, params.updateId, body),
+			{ params: updateParams, body: updatePatch },
+		)
+		/** Deletes a Project Update; only its creator, while they may write to an active Project. */
+		.delete(
+			"/projects/:id/updates/:updateId",
+			({ user, params }) =>
+				deleteProjectUpdate(user.id, params.id, params.updateId),
+			{ params: updateParams },
+		)
+		/** The Project's shared views and the caller's personal ones; any Member may read them. */
+		.get(
+			"/projects/:id/views",
+			({ user, params }) => listProjectViews(user.id, params.id),
+			{ params: idParams },
+		)
+		/** Saves a shared view (Owner or Editor) or a personal one (any Member). */
+		.post(
+			"/projects/:id/views",
+			({ user, params, body }) => createProjectView(user.id, params.id, body),
+			{ params: idParams, body: viewInput },
+		)
+		.patch(
+			"/projects/:id/views/:viewId",
+			({ user, params, body }) =>
+				updateProjectView(user.id, params.id, params.viewId, body),
+			{ params: viewParams, body: viewPatch },
+		)
+		.delete(
+			"/projects/:id/views/:viewId",
+			({ user, params }) =>
+				deleteProjectView(user.id, params.id, params.viewId),
+			{ params: viewParams },
+		)
+		/** Exact Issue counts by Status type for the Overview; any Member may read them. */
+		.get(
+			"/projects/:id/stats",
+			async ({ user, params }) => ({
+				issues: await getProjectIssueStats(user.id, params.id),
+			}),
+			{ params: idParams },
+		)
 		/** Every Member may see who else is in the Project, with their role and, for an Agent, its Sponsor. */
 		.get(
 			"/projects/:id/members",
@@ -202,6 +318,19 @@ export const projectRoutes = (
 					}),
 				]),
 			},
+		)
+		/** The Agent Member's Project config; any Member may read it, Owner/Editor saves it. */
+		.get(
+			"/projects/:id/agents/:agentId/config",
+			({ user, params }) =>
+				conversations.projectAgentConfig(user.id, params.id, params.agentId),
+			{ params: agentConfigParams },
+		)
+		.put(
+			"/projects/:id/agents/:agentId/config",
+			({ user, params, body }) =>
+				updateProjectAgentConfig(user.id, params.id, params.agentId, body),
+			{ params: agentConfigParams, body: agentConfigInput },
 		)
 		.patch(
 			"/projects/:id/members/:kind/:actorId",

@@ -29,6 +29,7 @@ const {
 	markDeleting,
 	removeMember,
 	updateProject,
+	updateProjectAgentConfig,
 } = await import("@orqestra/projects");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -42,7 +43,7 @@ const agent = (id: string): AgentDefinition => ({
 	tools: [],
 	skills: [],
 });
-const plain = agent("plain");
+const plain = { ...agent("plain"), skills: ["pdf", "doc"] };
 const piModels = createModels();
 piModels.setProvider(faux.provider);
 const config = {
@@ -50,7 +51,10 @@ const config = {
 	models: faux.models,
 	streamSimple: piModels.streamSimple.bind(piModels),
 	defaultAgent: plain,
-	skills: {},
+	skills: {
+		pdf: { versionId: 1, description: "PDFs", disableModelInvocation: false },
+		doc: { versionId: 2, description: "Docs", disableModelInvocation: false },
+	},
 	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 	tools: {},
 	mcpServers: {},
@@ -62,7 +66,17 @@ const conversations = createConversations({
 	capabilities: {
 		...noMcpServerDeletes,
 		current: async () => config,
-		skillFiles: async () => [],
+		skillFiles: async (versionId, path) =>
+			[
+				{
+					path: "SKILL.md",
+					content: new TextEncoder().encode(
+						versionId === 1
+							? "---\nname: pdf\n---\nPDF steps."
+							: "---\nname: doc\n---\nDoc steps.",
+					),
+				},
+			].filter((file) => path === undefined || file.path === path),
 	},
 	store: memoryStore().store,
 	memoryService: memories.service,
@@ -152,6 +166,70 @@ describe.skipIf(!url)("Project Conversations (Postgres)", () => {
 		await expect(
 			conversations.send("other", { conversationId: id, text: "hi" }),
 		).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("refuses a /skill the Project Agent Config excludes in an Issue comment before expanding it", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const definition = {
+			name: "plain",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: ["pdf", "doc"],
+		};
+		await db
+			.insert(schema.agent)
+			.values({ id: "plain", definition })
+			.onConflictDoUpdate({ target: schema.agent.id, set: { definition } });
+		await updateProjectAgentConfig("owner", projectId, "plain", {
+			allowedSkillIds: ["pdf"],
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Use a Skill",
+		});
+		await conversations.setIssueAgent("user", "owner", projectId, issue.id, {
+			agentId: "plain",
+		});
+		await expect(
+			conversations.sendIssueComment("user", "owner", projectId, issue.id, {
+				text: "/skill:doc do it",
+			}),
+		).rejects.toThrow("This Skill is unavailable");
+		expect(
+			(
+				await conversations.listIssueComments(
+					"user",
+					"owner",
+					projectId,
+					issue.id,
+				)
+			).comments,
+		).toEqual([]);
+
+		await conversations.sendIssueComment("user", "owner", projectId, issue.id, {
+			text: "/skill:pdf do it",
+		});
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			projectId,
+			issue.id,
+		);
+		expect(page.comments).toHaveLength(1);
+		const comment = page.comments[0] as { message: unknown };
+		const content = (comment.message as { content: unknown }).content;
+		expect(
+			typeof content === "string"
+				? content
+				: (content as { text?: string }[]).map((p) => p.text).join("\n"),
+		).toBe(
+			'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\nPDF steps.\n</skill>\n\ndo it',
+		);
 	});
 
 	it("stores a Project Conversation and hides it from a non-Collaborator", async () => {
@@ -701,6 +779,264 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			canWrite: true,
 			memory: undefined,
 			readNow: "Second.",
+		});
+	});
+
+	it("puts the Agent Member's Project config on Project Runs and leaves personal and Incognito Runs unchanged", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		await db
+			.insert(schema.agent)
+			.values({
+				id: "plain",
+				definition: {
+					name: "plain",
+					description: "test Agent",
+					instructions: "",
+					pickable: true,
+					default: false,
+					skills: ["pdf", "doc"],
+				},
+			})
+			.onConflictDoUpdate({
+				target: schema.agent.id,
+				set: {
+					definition: {
+						name: "plain",
+						description: "test Agent",
+						instructions: "",
+						pickable: true,
+						default: false,
+						skills: ["pdf", "doc"],
+					},
+				},
+			});
+		await updateProjectAgentConfig("owner", projectId, "plain", {
+			guidance: "Always ask before deleting.",
+			runMode: "plan_first",
+			allowedSkillIds: ["pdf"],
+		});
+		const seen = new Map<
+			string,
+			{
+				project?: { guidance: string; runMode: string };
+				skills: string[];
+			}
+		>();
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			seen.set(run.conversationId, {
+				...(run.project && {
+					project: {
+						guidance: run.project.guidance,
+						runMode: run.project.runMode,
+					},
+				}),
+				skills: run.turn.agent.skills,
+			});
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const project = await sendProject("owner", projectId, "hi");
+		const personal = await conversations.send("owner", {
+			agentId: "plain",
+			text: "hi",
+		});
+		const incognito = await conversations.send("owner", {
+			agentId: "plain",
+			text: "hi",
+			incognito: true,
+		});
+		await waitFor(() => conversations.get("owner", project), idle(2));
+		await waitFor(() => conversations.get("owner", personal), idle(2));
+		await waitFor(() => conversations.get("owner", incognito), idle(2));
+
+		expect(seen.get(project)).toEqual({
+			project: {
+				guidance: "Always ask before deleting.",
+				runMode: "plan_first",
+			},
+			skills: ["pdf"],
+		});
+		// personal and Incognito Runs keep the Agent Definition's full Skills and no Project config
+		expect(seen.get(personal)).toEqual({ skills: ["pdf", "doc"] });
+		expect(seen.get(incognito)).toEqual({ skills: ["pdf", "doc"] });
+	});
+
+	it("reloads the Project config for each Run, so an edit applies from the next Run", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		await db
+			.insert(schema.agent)
+			.values({
+				id: "plain",
+				definition: {
+					name: "plain",
+					description: "test Agent",
+					instructions: "",
+					pickable: true,
+					default: false,
+					skills: ["pdf", "doc"],
+				},
+			})
+			.onConflictDoUpdate({
+				target: schema.agent.id,
+				set: {
+					definition: {
+						name: "plain",
+						description: "test Agent",
+						instructions: "",
+						pickable: true,
+						default: false,
+						skills: ["pdf", "doc"],
+					},
+				},
+			});
+		await updateProjectAgentConfig("owner", projectId, "plain", {
+			guidance: "First guidance.",
+			runMode: "ask_sensitive",
+			allowedSkillIds: null,
+		});
+		const seen: {
+			guidance?: string;
+			runMode?: string;
+			skills: string[];
+			afterEdit?: { guidance?: string; runMode?: string };
+		}[] = [];
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			const current = {
+				guidance: run.project?.guidance,
+				runMode: run.project?.runMode,
+				skills: run.turn.agent.skills,
+			};
+			if (seen.length === 0) {
+				await updateProjectAgentConfig("owner", projectId, "plain", {
+					guidance: "Second guidance.",
+					runMode: "auto_until_review",
+					allowedSkillIds: ["doc"],
+				});
+				// the Run keeps the config it started with
+				seen.push({
+					...current,
+					afterEdit: {
+						guidance: run.project?.guidance,
+						runMode: run.project?.runMode,
+					},
+				});
+			} else seen.push(current);
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const id = await sendProject("owner", projectId, "first");
+		await waitFor(() => conversations.get("owner", id), idle(2));
+		await conversations.send("owner", {
+			conversationId: id,
+			text: "second",
+			wakeAgent: true,
+		});
+		await waitFor(() => conversations.get("owner", id), idle(4));
+
+		expect(seen).toEqual([
+			{
+				guidance: "First guidance.",
+				runMode: "ask_sensitive",
+				skills: ["pdf", "doc"],
+				afterEdit: {
+					guidance: "First guidance.",
+					runMode: "ask_sensitive",
+				},
+			},
+			{
+				guidance: "Second guidance.",
+				runMode: "auto_until_review",
+				skills: ["doc"],
+			},
+		]);
+	});
+
+	it("carries Project guidance and runMode into a Subagent while its template keeps its own Skills", async () => {
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addAgentMember("owner", projectId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		await db
+			.insert(schema.agent)
+			.values({
+				id: "plain",
+				definition: {
+					name: "plain",
+					description: "test Agent",
+					instructions: "",
+					pickable: true,
+					default: false,
+					skills: ["pdf", "doc"],
+				},
+			})
+			.onConflictDoUpdate({
+				target: schema.agent.id,
+				set: {
+					definition: {
+						name: "plain",
+						description: "test Agent",
+						instructions: "",
+						pickable: true,
+						default: false,
+						skills: ["pdf", "doc"],
+					},
+				},
+			});
+		await updateProjectAgentConfig("owner", projectId, "plain", {
+			guidance: "Parent guidance.",
+			runMode: "plan_first",
+			allowedSkillIds: ["pdf"],
+		});
+		let started = false;
+		const seen: {
+			sub: boolean;
+			guidance?: string;
+			runMode?: string;
+			skills: string[];
+		}[] = [];
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			seen.push({
+				sub: run.isSubagent,
+				guidance: run.project?.guidance,
+				runMode: run.project?.runMode,
+				skills: run.turn.agent.skills,
+			});
+			if (!run.isSubagent && run.subagents && !started) {
+				started = true;
+				await run.subagents.start("call-1", [
+					{ brief: "look", title: "look", template: "plain" },
+				]);
+			}
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish(run.isSubagent ? { outcome: "completed" } : undefined);
+		});
+		const id = await sendProject("owner", projectId, "hi");
+		await waitFor(() => conversations.get("owner", id), idle(2));
+		await waitFor(
+			() => Promise.resolve(seen.length),
+			(n) => n >= 2,
+		);
+
+		expect(seen.find((entry) => !entry.sub)).toEqual({
+			sub: false,
+			guidance: "Parent guidance.",
+			runMode: "plan_first",
+			skills: ["pdf"],
+		});
+		expect(seen.find((entry) => entry.sub)).toEqual({
+			sub: true,
+			guidance: "Parent guidance.",
+			runMode: "plan_first",
+			skills: ["pdf", "doc"],
 		});
 	});
 

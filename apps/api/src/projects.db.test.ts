@@ -55,6 +55,23 @@ const conversations = createConversations({
 	},
 });
 
+/** Runs `fn` with the shared capabilities snapshot patched, restoring it afterwards. */
+async function withSnapshot<T>(
+	patch: Partial<Record<keyof Snapshots, unknown>>,
+	fn: () => Promise<T>,
+) {
+	const snapshot = config as unknown as Record<string, unknown>;
+	const before = Object.fromEntries(
+		Object.keys(patch).map((key) => [key, snapshot[key]]),
+	);
+	Object.assign(snapshot, patch);
+	try {
+		return await fn();
+	} finally {
+		Object.assign(snapshot, before);
+	}
+}
+
 const ada: User = { id: "ada", name: "Ada", email: "ada@x.io", admin: false };
 const bob: User = { id: "bob", name: "Bob", email: "bob@x.io", admin: false };
 const cara: User = {
@@ -77,7 +94,12 @@ const addUser = (user: User) =>
 		on conflict (id) do update set email = excluded.email`);
 
 /** An Agent Definition as the console stores it, for the Member list's display fields. */
-const addAgentRow = (id: string, name: string, description: string) =>
+const addAgentRow = (
+	id: string,
+	name: string,
+	description: string,
+	skills: string[] = [],
+) =>
 	db.execute(sql`insert into agent (id, definition)
 		values (${id}, ${JSON.stringify({
 			name,
@@ -85,7 +107,7 @@ const addAgentRow = (id: string, name: string, description: string) =>
 			instructions: "",
 			pickable: true,
 			default: false,
-			skills: [],
+			skills,
 		})}::jsonb)`);
 
 /** A Usage row: one request, ten input and twenty output tokens, at a cost. */
@@ -1039,6 +1061,918 @@ describe.skipIf(!url)("Projects through the api", () => {
 		).toEqual({
 			status: 409,
 			body: { errors: { actorId: { code: "sponsor_has_agents" } } },
+		});
+	});
+
+	it("posts and lists Project Updates through the api, recording Activity", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+
+		const created = await call("POST", `/api/projects/${id}/updates`, {
+			health: "on_track",
+			body: "**Shipped** the first draft.",
+		});
+		expect(created).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				projectId: id,
+				authorUserId: "ada",
+				health: "on_track",
+				body: "**Shipped** the first draft.",
+			}),
+		});
+		expect(await call("GET", `/api/projects/${id}/updates`)).toEqual({
+			status: 200,
+			body: { updates: [created.body] },
+		});
+		const activity = await call("GET", `/api/projects/${id}/activity`);
+		expect(activity).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				events: [
+					expect.objectContaining({
+						actorKind: "user",
+						actorId: "ada",
+						kind: "project_update_posted",
+						subjectKind: "project_update",
+						subjectId: created.body.id,
+					}),
+				],
+			}),
+		});
+	});
+
+	it("validates Project Updates and refuses Viewers, non-members and archived Projects", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const owner = app(ada);
+		const id = (await owner("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "viewer",
+		});
+
+		for (const [body, field] of [
+			[{ health: "great", body: "Fine." }, "health"],
+			[{ health: "on_track", body: "   " }, "body"],
+			[{ health: "on_track", body: "x".repeat(20_001) }, "body"],
+		] as const) {
+			const response = await owner("POST", `/api/projects/${id}/updates`, body);
+			expect(response.status, field).toBe(422);
+			expect(response.body.errors[field].code, field).toBe("invalid");
+		}
+
+		expect(
+			await app(bob)("POST", `/api/projects/${id}/updates`, {
+				health: "at_risk",
+				body: "Editor post.",
+			}),
+		).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				authorUserId: "bob",
+				health: "at_risk",
+				body: "Editor post.",
+			}),
+		});
+		expect(
+			await app(cara)("POST", `/api/projects/${id}/updates`, {
+				health: "on_track",
+				body: "Viewer post.",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await app({
+				id: "eve",
+				name: "Eve",
+				email: "eve@x.io",
+				admin: false,
+			})("GET", `/api/projects/${id}/updates`),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect((await app(cara)("GET", `/api/projects/${id}/updates`)).status).toBe(
+			200,
+		);
+
+		await db.execute(
+			sql`update project set state = 'archived' where id = ${id}`,
+		);
+		expect(
+			await owner("POST", `/api/projects/${id}/updates`, {
+				health: "off_track",
+				body: "Too late.",
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect((await app(cara)("GET", `/api/projects/${id}/updates`)).status).toBe(
+			200,
+		);
+	});
+
+	it("edits Project Updates only as their creator, and deletes them as their creator or the Project Owner, recording Activity", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const owner = app(ada);
+		const editor = app(bob);
+		const viewer = app(cara);
+		const id = (await owner("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "viewer",
+		});
+		const created = await editor("POST", `/api/projects/${id}/updates`, {
+			health: "on_track",
+			body: "First",
+		});
+		const updateId = created.body.id as string;
+		const patched = await editor(
+			"PATCH",
+			`/api/projects/${id}/updates/${updateId}`,
+			{ health: "at_risk", body: "Second" },
+		);
+		expect(patched).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				id: updateId,
+				authorUserId: "bob",
+				health: "at_risk",
+				body: "Second",
+				createdAt: created.body.createdAt,
+				updatedAt: expect.any(String),
+			}),
+		});
+		expect(patched.body.updatedAt).not.toEqual(created.body.updatedAt);
+		const badHealth = await editor(
+			"PATCH",
+			`/api/projects/${id}/updates/${updateId}`,
+			{ health: "great", body: "Fine." },
+		);
+		expect(badHealth.status).toBe(422);
+		expect(badHealth.body.errors.health.code).toBe("invalid");
+		const blankBody = await editor(
+			"PATCH",
+			`/api/projects/${id}/updates/${updateId}`,
+			{ body: "   " },
+		);
+		expect(blankBody.status).toBe(422);
+		expect(blankBody.body.errors.body.code).toBe("invalid");
+		expect(
+			await owner("PATCH", `/api/projects/${id}/updates/${updateId}`, {
+				body: "Nope.",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { updateId: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("PATCH", `/api/projects/${id}/updates/${updateId}`, {
+				body: "Nope.",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await app({
+				id: "eve",
+				name: "Eve",
+				email: "eve@x.io",
+				admin: false,
+			})("PATCH", `/api/projects/${id}/updates/${updateId}`, {
+				body: "Nope.",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		const dan: User = {
+			id: "dan",
+			name: "Dan",
+			email: "dan@x.io",
+			admin: false,
+		};
+		await addUser(dan);
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "dan@x.io",
+			role: "editor",
+		});
+		expect(
+			await app(dan)("DELETE", `/api/projects/${id}/updates/${updateId}`),
+		).toEqual({
+			status: 403,
+			body: { errors: { updateId: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("DELETE", `/api/projects/${id}/updates/${updateId}`),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		// the Project Owner may delete another User's Update
+		expect(
+			await owner("DELETE", `/api/projects/${id}/updates/${updateId}`),
+		).toMatchObject({ status: 200 });
+		expect(await editor("GET", `/api/projects/${id}/updates`)).toEqual({
+			status: 200,
+			body: { updates: [] },
+		});
+		expect(await owner("GET", `/api/projects/${id}/activity`)).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				events: expect.arrayContaining([
+					expect.objectContaining({
+						kind: "project_update_edited",
+						subjectId: updateId,
+					}),
+					expect.objectContaining({
+						kind: "project_update_deleted",
+						subjectId: updateId,
+						actorId: "ada",
+					}),
+				]),
+			}),
+		});
+		// its creator may still delete their own Update
+		const own = await editor("POST", `/api/projects/${id}/updates`, {
+			health: "on_track",
+			body: "Own.",
+		});
+		expect(
+			await editor("DELETE", `/api/projects/${id}/updates/${own.body.id}`),
+		).toMatchObject({ status: 200 });
+
+		const kept = await editor("POST", `/api/projects/${id}/updates`, {
+			health: "on_track",
+			body: "Kept.",
+		});
+		await db.execute(
+			sql`update project set state = 'archived' where id = ${id}`,
+		);
+		expect(
+			await editor("PATCH", `/api/projects/${id}/updates/${kept.body.id}`, {
+				body: "Late.",
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await editor("DELETE", `/api/projects/${id}/updates/${kept.body.id}`),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+	});
+
+	it("paginates Project Updates and exposes exact Issue stats", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+
+		for (const body of ["First", "Second", "Third"]) {
+			expect(
+				(
+					await call("POST", `/api/projects/${id}/updates`, {
+						health: "on_track",
+						body,
+					})
+				).status,
+			).toBe(200);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		const page1 = await call("GET", `/api/projects/${id}/updates?limit=2`);
+		expect(page1.status).toBe(200);
+		expect(
+			page1.body.updates.map((update: { body: string }) => update.body),
+		).toEqual(["Third", "Second"]);
+		expect(page1.body.next).toEqual(expect.any(String));
+		const page2 = await call(
+			"GET",
+			`/api/projects/${id}/updates?limit=2&cursor=${encodeURIComponent(page1.body.next)}`,
+		);
+		expect(page2.status).toBe(200);
+		expect(
+			page2.body.updates.map((update: { body: string }) => update.body),
+		).toEqual(["First"]);
+		expect(page2.body.next).toBeUndefined();
+
+		const statuses = (await call("GET", `/api/projects/${id}/statuses`))
+			.body as { id: string; type: string }[];
+		const statusOf = (type: string) =>
+			statuses.find((status) => status.type === type)?.id;
+		const canceled = (
+			await call("POST", `/api/projects/${id}/statuses`, {
+				name: "Canceled",
+				type: "canceled",
+			})
+		).body as { id: string };
+		for (const [title, statusId] of [
+			["Todo one", undefined],
+			["Todo two", undefined],
+			["Active", statusOf("active")],
+			["Done", statusOf("done")],
+			["Canceled", canceled.id],
+		] as const) {
+			expect(
+				(
+					await call("POST", `/api/projects/${id}/issues`, {
+						title,
+						...(statusId ? { statusId } : {}),
+					})
+				).status,
+			).toBe(200);
+		}
+		expect(await call("GET", `/api/projects/${id}/stats`)).toEqual({
+			status: 200,
+			body: {
+				issues: { total: 5, todo: 2, active: 1, done: 1, canceled: 1 },
+			},
+		});
+		expect(
+			await app({
+				id: "eve",
+				name: "Eve",
+				email: "eve@x.io",
+				admin: false,
+			})("GET", `/api/projects/${id}/stats`),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+	});
+
+	it("keeps Agent instructions and preview details out of the global agent options", async () => {
+		const definition = {
+			...agent("faux"),
+			instructions: "Private instructions.",
+			skills: ["pdf"],
+			tools: ["search"],
+		};
+		await withSnapshot({ agents: [definition] }, async () => {
+			const { status, body } = await app(ada)("GET", "/api/agent-options");
+			expect(status).toBe(200);
+			expect(body).toEqual([
+				expect.objectContaining({
+					id: "faux",
+					name: "faux",
+					description: "test Agent",
+					skills: [],
+					tools: ["search"],
+				}),
+			]);
+			for (const field of ["instructions", "allowedSkills", "mcpServers"])
+				expect(body[0]).not.toHaveProperty(field);
+		});
+	});
+
+	it("serves the Agent Definition preview only to Project Members, even while no Model is enabled", async () => {
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const path = `/api/projects/${id}/agents/faux/config`;
+		const definition = {
+			...agent("faux"),
+			instructions: "You are Faux.",
+			skills: ["pdf", "doc"],
+			tools: undefined,
+		};
+		await withSnapshot(
+			{
+				agents: [definition],
+				models: [],
+				skills: {
+					pdf: {
+						versionId: 1,
+						description: "PDFs",
+						disableModelInvocation: false,
+					},
+					doc: {
+						versionId: 2,
+						description: "Docs",
+						disableModelInvocation: false,
+					},
+				},
+				sandboxProvider: {
+					url: "http://o",
+					token: "t",
+					cpu: 2,
+					memory: 2 ** 31,
+				},
+				tools: { search: {} },
+				mcpServers: { github: { name: "GitHub" } },
+				allMcpServers: { github: { name: "GitHub" } },
+			},
+			async () => {
+				// no Model: the global options are empty and offer no Definition preview
+				expect(await app(ada)("GET", "/api/agent-options")).toEqual({
+					status: 200,
+					body: [],
+				});
+				// a non-Member cannot read the preview through the Project route
+				expect(
+					await app({
+						id: "eve",
+						name: "Eve",
+						email: "eve@x.io",
+						admin: false,
+					})("GET", path),
+				).toEqual({
+					status: 404,
+					body: { errors: { project: { code: "not_found" } } },
+				});
+				// a Project Member gets the preview, including the Definition's instructions and allowed Skills
+				expect(await app(ada)("GET", path)).toEqual({
+					status: 200,
+					body: expect.objectContaining({
+						projectId: id,
+						agentId: "faux",
+						definition: {
+							instructions: "You are Faux.",
+							allowedSkills: ["pdf", "doc"],
+							skills: [
+								{ name: "pdf", description: "PDFs" },
+								{ name: "doc", description: "Docs" },
+							],
+							tools: ["search", "GitHub"],
+							mcpServers: ["GitHub"],
+						},
+					}),
+				});
+			},
+		);
+	});
+
+	it("reads and saves an Agent Member's config through the api and records Activity", async () => {
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		await addAgentRow("faux", "Faux", "test Agent", ["pdf", "doc"]);
+		const definition = {
+			instructions: "",
+			allowedSkills: [],
+			skills: [],
+			tools: [],
+			mcpServers: [],
+		};
+
+		expect(await call("GET", `/api/projects/${id}/agents/faux/config`)).toEqual(
+			{
+				status: 200,
+				body: {
+					projectId: id,
+					agentId: "faux",
+					guidance: "",
+					runMode: "ask_sensitive",
+					allowedSkillIds: null,
+					configured: false,
+					updatedByUserId: null,
+					updatedAt: null,
+					definition,
+				},
+			},
+		);
+		const saved = await call("PUT", `/api/projects/${id}/agents/faux/config`, {
+			guidance: "Cite primary sources.",
+			runMode: "plan_first",
+			allowedSkillIds: ["pdf"],
+		});
+		expect(saved).toEqual({
+			status: 200,
+			body: {
+				projectId: id,
+				agentId: "faux",
+				guidance: "Cite primary sources.",
+				runMode: "plan_first",
+				allowedSkillIds: ["pdf"],
+				configured: true,
+				updatedByUserId: "ada",
+				updatedAt: expect.any(String),
+			},
+		});
+		expect(await call("GET", `/api/projects/${id}/agents/faux/config`)).toEqual(
+			{ status: 200, body: { ...saved.body, definition } },
+		);
+		expect(await call("GET", `/api/projects/${id}/activity`)).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				events: expect.arrayContaining([
+					expect.objectContaining({
+						actorKind: "user",
+						actorId: "ada",
+						kind: "agent_config_changed",
+						subjectKind: "member",
+						subjectId: "faux",
+						payload: {
+							agentId: "faux",
+							changed: ["guidance", "runMode", "allowedSkillIds"],
+						},
+					}),
+				]),
+			}),
+		});
+	});
+
+	it("enforces config permissions, archival, Agent Member target and input validation", async () => {
+		await addUser(bob);
+		await addUser(cara);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await addAgentRow("faux", "Faux", "test Agent", ["pdf", "doc"]);
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		await call("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "editor",
+		});
+		const path = `/api/projects/${id}/agents/faux/config`;
+
+		expect((await app(bob)("GET", path)).status).toBe(200);
+		expect(
+			await app(cara)("PUT", path, { guidance: "Editor guidance." }),
+		).toMatchObject({ status: 200, body: { guidance: "Editor guidance." } });
+		expect(await app(bob)("PUT", path, { guidance: "Nope." })).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await app({
+				id: "eve",
+				name: "Eve",
+				email: "eve@x.io",
+				admin: false,
+			})("GET", path),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect(await call("GET", `/api/projects/${id}/agents/ada/config`)).toEqual({
+			status: 404,
+			body: { errors: { agentId: { code: "not_found" } } },
+		});
+		expect(
+			await call(
+				"GET",
+				`/api/projects/${crypto.randomUUID()}/agents/faux/config`,
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+
+		expect(await call("PUT", path, { runMode: "always" })).toEqual({
+			status: 422,
+			body: {
+				errors: { runMode: { code: "invalid", detail: expect.any(String) } },
+			},
+		});
+		expect(await call("PUT", path, { guidance: "x".repeat(20_001) })).toEqual({
+			status: 422,
+			body: {
+				errors: { guidance: { code: "invalid", detail: expect.any(String) } },
+			},
+		});
+		expect(await call("PUT", path, { allowedSkillIds: ["nope"] })).toEqual({
+			status: 422,
+			body: { errors: { allowedSkillIds: { code: "invalid_skills" } } },
+		});
+		expect(await call("PUT", path, { allowedSkillIds: "pdf" })).toEqual({
+			status: 422,
+			body: {
+				errors: {
+					allowedSkillIds: { code: "invalid", detail: expect.any(String) },
+				},
+			},
+		});
+		expect(await call("PUT", path, { allowedSkillIds: null })).toEqual({
+			status: 200,
+			body: expect.objectContaining({ allowedSkillIds: null }),
+		});
+
+		await call("POST", `/api/projects/${id}/archive`);
+		expect((await app(bob)("GET", path)).status).toBe(200);
+		expect(await call("PUT", path, { guidance: "Too late." })).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+	});
+
+	it("creates and lists Project views through the api", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const id = (await call("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		const config = {
+			view: "list",
+			group: "priority",
+			order: "created",
+			typeId: null,
+			statusId: null,
+			statusTypes: ["todo", "active"],
+			priority: "high",
+			person: "me",
+			q: "crash",
+			display: ["status", "updated"],
+		};
+
+		const created = await call("POST", `/api/projects/${id}/views`, {
+			name: "Crash list",
+			scope: "shared",
+			config,
+		});
+		expect(created).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				projectId: id,
+				name: "Crash list",
+				scope: "shared",
+				ownerUserId: null,
+				config,
+				position: 0,
+				isDefault: false,
+				createdByUserId: "ada",
+			}),
+		});
+		expect(await call("GET", `/api/projects/${id}/views`)).toEqual({
+			status: 200,
+			body: [created.body],
+		});
+	});
+
+	it("enforces view permissions and maps view validation and archive errors", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const owner = app(ada);
+		const editor = app(bob);
+		const viewer = app(cara);
+		const id = (await owner("POST", "/api/projects", { name: "Paper" })).body
+			.id as string;
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await owner("POST", `/api/projects/${id}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "viewer",
+		});
+		const config = {
+			view: "board",
+			group: "status",
+			order: "updated",
+			typeId: null,
+			statusId: null,
+			priority: null,
+			person: "all",
+			q: "",
+			display: ["status", "priority", "participants", "links", "updated"],
+		};
+		const shared = await owner("POST", `/api/projects/${id}/views`, {
+			name: "Shared",
+			scope: "shared",
+			config,
+		});
+		expect(shared.status).toBe(200);
+
+		expect(
+			await editor("PATCH", `/api/projects/${id}/views/${shared.body.id}`, {
+				name: "Edited",
+				position: 2,
+				config: { ...config, view: "list", statusTypes: ["done"] },
+			}),
+		).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				name: "Edited",
+				position: 2,
+				config: expect.objectContaining({
+					view: "list",
+					statusTypes: ["done"],
+				}),
+			}),
+		});
+		expect(
+			await viewer("PATCH", `/api/projects/${id}/views/${shared.body.id}`, {
+				name: "Nope",
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("DELETE", `/api/projects/${id}/views/${shared.body.id}`),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+		expect(
+			await viewer("POST", `/api/projects/${id}/views`, {
+				name: "Nope",
+				scope: "shared",
+				config,
+			}),
+		).toEqual({
+			status: 403,
+			body: { errors: { project: { code: "forbidden" } } },
+		});
+
+		const viewerView = await viewer("POST", `/api/projects/${id}/views`, {
+			name: "Viewer mine",
+			scope: "personal",
+			config,
+		});
+		expect(viewerView).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				name: "Viewer mine",
+				scope: "personal",
+				ownerUserId: "cara",
+			}),
+		});
+		expect(
+			await viewer("PATCH", `/api/projects/${id}/views/${viewerView.body.id}`, {
+				name: "Viewer renamed",
+				isDefault: true,
+			}),
+		).toEqual({
+			status: 200,
+			body: expect.objectContaining({
+				name: "Viewer renamed",
+				isDefault: true,
+			}),
+		});
+		expect(
+			await owner("PATCH", `/api/projects/${id}/views/${viewerView.body.id}`, {
+				name: "Taken",
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { viewId: { code: "not_found" } } },
+		});
+		expect(
+			(
+				await viewer(
+					"DELETE",
+					`/api/projects/${id}/views/${viewerView.body.id}`,
+				)
+			).status,
+		).toBe(200);
+
+		expect(
+			await owner("POST", `/api/projects/${id}/views`, {
+				name: "Bad",
+				scope: "team",
+				config,
+			}),
+		).toEqual({
+			status: 422,
+			body: {
+				errors: { scope: { code: "invalid", detail: expect.any(String) } },
+			},
+		});
+		expect(
+			await owner("POST", `/api/projects/${id}/views`, {
+				name: "   ",
+				scope: "shared",
+				config,
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { name: { code: "required" } } },
+		});
+		expect(
+			await owner("POST", `/api/projects/${id}/views`, {
+				name: "Bad",
+				scope: "shared",
+				config: { ...config, extra: true },
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { config: { code: "invalid_config" } } },
+		});
+		const other = (await owner("POST", "/api/projects", { name: "Other" })).body
+			.id as string;
+		const otherType = (
+			await owner("POST", `/api/projects/${other}/issue-types`, {
+				name: "Other type",
+			})
+		).body.id as string;
+		const otherStatus = (
+			await owner("POST", `/api/projects/${other}/statuses`, {
+				name: "Other status",
+				type: "active",
+			})
+		).body.id as string;
+		for (const bad of [
+			{ ...config, typeId: otherType },
+			{ ...config, statusId: otherStatus },
+		]) {
+			expect(
+				await owner("POST", `/api/projects/${id}/views`, {
+					name: "Bad",
+					scope: "shared",
+					config: bad,
+				}),
+			).toEqual({
+				status: 422,
+				body: { errors: { config: { code: "invalid_reference" } } },
+			});
+		}
+
+		const eve = app({
+			id: "eve",
+			name: "Eve",
+			email: "eve@x.io",
+			admin: false,
+		});
+		expect(await eve("GET", `/api/projects/${id}/views`)).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+		expect(
+			await eve("POST", `/api/projects/${id}/views`, {
+				name: "Eve",
+				scope: "personal",
+				config,
+			}),
+		).toEqual({
+			status: 404,
+			body: { errors: { project: { code: "not_found" } } },
+		});
+
+		await owner("POST", `/api/projects/${id}/archive`);
+		expect((await viewer("GET", `/api/projects/${id}/views`)).status).toBe(200);
+		expect(
+			await owner("PATCH", `/api/projects/${id}/views/${shared.body.id}`, {
+				name: "Too late",
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await owner("DELETE", `/api/projects/${id}/views/${shared.body.id}`),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
+		});
+		expect(
+			await owner("POST", `/api/projects/${id}/views`, {
+				name: "Too late",
+				scope: "shared",
+				config,
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { project: { code: "archived" } } },
 		});
 	});
 });

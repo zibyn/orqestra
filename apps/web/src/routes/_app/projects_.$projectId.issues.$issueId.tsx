@@ -13,7 +13,7 @@ import {
 	filterIssues,
 	groupIssues,
 	orderIssues,
-	parseIssueView,
+	resolveIssueView,
 } from "#/lib/project-view";
 
 export const Route = createFileRoute(
@@ -46,8 +46,16 @@ const projectRoute = getRouteApi("/_app/projects_/$projectId");
 
 function IssuePage() {
 	const { detail, comments } = Route.useLoaderData();
-	const { project, issues, statuses, members, types, typeFields } =
-		projectRoute.useLoaderData();
+	const {
+		project,
+		issues,
+		statuses,
+		members,
+		types,
+		typeFields,
+		views,
+		templates,
+	} = projectRoute.useLoaderData();
 	const search = projectRoute.useSearch();
 	const { user } = app.useRouteContext();
 	const router = useRouter();
@@ -59,7 +67,7 @@ function IssuePage() {
 		setOpenIssueId(detail.issue.id);
 		return () => setOpenIssueId(null);
 	}, [setOpenIssueId, detail.issue.id]);
-	const issueView = parseIssueView(search);
+	const issueView = resolveIssueView(search, views, user.id);
 	const myAgentIds = members
 		.filter(
 			(member) =>
@@ -110,6 +118,7 @@ function IssuePage() {
 				members={members}
 				issues={issues}
 				currentUserId={user.id}
+				templates={templates}
 				initialParent={{
 					id: detail.issue.id,
 					number: detail.issue.number,

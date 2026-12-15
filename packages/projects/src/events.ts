@@ -14,6 +14,7 @@ const EVENT_KINDS = new Set<ProjectEventKind>([
 	"issue_created",
 	"issue_deleted",
 	"status_changed",
+	"issue_lead_changed",
 	"issue_participant_added",
 	"issue_participant_removed",
 	"issue_parent_changed",
@@ -26,14 +27,23 @@ const EVENT_KINDS = new Set<ProjectEventKind>([
 	"member_added",
 	"member_removed",
 	"member_role_changed",
+	"project_update_posted",
+	"project_update_edited",
+	"project_update_deleted",
+	"agent_config_changed",
 ]);
 
-export type ProjectEventSubjectKind = "issue" | "link" | "member";
+export type ProjectEventSubjectKind =
+	| "issue"
+	| "link"
+	| "member"
+	| "project_update";
 
 const SUBJECT_KINDS = new Set<ProjectEventSubjectKind>([
 	"issue",
 	"link",
 	"member",
+	"project_update",
 ]);
 
 export type RecordEventInput = {

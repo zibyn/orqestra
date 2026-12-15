@@ -428,6 +428,55 @@
       "when": 1797260496888,
       "tag": "0060_even_lifeguard",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797265072222,
+      "tag": "0061_moaning_betty_brant",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797265559743,
+      "tag": "0062_bouncy_kate_bishop",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797266293677,
+      "tag": "0063_thick_slipstream",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797268030435,
+      "tag": "0064_mixed_alex_wilder",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1797269053094,
+      "tag": "0065_wise_johnny_blaze",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1797273332911,
+      "tag": "0066_elite_demogoblin",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797291388552,
+      "tag": "0067_wise_leopardon",
+      "breakpoints": true
     }
   ]
 }

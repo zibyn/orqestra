@@ -446,7 +446,10 @@ async function reply(
 					(memoryTools ? memoryInstructions(sub) : "") +
 					previousReportPrompt(run.previousReport) +
 					(run.project
-						? projectPrompt(run.project.name, run.project.brief)
+						? projectPrompt(run.project.name, run.project.brief, {
+								guidance: run.project.guidance,
+								runMode: run.project.runMode,
+							})
 						: "") +
 					threadBlock,
 				model: turn.model,

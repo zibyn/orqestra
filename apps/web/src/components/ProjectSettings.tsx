@@ -1,10 +1,21 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
-import { ChevronLeftIcon } from "lucide-react";
+import {
+	ChevronDownIcon,
+	ChevronLeftIcon,
+	ChevronUpIcon,
+	PencilIcon,
+	PlusIcon,
+	StarIcon,
+	Trash2Icon,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { FieldsSettings } from "#/components/FieldsSettings";
+import { IssueFieldInputs } from "#/components/IssueForm";
 import { IssueTypesSettings } from "#/components/IssueTypesSettings";
+import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { ProjectMembers } from "#/components/ProjectMembers";
 import { ProjectStatuses } from "#/components/ProjectStatuses";
+import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	Card,
@@ -13,6 +24,7 @@ import {
 	CardHeader,
 	CardTitle,
 } from "#/components/ui/card";
+import { Checkbox } from "#/components/ui/checkbox";
 import {
 	Dialog,
 	DialogContent,
@@ -21,7 +33,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "#/components/ui/dialog";
-import { Field, FieldLabel } from "#/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -42,14 +54,30 @@ import {
 } from "#/components/ui/table";
 import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
+import {
+	agentRunModes,
+	type ProjectAgentConfig,
+	type ProjectAgentRunMode,
+	projectAgentConfigInput,
+} from "#/lib/agent-config";
 import { api, ok } from "#/lib/api";
-import type {
-	FieldDefinition,
-	IssueType,
-	ProjectMember,
-	ProjectStatus,
-	TypeFields,
+import {
+	type FieldDefinition,
+	type IssuePriority,
+	type IssueTemplate,
+	type IssueType,
+	issueErrorText,
+	issueFieldParams,
+	memberLabel,
+	type ProjectMember,
+	type ProjectStatus,
+	priorityLabels,
+	type TypeField,
+	type TypeFields,
+	templateFieldInputValues,
+	typeLabel,
 } from "#/lib/issues";
+import type { ProjectViewConfig } from "#/lib/project-view";
 import { errorText } from "#/lib/save-errors";
 import { type UsagePreset, usageRange } from "#/lib/usage";
 import { useDebouncedSave } from "#/lib/use-debounced-save";
@@ -60,9 +88,12 @@ import { getLocale } from "#/paraglide/runtime";
 export const settingsSections = [
 	"general",
 	"members",
+	"agents",
 	"statuses",
 	"types",
 	"fields",
+	"views",
+	"templates",
 	"usage",
 	"danger",
 ] as const;
@@ -78,14 +109,34 @@ type SettingsProject = {
 	state: "active" | "archived" | "deleting";
 };
 
+/** The Agent options the app layout loads, narrowed to what the Members section reads. */
+type AgentOption = {
+	id: string;
+	name: string;
+	pickable: boolean;
+};
+
 const sectionLabels: Record<SettingsSection, () => string> = {
 	general: m.project_settings_general,
 	members: m.project_settings_members,
+	agents: m.project_settings_agents,
 	statuses: m.project_settings_statuses,
 	types: m.project_settings_types,
 	fields: m.project_settings_fields,
+	views: m.project_settings_views,
+	templates: m.project_settings_templates,
 	usage: m.project_settings_usage,
 	danger: m.project_settings_danger,
+};
+
+export type ProjectViewRecord = {
+	id: string;
+	name: string;
+	scope: "shared" | "personal";
+	ownerUserId: string | null;
+	isDefault: boolean;
+	position: number;
+	config: ProjectViewConfig;
 };
 
 const navGroups: {
@@ -96,7 +147,17 @@ const navGroups: {
 	{
 		id: "project",
 		label: m.settings_group_project,
-		sections: ["general", "members", "statuses", "types", "fields", "usage"],
+		sections: [
+			"general",
+			"members",
+			"agents",
+			"statuses",
+			"types",
+			"fields",
+			"views",
+			"templates",
+			"usage",
+		],
 	},
 	{
 		id: "danger",
@@ -107,31 +168,37 @@ const navGroups: {
 
 /**
  * A Project's administration in settings: a grouped left nav beside one section pane. Sections are
- * driven by `?tab=settings&section=<section>`; General, Members, Statuses, Issue Types, Usage, and
- * the Owner-only Archive and delete page.
+ * driven by `?tab=settings&section=<section>`; General, Members, Agents, Statuses, Issue Types,
+ * Fields, Views, Templates, Usage, and the Owner-only Archive and delete page.
  */
 export function ProjectSettings({
 	project,
 	section,
 	canWrite,
 	agents,
+	agentConfigs,
 	currentUserId,
 	members,
 	statuses,
 	types,
 	fields,
 	typeFields,
+	views,
+	templates,
 }: {
 	project: SettingsProject;
 	section?: SettingsSection;
 	canWrite: boolean;
-	agents: { id: string; name: string; pickable: boolean }[];
+	agents: AgentOption[];
+	agentConfigs: Record<string, ProjectAgentConfig>;
 	currentUserId: string;
 	members: ProjectMember[];
 	statuses: ProjectStatus[];
 	types: IssueType[];
 	fields: FieldDefinition[];
 	typeFields: TypeFields;
+	views: ProjectViewRecord[];
+	templates: IssueTemplate[];
 }) {
 	const navigate = useNavigate();
 	const owner = project.myRole === "owner";
@@ -174,6 +241,7 @@ export function ProjectSettings({
 				<Button
 					variant="ghost"
 					size="sm"
+					nativeButton={false}
 					render={
 						<Link
 							to="/projects/$projectId"
@@ -279,6 +347,27 @@ export function ProjectSettings({
 						</Card>
 					)}
 
+					{activeSection === "agents" && (
+						<Card>
+							<CardContent>
+								<ProjectAgentsSettings
+									projectId={project.id}
+									brief={project.brief}
+									members={members}
+									configs={agentConfigs}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.project_agents_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
+
 					{activeSection === "statuses" && (
 						<Card>
 							<CardContent>
@@ -338,6 +427,49 @@ export function ProjectSettings({
 						</Card>
 					)}
 
+					{activeSection === "views" && (
+						<Card>
+							<CardContent>
+								<ProjectViewsSettings
+									projectId={project.id}
+									views={views}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.project_settings_views_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
+
+					{activeSection === "templates" && (
+						<Card>
+							<CardContent>
+								<ProjectTemplatesSettings
+									projectId={project.id}
+									templates={templates}
+									types={types}
+									statuses={statuses}
+									fields={fields}
+									typeFields={typeFields}
+									members={members}
+									canWrite={canWrite}
+									readOnlyNotice={
+										archived
+											? m.project_archived_read_only()
+											: project.myRole === "viewer"
+												? m.project_settings_templates_read_only()
+												: undefined
+									}
+								/>
+							</CardContent>
+						</Card>
+					)}
+
 					{activeSection === "usage" && <ProjectUsage projectId={project.id} />}
 
 					{activeSection === "danger" && dangerAvailable && (
@@ -345,6 +477,460 @@ export function ProjectSettings({
 					)}
 				</main>
 			</div>
+		</div>
+	);
+}
+
+const agentRoleLabels: Record<ProjectMember["role"], () => string> = {
+	owner: m.project_role_owner,
+	editor: m.project_role_editor,
+	viewer: m.project_role_viewer,
+};
+
+const runModeLabels: Record<ProjectAgentRunMode, () => string> = {
+	plan_first: m.project_agents_run_mode_plan_first,
+	ask_sensitive: m.project_agents_run_mode_ask_sensitive,
+	auto_until_review: m.project_agents_run_mode_auto_until_review,
+};
+
+const runModeDescriptions: Record<ProjectAgentRunMode, () => string> = {
+	plan_first: m.project_agents_run_mode_plan_first_desc,
+	ask_sensitive: m.project_agents_run_mode_ask_sensitive_desc,
+	auto_until_review: m.project_agents_run_mode_auto_until_review_desc,
+};
+
+/** Settings → Agents: the Project's Agent Members, their config editor and an effective-context preview. */
+function ProjectAgentsSettings({
+	projectId,
+	brief,
+	members,
+	configs,
+	canWrite,
+	readOnlyNotice,
+}: {
+	projectId: string;
+	brief: string;
+	members: ProjectMember[];
+	configs: Record<string, ProjectAgentConfig>;
+	canWrite: boolean;
+	readOnlyNotice?: string;
+}) {
+	const agentMembers = members.filter((member) => member.actorKind === "agent");
+	const users = members.filter((member) => member.actorKind === "user");
+	const [selectedId, setSelectedId] = useState<string | null>(null);
+	const selected =
+		agentMembers.find((member) => member.actorId === selectedId) ??
+		agentMembers[0];
+	const sponsorName = (id: string | null) => {
+		if (!id) return "";
+		const sponsor = users.find((member) => member.actorId === id);
+		return sponsor ? memberLabel(sponsor) : id;
+	};
+	return (
+		<section className="flex flex-col gap-4">
+			<div className="min-w-0">
+				<h2 className="text-base font-medium">{m.project_settings_agents()}</h2>
+				<p className="pt-1 text-sm text-muted-foreground">
+					{m.project_agents_hint()}
+				</p>
+			</div>
+			{readOnlyNotice && (
+				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
+					{readOnlyNotice}
+				</p>
+			)}
+			{agentMembers.length === 0 ? (
+				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+					{m.project_agents_empty()}
+				</p>
+			) : (
+				<div className="grid gap-4 md:grid-cols-[13rem_minmax(0,1fr)]">
+					<ul
+						aria-label={m.project_agents_list_label()}
+						className="flex flex-col divide-y rounded-xl border md:self-start"
+					>
+						{agentMembers.map((member) => {
+							const active = selected?.actorId === member.actorId;
+							const config = configs[member.actorId];
+							return (
+								<li key={member.actorId}>
+									<button
+										type="button"
+										aria-pressed={active}
+										onClick={() => setSelectedId(member.actorId)}
+										className={cn(
+											"flex w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors",
+											active ? "bg-muted" : "hover:bg-accent",
+										)}
+									>
+										<span className="flex items-center justify-between gap-2">
+											<span className="truncate font-medium">
+												{memberLabel(member)}
+											</span>
+											<Badge variant="outline">
+												{agentRoleLabels[member.role]()}
+											</Badge>
+										</span>
+										{member.sponsorUserId && (
+											<span className="truncate text-xs text-muted-foreground">
+												{m.project_agents_sponsor({
+													name: sponsorName(member.sponsorUserId),
+												})}
+											</span>
+										)}
+										<Badge
+											variant={config?.configured ? "secondary" : "outline"}
+											className="w-fit"
+										>
+											{config?.configured
+												? m.project_agents_configured()
+												: m.project_agents_not_configured()}
+										</Badge>
+									</button>
+								</li>
+							);
+						})}
+					</ul>
+					{selected && (
+						<AgentConfigEditor
+							key={selected.actorId}
+							projectId={projectId}
+							member={selected}
+							config={configs[selected.actorId]}
+							brief={brief}
+							canWrite={canWrite}
+						/>
+					)}
+				</div>
+			)}
+		</section>
+	);
+}
+
+/** One Agent Member's config form plus the read-only preview of the context its next Run receives. */
+function AgentConfigEditor({
+	projectId,
+	member,
+	config,
+	brief,
+	canWrite,
+}: {
+	projectId: string;
+	member: ProjectMember;
+	config?: ProjectAgentConfig;
+	brief: string;
+	canWrite: boolean;
+}) {
+	const router = useRouter();
+	const initial = config ?? {
+		projectId,
+		agentId: member.actorId,
+		guidance: "",
+		runMode: "ask_sensitive" as ProjectAgentRunMode,
+		allowedSkillIds: null,
+		configured: false,
+		updatedByUserId: null,
+		updatedAt: null,
+		definition: null,
+	};
+	const definition = config?.definition ?? null;
+	const [guidance, setGuidance] = useState(initial.guidance);
+	const [runMode, setRunMode] = useState<ProjectAgentRunMode>(initial.runMode);
+	const [inherit, setInherit] = useState(initial.allowedSkillIds === null);
+	const [selectedSkills, setSelectedSkills] = useState<string[]>(
+		initial.allowedSkillIds ?? [],
+	);
+	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">(
+		"idle",
+	);
+	const [error, setError] = useState("");
+	const parentSkills = definition?.allowedSkills ?? [];
+	const skillDescriptions = new Map(
+		(definition?.skills ?? []).map((skill) => [skill.name, skill.description]),
+	);
+	const toolNames = definition?.tools ?? [];
+	const connectionNames = definition?.mcpServers ?? [];
+
+	function touch() {
+		setStatus("idle");
+		setError("");
+	}
+
+	function chooseSkills() {
+		setInherit(false);
+		setSelectedSkills((current) =>
+			current.length ? current : [...parentSkills],
+		);
+		touch();
+	}
+
+	function toggleSkill(name: string, checked: boolean) {
+		setSelectedSkills((current) =>
+			checked
+				? [...new Set([...current, name])]
+				: current.filter((skill) => skill !== name),
+		);
+		touch();
+	}
+
+	async function save() {
+		if (!canWrite || status === "saving") return;
+		setStatus("saving");
+		setError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.agents({ agentId: member.actorId })
+					.config.put(
+						projectAgentConfigInput(
+							{ guidance, runMode, inherit, selectedSkills },
+							definition,
+						),
+					),
+			);
+			setStatus("saved");
+			await router.invalidate();
+		} catch (e) {
+			setStatus("failed");
+			setError(issueErrorText(e));
+		}
+	}
+
+	return (
+		<div className="flex min-w-0 flex-col gap-5">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex min-w-0 flex-col gap-1">
+					<h3 className="truncate text-base font-medium">
+						{memberLabel(member)}
+					</h3>
+					<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+						<Badge variant="outline">{agentRoleLabels[member.role]()}</Badge>
+						{member.description && <span>{member.description}</span>}
+					</div>
+				</div>
+			</div>
+
+			<Field>
+				<FieldLabel htmlFor={`agent-guidance-${member.actorId}`}>
+					{m.project_agents_guidance()}
+				</FieldLabel>
+				<MarkdownEditor
+					id={`agent-guidance-${member.actorId}`}
+					ariaLabel={m.project_agents_guidance()}
+					value={guidance}
+					onChange={(value) => {
+						setGuidance(value);
+						touch();
+					}}
+					placeholder={m.project_agents_guidance_placeholder()}
+					maxLength={20_000}
+					rows={8}
+					readOnly={!canWrite}
+					disabled={!canWrite || status === "saving"}
+				/>
+				<FieldDescription>{m.project_agents_guidance_hint()}</FieldDescription>
+			</Field>
+
+			<Field>
+				<FieldLabel htmlFor={`agent-run-mode-${member.actorId}`}>
+					{m.project_agents_run_mode()}
+				</FieldLabel>
+				<Select
+					items={agentRunModes.map((value) => ({
+						value,
+						label: runModeLabels[value](),
+					}))}
+					value={runMode}
+					disabled={!canWrite || status === "saving"}
+					onValueChange={(value) => {
+						if (!value) return;
+						setRunMode(value as ProjectAgentRunMode);
+						touch();
+					}}
+				>
+					<SelectTrigger
+						id={`agent-run-mode-${member.actorId}`}
+						className="w-full max-w-md"
+						aria-label={m.project_agents_run_mode()}
+					>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectGroup>
+							{agentRunModes.map((value) => (
+								<SelectItem key={value} value={value}>
+									{runModeLabels[value]()}
+								</SelectItem>
+							))}
+						</SelectGroup>
+					</SelectContent>
+				</Select>
+				<FieldDescription>{m.project_agents_run_mode_hint()}</FieldDescription>
+				<p className="text-xs text-muted-foreground">
+					{runModeDescriptions[runMode]()}
+				</p>
+			</Field>
+
+			<Field>
+				<FieldLabel>{m.project_agents_skills()}</FieldLabel>
+				<FieldDescription>{m.project_agents_skills_hint()}</FieldDescription>
+				{!definition ? (
+					<p className="text-sm text-muted-foreground">
+						{m.project_agents_skills_unavailable()}
+					</p>
+				) : parentSkills.length === 0 ? (
+					<p className="text-sm text-muted-foreground">
+						{m.project_agents_skills_none()}
+					</p>
+				) : inherit ? (
+					<div className="flex flex-wrap items-center gap-2">
+						<span className="text-sm">{m.project_agents_skills_inherit()}</span>
+						<span className="text-xs text-muted-foreground">
+							{m.project_agents_skills_inherit_detail({
+								count: parentSkills.length,
+							})}
+						</span>
+						{canWrite && (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={chooseSkills}
+							>
+								{m.project_agents_skills_custom()}
+							</Button>
+						)}
+					</div>
+				) : (
+					<div className="flex flex-col gap-3">
+						<div className="flex flex-wrap gap-3">
+							{parentSkills.map((name) => (
+								<div key={name} className="flex items-start gap-2 text-sm">
+									<Checkbox
+										checked={selectedSkills.includes(name)}
+										disabled={!canWrite || status === "saving"}
+										aria-label={name}
+										onCheckedChange={(checked) => toggleSkill(name, checked)}
+									/>
+									<span className="flex flex-col">
+										<span>{name}</span>
+										{skillDescriptions.get(name) && (
+											<span className="text-xs text-muted-foreground">
+												{skillDescriptions.get(name)}
+											</span>
+										)}
+									</span>
+								</div>
+							))}
+						</div>
+						{canWrite && (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								className="w-fit"
+								onClick={() => {
+									setInherit(true);
+									touch();
+								}}
+							>
+								{m.project_agents_skills_restore()}
+							</Button>
+						)}
+					</div>
+				)}
+			</Field>
+
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
+			{canWrite && (
+				<div className="flex flex-wrap items-center gap-3">
+					<Button
+						type="button"
+						disabled={status === "saving"}
+						onClick={() => void save()}
+					>
+						{m.project_agents_save()}
+					</Button>
+					<span
+						role="status"
+						aria-live="polite"
+						className="text-xs text-muted-foreground"
+					>
+						{status === "saving"
+							? m.settings_saving()
+							: status === "saved"
+								? m.project_agents_saved()
+								: m.project_agents_save_hint()}
+					</span>
+				</div>
+			)}
+
+			<div className="flex flex-col gap-3 rounded-xl border bg-muted/30 p-4">
+				<div>
+					<h3 className="text-sm font-medium">{m.project_agents_preview()}</h3>
+					<p className="text-xs text-muted-foreground">
+						{m.project_agents_preview_hint()}
+					</p>
+				</div>
+				<dl className="flex flex-col gap-3">
+					<PreviewBlock
+						label={m.project_agents_preview_instructions()}
+						text={definition?.instructions ?? ""}
+					/>
+					<PreviewBlock label={m.project_agents_preview_brief()} text={brief} />
+					<PreviewBlock
+						label={m.project_agents_preview_guidance()}
+						text={guidance}
+					/>
+					<PreviewList
+						label={m.project_agents_preview_tools()}
+						names={toolNames}
+					/>
+					<PreviewList
+						label={m.project_agents_preview_connections()}
+						names={connectionNames}
+					/>
+				</dl>
+			</div>
+		</div>
+	);
+}
+
+function PreviewBlock({ label, text }: { label: string; text: string }) {
+	return (
+		<div className="flex flex-col gap-1">
+			<dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+				{label}
+			</dt>
+			<dd className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-background px-2.5 py-2 text-xs text-muted-foreground">
+				{text.trim() ? text : "—"}
+			</dd>
+		</div>
+	);
+}
+
+function PreviewList({ label, names }: { label: string; names: string[] }) {
+	return (
+		<div className="flex flex-col gap-1">
+			<dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+				{label}
+			</dt>
+			<dd className="flex flex-wrap gap-1.5">
+				{names.length ? (
+					names.map((name) => (
+						<Badge key={name} variant="outline">
+							{name}
+						</Badge>
+					))
+				) : (
+					<span className="text-xs text-muted-foreground">—</span>
+				)}
+			</dd>
 		</div>
 	);
 }
@@ -884,5 +1470,959 @@ function ProjectUsage({ projectId }: { projectId: string }) {
 				</div>
 			</CardContent>
 		</Card>
+	);
+}
+
+/** Settings → Views: the Project's shared views, with rename, reorder, delete and default for writers. */
+function ProjectViewsSettings({
+	projectId,
+	views,
+	canWrite,
+	readOnlyNotice,
+}: {
+	projectId: string;
+	views: ProjectViewRecord[];
+	canWrite: boolean;
+	readOnlyNotice?: string;
+}) {
+	const router = useRouter();
+	const shared = useMemo(
+		() =>
+			views
+				.filter((view) => view.scope === "shared")
+				.sort((a, b) => a.position - b.position),
+		[views],
+	);
+	const [dialog, setDialog] = useState<{
+		kind: "rename" | "delete";
+		view: ProjectViewRecord;
+	} | null>(null);
+	const [name, setName] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [listError, setListError] = useState("");
+
+	function closeDialog() {
+		if (busy) return;
+		setDialog(null);
+		setError("");
+	}
+
+	async function setDefault(item: ProjectViewRecord) {
+		if (!canWrite || busy) return;
+		setBusy(true);
+		setListError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.views({ viewId: item.id })
+					.patch({ isDefault: !item.isDefault }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setListError(issueErrorText(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function move(index: number, delta: -1 | 1) {
+		const item = shared[index];
+		const neighbor = shared[index + delta];
+		if (!canWrite || busy || !item || !neighbor) return;
+		setBusy(true);
+		setListError("");
+		try {
+			let itemPosition = neighbor.position;
+			let neighborPosition = item.position;
+			if (itemPosition === neighborPosition) {
+				itemPosition = index + delta;
+				neighborPosition = index;
+			}
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.views({ viewId: item.id })
+					.patch({ position: itemPosition }),
+			);
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					.views({ viewId: neighbor.id })
+					.patch({ position: neighborPosition }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setListError(issueErrorText(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function submit() {
+		if (!dialog || busy) return;
+		setBusy(true);
+		setError("");
+		try {
+			if (dialog.kind === "rename") {
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						.views({ viewId: dialog.view.id })
+						.patch({ name }),
+				);
+			} else {
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						.views({ viewId: dialog.view.id })
+						.delete(),
+				);
+			}
+			setBusy(false);
+			setDialog(null);
+			await router.invalidate();
+		} catch (e) {
+			setBusy(false);
+			setError(issueErrorText(e));
+		}
+	}
+
+	return (
+		<section className="flex flex-col gap-4">
+			<div className="min-w-0">
+				<h2 className="text-base font-medium">{m.project_settings_views()}</h2>
+				<p className="pt-1 text-sm text-muted-foreground">
+					{m.project_settings_views_hint()}
+				</p>
+			</div>
+			{readOnlyNotice && (
+				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
+					{readOnlyNotice}
+				</p>
+			)}
+			{listError && (
+				<p role="alert" className="text-sm text-destructive">
+					{listError}
+				</p>
+			)}
+			{shared.length === 0 ? (
+				<p className="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+					{m.project_settings_views_empty()}
+				</p>
+			) : (
+				<ul
+					aria-label={m.project_settings_views()}
+					className="flex flex-col divide-y rounded-xl border"
+				>
+					{shared.map((item, index) => (
+						<li
+							key={item.id}
+							className="flex flex-wrap items-center gap-2 px-3 py-2"
+						>
+							<span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+								<span className="truncate font-medium">{item.name}</span>
+								{item.isDefault && (
+									<Badge variant="secondary" className="gap-1">
+										<StarIcon aria-hidden className="size-3 fill-current" />
+										{m.project_view_default_badge()}
+									</Badge>
+								)}
+							</span>
+							{canWrite && (
+								<div className="flex items-center gap-0.5">
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy || index === 0}
+										aria-label={m.project_settings_views_move_up({
+											name: item.name,
+										})}
+										onClick={() => void move(index, -1)}
+									>
+										<ChevronUpIcon />
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy || index === shared.length - 1}
+										aria-label={m.project_settings_views_move_down({
+											name: item.name,
+										})}
+										onClick={() => void move(index, 1)}
+									>
+										<ChevronDownIcon />
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy}
+										aria-label={
+											item.isDefault
+												? m.project_settings_views_unset_default({
+														name: item.name,
+													})
+												: m.project_settings_views_set_default({
+														name: item.name,
+													})
+										}
+										onClick={() => void setDefault(item)}
+									>
+										<StarIcon
+											className={item.isDefault ? "fill-current" : undefined}
+										/>
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy}
+										aria-label={m.project_settings_views_rename({
+											name: item.name,
+										})}
+										onClick={() => {
+											setName(item.name);
+											setError("");
+											setDialog({ kind: "rename", view: item });
+										}}
+									>
+										<PencilIcon />
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-xs"
+										disabled={busy}
+										aria-label={m.project_settings_views_delete({
+											name: item.name,
+										})}
+										onClick={() => {
+											setError("");
+											setDialog({ kind: "delete", view: item });
+										}}
+									>
+										<Trash2Icon />
+									</Button>
+								</div>
+							)}
+						</li>
+					))}
+				</ul>
+			)}
+
+			<Dialog
+				open={dialog !== null}
+				onOpenChange={(open) => {
+					if (!open) closeDialog();
+				}}
+			>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>
+							{dialog?.kind === "rename"
+								? m.project_view_rename_title()
+								: m.project_view_delete_title()}
+						</DialogTitle>
+						{dialog?.kind === "delete" && (
+							<DialogDescription>
+								{m.project_view_delete_confirm({ name: dialog.view.name })}
+							</DialogDescription>
+						)}
+					</DialogHeader>
+					{dialog?.kind === "rename" && (
+						<Field>
+							<FieldLabel htmlFor="settings-view-rename">
+								{m.project_view_name()}
+							</FieldLabel>
+							<Input
+								id="settings-view-rename"
+								value={name}
+								maxLength={60}
+								onChange={(event) => setName(event.currentTarget.value)}
+							/>
+						</Field>
+					)}
+					{error && (
+						<p role="alert" className="text-sm text-destructive">
+							{error}
+						</p>
+					)}
+					<DialogFooter>
+						<Button variant="outline" disabled={busy} onClick={closeDialog}>
+							{m.cancel()}
+						</Button>
+						<Button
+							variant={dialog?.kind === "delete" ? "destructive" : "default"}
+							disabled={busy}
+							onClick={() => void submit()}
+						>
+							{dialog?.kind === "delete" ? m.delete() : m.save()}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+		</section>
+	);
+}
+
+const NO_TEMPLATE_VALUE = "__none__";
+
+function templateDialogFields(
+	typeId: string,
+	fields: FieldDefinition[],
+	typeFields: TypeFields,
+): TypeField[] {
+	if (!typeId)
+		return fields.map((field) => ({
+			id: field.id,
+			key: field.key,
+			name: field.name,
+			type: field.type,
+			options: field.options,
+			required: false,
+			position: 0,
+		}));
+	return [...(typeFields[typeId] ?? [])]
+		.sort((a, b) => a.position - b.position)
+		.map((field) => ({ ...field, required: false }));
+}
+
+/** Settings → Templates: reusable prefill templates with create, edit, reorder and delete for writers. */
+function ProjectTemplatesSettings({
+	projectId,
+	templates,
+	types,
+	statuses,
+	fields,
+	typeFields,
+	members,
+	canWrite,
+	readOnlyNotice,
+}: {
+	projectId: string;
+	templates: IssueTemplate[];
+	types: IssueType[];
+	statuses: ProjectStatus[];
+	fields: FieldDefinition[];
+	typeFields: TypeFields;
+	members: ProjectMember[];
+	canWrite: boolean;
+	readOnlyNotice?: string;
+}) {
+	const router = useRouter();
+	const ordered = useMemo(
+		() => [...templates].sort((a, b) => a.position - b.position),
+		[templates],
+	);
+	const [createOpen, setCreateOpen] = useState(false);
+	const [editTarget, setEditTarget] = useState<IssueTemplate | null>(null);
+	const [deleteTarget, setDeleteTarget] = useState<IssueTemplate | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [deleting, setDeleting] = useState(false);
+	const [deleteError, setDeleteError] = useState("");
+
+	async function move(index: number, delta: -1 | 1) {
+		const item = ordered[index];
+		const neighbor = ordered[index + delta];
+		if (!canWrite || busy || !item || !neighbor) return;
+		setBusy(true);
+		setError("");
+		try {
+			let itemPosition = neighbor.position;
+			let neighborPosition = item.position;
+			if (itemPosition === neighborPosition) {
+				itemPosition = index + delta;
+				neighborPosition = index;
+			}
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					["issue-templates"]({ templateId: item.id })
+					.patch({ position: itemPosition }),
+			);
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					["issue-templates"]({ templateId: neighbor.id })
+					.patch({ position: neighborPosition }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setError(issueErrorText(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function confirmDelete() {
+		if (!deleteTarget || deleting) return;
+		setDeleting(true);
+		setDeleteError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: projectId })
+					["issue-templates"]({ templateId: deleteTarget.id })
+					.delete(),
+			);
+			setDeleting(false);
+			setDeleteTarget(null);
+			await router.invalidate();
+		} catch (e) {
+			setDeleting(false);
+			setDeleteError(issueErrorText(e));
+		}
+	}
+
+	return (
+		<section className="flex flex-col gap-4">
+			<div className="flex flex-wrap items-start justify-between gap-3">
+				<div className="min-w-0">
+					<h2 className="text-base font-medium">
+						{m.project_settings_templates()}
+					</h2>
+					<p className="pt-1 text-sm text-muted-foreground">
+						{m.project_settings_templates_hint()}
+					</p>
+				</div>
+				{canWrite && (
+					<Button type="button" onClick={() => setCreateOpen(true)}>
+						<PlusIcon data-icon="inline-start" />
+						{m.project_settings_templates_new()}
+					</Button>
+				)}
+			</div>
+			{readOnlyNotice && (
+				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
+					{readOnlyNotice}
+				</p>
+			)}
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
+			<div className="overflow-x-auto rounded-xl border">
+				<Table>
+					<TableHeader>
+						<TableRow>
+							<TableHead>{m.project_template_name()}</TableHead>
+							<TableHead>{m.project_template_type()}</TableHead>
+							<TableHead>{m.project_template_status()}</TableHead>
+							<TableHead>{m.project_template_priority()}</TableHead>
+							<TableHead>{m.project_template_position()}</TableHead>
+							{canWrite && <TableHead className="w-0" />}
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{ordered.length === 0 ? (
+							<TableRow>
+								<TableCell
+									colSpan={canWrite ? 6 : 5}
+									className="text-center text-muted-foreground"
+								>
+									{m.project_settings_templates_empty()}
+								</TableCell>
+							</TableRow>
+						) : (
+							ordered.map((item, index) => {
+								const type = types.find((value) => value.id === item.typeId);
+								const status = statuses.find(
+									(value) => value.id === item.statusId,
+								);
+								return (
+									<TableRow key={item.id}>
+										<TableCell className="font-medium">{item.name}</TableCell>
+										<TableCell>{type ? typeLabel(type) : m.none()}</TableCell>
+										<TableCell>{status ? status.name : m.none()}</TableCell>
+										<TableCell>
+											{item.priority
+												? priorityLabels[item.priority]()
+												: m.none()}
+										</TableCell>
+										<TableCell className="tabular-nums">
+											{item.position}
+										</TableCell>
+										{canWrite && (
+											<TableCell className="text-right">
+												<div className="inline-flex items-center gap-0.5">
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-xs"
+														disabled={busy || index === 0}
+														aria-label={m.project_settings_templates_move_up({
+															name: item.name,
+														})}
+														onClick={() => void move(index, -1)}
+													>
+														<ChevronUpIcon />
+													</Button>
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-xs"
+														disabled={busy || index === ordered.length - 1}
+														aria-label={m.project_settings_templates_move_down({
+															name: item.name,
+														})}
+														onClick={() => void move(index, 1)}
+													>
+														<ChevronDownIcon />
+													</Button>
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-xs"
+														disabled={busy}
+														aria-label={m.project_settings_templates_edit_name({
+															name: item.name,
+														})}
+														onClick={() => setEditTarget(item)}
+													>
+														<PencilIcon />
+													</Button>
+													<Button
+														type="button"
+														variant="ghost"
+														size="icon-xs"
+														disabled={busy}
+														aria-label={m.project_settings_templates_delete_name(
+															{
+																name: item.name,
+															},
+														)}
+														onClick={() => {
+															setDeleteError("");
+															setDeleteTarget(item);
+														}}
+													>
+														<Trash2Icon />
+													</Button>
+												</div>
+											</TableCell>
+										)}
+									</TableRow>
+								);
+							})
+						)}
+					</TableBody>
+				</Table>
+			</div>
+
+			{canWrite && createOpen && (
+				<TemplateDialog
+					projectId={projectId}
+					open
+					types={types}
+					statuses={statuses}
+					fields={fields}
+					typeFields={typeFields}
+					members={members}
+					onOpenChange={(open) => {
+						if (!open) setCreateOpen(false);
+					}}
+				/>
+			)}
+			{canWrite && editTarget && (
+				<TemplateDialog
+					key={editTarget.id}
+					projectId={projectId}
+					template={editTarget}
+					open
+					types={types}
+					statuses={statuses}
+					fields={fields}
+					typeFields={typeFields}
+					members={members}
+					onOpenChange={(open) => {
+						if (!open) setEditTarget(null);
+					}}
+				/>
+			)}
+
+			<Dialog
+				open={deleteTarget !== null}
+				onOpenChange={(open) => {
+					if (!open && !deleting) {
+						setDeleteTarget(null);
+						setDeleteError("");
+					}
+				}}
+			>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>{m.project_settings_templates_delete()}</DialogTitle>
+						<DialogDescription>
+							{deleteTarget &&
+								m.project_settings_templates_delete_confirm({
+									name: deleteTarget.name,
+								})}
+						</DialogDescription>
+					</DialogHeader>
+					{deleteError && (
+						<p role="alert" className="text-sm text-destructive">
+							{deleteError}
+						</p>
+					)}
+					<DialogFooter>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={deleting}
+							onClick={() => {
+								setDeleteTarget(null);
+								setDeleteError("");
+							}}
+						>
+							{m.cancel()}
+						</Button>
+						<Button
+							type="button"
+							variant="destructive"
+							disabled={deleting}
+							onClick={() => void confirmDelete()}
+						>
+							{m.delete()}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+		</section>
+	);
+}
+
+/** The New and Edit Issue Template dialog: defaults for Type, Status, priority, Fields, body and order. */
+function TemplateDialog({
+	projectId,
+	template,
+	open,
+	types,
+	statuses,
+	fields,
+	typeFields,
+	members,
+	onOpenChange,
+}: {
+	projectId: string;
+	template?: IssueTemplate;
+	open: boolean;
+	types: IssueType[];
+	statuses: ProjectStatus[];
+	fields: FieldDefinition[];
+	typeFields: TypeFields;
+	members: ProjectMember[];
+	onOpenChange: (open: boolean) => void;
+}) {
+	const router = useRouter();
+	const initialTypeId = template?.typeId ?? "";
+	const [name, setName] = useState(template?.name ?? "");
+	const [typeId, setTypeId] = useState(initialTypeId);
+	const [statusId, setStatusId] = useState(template?.statusId ?? "");
+	const [priority, setPriority] = useState<IssuePriority | "">(
+		template?.priority ?? "",
+	);
+	const [position, setPosition] = useState(
+		template ? String(template.position) : "",
+	);
+	const [body, setBody] = useState(template?.body ?? "");
+	const [values, setValues] = useState<Record<string, unknown>>(() =>
+		templateFieldInputValues(
+			template?.fieldValues ?? {},
+			templateDialogFields(initialTypeId, fields, typeFields),
+		),
+	);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const fieldsForTemplate = templateDialogFields(typeId, fields, typeFields);
+	const orderedTypes = [...types].sort((a, b) => a.position - b.position);
+	const orderedStatuses = [...statuses].sort((a, b) => a.position - b.position);
+
+	function close() {
+		if (busy) return;
+		onOpenChange(false);
+	}
+
+	async function submit(event: React.FormEvent) {
+		event.preventDefault();
+		if (busy) return;
+		const trimmedName = name.trim();
+		if (!trimmedName) {
+			setError(m.issue_error_required());
+			return;
+		}
+		if (trimmedName.length > 60) {
+			setError(m.issue_error_too_long());
+			return;
+		}
+		const positionNumber =
+			position.trim() === "" ? undefined : Number(position);
+		if (
+			positionNumber !== undefined &&
+			(!Number.isInteger(positionNumber) || positionNumber < 0)
+		) {
+			setError(m.project_view_error_invalid_position());
+			return;
+		}
+		if (body.length > 20_000) {
+			setError(m.issue_error_too_long());
+			return;
+		}
+		setBusy(true);
+		setError("");
+		const payload = {
+			name: trimmedName,
+			typeId: typeId || null,
+			statusId: statusId || null,
+			priority: priority || null,
+			fieldValues: issueFieldParams(fieldsForTemplate, values),
+			body,
+			...(positionNumber === undefined ? {} : { position: positionNumber }),
+		};
+		try {
+			if (template)
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						["issue-templates"]({ templateId: template.id })
+						.patch(payload),
+				);
+			else
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						["issue-templates"].post(payload),
+				);
+			setBusy(false);
+			onOpenChange(false);
+			await router.invalidate();
+		} catch (e) {
+			setBusy(false);
+			setError(issueErrorText(e));
+		}
+	}
+
+	return (
+		<Dialog
+			open={open}
+			onOpenChange={(next) => {
+				if (!next) close();
+			}}
+		>
+			<DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+				<DialogHeader>
+					<DialogTitle>
+						{template
+							? m.project_template_edit_title()
+							: m.project_template_new_title()}
+					</DialogTitle>
+				</DialogHeader>
+				<form onSubmit={submit} className="flex flex-col gap-4">
+					<Field>
+						<FieldLabel htmlFor="template-name">
+							{m.project_template_name()}
+						</FieldLabel>
+						<Input
+							id="template-name"
+							value={name}
+							maxLength={60}
+							placeholder={m.project_template_name_placeholder()}
+							onChange={(event) => {
+								setName(event.currentTarget.value);
+								if (error) setError("");
+							}}
+						/>
+					</Field>
+					<div className="grid gap-3 sm:grid-cols-2">
+						<Field>
+							<FieldLabel htmlFor="template-type">
+								{m.project_template_type()}
+							</FieldLabel>
+							<Select
+								items={[
+									{ value: NO_TEMPLATE_VALUE, label: m.none() },
+									...orderedTypes.map((type) => ({
+										value: type.id,
+										label: typeLabel(type),
+									})),
+								]}
+								value={typeId || NO_TEMPLATE_VALUE}
+								onValueChange={(value) => {
+									setTypeId(!value || value === NO_TEMPLATE_VALUE ? "" : value);
+								}}
+							>
+								<SelectTrigger id="template-type">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value={NO_TEMPLATE_VALUE}>
+											{m.none()}
+										</SelectItem>
+										{orderedTypes.map((type) => (
+											<SelectItem key={type.id} value={type.id}>
+												{typeLabel(type)}
+											</SelectItem>
+										))}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor="template-status">
+								{m.project_template_status()}
+							</FieldLabel>
+							<Select
+								items={[
+									{ value: NO_TEMPLATE_VALUE, label: m.none() },
+									...orderedStatuses.map((status) => ({
+										value: status.id,
+										label: status.name,
+									})),
+								]}
+								value={statusId || NO_TEMPLATE_VALUE}
+								onValueChange={(value) =>
+									setStatusId(
+										!value || value === NO_TEMPLATE_VALUE ? "" : value,
+									)
+								}
+							>
+								<SelectTrigger id="template-status">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value={NO_TEMPLATE_VALUE}>
+											{m.none()}
+										</SelectItem>
+										{orderedStatuses.map((status) => (
+											<SelectItem key={status.id} value={status.id}>
+												{status.name}
+											</SelectItem>
+										))}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor="template-priority">
+								{m.project_template_priority()}
+							</FieldLabel>
+							<Select
+								items={[
+									{ value: NO_TEMPLATE_VALUE, label: m.none() },
+									...(Object.keys(priorityLabels) as IssuePriority[]).map(
+										(value) => ({
+											value,
+											label: priorityLabels[value](),
+										}),
+									),
+								]}
+								value={priority || NO_TEMPLATE_VALUE}
+								onValueChange={(value) =>
+									setPriority(
+										!value || value === NO_TEMPLATE_VALUE
+											? ""
+											: (value as IssuePriority),
+									)
+								}
+							>
+								<SelectTrigger id="template-priority">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value={NO_TEMPLATE_VALUE}>
+											{m.none()}
+										</SelectItem>
+										{(Object.keys(priorityLabels) as IssuePriority[]).map(
+											(value) => (
+												<SelectItem key={value} value={value}>
+													{priorityLabels[value]()}
+												</SelectItem>
+											),
+										)}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Field>
+						<Field>
+							<FieldLabel htmlFor="template-position">
+								{m.project_template_position()}
+							</FieldLabel>
+							<Input
+								id="template-position"
+								type="number"
+								min={0}
+								step={1}
+								value={position}
+								onChange={(event) => setPosition(event.currentTarget.value)}
+							/>
+							<FieldDescription>
+								{m.project_template_position_hint()}
+							</FieldDescription>
+						</Field>
+					</div>
+					<Field>
+						<FieldLabel>{m.project_template_fields()}</FieldLabel>
+						<FieldDescription>
+							{m.project_template_fields_hint()}
+						</FieldDescription>
+						{fieldsForTemplate.length === 0 ? (
+							<p className="text-sm text-muted-foreground">
+								{m.issue_custom_fields_none()}
+							</p>
+						) : (
+							<IssueFieldInputs
+								compact
+								fields={fieldsForTemplate}
+								values={values}
+								members={members}
+								onChange={(key, value) =>
+									setValues((current) => ({ ...current, [key]: value }))
+								}
+							/>
+						)}
+					</Field>
+					<Field>
+						<FieldLabel htmlFor="template-body">
+							{m.project_template_body()}
+						</FieldLabel>
+						<MarkdownEditor
+							id="template-body"
+							value={body}
+							ariaLabel={m.project_template_body()}
+							placeholder={m.issue_body_placeholder()}
+							maxLength={20_000}
+							rows={6}
+							onChange={setBody}
+						/>
+					</Field>
+					{error && (
+						<p role="alert" className="text-sm text-destructive">
+							{error}
+						</p>
+					)}
+					<DialogFooter>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={busy}
+							onClick={close}
+						>
+							{m.cancel()}
+						</Button>
+						<Button type="submit" disabled={busy}>
+							{m.save()}
+						</Button>
+					</DialogFooter>
+				</form>
+			</DialogContent>
+		</Dialog>
 	);
 }

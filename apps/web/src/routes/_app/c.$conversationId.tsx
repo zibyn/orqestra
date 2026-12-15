@@ -41,6 +41,7 @@ import {
 	type ReactNode,
 	useContext,
 	useEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react";
@@ -287,6 +288,35 @@ function ConversationView() {
 			};
 		},
 	});
+	// a private Project Conversation offers only the Skills its Project Agent Config allows
+	const agentConfig = useQuery({
+		queryKey: [
+			"project-agent-config",
+			conversation.contextProjectId,
+			conversation.agentId,
+		],
+		enabled: !!conversation.contextProjectId && !!conversation.agentId,
+		queryFn: () =>
+			ok(
+				api()
+					.api.projects({ id: conversation.contextProjectId as string })
+					.agents({ agentId: conversation.agentId as string })
+					.config.get(),
+			),
+	});
+	const allowedSkillIds = agentConfig.data?.allowedSkillIds;
+	const composerAgents = useMemo(() => {
+		if (!allowedSkillIds) return agents;
+		const allowed = new Set(allowedSkillIds);
+		return agents.map((agent) =>
+			agent.id === conversation.agentId
+				? {
+						...agent,
+						skills: agent.skills.filter((skill) => allowed.has(skill.name)),
+					}
+				: agent,
+		);
+	}, [agents, conversation.agentId, allowedSkillIds]);
 	// kept on close so the panel keeps its content while it slides out
 	const [panel, setPanel] = useState<{
 		run: SubagentTranscript;
@@ -526,11 +556,11 @@ function ConversationView() {
 						<Composer
 							// remount when the Conversation changes so picks don't leak between them
 							key={conversation.id}
-							agents={agents}
+							agents={composerAgents}
 							// null only for a Subagent's Conversation, which is read-only and shows no Composer
 							agentId={conversation.agentId ?? ""}
 							// only worth naming when the User had others to pick from
-							manyAgents={agents.filter((a) => a.pickable).length > 1}
+							manyAgents={composerAgents.filter((a) => a.pickable).length > 1}
 							references={
 								conversation.private ? referenceOptions.data : undefined
 							}

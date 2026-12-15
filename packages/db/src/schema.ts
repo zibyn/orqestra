@@ -277,6 +277,8 @@ export const issue = pgTable(
 		parentId: uuid("parent_id").references((): AnyPgColumn => issue.id, {
 			onDelete: "set null",
 		}),
+		// the optional human Lead: a User Member of the Project, not a permission; null when none
+		leadUserId: text("lead_user_id"),
 		// no cascade: a Type in use cannot be deleted
 		typeId: uuid("type_id")
 			.notNull()
@@ -318,6 +320,7 @@ export const issue = pgTable(
 		check("issue_body_length", sql`char_length(${table.body}) <= 20000`),
 		check("issue_parent_not_self", sql`${table.parentId} <> ${table.id}`),
 		index("issue_parent_idx").on(table.projectId, table.parentId),
+		index("issue_lead_idx").on(table.projectId, table.leadUserId),
 		index("issue_project_idx").on(
 			table.projectId,
 			table.statusId,
@@ -449,6 +452,7 @@ export type ProjectEventKind =
 	| "issue_created"
 	| "issue_deleted"
 	| "status_changed"
+	| "issue_lead_changed"
 	| "issue_participant_added"
 	| "issue_participant_removed"
 	| "issue_parent_changed"
@@ -460,7 +464,23 @@ export type ProjectEventKind =
 	| "run_ended"
 	| "member_added"
 	| "member_removed"
-	| "member_role_changed";
+	| "member_role_changed"
+	| "project_update_posted"
+	| "project_update_edited"
+	| "project_update_deleted"
+	| "agent_config_changed";
+
+/** How a Project Update says the Project is doing. */
+export type ProjectUpdateHealth = "on_track" | "at_risk" | "off_track";
+
+/** How a Project Agent Member should approach actions in Runs within this Project; guidance only. */
+export type ProjectAgentRunMode =
+	| "plan_first"
+	| "ask_sensitive"
+	| "auto_until_review";
+
+/** Who a saved Issue view is for: everyone in the Project, or just its owner. */
+export type ProjectViewScope = "shared" | "personal";
 
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
@@ -572,6 +592,10 @@ export const conversation = pgTable(
 			.where(
 				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
 			),
+		// the global Agents page's top-level Agent sessions, newest first
+		index("conversation_agent_idx")
+			.on(table.updatedAt.desc(), table.id.desc())
+			.where(sql`${table.parentId} is null and ${table.agentId} is not null`),
 	],
 );
 
@@ -869,7 +893,7 @@ export const projectEvent = pgTable(
 		actorId: text("actor_id").notNull(),
 		kind: text("kind").$type<ProjectEventKind>().notNull(),
 		subjectKind: text("subject_kind")
-			.$type<"issue" | "link" | "member">()
+			.$type<"issue" | "link" | "member" | "project_update">()
 			.notNull(),
 		subjectId: text("subject_id").notNull(),
 		payload: jsonb("payload").default({}).notNull(),
@@ -885,18 +909,20 @@ export const projectEvent = pgTable(
 		check(
 			"project_event_kind",
 			sql`${table.kind} in (
-				'issue_created', 'issue_deleted', 'status_changed',
+				'issue_created', 'issue_deleted', 'status_changed', 'issue_lead_changed',
 				'issue_participant_added', 'issue_participant_removed',
 				'issue_parent_changed',
 				'issue_relation_added', 'issue_relation_removed',
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
-				'member_added', 'member_removed', 'member_role_changed'
+				'member_added', 'member_removed', 'member_role_changed',
+				'project_update_posted', 'project_update_edited', 'project_update_deleted',
+				'agent_config_changed'
 			)`,
 		),
 		check(
 			"project_event_subject_kind",
-			sql`${table.subjectKind} in ('issue', 'link', 'member')`,
+			sql`${table.subjectKind} in ('issue', 'link', 'member', 'project_update')`,
 		),
 		index("project_event_project_idx").on(
 			table.projectId,
@@ -906,6 +932,190 @@ export const projectEvent = pgTable(
 		index("project_event_subject_idx").on(
 			table.subjectKind,
 			table.subjectId,
+			table.createdAt,
+		),
+	],
+);
+
+// A Project's status update: health and Markdown, editable and deletable by its creator; separate from an Issue's Status
+export const projectUpdate = pgTable(
+	"project_update",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		authorUserId: text("author_user_id").notNull(),
+		health: text("health").$type<ProjectUpdateHealth>().notNull(),
+		body: text("body").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"project_update_health",
+			sql`${table.health} in ('on_track', 'at_risk', 'off_track')`,
+		),
+		check(
+			"project_update_body_length",
+			sql`char_length(${table.body}) <= 20000`,
+		),
+		index("project_update_project_idx").on(
+			table.projectId,
+			table.createdAt.desc(),
+			table.id.desc(),
+		),
+	],
+);
+
+// One Agent Member's configuration inside a Project: guidance, runMode and an optional Skill subset
+export const projectAgentConfig = pgTable(
+	"project_agent_config",
+	{
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		agentId: text("agent_id").notNull(),
+		guidance: text("guidance").default("").notNull(),
+		runMode: text("run_mode")
+			.$type<ProjectAgentRunMode>()
+			.default("ask_sensitive")
+			.notNull(),
+		// null: inherit every Skill the Agent Definition allows
+		allowedSkillIds: jsonb("allowed_skill_ids").$type<string[] | null>(),
+		updatedByUserId: text("updated_by_user_id").notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.projectId, table.agentId] }),
+		check(
+			"project_agent_config_guidance_length",
+			sql`char_length(${table.guidance}) <= 20000`,
+		),
+		check(
+			"project_agent_config_run_mode",
+			sql`${table.runMode} in ('plan_first', 'ask_sensitive', 'auto_until_review')`,
+		),
+		check(
+			"project_agent_config_allowed_skill_ids",
+			sql`${table.allowedSkillIds} is null or jsonb_typeof(${table.allowedSkillIds}) = 'array'`,
+		),
+	],
+);
+
+// A named saved view of a Project's Issues: shared with every Member or personal to its owner
+export const projectView = pgTable(
+	"project_view",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		name: text("name").notNull(),
+		scope: text("scope").$type<ProjectViewScope>().notNull(),
+		// the owner of a personal view; null for a shared one
+		ownerUserId: text("owner_user_id"),
+		config: jsonb("config").$type<Record<string, unknown>>().notNull(),
+		position: integer("position").default(0).notNull(),
+		isDefault: boolean("is_default").default(false).notNull(),
+		createdByUserId: text("created_by_user_id").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"project_view_name_length",
+			sql`char_length(${table.name}) between 1 and 60`,
+		),
+		check("project_view_scope", sql`${table.scope} in ('shared', 'personal')`),
+		check(
+			"project_view_owner",
+			sql`(${table.scope} = 'personal' and ${table.ownerUserId} is not null) or (${table.scope} = 'shared' and ${table.ownerUserId} is null)`,
+		),
+		check(
+			"project_view_config_object",
+			sql`jsonb_typeof(${table.config}) = 'object'`,
+		),
+		// at most one default per Project for shared views, and one per User for personal ones
+		uniqueIndex("project_view_one_default")
+			.on(table.projectId, table.scope, sql`coalesce(${table.ownerUserId}, '')`)
+			.where(sql`${table.isDefault}`),
+		index("project_view_project_idx").on(
+			table.projectId,
+			table.scope,
+			table.ownerUserId,
+			table.position,
+		),
+	],
+);
+
+// A Project-defined prefill for new Issues: default Type, Status, priority, Field values and body
+export const issueTemplate = pgTable(
+	"issue_template",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		projectId: uuid("project_id")
+			.notNull()
+			.references(() => project.id, { onDelete: "cascade" }),
+		name: text("name").notNull(),
+		// a deleted Type or Status clears the template's reference rather than deleting the template
+		typeId: uuid("type_id").references(() => issueType.id, {
+			onDelete: "set null",
+		}),
+		statusId: uuid("status_id").references(() => issueStatus.id, {
+			onDelete: "set null",
+		}),
+		priority: text("priority").$type<IssuePriority>(),
+		// Field defaults keyed by Field key; keys of deleted Fields are ignored on apply
+		fieldValues: jsonb("field_values")
+			.$type<Record<string, unknown>>()
+			.default({})
+			.notNull(),
+		body: text("body").default("").notNull(),
+		position: integer("position").default(0).notNull(),
+		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
+		createdById: text("created_by_id").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		check(
+			"issue_template_name_length",
+			sql`char_length(${table.name}) between 1 and 60`,
+		),
+		check(
+			"issue_template_priority",
+			sql`${table.priority} is null or ${table.priority} in ('low', 'normal', 'high', 'urgent')`,
+		),
+		check(
+			"issue_template_body_length",
+			sql`char_length(${table.body}) <= 20000`,
+		),
+		check(
+			"issue_template_field_values_object",
+			sql`jsonb_typeof(${table.fieldValues}) = 'object'`,
+		),
+		check(
+			"issue_template_created_by_kind",
+			sql`${table.createdByKind} in ('user', 'agent')`,
+		),
+		index("issue_template_project_idx").on(
+			table.projectId,
+			table.position,
 			table.createdAt,
 		),
 	],

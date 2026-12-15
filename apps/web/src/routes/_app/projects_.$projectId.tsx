@@ -19,6 +19,7 @@ import { LibraryFiles } from "#/components/LibraryFiles";
 import { NewIssueDialog } from "#/components/NewIssueDialog";
 import { ProjectActivity } from "#/components/ProjectActivity";
 import { ProjectBriefPage } from "#/components/ProjectBriefPage";
+import { ProjectOverview } from "#/components/ProjectOverview";
 import {
 	ProjectSettings,
 	type SettingsSection,
@@ -44,6 +45,7 @@ import {
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
+import { ViewTabs } from "#/components/ViewTabs";
 import { api, ok } from "#/lib/api";
 import type { IssueListSummary, TypeFields } from "#/lib/issues";
 import {
@@ -61,6 +63,8 @@ import {
 	moveHighlight,
 	orderIssues,
 	parseIssueView,
+	patchIssueView,
+	resolveIssueView,
 } from "#/lib/project-view";
 import { errorText } from "#/lib/save-errors";
 import { cn } from "#/lib/utils";
@@ -73,7 +77,7 @@ const isSettingsSection = (value: unknown): value is SettingsSection =>
 	settingsSections.includes(value as SettingsSection);
 
 /**
- * The `tab` search contract. The five content tabs are Issues, Brief, Chats, Activity and Files;
+ * The `tab` search contract. The six content tabs are Overview, Issues, Brief, Chats, Activity and Files;
  * Settings is a separate view. Old links map onto it: conversations opens Chats, members/statuses/settings
  * open Settings, and the old Settings Brief section opens the Brief tab.
  */
@@ -93,6 +97,7 @@ function parseTab(search: Record<string, unknown>): {
 		};
 	}
 	if (
+		value === "overview" ||
 		value === "issues" ||
 		value === "brief" ||
 		value === "chats" ||
@@ -121,23 +126,41 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const projectConversations = await ok(
 			api().api.projects({ id: params.projectId }).conversations.get(),
 		);
-		const [members, issuePage, activity, statuses, types, fields] =
-			await Promise.all([
-				ok(api().api.projects({ id: params.projectId }).members.get()),
-				ok(
-					api()
-						.api.projects({ id: params.projectId })
-						.issues.get({ query: { limit: 100 } }),
-				),
-				ok(
-					api()
-						.api.projects({ id: params.projectId })
-						.activity.get({ query: { limit: 100 } }),
-				),
-				ok(api().api.projects({ id: params.projectId }).statuses.get()),
-				ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
-				ok(api().api.projects({ id: params.projectId }).fields.get()),
-			]);
+		const [
+			members,
+			issuePage,
+			activity,
+			statuses,
+			types,
+			fields,
+			updatePage,
+			stats,
+			views,
+			templates,
+		] = await Promise.all([
+			ok(api().api.projects({ id: params.projectId }).members.get()),
+			ok(
+				api()
+					.api.projects({ id: params.projectId })
+					.issues.get({ query: { limit: 100 } }),
+			),
+			ok(
+				api()
+					.api.projects({ id: params.projectId })
+					.activity.get({ query: { limit: 100 } }),
+			),
+			ok(api().api.projects({ id: params.projectId }).statuses.get()),
+			ok(api().api.projects({ id: params.projectId })["issue-types"].get()),
+			ok(api().api.projects({ id: params.projectId }).fields.get()),
+			ok(
+				api()
+					.api.projects({ id: params.projectId })
+					.updates.get({ query: { limit: 50 } }),
+			),
+			ok(api().api.projects({ id: params.projectId }).stats.get()),
+			ok(api().api.projects({ id: params.projectId }).views.get()),
+			ok(api().api.projects({ id: params.projectId })["issue-templates"].get()),
+		]);
 		const typeFieldLists = await Promise.all(
 			types.map((type) =>
 				ok(
@@ -151,17 +174,37 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const typeFields: TypeFields = Object.fromEntries(
 			types.map((type, index) => [type.id, typeFieldLists[index]]),
 		);
+		const agentConfigEntries = await Promise.all(
+			members
+				.filter((member) => member.actorKind === "agent")
+				.map(async (member) => {
+					const config = await ok(
+						api()
+							.api.projects({ id: params.projectId })
+							.agents({ agentId: member.actorId })
+							.config.get(),
+					);
+					return [member.actorId, config] as const;
+				}),
+		);
+		const agentConfigs = Object.fromEntries(agentConfigEntries);
 		const issues: IssueListSummary[] = issuePage.issues;
 		return {
 			project: project.data,
 			projectConversations,
 			members,
+			agentConfigs,
 			issues,
 			activity: activity.events,
 			statuses,
 			types,
 			fields,
 			typeFields,
+			updates: updatePage.updates,
+			updatesNext: updatePage.next,
+			issueStats: stats.issues,
+			views,
+			templates,
 		};
 	},
 	component: ProjectView,
@@ -180,12 +223,18 @@ function ProjectView() {
 		project,
 		projectConversations,
 		members,
+		agentConfigs,
 		issues,
 		activity,
 		statuses,
 		types,
 		fields,
 		typeFields,
+		updates,
+		updatesNext,
+		issueStats,
+		views,
+		templates,
 	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
 	const { agents } = app.useLoaderData();
@@ -199,7 +248,7 @@ function ProjectView() {
 	const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(
 		null,
 	);
-	const issueView = parseIssueView(search);
+	const issueView = resolveIssueView(search, views, user.id);
 	// the Issue overlay covers the list and owns j/k and Esc while it is open
 	const overlayOpen = useRouterState({
 		select: (state) =>
@@ -210,15 +259,45 @@ function ProjectView() {
 	const setIssueView = useCallback(
 		(patch: Partial<IssueView>) => {
 			setHighlightedIssueId(null);
+			const next = patchIssueView(issueView, patch);
 			void routeNavigate({
 				search: (prev) => ({
 					tab: prev.tab,
 					section: prev.section,
-					...issueViewSearch({ ...parseIssueView(prev), ...patch }),
+					...issueViewSearch(next),
+				}),
+			});
+		},
+		[routeNavigate, issueView],
+	);
+	// selecting a built-in or saved view replaces the whole view rather than patching it
+	const selectIssueView = useCallback(
+		(next: IssueView) => {
+			setHighlightedIssueId(null);
+			const target = { ...next };
+			if (!target.savedViewId) delete target.savedViewId;
+			if (target.statusTypes === undefined) delete target.statusTypes;
+			void routeNavigate({
+				search: (prev) => ({
+					tab: prev.tab,
+					section: prev.section,
+					...issueViewSearch(target),
 				}),
 			});
 		},
 		[routeNavigate],
+	);
+	const clearFilters = useCallback(
+		() =>
+			setIssueView({
+				type: null,
+				status: null,
+				statusTypes: undefined,
+				priority: null,
+				person: "all",
+				q: "",
+			}),
+		[setIssueView],
 	);
 
 	const canWrite = project.state === "active" && project.myRole !== "viewer";
@@ -449,6 +528,7 @@ function ProjectView() {
 									variant="outline"
 									size="icon"
 									aria-label={m.project_settings()}
+									nativeButton={false}
 									render={
 										<Link
 											to="/projects/$projectId"
@@ -469,12 +549,15 @@ function ProjectView() {
 							section={section}
 							canWrite={canWrite}
 							agents={agents}
+							agentConfigs={agentConfigs}
 							currentUserId={user.id}
 							members={members}
 							statuses={statuses}
 							types={types}
 							fields={fields}
 							typeFields={typeFields}
+							views={views}
+							templates={templates}
 						/>
 					) : (
 						<>
@@ -508,9 +591,26 @@ function ProjectView() {
 								className={cn(
 									tab === "issues" || tab === "files"
 										? "w-full"
-										: "mx-auto w-full max-w-4xl",
+										: tab === "overview"
+											? "mx-auto w-full max-w-5xl"
+											: "mx-auto w-full max-w-4xl",
 								)}
 							>
+								{tab === "overview" && (
+									<ProjectOverview
+										project={project}
+										updates={updates}
+										updatesNext={updatesNext}
+										issueStats={issueStats}
+										members={members}
+										activity={activity}
+										issues={issues}
+										canWrite={canWrite}
+										currentUserId={user.id}
+										onNewIssue={openCreateIssue}
+									/>
+								)}
+
 								{tab === "brief" && (
 									<ProjectBriefPage
 										projectId={project.id}
@@ -530,6 +630,15 @@ function ProjectView() {
 
 								{tab === "issues" && (
 									<section className="flex flex-col gap-4">
+										<ViewTabs
+											projectId={project.id}
+											views={views}
+											view={issueView}
+											canWriteShared={canWrite}
+											canManagePersonal={project.state === "active"}
+											currentUserId={user.id}
+											onSelectView={selectIssueView}
+										/>
 										<div className="flex flex-wrap items-start gap-2">
 											<IssueFilters
 												view={issueView}
@@ -548,11 +657,22 @@ function ProjectView() {
 													<EmptyTitle>{m.issue_none()}</EmptyTitle>
 												</EmptyHeader>
 											</Empty>
-										) : orderedIssues.length === 0 ? (
+										) : filteredIssues.length === 0 ? (
 											<Empty>
 												<EmptyHeader>
-													<EmptyTitle>{m.issue_no_match()}</EmptyTitle>
+													<EmptyTitle>
+														{m.issue_hidden_by_display_options({
+															count: issues.length,
+														})}
+													</EmptyTitle>
 												</EmptyHeader>
+												<Button
+													variant="outline"
+													size="sm"
+													onClick={clearFilters}
+												>
+													{m.issue_show_options()}
+												</Button>
 											</Empty>
 										) : issueView.view === "board" ? (
 											<IssueBoard
@@ -628,6 +748,7 @@ function ProjectView() {
 				members={members}
 				issues={issues}
 				currentUserId={user.id}
+				templates={templates}
 				onCreated={(issueId) => {
 					setNewIssue(false);
 					// the overlay reads the list from this layout, so refresh it for the new Issue's position

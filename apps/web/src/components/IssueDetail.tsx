@@ -11,16 +11,19 @@ import {
 	CircleXIcon,
 	CornerDownRightIcon,
 	LinkIcon,
+	Loader2Icon,
 	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { MessageResponse } from "#/components/ai-elements/message";
 import { IssueTimeline } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { Links } from "#/components/Links";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
+import { Badge } from "#/components/ui/badge";
 import {
 	Breadcrumb,
 	BreadcrumbItem,
@@ -30,10 +33,18 @@ import {
 	BreadcrumbSeparator,
 } from "#/components/ui/breadcrumb";
 import { Button } from "#/components/ui/button";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuGroup,
+	DropdownMenuItem,
+	DropdownMenuLabel,
+	DropdownMenuTrigger,
+} from "#/components/ui/dropdown-menu";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { api, ok } from "#/lib/api";
-import type { CommentPage } from "#/lib/comments";
+import { type CommentPage, questionAnswerMentions } from "#/lib/comments";
 import {
 	editorDraft,
 	fieldErrorKeys,
@@ -42,12 +53,15 @@ import {
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
+	agentStatusLabels,
 	dueDateParam,
 	type IssueDetail,
 	type IssueListSummary,
 	type IssueRelationKind,
 	type IssueType,
+	issueAgentStatus,
 	issueErrorText,
+	memberLabel,
 	type ProjectMember,
 	type ProjectStatus,
 	type TypeField,
@@ -130,6 +144,10 @@ export function IssueDetailView({
 	const [saveError, setSaveError] = useState("");
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
 	const [missingFields, setMissingFields] = useState<TypeField[]>([]);
+	const [leadBusy, setLeadBusy] = useState(false);
+	const [leadError, setLeadError] = useState("");
+	const [answering, setAnswering] = useState<string | null>(null);
+	const [answerError, setAnswerError] = useState("");
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
 	const [relationsBusy, setRelationsBusy] = useState(false);
@@ -145,6 +163,42 @@ export function IssueDetailView({
 	const fields = typeFields[draft.typeId] ?? [];
 	const subIssues = [...detail.subIssues].sort((a, b) => a.number - b.number);
 	const issueById = new Map(issues.map((item) => [item.id, item]));
+	const agentParticipants = detail.participants.filter(
+		(participant) => participant.actorKind === "agent",
+	);
+	const agentMembers = members.filter((member) => member.actorKind === "agent");
+	const agentSummary = detail.agentSummary;
+	const primaryAgentId =
+		agentSummary?.agentId ??
+		comments.agent?.id ??
+		agentParticipants[0]?.actorId ??
+		null;
+	const primaryAgent = primaryAgentId
+		? {
+				id: primaryAgentId,
+				name:
+					memberName(members, "agent", primaryAgentId) ||
+					agentParticipants.find(
+						(participant) => participant.actorId === primaryAgentId,
+					)?.name ||
+					(comments.agent?.id === primaryAgentId
+						? comments.agent.name
+						: null) ||
+					primaryAgentId,
+			}
+		: null;
+	const agentStatus = agentSummary
+		? issueAgentStatus(agentSummary)
+		: issueAgentStatus(comments);
+	const waitingQuestion = agentSummary?.awaitingReply
+		? agentSummary.question
+		: null;
+	const failureText =
+		agentStatus === "failed" && agentSummary?.failure
+			? agentSummary.failure === "spending_limit"
+				? m.run_failed_spending_limit()
+				: m.run_failed()
+			: "";
 
 	const updateDraft = useCallback((next: IssueDraft) => {
 		draftRef.current = next;
@@ -327,6 +381,22 @@ export function IssueDetailView({
 		};
 	}, []);
 
+	// an Inbox Question row opens here with #issue-question: focus the Question, else the discussion
+	useEffect(() => {
+		if (window.location.hash !== "#issue-question") return;
+		const question = document.getElementById("issue-question");
+		if (question) {
+			question.scrollIntoView({ block: "start" });
+			question.focus({ preventScroll: true });
+			return;
+		}
+		const section = document.getElementById("issue-discussion");
+		section?.scrollIntoView({ block: "start" });
+		section
+			?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
+			?.focus({ preventScroll: true });
+	}, []);
+
 	// Esc closes the overlay; j/k and the arrows walk the current filtered order while focus is not in a field
 	useEffect(() => {
 		function onKeyDown(event: KeyboardEvent) {
@@ -402,6 +472,58 @@ export function IssueDetailView({
 		} catch (e) {
 			setError(issueErrorText(e));
 			setBusy(false);
+		}
+	}
+
+	async function changeLead(leadUserId: string | null) {
+		if ((issue.leadUserId ?? null) === leadUserId) return;
+		setLeadBusy(true);
+		setLeadError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.patch({ leadUserId }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setLeadError(issueErrorText(e));
+		} finally {
+			setLeadBusy(false);
+		}
+	}
+
+	function openDiscussion() {
+		const section = document.getElementById("issue-discussion");
+		section?.scrollIntoView({ behavior: "smooth", block: "start" });
+		section
+			?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
+			?.focus({ preventScroll: true });
+	}
+
+	// an answer goes through the same comment endpoint as the discussion composer
+	async function answerQuestion(text: string) {
+		if (!canWrite || answering !== null) return;
+		setAnswering(text);
+		setAnswerError("");
+		try {
+			await ok(
+				api()
+					.api.projects({ id: project.id })
+					.issues({ issueId: issue.id })
+					.comments.post({
+						text,
+						mentions: questionAnswerMentions(
+							detail.agentSummary?.agentId ?? comments.agent?.id,
+						),
+					}),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setAnswerError(issueErrorText(e));
+		} finally {
+			setAnswering(null);
 		}
 	}
 
@@ -645,6 +767,118 @@ export function IssueDetailView({
 					{error && <FieldError>{error}</FieldError>}
 				</header>
 
+				{primaryAgent && (
+					<div className="flex flex-col gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-sm">
+						<div className="flex flex-wrap items-center gap-2">
+							<BotIcon className="size-4 shrink-0" />
+							<span className="font-medium">{primaryAgent.name}</span>
+							<Badge
+								variant="outline"
+								title={m.issue_agent_status_title()}
+								className="gap-1.5"
+							>
+								<span
+									className={cn(
+										"size-1.5 rounded-full",
+										agentStatus === "running"
+											? "animate-pulse bg-signal"
+											: agentStatus === "failed"
+												? "bg-destructive"
+												: agentStatus === "waiting"
+													? "bg-amber-500"
+													: "bg-muted-foreground/50",
+									)}
+								/>
+								{agentStatusLabels[agentStatus]()}
+							</Badge>
+							{failureText && (
+								<span className="text-xs text-destructive">{failureText}</span>
+							)}
+							<div className="ml-auto flex items-center gap-1">
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									onClick={openDiscussion}
+								>
+									{m.issue_agent_open_discussion()}
+								</Button>
+								{canWrite && (
+									<DropdownMenu>
+										<DropdownMenuTrigger
+											render={
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													disabled={peopleBusy || agentMembers.length === 0}
+												/>
+											}
+										>
+											<BotIcon data-icon="inline-start" />
+											{m.issue_assign()}
+										</DropdownMenuTrigger>
+										<DropdownMenuContent align="end">
+											<DropdownMenuGroup>
+												<DropdownMenuLabel>
+													{m.issue_assign_agent()}
+												</DropdownMenuLabel>
+												{agentMembers.map((member) => (
+													<DropdownMenuItem
+														key={member.actorId}
+														onClick={() =>
+															void assignAgent(member.actorId, false)
+														}
+													>
+														{memberLabel(member)}
+													</DropdownMenuItem>
+												))}
+											</DropdownMenuGroup>
+										</DropdownMenuContent>
+									</DropdownMenu>
+								)}
+							</div>
+						</div>
+						{waitingQuestion && (
+							<div className="flex flex-col items-start gap-2 rounded-md border bg-background px-3 py-2">
+								<p className="text-xs font-medium text-muted-foreground">
+									{m.comment_question()}
+								</p>
+								<MessageResponse>{waitingQuestion.question}</MessageResponse>
+								{waitingQuestion.suggestions.length > 0 && (
+									<div className="flex flex-wrap items-center gap-2">
+										<span className="text-xs text-muted-foreground">
+											{m.comment_suggested_replies()}
+										</span>
+										{waitingQuestion.suggestions.map((suggestion, i) => (
+											<Button
+												// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+												key={`${suggestion}-${i}`}
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={!canWrite || answering !== null}
+												onClick={() => void answerQuestion(suggestion)}
+											>
+												{answering === suggestion && (
+													<Loader2Icon
+														data-icon="inline-start"
+														className="animate-spin"
+													/>
+												)}
+												{suggestion}
+											</Button>
+										))}
+									</div>
+								)}
+								{answerError && (
+									<p className="text-sm text-destructive">{answerError}</p>
+								)}
+							</div>
+						)}
+					</div>
+				)}
+
 				{!canWrite && (
 					<p className="rounded-lg border border-dashed px-4 py-3 text-sm text-muted-foreground">
 						{project.state !== "active"
@@ -876,6 +1110,9 @@ export function IssueDetailView({
 							activity={detail.activity}
 							members={members}
 							canWrite={canWrite}
+							answerError={answerError}
+							onAnswer={(text) => void answerQuestion(text)}
+							answering={answering}
 						/>
 					</main>
 
@@ -904,6 +1141,9 @@ export function IssueDetailView({
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
 						fieldsError={saveErrorTarget === "fields" ? saveError : ""}
 						missingFields={missingFields}
+						leadBusy={leadBusy}
+						leadError={leadError}
+						onLeadChange={(leadUserId) => void changeLead(leadUserId)}
 						peopleBusy={peopleBusy}
 						peopleError={peopleError}
 						onAddParticipant={(member) => void addParticipant(member)}

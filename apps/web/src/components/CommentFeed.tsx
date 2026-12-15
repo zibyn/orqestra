@@ -45,7 +45,9 @@ import {
 	commentAuthor,
 	commentStatus,
 	groupComments,
+	latestQuestionId,
 	mentionTargets,
+	questionState,
 	replyTarget,
 } from "#/lib/comments";
 import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
@@ -65,6 +67,7 @@ const eventLabels: Record<string, () => string> = {
 	issue_created: m.activity_issue_created,
 	issue_deleted: m.activity_issue_deleted,
 	status_changed: m.activity_status_changed,
+	issue_lead_changed: m.activity_issue_lead_changed,
 	issue_participant_added: m.activity_issue_participant_added,
 	issue_participant_removed: m.activity_issue_participant_removed,
 	issue_parent_changed: m.activity_issue_parent_changed,
@@ -89,17 +92,32 @@ function CommentItem({
 	locale,
 	conversationId,
 	onReply,
+	latestQuestion,
+	awaitingReply,
+	answering,
+	canWrite,
+	onAnswer,
 }: {
 	comment: Comment;
 	members: ProjectMember[];
 	locale: string;
 	conversationId: string | null;
 	onReply: (replyToId: number) => void;
+	latestQuestion: number | null;
+	awaitingReply: boolean;
+	answering: string | null;
+	canWrite: boolean;
+	onAnswer: (text: string) => void;
 }) {
 	const name = commentAuthor(comment, members);
 	const time = threadTime(comment.createdAt, locale);
 	const agent = comment.authorKind === "agent";
 	const activity = agent ? commentActivity(comment) : undefined;
+	const questionStatus = activity?.question
+		? questionState(comment, latestQuestion, awaitingReply)
+		: null;
+	const isLatestQuestion =
+		!!activity?.question && comment.id === latestQuestion;
 	const replyText = agent ? messageText(comment.message) : "";
 	const mentionNames = comment.mentions
 		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
@@ -123,22 +141,59 @@ function CommentItem({
 					<div className="flex w-full flex-col items-start gap-3">
 						{replyText && <MessageResponse>{replyText}</MessageResponse>}
 						{activity?.question && (
-							<div className="flex flex-col items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2">
-								<p className="text-xs font-medium text-muted-foreground">
-									{m.comment_question()}
-								</p>
+							<div
+								id={isLatestQuestion ? "issue-question" : undefined}
+								tabIndex={isLatestQuestion ? -1 : undefined}
+								className="flex flex-col items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2 outline-none"
+							>
+								<div className="flex flex-wrap items-center gap-2">
+									<p className="text-xs font-medium text-muted-foreground">
+										{m.comment_question()}
+									</p>
+									{questionStatus && (
+										<Badge
+											variant={
+												questionStatus === "waiting" ? "default" : "outline"
+											}
+										>
+											{questionStatus === "waiting"
+												? m.comment_question_waiting()
+												: m.comment_question_answered()}
+										</Badge>
+									)}
+								</div>
 								<MessageResponse>{activity.question.question}</MessageResponse>
 								{(activity.question.suggestions?.length ?? 0) > 0 && (
 									<div className="flex flex-wrap items-center gap-2">
 										<span className="text-xs text-muted-foreground">
 											{m.comment_suggested_replies()}
 										</span>
-										{activity.question.suggestions?.map((suggestion, i) => (
-											// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
-											<Badge key={`${suggestion}-${i}`} variant="outline">
-												{suggestion}
-											</Badge>
-										))}
+										{activity.question.suggestions?.map((suggestion, i) =>
+											questionStatus === "waiting" ? (
+												<Button
+													// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+													key={`${suggestion}-${i}`}
+													type="button"
+													variant="outline"
+													size="sm"
+													disabled={!canWrite || answering !== null}
+													onClick={() => onAnswer(suggestion)}
+												>
+													{answering === suggestion && (
+														<Loader2Icon
+															data-icon="inline-start"
+															className="animate-spin"
+														/>
+													)}
+													{suggestion}
+												</Button>
+											) : (
+												// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+												<Badge key={`${suggestion}-${i}`} variant="outline">
+													{suggestion}
+												</Badge>
+											),
+										)}
 									</div>
 								)}
 							</div>
@@ -230,6 +285,9 @@ export function IssueTimeline({
 	activity,
 	members,
 	canWrite,
+	onAnswer,
+	answering = null,
+	answerError,
 }: {
 	projectId: string;
 	issueId: string;
@@ -237,6 +295,9 @@ export function IssueTimeline({
 	activity: IssueEvent[];
 	members: ProjectMember[];
 	canWrite: boolean;
+	onAnswer: (text: string) => void;
+	answering?: string | null;
+	answerError?: string;
 }) {
 	const router = useRouter();
 	const locale = getLocale();
@@ -255,6 +316,7 @@ export function IssueTimeline({
 		activity,
 	);
 	const status = commentStatus(page);
+	const latestQuestion = latestQuestionId(comments);
 
 	// a page from the loader keeps the history loaded so far; the Issue's key remounts this for another Issue
 	useEffect(() => {
@@ -305,7 +367,7 @@ export function IssueTimeline({
 	}
 
 	return (
-		<section className="flex flex-col gap-4">
+		<section id="issue-discussion" className="flex flex-col gap-4">
 			<h2 className="text-sm font-medium text-muted-foreground">
 				{m.issue_activity()}
 			</h2>
@@ -367,6 +429,11 @@ export function IssueTimeline({
 								locale={locale}
 								conversationId={page.conversationId}
 								onReply={setReplyToId}
+								latestQuestion={latestQuestion}
+								awaitingReply={page.awaitingReply}
+								answering={answering}
+								canWrite={canWrite}
+								onAnswer={onAnswer}
 							/>
 							{threadById.get(item.comment.id)?.replies.length ? (
 								<div className="ml-6 flex flex-col gap-4 border-l pl-4">
@@ -378,6 +445,11 @@ export function IssueTimeline({
 											locale={locale}
 											conversationId={page.conversationId}
 											onReply={setReplyToId}
+											latestQuestion={latestQuestion}
+											awaitingReply={page.awaitingReply}
+											answering={answering}
+											canWrite={canWrite}
+											onAnswer={onAnswer}
 										/>
 									))}
 								</div>
@@ -405,6 +477,7 @@ export function IssueTimeline({
 					)}
 				</p>
 			)}
+			{answerError && <p className="text-sm text-destructive">{answerError}</p>}
 			{canWrite ? (
 				<CommentComposer
 					projectId={projectId}

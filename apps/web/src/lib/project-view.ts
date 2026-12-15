@@ -4,6 +4,7 @@ import type {
 	IssuePriority,
 	ProjectMember,
 	ProjectStatus,
+	StatusType,
 } from "./issues";
 import { priorityLabels } from "./issues";
 import { memberName } from "./threads";
@@ -26,10 +27,13 @@ export type IssueView = {
 	order: IssueOrdering;
 	type: string | null;
 	status: string | null;
+	statusTypes?: StatusType[];
 	priority: IssuePriority | null;
 	person: IssuePersonFilter;
 	q: string;
 	display: IssueDisplayProperty[];
+	/** The selected saved view, if any; the URL carries only its id. */
+	savedViewId?: string | null;
 };
 
 /** The non-default Issue view params written to the URL. */
@@ -39,10 +43,12 @@ export type IssueViewSearch = {
 	order?: IssueOrdering;
 	type?: string;
 	status?: string;
+	statusTypes?: string;
 	priority?: IssuePriority;
 	person?: IssuePersonFilter;
 	q?: string;
 	display?: string;
+	viewId?: string;
 };
 
 /** The row properties Display options offers, in the order rows show them. */
@@ -53,6 +59,8 @@ export const issueDisplayProperties: IssueDisplayProperty[] = [
 	"links",
 	"updated",
 ];
+
+const statusTypeOrder: StatusType[] = ["todo", "active", "done", "canceled"];
 
 const issueViewDefaults: IssueView = {
 	view: "board",
@@ -99,12 +107,28 @@ function displayParam(value: unknown): IssueDisplayProperty[] | undefined {
 	return display.length ? display : undefined;
 }
 
+/** The Status types in canonical order; absent when the param is absent or has no known type. */
+function statusTypesParam(value: unknown): StatusType[] | undefined {
+	if (typeof value !== "string") return undefined;
+	const requested = value
+		.split(",")
+		.map((item) => item.trim())
+		.filter(Boolean);
+	if (requested.length === 0) return [];
+	const statusTypes = statusTypeOrder.filter((type) =>
+		requested.includes(type),
+	);
+	return statusTypes.length ? statusTypes : undefined;
+}
+
 /** Reads the Issue view params, falling back for absent or invalid values. */
 export function parseIssueView(search: Record<string, unknown>): IssueView {
 	const rawDisplay =
 		typeof search.display === "string" ? search.display : undefined;
 	const display = displayParam(rawDisplay);
-	return {
+	const statusTypes = statusTypesParam(search.statusTypes);
+	const savedViewId = textParam(search.viewId);
+	const view: IssueView = {
 		view:
 			oneOf(search.view, ["list", "board"] as const) ?? issueViewDefaults.view,
 		group:
@@ -125,16 +149,22 @@ export function parseIssueView(search: Record<string, unknown>): IssueView {
 		// an explicit empty list means "show none"; an absent or unknown list falls back to all
 		display: display ?? [...issueViewDefaults.display],
 	};
+	if (statusTypes !== undefined) view.statusTypes = statusTypes;
+	if (savedViewId) view.savedViewId = savedViewId;
+	return view;
 }
 
 /** The Issue view params that differ from the defaults, so the URL stays clean. */
 export function issueViewSearch(view: IssueView): IssueViewSearch {
+	if (view.savedViewId) return { viewId: view.savedViewId };
 	const search: IssueViewSearch = {};
 	if (view.view !== issueViewDefaults.view) search.view = view.view;
 	if (view.group !== issueViewDefaults.group) search.group = view.group;
 	if (view.order !== issueViewDefaults.order) search.order = view.order;
 	if (view.type) search.type = view.type;
 	if (view.status) search.status = view.status;
+	if (view.statusTypes !== undefined)
+		search.statusTypes = view.statusTypes.join(",");
 	if (view.priority) search.priority = view.priority;
 	if (view.person !== issueViewDefaults.person) search.person = view.person;
 	if (view.q) search.q = view.q;
@@ -146,6 +176,231 @@ export function issueViewSearch(view: IssueView): IssueViewSearch {
 	)
 		search.display = view.display.join(",");
 	return search;
+}
+
+/**
+ * Applies a filter, search or display change to the current view. Any change leaves a saved or built-in
+ * view so the URL carries the resolved settings as custom view params, unless the patch explicitly
+ * selects another saved view id.
+ */
+export function patchIssueView(
+	view: IssueView,
+	patch: Partial<IssueView>,
+): IssueView {
+	const next = { ...view, ...patch };
+	if (!("savedViewId" in patch) || !next.savedViewId) delete next.savedViewId;
+	if (next.statusTypes === undefined) delete next.statusTypes;
+	return next;
+}
+
+/** A saved view's configuration as the api stores it. */
+export type ProjectViewConfig = {
+	view: IssueViewMode;
+	group: IssueGrouping;
+	order: IssueOrdering;
+	typeId: string | null;
+	statusId: string | null;
+	statusTypes?: StatusType[];
+	priority: IssuePriority | null;
+	person: IssuePersonFilter;
+	q: string;
+	display: IssueDisplayProperty[];
+};
+
+/** A saved view as the Issues page needs it. */
+export type SavedIssueView = {
+	id: string;
+	scope: "shared" | "personal";
+	ownerUserId: string | null;
+	isDefault: boolean;
+	config: ProjectViewConfig;
+};
+
+export type BuiltInViewId = "all" | "active" | "my-items" | "my-agents";
+
+export type BuiltInIssueView = {
+	id: BuiltInViewId;
+	label: () => string;
+	config: ProjectViewConfig;
+};
+
+const defaultViewConfig = (): ProjectViewConfig => ({
+	view: issueViewDefaults.view,
+	group: issueViewDefaults.group,
+	order: issueViewDefaults.order,
+	typeId: null,
+	statusId: null,
+	priority: null,
+	person: issueViewDefaults.person,
+	q: "",
+	display: [...issueViewDefaults.display],
+});
+
+/** The built-in views computed in the web, with the same config shape as saved views. */
+export const builtInViews: BuiltInIssueView[] = [
+	{ id: "all", label: m.project_view_all, config: defaultViewConfig() },
+	{
+		id: "active",
+		label: m.project_view_active,
+		config: { ...defaultViewConfig(), statusTypes: ["todo", "active"] },
+	},
+	{
+		id: "my-items",
+		label: m.project_view_my_items,
+		config: { ...defaultViewConfig(), person: "me" },
+	},
+	{
+		id: "my-agents",
+		label: m.project_view_my_agents,
+		config: { ...defaultViewConfig(), person: "my-agents" },
+	},
+];
+
+const canonicalStatusTypes = (types: StatusType[] | undefined) =>
+	types === undefined
+		? undefined
+		: statusTypeOrder.filter((type) => types.includes(type));
+
+const canonicalDisplay = (display: IssueDisplayProperty[] | undefined) =>
+	display === undefined
+		? [...issueViewDefaults.display]
+		: issueDisplayProperties.filter((property) => display.includes(property));
+
+/** Maps a saved view config to the Issue view the page renders. */
+export function issueViewFromConfig(config: ProjectViewConfig): IssueView {
+	const view: IssueView = {
+		view: config.view,
+		group: config.group,
+		order: config.order,
+		type: config.typeId ?? null,
+		status: config.statusId ?? null,
+		priority: config.priority ?? null,
+		person: config.person ?? issueViewDefaults.person,
+		q: config.q ?? "",
+		display: canonicalDisplay(config.display),
+	};
+	const statusTypes = canonicalStatusTypes(config.statusTypes);
+	if (statusTypes !== undefined) view.statusTypes = statusTypes;
+	return view;
+}
+
+/** Maps the current Issue view to the config a saved view stores. */
+export function viewConfigFromIssueView(view: IssueView): ProjectViewConfig {
+	return {
+		view: view.view,
+		group: view.group,
+		order: view.order,
+		typeId: view.type,
+		statusId: view.status,
+		...(view.statusTypes === undefined
+			? {}
+			: { statusTypes: canonicalStatusTypes(view.statusTypes) }),
+		priority: view.priority,
+		person: view.person,
+		q: view.q,
+		display: canonicalDisplay(view.display),
+	};
+}
+
+const viewConfigKey = (config: ProjectViewConfig) =>
+	JSON.stringify({
+		view: config.view,
+		group: config.group,
+		order: config.order,
+		typeId: config.typeId ?? null,
+		statusId: config.statusId ?? null,
+		statusTypes: canonicalStatusTypes(config.statusTypes) ?? null,
+		priority: config.priority ?? null,
+		person: config.person ?? issueViewDefaults.person,
+		q: config.q ?? "",
+		display: canonicalDisplay(config.display),
+	});
+
+/** Which built-in view the current view matches, or null when it is custom or another saved view. */
+export function builtInViewId(view: IssueView): BuiltInViewId | null {
+	if (view.savedViewId)
+		return (
+			builtInViews.find((item) => item.id === view.savedViewId)?.id ?? null
+		);
+	const key = viewConfigKey(viewConfigFromIssueView(view));
+	return (
+		builtInViews.find((item) => viewConfigKey(item.config) === key)?.id ?? null
+	);
+}
+
+/** The User's personal default when they have one, else the Project's shared default. */
+export function defaultSavedView<T extends SavedIssueView>(
+	views: T[],
+	currentUserId: string,
+): T | undefined {
+	return (
+		views.find(
+			(view) =>
+				view.scope === "personal" &&
+				view.ownerUserId === currentUserId &&
+				view.isDefault,
+		) ?? views.find((view) => view.scope === "shared" && view.isDefault)
+	);
+}
+
+const viewSearchKeys = [
+	"viewId",
+	"view",
+	"group",
+	"order",
+	"type",
+	"status",
+	"statusTypes",
+	"priority",
+	"person",
+	"q",
+	"display",
+] as const;
+
+/** Whether the URL carries any Issue view param at all, so a default saved view applies only to a clean URL. */
+export function hasIssueViewParams(search: Record<string, unknown>) {
+	return viewSearchKeys.some((key) => search[key] !== undefined);
+}
+
+/**
+ * The Issue view the page shows: an explicit saved view id, otherwise the URL's view params, or the
+ * User's default saved view (personal over shared) when the URL has no view params.
+ */
+export function resolveIssueView(
+	search: Record<string, unknown>,
+	views: SavedIssueView[],
+	currentUserId: string,
+): IssueView {
+	const parsed = parseIssueView(search);
+	if (!hasIssueViewParams(search)) {
+		const fallback = defaultSavedView(views, currentUserId);
+		if (fallback)
+			return {
+				...issueViewFromConfig(fallback.config),
+				savedViewId: fallback.id,
+			};
+	}
+	if (parsed.savedViewId) {
+		const builtIn = builtInViews.find((item) => item.id === parsed.savedViewId);
+		if (builtIn)
+			return {
+				...issueViewFromConfig(builtIn.config),
+				savedViewId: builtIn.id,
+			};
+		const found = views.find(
+			(view) =>
+				view.id === parsed.savedViewId &&
+				(view.scope === "shared" || view.ownerUserId === currentUserId),
+		);
+		if (found)
+			return {
+				...issueViewFromConfig(found.config),
+				savedViewId: found.id,
+			};
+		const { savedViewId: _savedViewId, ...rest } = parsed;
+		return rest;
+	}
+	return parsed;
 }
 
 /** The per-viewer facts person filtering needs: the current User and the Agents they sponsor. */
@@ -164,6 +419,11 @@ export function filterIssues(
 	return issues.filter((issue) => {
 		if (view.type && issue.type.id !== view.type) return false;
 		if (view.status && issue.statusId !== view.status) return false;
+		if (
+			view.statusTypes !== undefined &&
+			!view.statusTypes.includes(issue.status.type)
+		)
+			return false;
 		if (view.priority && issue.priority !== view.priority) return false;
 		if (
 			view.person === "me" &&

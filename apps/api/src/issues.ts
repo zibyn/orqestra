@@ -6,16 +6,19 @@ import {
 	attachField,
 	createField,
 	createIssue,
+	createIssueTemplate,
 	createIssueType,
 	createStatus,
 	deleteField,
 	deleteIssue,
+	deleteIssueTemplate,
 	deleteIssueType,
 	deleteStatus,
 	detachField,
 	getIssue,
 	listFields,
 	listIssues,
+	listIssueTemplates,
 	listIssueTypes,
 	listLinks,
 	listStatuses,
@@ -27,6 +30,7 @@ import {
 	removeParticipant,
 	updateField,
 	updateIssue,
+	updateIssueTemplate,
 	updateIssueType,
 	updateStatus,
 } from "@orqestra/projects";
@@ -41,6 +45,7 @@ const typeParams = idParams.extend({ typeId: z.uuid() });
 const fieldParams = idParams.extend({ fieldId: z.uuid() });
 const statusParams = idParams.extend({ statusId: z.uuid() });
 const issueParams = idParams.extend({ issueId: z.uuid() });
+const templateParams = idParams.extend({ templateId: z.uuid() });
 const relationParams = issueParams.extend({ relationId: z.uuid() });
 const relationKind = z.enum(["blocks", "blocked_by", "related"]);
 const actor = z.enum(["user", "agent"]);
@@ -81,6 +86,7 @@ const issueInput = z.object({
 	body: z.string().max(20_000).optional(),
 	statusId: z.uuid().optional(),
 	participantIds: z.array(participant).max(100).optional(),
+	leadUserId: z.string().min(1).nullable().optional(),
 	priority: priority.optional(),
 	dueAt: z.iso
 		.datetime({ offset: true })
@@ -98,6 +104,7 @@ const issuePatch = z.object({
 	title: z.string().trim().min(1).max(200).optional(),
 	body: z.string().max(20_000).optional(),
 	statusId: z.uuid().optional(),
+	leadUserId: z.string().min(1).nullable().optional(),
 	priority: priority.optional(),
 	dueAt: z.iso
 		.datetime({ offset: true })
@@ -111,6 +118,26 @@ const linkInput = z.object({
 	kind: linkKind.optional(),
 	url: z.string().trim().min(1),
 	title: z.string().max(200).optional(),
+});
+
+const templateInput = z.object({
+	name: z.string().trim().min(1).max(60),
+	typeId: z.uuid().nullable().optional(),
+	statusId: z.uuid().nullable().optional(),
+	priority: priority.nullable().optional(),
+	fieldValues: z.record(z.string(), z.unknown()).optional(),
+	body: z.string().max(20_000).optional(),
+	position: z.number().int().nonnegative().optional(),
+});
+
+const templatePatch = z.object({
+	name: z.string().trim().min(1).max(60).optional(),
+	typeId: z.uuid().nullable().optional(),
+	statusId: z.uuid().nullable().optional(),
+	priority: priority.nullable().optional(),
+	fieldValues: z.record(z.string(), z.unknown()).optional(),
+	body: z.string().max(20_000).optional(),
+	position: z.number().int().nonnegative().optional(),
 });
 
 /** The Issues, Issue Types, Fields, Statuses and Links of a Project. */
@@ -294,6 +321,35 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			({ user, params }) =>
 				deleteField("user", user.id, params.id, params.fieldId),
 			{ params: fieldParams },
+		)
+		.get(
+			"/projects/:id/issue-templates",
+			({ user, params }) => listIssueTemplates("user", user.id, params.id),
+			{ params: idParams },
+		)
+		.post(
+			"/projects/:id/issue-templates",
+			({ user, params, body }) =>
+				createIssueTemplate("user", user.id, params.id, body),
+			{ params: idParams, body: templateInput },
+		)
+		.patch(
+			"/projects/:id/issue-templates/:templateId",
+			({ user, params, body }) =>
+				updateIssueTemplate(
+					"user",
+					user.id,
+					params.id,
+					params.templateId,
+					body,
+				),
+			{ params: templateParams, body: templatePatch },
+		)
+		.delete(
+			"/projects/:id/issue-templates/:templateId",
+			({ user, params }) =>
+				deleteIssueTemplate("user", user.id, params.id, params.templateId),
+			{ params: templateParams },
 		)
 		.get(
 			"/projects/:id/issues",

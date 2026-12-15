@@ -25,6 +25,7 @@ const kindLabels: Record<string, () => string> = {
 	issue_created: m.activity_issue_created,
 	issue_deleted: m.activity_issue_deleted,
 	status_changed: m.activity_status_changed,
+	issue_lead_changed: m.activity_issue_lead_changed,
 	issue_participant_added: m.activity_issue_participant_added,
 	issue_participant_removed: m.activity_issue_participant_removed,
 	issue_parent_changed: m.activity_issue_parent_changed,
@@ -37,7 +38,59 @@ const kindLabels: Record<string, () => string> = {
 	member_added: m.activity_member_added,
 	member_removed: m.activity_member_removed,
 	member_role_changed: m.activity_member_role_changed,
+	project_update_posted: m.activity_project_update_posted,
+	project_update_edited: m.activity_project_update_edited,
+	project_update_deleted: m.activity_project_update_deleted,
+	agent_config_changed: m.activity_agent_config_changed,
 };
+
+const healthLabels: Record<string, () => string> = {
+	on_track: m.project_update_health_on_track,
+	at_risk: m.project_update_health_at_risk,
+	off_track: m.project_update_health_off_track,
+};
+
+export const activityKindLabel = (kind: string) =>
+	(kindLabels[kind] ?? (() => kind))();
+
+/** What an Activity row is about: an Issue title, a Member, a Link, or the health of a Project Update. */
+export function activitySubjectTitle(
+	event: ActivityEvent,
+	members: ProjectMember[],
+	issues: IssueSummary[],
+) {
+	const payload = (event.payload ?? {}) as Record<string, unknown>;
+	if (event.subjectKind === "issue")
+		return (
+			issues.find((issue) => issue.id === event.subjectId)?.title ??
+			event.subjectId
+		);
+	if (event.subjectKind === "member")
+		return (
+			(payload.name as string | undefined) ??
+			memberName(
+				members,
+				event.kind === "agent_config_changed"
+					? "agent"
+					: event.actorKind === "system"
+						? null
+						: event.actorKind,
+				event.subjectId,
+			) ??
+			event.subjectId
+		);
+	if (event.subjectKind === "project_update") {
+		const health = payload.health;
+		return typeof health === "string" && health in healthLabels
+			? healthLabels[health]()
+			: m.project_update_label();
+	}
+	return (
+		(payload.title as string | undefined) ??
+		(payload.url as string | undefined) ??
+		event.subjectId
+	);
+}
 
 /** A Project's append-only Activity, filtered by the kind of object an Event is about. */
 export function ProjectActivity({
@@ -61,30 +114,6 @@ export function ProjectActivity({
 		[events, filter],
 	);
 
-	const subjectTitle = (event: ActivityEvent) => {
-		const payload = (event.payload ?? {}) as Record<string, unknown>;
-		if (event.subjectKind === "issue")
-			return (
-				issues.find((issue) => issue.id === event.subjectId)?.title ??
-				event.subjectId
-			);
-		if (event.subjectKind === "member")
-			return (
-				(payload.name as string | undefined) ??
-				memberName(
-					members,
-					event.actorKind === "system" ? null : event.actorKind,
-					event.subjectId,
-				) ??
-				event.subjectId
-			);
-		return (
-			(payload.title as string | undefined) ??
-			(payload.url as string | undefined) ??
-			event.subjectId
-		);
-	};
-
 	return (
 		<section className="flex flex-col gap-3">
 			<div className="flex items-center gap-2">
@@ -94,6 +123,10 @@ export function ProjectActivity({
 						{ value: "issue", label: m.activity_filter_issue() },
 						{ value: "link", label: m.activity_filter_link() },
 						{ value: "member", label: m.activity_filter_member() },
+						{
+							value: "project_update",
+							label: m.activity_filter_project_update(),
+						},
 					]}
 					value={filter}
 					onValueChange={(value) => value && setFilter(value as Filter)}
@@ -108,6 +141,9 @@ export function ProjectActivity({
 							<SelectItem value="link">{m.activity_filter_link()}</SelectItem>
 							<SelectItem value="member">
 								{m.activity_filter_member()}
+							</SelectItem>
+							<SelectItem value="project_update">
+								{m.activity_filter_project_update()}
 							</SelectItem>
 						</SelectGroup>
 					</SelectContent>
@@ -125,8 +161,10 @@ export function ProjectActivity({
 									? m.activity_system()
 									: memberName(members, event.actorKind, event.actorId)}
 							</span>
-							{(kindLabels[event.kind] ?? (() => event.kind))()}
-							<Badge variant="outline">{subjectTitle(event)}</Badge>
+							{activityKindLabel(event.kind)}
+							<Badge variant="outline">
+								{activitySubjectTitle(event, members, issues)}
+							</Badge>
 							<span className="ml-auto text-xs text-muted-foreground">
 								{threadTime(event.createdAt, locale)}
 							</span>

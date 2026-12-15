@@ -27,6 +27,42 @@ export type AttentionItem = {
 	createdAt: Date | string;
 };
 
+export type InboxGroup = "priority" | "other";
+
+const priorityReasons = new Set<AttentionReason>([
+	"question",
+	"run_failed",
+	"assigned",
+	"mention",
+]);
+
+/** Unread Attention that needs action is Priority; replies and read rows are Other. */
+export const inboxGroupOf = (
+	item: Pick<AttentionItem, "reason" | "readAt">,
+): InboxGroup =>
+	!item.readAt && priorityReasons.has(item.reason) ? "priority" : "other";
+
+/** The loaded Attention rows in one group, keeping the newest-first order. */
+export const filterInbox = (items: AttentionItem[], group: InboxGroup) =>
+	items.filter((item) => inboxGroupOf(item) === group);
+
+/** The tabs My Work splits its Issues into. */
+export type MyWorkTab = "leading" | "participating" | "created" | "sponsored";
+
+/** How many Issues the User has in each My Work tab, across every page. */
+export type MyWorkCounts = Record<MyWorkTab, number>;
+
+export const myWorkTabs = [
+	{ value: "leading", label: m.my_work_tab_leading },
+	{ value: "participating", label: m.my_work_tab_participating },
+	{ value: "created", label: m.my_work_tab_created },
+	{ value: "sponsored", label: m.my_work_tab_sponsored },
+] as const;
+
+/** Whether a search value is a My Work tab. */
+export const isMyWorkTab = (value: unknown): value is MyWorkTab =>
+	typeof value === "string" && myWorkTabs.some((tab) => tab.value === value);
+
 /** A My Work row's Actor, with the name the issue detail carries when it has one. */
 export type MyWorkParticipant = ThreadParticipant & {
 	name?: string | null;
@@ -48,9 +84,23 @@ export type MyWorkIssue = {
 	};
 	updatedAt: Date | string;
 	participants?: MyWorkParticipant[];
+	roles: MyWorkTab[];
 };
 
 export type MyWorkItem = MyWorkIssue;
+
+/** The loaded My Work Issues per tab, in the API's most-recently-active order. */
+export function groupMyWork(items: MyWorkItem[]) {
+	const groups: Record<MyWorkTab, MyWorkItem[]> = {
+		leading: [],
+		participating: [],
+		created: [],
+		sponsored: [],
+	};
+	for (const item of items)
+		for (const role of new Set(item.roles)) groups[role].push(item);
+	return groups;
+}
 
 export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	mention: m.attention_mention,

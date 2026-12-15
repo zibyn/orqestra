@@ -4,12 +4,14 @@ import {
 	conversation,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
+	issue,
 	issueStatus,
 	issueType,
 	limits,
 	type ProjectMemberKind,
 	type ProjectRole,
 	project,
+	projectAgentConfig,
 	projectEvent,
 	projectMember,
 	user,
@@ -25,8 +27,17 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import type { Tx } from "./issue-refs.ts";
+import { recordIssueEvent, type Tx } from "./issue-refs.ts";
 
+export type {
+	ProjectAgentConfig,
+	ProjectAgentRunMode,
+	UpdateProjectAgentConfigInput,
+} from "./agent-config.ts";
+export {
+	getProjectAgentConfig,
+	updateProjectAgentConfig,
+} from "./agent-config.ts";
 export {
 	listAttention,
 	markAllAttentionRead,
@@ -53,6 +64,10 @@ export {
 	listIssueTypes,
 	updateIssueType,
 } from "./issue-types.ts";
+export type {
+	IssueAgentQuestion,
+	IssueAgentSummary,
+} from "./issues.ts";
 export {
 	addParticipant,
 	changeStatus,
@@ -78,6 +93,49 @@ export {
 	listStatuses,
 	updateStatus,
 } from "./statuses.ts";
+export type {
+	CreateIssueTemplateInput,
+	IssueTemplate,
+	UpdateIssueTemplateInput,
+} from "./templates.ts";
+export {
+	createIssueTemplate,
+	deleteIssueTemplate,
+	listIssueTemplates,
+	updateIssueTemplate,
+} from "./templates.ts";
+export type {
+	ProjectIssueStats,
+	ProjectUpdate,
+	ProjectUpdateHealth,
+	ProjectUpdatePage,
+	UpdateProjectUpdateInput,
+} from "./updates.ts";
+export {
+	createProjectUpdate,
+	deleteProjectUpdate,
+	getProjectIssueStats,
+	listProjectUpdates,
+	updateProjectUpdate,
+} from "./updates.ts";
+export type {
+	CreateProjectViewInput,
+	IssueDisplayProperty,
+	IssueGrouping,
+	IssueOrdering,
+	IssuePersonFilter,
+	IssueViewMode,
+	ProjectView,
+	ProjectViewConfig,
+	ProjectViewScope,
+	UpdateProjectViewInput,
+} from "./views.ts";
+export {
+	createProjectView,
+	deleteProjectView,
+	listProjectViews,
+	updateProjectView,
+} from "./views.ts";
 export type { ProjectMemberKind, ProjectRole };
 
 /** A request about a Project that may not be made as it stands; `field` and `code` say why, for the api's error body. */
@@ -195,7 +253,7 @@ type ProjectInput = {
 };
 
 /** What an Owner or Editor may change; absent fields stay as they are, the Brief replaced whole. */
-type ProjectUpdate = {
+type ProjectDetailsPatch = {
 	name?: string;
 	description?: string;
 	brief?: string;
@@ -413,7 +471,7 @@ export async function getProject(userId: string, id: string) {
 export async function updateProject(
 	userId: string,
 	id: string,
-	input: ProjectUpdate,
+	input: ProjectDetailsPatch,
 ) {
 	const [member] = await db
 		.select({ role: projectMember.role, state: project.state })
@@ -770,8 +828,17 @@ export async function removeMember(
 				"actorId",
 				"not_found",
 			);
+		if (input.actorKind === "agent")
+			await tx
+				.delete(projectAgentConfig)
+				.where(
+					and(
+						eq(projectAgentConfig.projectId, projectId),
+						eq(projectAgentConfig.agentId, input.actorId),
+					),
+				);
 		// a User's private Project Conversations lose their Project context; the transcript stays theirs
-		if (input.actorKind === "user")
+		if (input.actorKind === "user") {
 			await tx
 				.update(conversation)
 				.set({ contextProjectId: null })
@@ -781,6 +848,28 @@ export async function removeMember(
 						eq(conversation.userId, input.actorId),
 					),
 				);
+			// this User can no longer be the Lead of any Issue in the Project
+			const cleared = await tx
+				.update(issue)
+				.set({ leadUserId: null, updatedAt: new Date() })
+				.where(
+					and(
+						eq(issue.projectId, projectId),
+						eq(issue.leadUserId, input.actorId),
+					),
+				)
+				.returning({ id: issue.id });
+			for (const row of cleared)
+				await recordIssueEvent(
+					tx,
+					projectId,
+					"user",
+					ownerId,
+					"issue_lead_changed",
+					row.id,
+					{ previous: input.actorId, next: null },
+				);
+		}
 		await recordMemberEvent(
 			tx,
 			projectId,

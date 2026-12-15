@@ -75,11 +75,19 @@ export type IssueRecord = {
 	statusId: string;
 	createdByKind: ActorKind;
 	createdById: string;
+	leadUserId: string | null;
 	priority: IssuePriority;
 	dueAt: Date | string | null;
 	parentId: string | null;
 	createdAt: Date | string;
 	updatedAt: Date | string;
+};
+
+/** The optional human Lead as list and detail responses carry it. */
+export type IssueLead = {
+	id: string;
+	name: string | null;
+	email: string | null;
 };
 
 /** Another Issue as a parent or sub-issue row shows it. */
@@ -134,12 +142,28 @@ export type IssueEvent = {
 	createdAt: Date | string;
 };
 
+export type IssueAgentQuestion = {
+	question: string;
+	suggestions: string[];
+};
+
+/** The read-only summary of an Issue's comment conversation Agent, as the Issue detail API returns it. */
+export type IssueAgentSummary = {
+	agentId: string;
+	status: "idle" | "running" | "failed";
+	awaitingReply: boolean;
+	question: IssueAgentQuestion | null;
+	failure: "spending_limit" | "error" | null;
+};
+
 export type IssueDetail = {
 	issue: IssueRecord;
+	lead: IssueLead | null;
 	parent: IssueReference | null;
 	subIssues: IssueReference[];
 	progress: { total: number; done: number };
 	relations: IssueRelation[];
+	agentSummary: IssueAgentSummary | null;
 	type: IssueType;
 	status: ProjectStatus;
 	participants: IssueParticipant[];
@@ -152,6 +176,7 @@ export type IssueDetail = {
 export type IssueListSummary = IssueRecord & {
 	type: IssueType;
 	status: ProjectStatus;
+	lead: IssueLead | null;
 	participants: IssueParticipant[];
 	linkCount: number;
 	subIssueTotal: number;
@@ -160,6 +185,23 @@ export type IssueListSummary = IssueRecord & {
 
 /** The Field attachments of every Type of a Project, by Type id. */
 export type TypeFields = Record<string, TypeField[]>;
+
+/** A Project-defined prefill for new Issues, as the api returns it. */
+export type IssueTemplate = {
+	id: string;
+	projectId: string;
+	name: string;
+	typeId: string | null;
+	statusId: string | null;
+	priority: IssuePriority | null;
+	fieldValues: Record<string, unknown>;
+	body: string;
+	position: number;
+	createdByKind: ActorKind;
+	createdById: string;
+	createdAt: Date | string;
+	updatedAt: Date | string;
+};
 
 export const priorityLabels: Record<IssuePriority, () => string> = {
 	low: m.issue_priority_low,
@@ -190,6 +232,32 @@ export const linkKindLabels: Record<LinkKind, () => string> = {
 	url: m.link_kind_url,
 	pull_request: m.link_kind_pull_request,
 	document: m.link_kind_document,
+};
+
+/** What the sentinel Select value means for a cleared Lead. */
+export const NO_LEAD = "__none__";
+
+/** What the sentinel Select value means for "start from no Issue Template". */
+export const NO_TEMPLATE = "__none__";
+
+/** How the Issue's Agent conversation currently stands, for the Issue header's status entry. */
+export type IssueAgentStatus = "idle" | "running" | "waiting" | "failed";
+
+export function issueAgentStatus(page: {
+	status: string;
+	awaitingReply: boolean;
+}): IssueAgentStatus {
+	if (page.status === "failed") return "failed";
+	if (page.status === "running") return "running";
+	if (page.awaitingReply) return "waiting";
+	return "idle";
+}
+
+export const agentStatusLabels: Record<IssueAgentStatus, () => string> = {
+	idle: m.issue_agent_status_idle,
+	running: m.issue_agent_status_running,
+	waiting: m.issue_agent_status_waiting,
+	failed: m.issue_agent_status_failed,
 };
 
 /** A Type's display name, with its icon when one is set. */
@@ -239,6 +307,90 @@ export function fieldParam(type: FieldType, value: unknown): unknown {
 	return value === "" || value === undefined ? null : value;
 }
 
+/** Stored Field defaults converted to the Input values the Issue form edits, ignoring unknown keys. */
+export function templateFieldInputValues(
+	fieldValues: Record<string, unknown>,
+	fields: TypeField[],
+): Record<string, unknown> {
+	const values: Record<string, unknown> = {};
+	for (const field of fields) {
+		if (!Object.hasOwn(fieldValues, field.key)) continue;
+		const value = fieldValues[field.key];
+		if (value === undefined) continue;
+		values[field.key] = fieldInputValue(field.type, value);
+	}
+	return values;
+}
+
+/** The Issue form state a template prefills; deleted Type/Status refs and removed Fields are ignored. */
+export function templatePrefill(
+	template: IssueTemplate,
+	context: {
+		typeId: string;
+		types: IssueType[];
+		statuses: ProjectStatus[];
+		typeFields: TypeFields;
+	},
+) {
+	const templateTypeId =
+		template.typeId && context.types.some((type) => type.id === template.typeId)
+			? template.typeId
+			: null;
+	const statusId =
+		template.statusId &&
+		context.statuses.some((status) => status.id === template.statusId)
+			? template.statusId
+			: null;
+	const fields = context.typeFields[templateTypeId ?? context.typeId] ?? [];
+	return {
+		typeId: templateTypeId,
+		statusId,
+		priority: template.priority,
+		body: template.body,
+		values: templateFieldInputValues(template.fieldValues, fields),
+	};
+}
+
+/**
+ * The Issue form state after choosing a template, or the form baseline when none is chosen.
+ * Fields omitted by the template fall back to the baseline; its body and Field values replace what was there.
+ */
+export function templateFormPrefill(
+	template: IssueTemplate | null,
+	context: {
+		defaultTypeId: string;
+		defaultStatusId: string;
+		defaultPriority: IssuePriority;
+		types: IssueType[];
+		statuses: ProjectStatus[];
+		typeFields: TypeFields;
+	},
+) {
+	if (!template)
+		return {
+			templateId: null,
+			typeId: context.defaultTypeId,
+			statusId: context.defaultStatusId,
+			priority: context.defaultPriority,
+			body: "",
+			values: {} as Record<string, unknown>,
+		};
+	const prefill = templatePrefill(template, {
+		typeId: context.defaultTypeId,
+		types: context.types,
+		statuses: context.statuses,
+		typeFields: context.typeFields,
+	});
+	return {
+		templateId: template.id,
+		typeId: prefill.typeId ?? context.defaultTypeId,
+		statusId: prefill.statusId ?? context.defaultStatusId,
+		priority: prefill.priority ?? context.defaultPriority,
+		body: prefill.body,
+		values: prefill.values,
+	};
+}
+
 /** The values of the shown Fields as creation takes them, omitting empty optional ones. */
 export function issueFieldParams(
 	fields: TypeField[],
@@ -267,6 +419,7 @@ const texts: Record<string, () => string> = {
 	invalid_priority: m.issue_error_invalid_priority,
 	invalid_due_at: m.issue_error_invalid_due_at,
 	participant_invalid: m.issue_error_participant_invalid,
+	lead_invalid: m.issue_error_lead_invalid,
 	invalid_status: m.issue_error_invalid_status,
 	agent_not_pickable: m.issue_error_agent_not_pickable,
 	issue_type_in_use: m.issue_type_error_in_use,
@@ -288,6 +441,15 @@ const texts: Record<string, () => string> = {
 	parent_limit: m.issue_error_parent_limit,
 	relation_duplicate: m.issue_error_relation_duplicate,
 	invalid_relation: m.issue_error_invalid_relation,
+	invalid_run_mode: m.project_agents_error_run_mode,
+	invalid_skills: m.project_agents_error_skills,
+	invalid_config: m.project_view_error_invalid_config,
+	invalid_reference: m.project_view_error_invalid_reference,
+	invalid_position: m.project_view_error_invalid_position,
+	invalid_default: m.project_view_error_invalid_default,
+	invalid_scope: m.project_view_error_invalid_scope,
+	invalid_body: m.project_template_error_invalid_body,
+	invalid_field_values: m.project_template_error_invalid_field_values,
 	reply_depth: m.comment_reply_depth,
 };
 

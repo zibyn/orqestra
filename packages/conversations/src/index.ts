@@ -51,6 +51,7 @@ import {
 import {
 	finishPurge,
 	getProject,
+	getProjectAgentConfig,
 	ProjectError,
 	type ProjectMemberKind,
 	projectAccessChannel,
@@ -68,7 +69,7 @@ import {
 	type SkillFile,
 	skillBlock,
 } from "@orqestra/skills/shared";
-import { mcpServerOf, mcpToolRef } from "@orqestra/tools/shared";
+import { mcpServerOf, mcpToolRef, type ToolRef } from "@orqestra/tools/shared";
 import {
 	and,
 	asc,
@@ -83,6 +84,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pg from "pg";
+import { type ListAgentRunsQuery, listAgentRunsOf } from "./agent-runs.ts";
 import { alerts } from "./alerts.ts";
 import {
 	askToCancel,
@@ -132,6 +134,12 @@ import {
 	sweepPendingFiles,
 } from "./uploads.ts";
 
+export type {
+	AgentRun,
+	AgentRunPage,
+	AgentRunStatus,
+	ListAgentRunsQuery,
+} from "./agent-runs.ts";
 export { ConversationError } from "./errors.ts";
 export {
 	createLimits,
@@ -390,6 +398,29 @@ async function writableProjectOrThrow(userId: string, projectId: string) {
 /** A private Project Conversation's Project, joined beside it for the sidebar. */
 const contextProject = alias(project, "context_project");
 
+/** An Agent Definition's Tools as display names, an MCP Server by name, and the MCP Servers among them. */
+function toolSummary(
+	cfg: Snapshots,
+	agent: Pick<AgentDefinition, "tools">,
+	available: readonly ToolRef[],
+) {
+	const tools = effectiveTools(agent, available);
+	return {
+		tools: tools.map((tool) => {
+			const server = mcpServerOf(tool);
+			return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
+		}),
+		mcpServers: [
+			...new Set(
+				tools.flatMap((tool) => {
+					const server = mcpServerOf(tool);
+					return server ? [cfg.allMcpServers[server]?.name ?? server] : [];
+				}),
+			),
+		],
+	};
+}
+
 /** What a Conversation's list shows; `contextProjectName` comes from the Project joined beside it. */
 const listed = {
 	id: conversation.id,
@@ -447,11 +478,14 @@ export function createConversations({
 	/** The User's text, with the current SKILL.md of the Skill it invokes as `/skill:name` put in, so later versions leave it as sent. */
 	async function expandSkill(
 		cfg: Snapshots,
-		agent: Pick<AgentDefinition, "skills">,
+		agent: Pick<AgentDefinition, "id" | "skills">,
 		text: string,
+		scope?: { userId: string; projectId: string },
 	) {
 		const invoked = invokedSkill(text);
 		if (!invoked) return text;
+		if (scope)
+			agent = await projectScopedAgent(scope.userId, scope.projectId, agent);
 		const { name, args } = invoked;
 		const skill = turnSkills(cfg, agent).find((s) => s.name === name);
 		const md = skill
@@ -468,6 +502,34 @@ export function createConversations({
 			skillInstructions(new TextDecoder().decode(md.content)),
 			args,
 		);
+	}
+
+	/** The Agent with its Skills narrowed to the subset its Project Agent Config allows, before `/skill:` expands them. */
+	async function projectScopedAgent(
+		userId: string,
+		projectId: string,
+		agent: Pick<AgentDefinition, "id" | "skills">,
+	): Promise<Pick<AgentDefinition, "id" | "skills">> {
+		const agentConfig = await getProjectAgentConfig(
+			userId,
+			projectId,
+			agent.id,
+		).catch((error) => {
+			// the Agent Member was removed since: the Conversation keeps the Definition's Skills
+			if (
+				error instanceof ProjectError &&
+				error.field === "agentId" &&
+				error.code === "not_found"
+			)
+				return undefined;
+			throw error;
+		});
+		if (!agentConfig || agentConfig.allowedSkillIds === null) return agent;
+		const allowed = new Set(agentConfig.allowedSkillIds);
+		return {
+			...agent,
+			skills: agent.skills.filter((name) => allowed.has(name)),
+		};
 	}
 
 	/** Deletes the Sandboxes of deleted Conversations; one orrery does not delete is logged and left to its Idle Stop. */
@@ -910,7 +972,10 @@ export function createConversations({
 				"text",
 				"spending_limit_reached",
 			);
-		const content = await expandSkill(cfg, turn.agent, input.text);
+		const content = await expandSkill(cfg, turn.agent, input.text, {
+			userId,
+			projectId: existing.contextProjectId as string,
+		});
 		const attached = await sendAttachments(
 			{ store, orrery },
 			existing.id,
@@ -1059,7 +1124,12 @@ export function createConversations({
 				? resolveThinking(fallback).default
 				: ("off" as const);
 		const content = turn
-			? await expandSkill(cfg, turn.agent, input.text)
+			? await expandSkill(
+					cfg,
+					turn.agent,
+					input.text,
+					agentId ? { userId, projectId } : undefined,
+				)
 			: input.text;
 		const attached = await sendAttachments(
 			{ store, orrery },
@@ -1729,11 +1799,33 @@ export function createConversations({
 					description,
 				})),
 				// omitted `tools` means every Tool available now; an MCP Server shows by name
-				tools: effectiveTools(a, available).map((tool) => {
-					const server = mcpServerOf(tool);
-					return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
-				}),
+				tools: toolSummary(cfg, a, available).tools,
 			}));
+		},
+
+		/** An Agent Member's Project config plus the read-only preview of its Agent Definition; Members only. */
+		async projectAgentConfig(
+			userId: string,
+			projectId: string,
+			agentId: string,
+		) {
+			const base = await getProjectAgentConfig(userId, projectId, agentId);
+			const cfg = await config();
+			const definition = cfg.agents.find((a) => a.id === agentId);
+			if (!definition) return { ...base, definition: null };
+			return {
+				...base,
+				definition: {
+					instructions: definition.instructions,
+					// every Skill the Agent Definition allows, even when unavailable now
+					allowedSkills: [...definition.skills],
+					skills: turnSkills(cfg, definition).map(({ name, description }) => ({
+						name,
+						description,
+					})),
+					...toolSummary(cfg, definition, availableTools(cfg)),
+				},
+			};
 		},
 
 		/** The enabled Models, with the thinking levels each offers, and the default one ("" while none is enabled). */
@@ -1748,6 +1840,13 @@ export function createConversations({
 				})),
 				defaultModel: preferred ? modelRef(preferred) : "",
 			};
+		},
+
+		/** The User's visible top-level Project Agent sessions, newest first; read-only. */
+		async listAgentRuns(userId: string, query: ListAgentRunsQuery = {}) {
+			const cfg = await config();
+			const names = new Map(cfg.agents.map((a) => [a.id, a.name]));
+			return listAgentRunsOf(userId, query, (id) => names.get(id) ?? id);
 		},
 
 		list: (userId: string) =>

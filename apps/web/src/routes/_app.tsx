@@ -43,7 +43,7 @@ function AppLayout() {
 	const { user } = Route.useRouteContext();
 	const { conversations, projects, tasks, attention } = Route.useLoaderData();
 	return (
-		<CommandMenuProvider>
+		<CommandMenuProvider projects={projects}>
 			<SidebarProvider>
 				<AppSidebar
 					user={user}
