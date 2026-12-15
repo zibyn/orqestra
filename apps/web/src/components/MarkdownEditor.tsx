@@ -7,16 +7,24 @@ import {
 	ListOrderedIcon,
 } from "lucide-react";
 import {
-	type ComponentProps,
+	lazy,
 	type ReactNode,
 	type RefObject,
+	Suspense,
 	useRef,
 	useState,
 } from "react";
-import { defaultRehypePlugins } from "streamdown";
-import { MessageResponse } from "#/components/ai-elements/message";
+import type {
+	MarkdownPreviewProps,
+	MarkdownPreviewVariant,
+} from "#/components/markdown-preview";
 import { Button } from "#/components/ui/button";
-import { Textarea } from "#/components/ui/textarea";
+import {
+	InputGroup,
+	InputGroupAddon,
+	InputGroupTextarea,
+} from "#/components/ui/input-group";
+import { Skeleton } from "#/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import {
 	bold,
@@ -30,125 +38,46 @@ import {
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
+export type { MarkdownPreviewVariant } from "#/components/markdown-preview";
 export type MarkdownEditorMode = "write" | "preview";
-export type MarkdownPreviewVariant = "default" | "comment";
 
-type MarkdownPreviewProps = {
-	value: string;
-	previewVariant?: MarkdownPreviewVariant;
-	mentionNames?: string[];
-	className?: string;
-	minHeight?: string;
-};
+const LazyMarkdownPreview = lazy(() => import("#/components/markdown-preview"));
 
-type RehypeNode = {
-	type: string;
-	tagName?: string;
-	value?: string;
-	properties?: Record<string, unknown>;
-	children?: RehypeNode[];
-};
-
-const escapeRegExp = (value: string) =>
-	value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** A rehype plugin that wraps `@Name` text nodes in a `mention` element, skipping code. */
-function mentionPlugin(names: string[]) {
-	const pattern = new RegExp(
-		`@(?:${[...names]
-			.filter(Boolean)
-			.sort((a, b) => b.length - a.length)
-			.map(escapeRegExp)
-			.join("|")})`,
-		"gi",
-	);
-	return () => (tree: RehypeNode) => {
-		function walk(node: RehypeNode) {
-			if (!node.children) return;
-			if (
-				node.type === "element" &&
-				(node.tagName === "code" || node.tagName === "pre")
-			)
-				return;
-			const children: RehypeNode[] = [];
-			for (const child of node.children) {
-				if (child.type !== "text" || !child.value) {
-					walk(child);
-					children.push(child);
-					continue;
-				}
-				let at = 0;
-				for (const match of child.value.matchAll(pattern)) {
-					const index = match.index ?? 0;
-					if (index > at)
-						children.push({
-							type: "text",
-							value: child.value.slice(at, index),
-						});
-					children.push({
-						type: "element",
-						tagName: "mention",
-						properties: {},
-						children: [{ type: "text", value: match[0] }],
-					});
-					at = index + match[0].length;
-				}
-				if (at < child.value.length)
-					children.push({ type: "text", value: child.value.slice(at) });
-			}
-			node.children = children;
-		}
-		walk(tree);
-	};
-}
-
-function MentionTag({ children }: Record<string, unknown>) {
+function MarkdownPreviewFallback({
+	className,
+	minHeight,
+}: Pick<MarkdownPreviewProps, "className" | "minHeight">) {
 	return (
-		<mark className="rounded bg-signal/20 px-0.5">{children as ReactNode}</mark>
+		<div
+			aria-hidden="true"
+			className={cn("flex flex-col gap-2 text-sm leading-relaxed", className)}
+			style={minHeight ? { minHeight } : undefined}
+		>
+			<Skeleton className="h-4 w-3/4" />
+			<Skeleton className="h-4 w-full" />
+			<Skeleton className="h-4 w-2/3" />
+		</div>
 	);
 }
-
-type RehypePlugins = NonNullable<
-	ComponentProps<typeof MessageResponse>["rehypePlugins"]
->;
 
 /** Renders Markdown with the Agent-reply renderer, optionally highlighting @mentions. */
 export function MarkdownPreview({
-	value,
-	previewVariant = "default",
-	mentionNames,
 	className,
 	minHeight,
+	...props
 }: MarkdownPreviewProps) {
-	const names = previewVariant === "comment" ? (mentionNames ?? []) : [];
-	const highlightMentions = names.length > 0;
-	const style = minHeight ? { minHeight } : undefined;
-	if (!value.trim()) {
-		return (
-			<p
-				className={cn("text-sm text-muted-foreground", className)}
-				style={style}
-			>
-				{m.markdown_preview_empty()}
-			</p>
-		);
-	}
 	return (
-		<div className={cn("text-sm leading-relaxed", className)} style={style}>
-			<MessageResponse
-				rehypePlugins={
-					highlightMentions
-						? ([
-								...Object.values(defaultRehypePlugins),
-								mentionPlugin(names),
-							] as unknown as RehypePlugins)
-						: undefined
-				}
-				components={highlightMentions ? { mention: MentionTag } : undefined}
-			>
-				{value}
-			</MessageResponse>
-		</div>
+		<Suspense
+			fallback={
+				<MarkdownPreviewFallback className={className} minHeight={minHeight} />
+			}
+		>
+			<LazyMarkdownPreview
+				{...props}
+				className={className}
+				minHeight={minHeight}
+			/>
+		</Suspense>
 	);
 }
 
@@ -256,13 +185,8 @@ export function MarkdownEditor({
 	];
 
 	return (
-		<div
-			className={cn(
-				"flex flex-col rounded-lg border border-input bg-transparent shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50",
-				className,
-			)}
-		>
-			<div className="flex flex-wrap items-center gap-1 border-b px-2 py-1.5">
+		<InputGroup className={className}>
+			<InputGroupAddon align="block-start" className="flex-wrap gap-1 border-b">
 				<ToggleGroup
 					variant="outline"
 					size="sm"
@@ -309,9 +233,9 @@ export function MarkdownEditor({
 						))}
 					</div>
 				)}
-			</div>
+			</InputGroupAddon>
 			{mode === "write" ? (
-				<Textarea
+				<InputGroupTextarea
 					ref={(node) => {
 						innerRef.current = node;
 						if (textareaRef) textareaRef.current = node;
@@ -325,7 +249,7 @@ export function MarkdownEditor({
 					placeholder={placeholder}
 					disabled={disabled}
 					style={style}
-					className="min-h-20 resize-y rounded-none border-0 bg-transparent px-2.5 py-2 shadow-none focus-visible:border-0 focus-visible:ring-0 aria-invalid:border-0"
+					className="min-h-20 resize-y"
 					onChange={(event) =>
 						onChange(
 							event.currentTarget.value,
@@ -346,8 +270,13 @@ export function MarkdownEditor({
 				</div>
 			)}
 			{footer && (
-				<div className="flex flex-col gap-2 border-t px-2.5 py-2">{footer}</div>
+				<InputGroupAddon
+					align="block-end"
+					className="flex-col items-stretch gap-2 border-t"
+				>
+					{footer}
+				</InputGroupAddon>
 			)}
-		</div>
+		</InputGroup>
 	);
 }

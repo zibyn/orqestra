@@ -24,7 +24,11 @@ export function AlertSwitch() {
 	});
 	const [on, setOn] = useState(false);
 	const [busy, setBusy] = useState(false);
-	const supported = "serviceWorker" in navigator && "PushManager" in window;
+	const supported =
+		typeof navigator !== "undefined" &&
+		typeof window !== "undefined" &&
+		"serviceWorker" in navigator &&
+		"PushManager" in window;
 	useEffect(() => {
 		if (supported) void current().then((s) => setOn(!!s));
 	}, [supported]);
@@ -70,7 +74,11 @@ export function AlertSwitch() {
 	return (
 		<DropdownMenuCheckboxItem
 			checked={on}
-			disabled={busy || Notification.permission === "denied"}
+			disabled={
+				busy ||
+				(typeof Notification !== "undefined" &&
+					Notification.permission === "denied")
+			}
 			onCheckedChange={(v) => void toggle(v)}
 			closeOnClick={false}
 		>

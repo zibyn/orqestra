@@ -159,7 +159,11 @@ function useLiveReplies(conversationId: string) {
 		// an open Subagent panel loads its transcript apart from the Conversation, so it reloads too
 		const reload = () =>
 			Promise.all([
-				router.invalidate(),
+				router.invalidate({
+					filter: (match) =>
+						match.routeId === "/_app/c/$conversationId" ||
+						match.routeId === "/_app",
+				}),
 				queryClient.invalidateQueries({ queryKey: ["subagent"] }),
 				// a Run may have used up the Spending Limit, or failed on it
 				queryClient.invalidateQueries({ queryKey: ["spending-limit"] }),

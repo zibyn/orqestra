@@ -10,9 +10,9 @@ import {
 	FolderKanbanIcon,
 	InboxIcon,
 	Loader2Icon,
-	RefreshCwIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { RouteError } from "#/components/RouteState";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -91,34 +91,9 @@ export const Route = createFileRoute("/_app/agents")({
 			next: page.next,
 		};
 	},
-	pendingComponent: AgentsPending,
-	errorComponent: AgentsError,
+	errorComponent: RouteError,
 	component: AgentsPage,
 });
-
-function AgentsPending() {
-	return (
-		<div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-			<Loader2Icon className="size-4 animate-spin" />
-			{m.agents_loading()}
-		</div>
-	);
-}
-
-function AgentsError({ reset }: { error: unknown; reset: () => void }) {
-	return (
-		<div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-10 text-center">
-			<p className="text-lg font-medium">{m.agents_load_failed_title()}</p>
-			<p className="text-sm text-muted-foreground">
-				{m.agents_load_failed_hint()}
-			</p>
-			<Button variant="outline" size="sm" onClick={() => reset()}>
-				<RefreshCwIcon data-icon="inline-start" />
-				{m.agents_retry()}
-			</Button>
-		</div>
-	);
-}
 
 const app = getRouteApi("/_app");
 

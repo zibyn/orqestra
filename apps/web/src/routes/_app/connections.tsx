@@ -1,4 +1,8 @@
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import {
+	createFileRoute,
+	getRouteApi,
+	useRouter,
+} from "@tanstack/react-router";
 import {
 	CheckCircle2Icon,
 	CircleDashedIcon,
@@ -25,10 +29,9 @@ const linkInfo = async (link: string) => {
 };
 
 const getConnections = async (link?: string) => {
-	const [rows, integrations, agents, pending] = await Promise.all([
+	const [rows, integrations, pending] = await Promise.all([
 		ok(api().api.connections.get()),
 		ok(api().api.integrations.get()),
-		ok(api().api["agent-options"].get()),
 		link ? linkInfo(link) : undefined,
 	]);
 	// an Integration's own MCP Server is on that Integration's row, not again among the MCP Servers
@@ -44,7 +47,6 @@ const getConnections = async (link?: string) => {
 				...i,
 				connection: rows.find((r) => r.id === i.mcp) ?? null,
 			})),
-		agents: agents.filter((a) => a.pickable),
 		pending,
 	};
 };
@@ -131,6 +133,8 @@ function StatusBadge({ status }: { status: Status }) {
 	);
 }
 
+const app = getRouteApi("/_app");
+
 /**
  * 「连接」: one row per enabled Integration whose app is installed, with the signed-in User's account in it, linked by connecting its
  * own MCP Server (which brings its Tools, and for GitHub git), by authorizing as themselves, or by a link the app sends them, which is
@@ -138,7 +142,9 @@ function StatusBadge({ status }: { status: Status }) {
  * with the User's own Connection to it.
  */
 function ConnectionsPage() {
-	const { rows, integrations, agents, pending } = Route.useLoaderData();
+	const { rows, integrations, pending } = Route.useLoaderData();
+	const { agents: allAgents } = app.useLoaderData();
+	const agents = allAgents.filter((a) => a.pickable);
 	// what handles their work when they picked none, or theirs is no longer pickable
 	const defaultAgent = agents.find((a) => a.default)?.id ?? "";
 	const search = Route.useSearch();
@@ -181,13 +187,17 @@ function ConnectionsPage() {
 	}, [search, navigate]);
 
 	useEffect(() => {
+		const refresh = () =>
+			void router.invalidate({
+				filter: (match) => match.routeId === "/_app/connections",
+			});
 		const heard = (e: MessageEvent) => {
 			if (e.origin !== location.origin || e.data?.type !== MESSAGE) return;
 			setError(e.data.error ? callbackText(e.data.error) : "");
-			void router.invalidate();
+			refresh();
 		};
 		// a popup whose opener the authorization server cut off (COOP) cannot tell us: look again when the User is back
-		const back = () => void router.invalidate();
+		const back = () => refresh();
 		window.addEventListener("message", heard);
 		window.addEventListener("focus", back);
 		return () => {

@@ -1278,5 +1278,8 @@
   "agents_retry": "Try again",
   "agents_archived": "Archived",
   "agents_load_more": "Load more",
-  "agents_load_more_failed": "Could not load more Agent sessions."
+  "agents_load_more_failed": "Could not load more Agent sessions.",
+  "route_loading": "Loading…",
+  "route_error_title": "Could not load this page",
+  "route_error_hint": "Check your connection and try again."
 }
