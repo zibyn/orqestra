@@ -11,8 +11,27 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { TypeMark } from "#/components/IssueCard";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import {
+	Card,
+	CardAction,
+	CardContent,
+	CardDescription,
+	CardHeader,
+	CardTitle,
+} from "#/components/ui/card";
 import {
 	Dialog,
 	DialogContent,
@@ -24,12 +43,31 @@ import {
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
-import { Field, FieldError, FieldLabel } from "#/components/ui/field";
+import {
+	Empty,
+	EmptyDescription,
+	EmptyHeader,
+	EmptyTitle,
+} from "#/components/ui/empty";
+import {
+	Field,
+	FieldDescription,
+	FieldError,
+	FieldGroup,
+	FieldLabel,
+	FieldLegend,
+	FieldSet,
+} from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "#/components/ui/radio-group";
+import { Separator } from "#/components/ui/separator";
 import { Switch } from "#/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { api, ok } from "#/lib/api";
 import {
 	type FieldDefinition,
@@ -207,93 +245,95 @@ export function IssueTypesSettings({
 		: -1;
 
 	return (
-		<section className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-start justify-between gap-3">
-				<div className="min-w-0">
-					<h2 className="text-base font-medium">{m.issue_type_settings()}</h2>
-					<p className="pt-1 text-sm text-muted-foreground">
-						{m.issue_type_settings_hint()}
-					</p>
-				</div>
+		<Card>
+			<CardHeader>
+				<CardTitle>{m.issue_type_settings()}</CardTitle>
+				<CardDescription>{m.issue_type_settings_hint()}</CardDescription>
 				{canWrite && (
-					<Button type="button" onClick={() => setCreateOpen(true)}>
-						<PlusIcon data-icon="inline-start" />
-						{m.issue_type_new()}
-					</Button>
+					<CardAction>
+						<Button type="button" onClick={() => setCreateOpen(true)}>
+							<PlusIcon data-icon="inline-start" />
+							{m.issue_type_new()}
+						</Button>
+					</CardAction>
 				)}
-			</div>
-			{readOnlyNotice && (
-				<p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
-					{readOnlyNotice}
-				</p>
-			)}
-			{error && (
-				<p role="alert" className="text-sm text-destructive">
-					{error}
-				</p>
-			)}
+			</CardHeader>
+			<CardContent className="flex flex-col gap-4">
+				{readOnlyNotice && (
+					<Alert>
+						<AlertDescription>{readOnlyNotice}</AlertDescription>
+					</Alert>
+				)}
+				{error && (
+					<Alert variant="destructive">
+						<AlertDescription>{error}</AlertDescription>
+					</Alert>
+				)}
 
-			{ordered.length === 0 ? (
-				<p className="text-sm text-muted-foreground">{m.issue_type_none()}</p>
-			) : (
-				<div className="grid gap-4 md:grid-cols-[minmax(11rem,14rem)_minmax(0,1fr)]">
-					<nav aria-label={m.issue_type_settings()}>
-						<ul className="flex flex-col divide-y rounded-xl border">
-							{ordered.map((type) => {
-								const active = selected?.id === type.id;
-								return (
-									<li key={type.id}>
-										<button
-											type="button"
-											aria-current={active ? "true" : undefined}
-											onClick={() => selectType(type.id)}
-											className={cn(
-												"flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-muted",
-												active && "bg-muted font-medium",
-											)}
-										>
-											<TypeMark type={type} />
-											<span className="min-w-0 flex-1 truncate">
-												{type.name}
-											</span>
-											{type.isDefault && (
-												<Badge variant="outline">
-													{m.issue_type_default()}
-												</Badge>
-											)}
-										</button>
-									</li>
-								);
-							})}
-						</ul>
-					</nav>
+				{ordered.length === 0 ? (
+					<Empty className="border">
+						<EmptyHeader>
+							<EmptyTitle>{m.issue_type_none()}</EmptyTitle>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<Tabs
+						orientation="vertical"
+						value={selected?.id ?? null}
+						onValueChange={(value) => {
+							if (typeof value === "string") selectType(value);
+						}}
+						className="grid gap-4 md:grid-cols-[minmax(11rem,14rem)_minmax(0,1fr)]"
+					>
+						<TabsList
+							variant="line"
+							aria-label={m.issue_type_settings()}
+							className="w-full items-stretch gap-0 md:self-start"
+						>
+							{ordered.map((type) => (
+								<TabsTrigger
+									key={type.id}
+									value={type.id}
+									className="h-auto flex-row items-center justify-start gap-2 rounded-md px-3 py-2 text-left whitespace-normal data-active:bg-muted"
+								>
+									<TypeMark type={type} />
+									<span className="min-w-0 flex-1 truncate">{type.name}</span>
+									{type.isDefault && (
+										<Badge variant="outline">{m.issue_type_default()}</Badge>
+									)}
+								</TabsTrigger>
+							))}
+						</TabsList>
 
-					{selected && (
-						<IssueTypeDetail
-							key={selected.id}
-							type={selected}
-							attached={attached}
-							canWrite={canWrite}
-							busy={busy}
-							first={selectedIndex <= 0}
-							last={selectedIndex === ordered.length - 1}
-							onEdit={() => setEditTarget(selected)}
-							onDelete={() => {
-								setDeleteError("");
-								setDeleteTarget(selected);
-							}}
-							onMove={(delta) => void moveType(selectedIndex, delta)}
-							onMakeDefault={() => void makeDefault(selected)}
-							onAddField={() => setAddOpen(true)}
-							onToggleRequired={(field, required) =>
-								void toggleRequired(field, required)
-							}
-							onRemoveField={(field) => void detachField(field)}
-							onMoveField={(from, to) => void moveField(from, to)}
-						/>
-					)}
-				</div>
-			)}
+						{selected && (
+							<TabsContent value={selected.id} className="min-w-0">
+								<IssueTypeDetail
+									key={selected.id}
+									type={selected}
+									attached={attached}
+									canWrite={canWrite}
+									busy={busy}
+									first={selectedIndex <= 0}
+									last={selectedIndex === ordered.length - 1}
+									onEdit={() => setEditTarget(selected)}
+									onDelete={() => {
+										setDeleteError("");
+										setDeleteTarget(selected);
+									}}
+									onMove={(delta) => void moveType(selectedIndex, delta)}
+									onMakeDefault={() => void makeDefault(selected)}
+									onAddField={() => setAddOpen(true)}
+									onToggleRequired={(field, required) =>
+										void toggleRequired(field, required)
+									}
+									onRemoveField={(field) => void detachField(field)}
+									onMoveField={(from, to) => void moveField(from, to)}
+								/>
+							</TabsContent>
+						)}
+					</Tabs>
+				)}
+			</CardContent>
 
 			{canWrite && createOpen && (
 				<IssueTypeDialog
@@ -335,7 +375,7 @@ export function IssueTypesSettings({
 			)}
 
 			{canWrite && deleteTarget && (
-				<Dialog
+				<AlertDialog
 					open
 					onOpenChange={(open) => {
 						if (!open && !deleting) {
@@ -344,39 +384,35 @@ export function IssueTypesSettings({
 						}
 					}}
 				>
-					<DialogContent>
-						<DialogHeader>
-							<DialogTitle>{m.issue_type_delete()}</DialogTitle>
-							<DialogDescription>
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.issue_type_delete()}</AlertDialogTitle>
+							<AlertDialogDescription>
 								{m.issue_type_delete_confirm({ name: deleteTarget.name })}
-							</DialogDescription>
-						</DialogHeader>
-						{deleteError && <FieldError>{deleteError}</FieldError>}
-						<DialogFooter>
-							<Button
-								type="button"
-								variant="outline"
-								disabled={deleting}
-								onClick={() => {
-									setDeleteTarget(null);
-									setDeleteError("");
-								}}
-							>
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						{deleteError && (
+							<Alert variant="destructive">
+								<AlertDescription>{deleteError}</AlertDescription>
+							</Alert>
+						)}
+						<AlertDialogFooter>
+							<AlertDialogCancel disabled={deleting}>
 								{m.cancel()}
-							</Button>
-							<Button
+							</AlertDialogCancel>
+							<AlertDialogAction
 								type="button"
 								variant="destructive"
 								disabled={deleting}
 								onClick={() => void confirmDelete()}
 							>
 								{m.delete()}
-							</Button>
-						</DialogFooter>
-					</DialogContent>
-				</Dialog>
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				</AlertDialog>
 			)}
-		</section>
+		</Card>
 	);
 }
 
@@ -416,256 +452,276 @@ function IssueTypeDetail({
 	const [dragOverId, setDragOverId] = useState<string | null>(null);
 
 	return (
-		<div className="flex min-w-0 flex-col gap-4 rounded-xl border p-4">
-			<div className="flex flex-wrap items-start justify-between gap-3">
+		<Card>
+			<CardHeader>
 				<div className="flex min-w-0 items-center gap-3">
 					<TypeMark type={type} />
-					<div className="min-w-0">
-						<h3 className="truncate text-base font-medium">{type.name}</h3>
-						<div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-muted-foreground">
-							{type.isDefault && (
-								<Badge variant="outline">{m.issue_type_default()}</Badge>
-							)}
-							{type.icon && (
-								<span className="rounded bg-muted px-1.5 py-0.5">
-									{type.icon}
-								</span>
-							)}
-							{type.color && (
-								<span className="inline-flex items-center gap-1">
-									<span
-										className="size-3 rounded-full border"
-										style={{ backgroundColor: type.color }}
-									/>
-									{type.color}
-								</span>
-							)}
-						</div>
-					</div>
+					<CardTitle className="min-w-0 truncate">{type.name}</CardTitle>
 				</div>
+				<CardDescription className="flex flex-wrap items-center gap-2">
+					{type.isDefault && (
+						<Badge variant="outline">{m.issue_type_default()}</Badge>
+					)}
+					{type.icon && (
+						<span className="rounded bg-muted px-1.5 py-0.5">{type.icon}</span>
+					)}
+					{type.color && (
+						<span className="inline-flex items-center gap-1">
+							<span
+								className="size-3 rounded-full border"
+								style={{ backgroundColor: type.color }}
+							/>
+							{type.color}
+						</span>
+					)}
+				</CardDescription>
 				{canWrite && (
-					<div className="flex flex-wrap items-center gap-1">
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={busy}
-							onClick={onEdit}
-						>
-							<PencilIcon data-icon="inline-start" />
-							{m.edit()}
-						</Button>
-						{!type.isDefault && (
+					<CardAction>
+						<DropdownMenu>
+							<DropdownMenuTrigger
+								render={
+									<Button
+										type="button"
+										variant="ghost"
+										size="icon-sm"
+										aria-label={`${m.admin_projects_actions()} ${type.name}`}
+										disabled={busy}
+									/>
+								}
+							>
+								<MoreHorizontalIcon />
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end">
+								<DropdownMenuGroup>
+									<DropdownMenuItem disabled={busy} onClick={onEdit}>
+										<PencilIcon />
+										{m.edit()}
+									</DropdownMenuItem>
+									{!type.isDefault && (
+										<DropdownMenuItem disabled={busy} onClick={onMakeDefault}>
+											{m.issue_type_make_default()}
+										</DropdownMenuItem>
+									)}
+									<DropdownMenuItem
+										disabled={busy || first}
+										onClick={() => onMove(-1)}
+									>
+										<ArrowUpIcon />
+										{m.issue_type_move_up()}
+									</DropdownMenuItem>
+									<DropdownMenuItem
+										disabled={busy || last}
+										onClick={() => onMove(1)}
+									>
+										<ArrowDownIcon />
+										{m.issue_type_move_down()}
+									</DropdownMenuItem>
+								</DropdownMenuGroup>
+								<DropdownMenuSeparator />
+								<DropdownMenuGroup>
+									<DropdownMenuItem
+										variant="destructive"
+										disabled={busy}
+										onClick={onDelete}
+									>
+										<Trash2Icon />
+										{m.issue_type_delete()}
+									</DropdownMenuItem>
+								</DropdownMenuGroup>
+							</DropdownMenuContent>
+						</DropdownMenu>
+					</CardAction>
+				)}
+			</CardHeader>
+			<CardContent className="flex flex-col gap-3">
+				<Separator />
+				<div className="flex flex-col gap-2">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="text-xs font-medium text-muted-foreground">
+							{m.issue_type_fields()}
+						</span>
+						{canWrite && (
 							<Button
 								type="button"
 								variant="outline"
 								size="sm"
 								disabled={busy}
-								onClick={onMakeDefault}
+								onClick={onAddField}
 							>
-								{m.issue_type_make_default()}
+								<PlusIcon data-icon="inline-start" />
+								{m.issue_type_field_add()}
 							</Button>
 						)}
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon-sm"
-							aria-label={m.issue_type_move_up()}
-							disabled={busy || first}
-							onClick={() => onMove(-1)}
-						>
-							<ArrowUpIcon />
-						</Button>
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon-sm"
-							aria-label={m.issue_type_move_down()}
-							disabled={busy || last}
-							onClick={() => onMove(1)}
-						>
-							<ArrowDownIcon />
-						</Button>
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon-sm"
-							aria-label={m.issue_type_delete()}
-							disabled={busy}
-							onClick={onDelete}
-						>
-							<Trash2Icon />
-						</Button>
 					</div>
-				)}
-			</div>
-
-			<div className="flex flex-col gap-2 border-t pt-3">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<span className="text-xs font-medium text-muted-foreground">
-						{m.issue_type_fields()}
-					</span>
-					{canWrite && (
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={busy}
-							onClick={onAddField}
-						>
-							<PlusIcon data-icon="inline-start" />
-							{m.issue_type_field_add()}
-						</Button>
-					)}
-				</div>
-				{attached.length === 0 ? (
-					<p className="text-sm text-muted-foreground">
-						{m.issue_type_fields_none()}
-					</p>
-				) : (
-					<ul className="flex flex-col divide-y rounded-lg border">
-						{attached.map((field, index) => {
-							const dragging = draggingId === field.id;
-							const dragOver = dragOverId === field.id;
-							return (
-								<li
-									key={field.id}
-									className={cn(
-										"flex flex-wrap items-center gap-2 px-2 py-1.5 transition-colors",
-										dragging && "opacity-50",
-										dragOver && "bg-muted/60",
-									)}
-									onDragOver={
-										canWrite
-											? (event) => {
-													if (busy) return;
-													event.preventDefault();
-													event.dataTransfer.dropEffect = "move";
-													if (draggingId && draggingId !== field.id)
-														setDragOverId(field.id);
-												}
-											: undefined
-									}
-									onDrop={
-										canWrite
-											? (event) => {
-													if (busy) return;
-													event.preventDefault();
-													const draggedId =
-														event.dataTransfer.getData("text/type-field-id");
-													const from = attached.findIndex(
-														(item) => item.id === draggedId,
+					{attached.length === 0 ? (
+						<Empty className="border p-6">
+							<EmptyHeader>
+								<EmptyDescription>
+									{m.issue_type_fields_none()}
+								</EmptyDescription>
+							</EmptyHeader>
+						</Empty>
+					) : (
+						<ul className="flex flex-col divide-y rounded-lg border">
+							{attached.map((field, index) => {
+								const dragging = draggingId === field.id;
+								const dragOver = dragOverId === field.id;
+								return (
+									<li
+										key={field.id}
+										className={cn(
+											"flex flex-wrap items-center gap-2 px-2 py-1.5 transition-colors",
+											dragging && "opacity-50",
+											dragOver && "bg-muted/60",
+										)}
+										onDragOver={
+											canWrite
+												? (event) => {
+														if (busy) return;
+														event.preventDefault();
+														event.dataTransfer.dropEffect = "move";
+														if (draggingId && draggingId !== field.id)
+															setDragOverId(field.id);
+													}
+												: undefined
+										}
+										onDrop={
+											canWrite
+												? (event) => {
+														if (busy) return;
+														event.preventDefault();
+														const draggedId =
+															event.dataTransfer.getData("text/type-field-id");
+														const from = attached.findIndex(
+															(item) => item.id === draggedId,
+														);
+														const to = attached.findIndex(
+															(item) => item.id === field.id,
+														);
+														if (from >= 0 && to >= 0) onMoveField(from, to);
+														setDraggingId(null);
+														setDragOverId(null);
+													}
+												: undefined
+										}
+									>
+										{canWrite && (
+											<span
+												role="img"
+												aria-label={m.issue_type_field_drag()}
+												title={m.issue_type_field_drag()}
+												draggable={!busy}
+												onDragStart={(event) => {
+													event.dataTransfer.setData(
+														"text/type-field-id",
+														field.id,
 													);
-													const to = attached.findIndex(
-														(item) => item.id === field.id,
-													);
-													if (from >= 0 && to >= 0) onMoveField(from, to);
+													event.dataTransfer.effectAllowed = "move";
+													setDraggingId(field.id);
+												}}
+												onDragEnd={() => {
 													setDraggingId(null);
 													setDragOverId(null);
-												}
-											: undefined
-									}
-								>
-									{canWrite && (
-										<span
-											role="img"
-											aria-label={m.issue_type_field_drag()}
-											title={m.issue_type_field_drag()}
-											draggable={!busy}
-											onDragStart={(event) => {
-												event.dataTransfer.setData(
-													"text/type-field-id",
-													field.id,
-												);
-												event.dataTransfer.effectAllowed = "move";
-												setDraggingId(field.id);
-											}}
-											onDragEnd={() => {
-												setDraggingId(null);
-												setDragOverId(null);
-											}}
-											className={cn(
-												"flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground active:cursor-grabbing",
-												busy ? "cursor-default opacity-50" : "cursor-grab",
-											)}
-										>
-											<GripVerticalIcon className="size-4" aria-hidden="true" />
-										</span>
-									)}
-									<span className="min-w-0 flex-1 truncate text-sm font-medium">
-										{field.name}
-									</span>
-									<Badge variant="ghost">{fieldTypeLabels[field.type]()}</Badge>
-									{canWrite ? (
-										<>
-											<span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-												<Switch
-													aria-label={`${m.issue_type_field_required()} ${field.name}`}
-													size="sm"
-													checked={field.required}
-													disabled={busy}
-													onCheckedChange={(checked) =>
-														onToggleRequired(field, checked)
-													}
-												/>
-												{m.issue_type_field_required()}
-											</span>
-											<DropdownMenu>
-												<DropdownMenuTrigger
-													render={
-														<Button
-															type="button"
-															variant="ghost"
-															size="icon-sm"
-															aria-label={`${m.issue_type_field_actions()} ${field.name}`}
-															disabled={busy}
-														/>
-													}
-												>
-													<MoreHorizontalIcon />
-												</DropdownMenuTrigger>
-												<DropdownMenuContent align="end">
-													<DropdownMenuItem
-														disabled={busy || index === 0}
-														onClick={() => onMoveField(index, index - 1)}
-													>
-														<ArrowUpIcon />
-														{m.issue_type_move_up()}
-													</DropdownMenuItem>
-													<DropdownMenuItem
-														disabled={busy || index === attached.length - 1}
-														onClick={() => onMoveField(index, index + 1)}
-													>
-														<ArrowDownIcon />
-														{m.issue_type_move_down()}
-													</DropdownMenuItem>
-												</DropdownMenuContent>
-											</DropdownMenu>
-											<Button
-												type="button"
-												variant="ghost"
-												size="icon-sm"
-												aria-label={`${m.issue_type_field_detach()} ${field.name}`}
-												disabled={busy}
-												onClick={() => onRemoveField(field)}
+												}}
+												className={cn(
+													"flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground active:cursor-grabbing",
+													busy ? "cursor-default opacity-50" : "cursor-grab",
+												)}
 											>
-												<XIcon />
-											</Button>
-										</>
-									) : (
-										field.required && (
-											<Badge variant="outline">
-												{m.issue_type_field_required()}
-											</Badge>
-										)
-									)}
-								</li>
-							);
-						})}
-					</ul>
-				)}
-			</div>
-		</div>
+												<GripVerticalIcon
+													className="size-4"
+													aria-hidden="true"
+												/>
+											</span>
+										)}
+										<span className="min-w-0 flex-1 truncate text-sm font-medium">
+											{field.name}
+										</span>
+										<Badge variant="ghost">
+											{fieldTypeLabels[field.type]()}
+										</Badge>
+										{canWrite ? (
+											<>
+												<Field
+													orientation="horizontal"
+													data-disabled={busy || undefined}
+													className="w-auto gap-1.5"
+												>
+													<Switch
+														id={`issue-type-field-required-${field.id}`}
+														size="sm"
+														checked={field.required}
+														disabled={busy}
+														onCheckedChange={(checked) =>
+															onToggleRequired(field, checked)
+														}
+													/>
+													<FieldLabel
+														htmlFor={`issue-type-field-required-${field.id}`}
+														className="text-xs font-normal text-muted-foreground"
+													>
+														{m.issue_type_field_required()}
+													</FieldLabel>
+												</Field>
+												<DropdownMenu>
+													<DropdownMenuTrigger
+														render={
+															<Button
+																type="button"
+																variant="ghost"
+																size="icon-sm"
+																aria-label={`${m.issue_type_field_actions()} ${field.name}`}
+																disabled={busy}
+															/>
+														}
+													>
+														<MoreHorizontalIcon />
+													</DropdownMenuTrigger>
+													<DropdownMenuContent align="end">
+														<DropdownMenuGroup>
+															<DropdownMenuItem
+																disabled={busy || index === 0}
+																onClick={() => onMoveField(index, index - 1)}
+															>
+																<ArrowUpIcon />
+																{m.issue_type_move_up()}
+															</DropdownMenuItem>
+															<DropdownMenuItem
+																disabled={busy || index === attached.length - 1}
+																onClick={() => onMoveField(index, index + 1)}
+															>
+																<ArrowDownIcon />
+																{m.issue_type_move_down()}
+															</DropdownMenuItem>
+														</DropdownMenuGroup>
+													</DropdownMenuContent>
+												</DropdownMenu>
+												<Button
+													type="button"
+													variant="ghost"
+													size="icon-sm"
+													aria-label={`${m.issue_type_field_detach()} ${field.name}`}
+													disabled={busy}
+													onClick={() => onRemoveField(field)}
+												>
+													<XIcon />
+												</Button>
+											</>
+										) : (
+											field.required && (
+												<Badge variant="outline">
+													{m.issue_type_field_required()}
+												</Badge>
+											)
+										)}
+									</li>
+								);
+							})}
+						</ul>
+					)}
+				</div>
+			</CardContent>
+		</Card>
 	);
 }
 
@@ -763,55 +819,64 @@ function IssueTypeDialog({
 					</DialogDescription>
 				</DialogHeader>
 				<form onSubmit={submit} className="flex flex-col gap-4">
-					<Field>
-						<FieldLabel htmlFor={nameId}>{m.issue_type_name()}</FieldLabel>
-						<Input
-							id={nameId}
-							value={name}
-							maxLength={50}
-							disabled={busy}
-							aria-invalid={nameError ? true : undefined}
-							onChange={(event) => {
-								setName(event.currentTarget.value);
-								if (nameError) setNameError("");
-								if (error) setError("");
-							}}
-						/>
-						{nameError && <FieldError>{nameError}</FieldError>}
-					</Field>
-					<div className="flex flex-wrap gap-3">
-						<Field className="w-28">
-							<FieldLabel htmlFor={iconId}>{m.issue_type_icon()}</FieldLabel>
+					<FieldGroup className="gap-4">
+						<Field
+							data-invalid={nameError ? true : undefined}
+							data-disabled={busy || undefined}
+						>
+							<FieldLabel htmlFor={nameId}>{m.issue_type_name()}</FieldLabel>
 							<Input
-								id={iconId}
-								value={icon}
-								maxLength={8}
-								placeholder="🐞"
+								id={nameId}
+								value={name}
+								maxLength={50}
 								disabled={busy}
+								aria-invalid={nameError ? true : undefined}
 								onChange={(event) => {
-									setIcon(event.currentTarget.value);
+									setName(event.currentTarget.value);
+									if (nameError) setNameError("");
 									if (error) setError("");
 								}}
 							/>
+							{nameError && <FieldError>{nameError}</FieldError>}
 						</Field>
-						<Field className="w-28">
-							<FieldLabel htmlFor={colorId}>{m.issue_type_color()}</FieldLabel>
-							<Input
-								id={colorId}
-								type="color"
-								value={color}
-								disabled={busy}
-								onChange={(event) => {
-									setColor(event.currentTarget.value);
-									if (error) setError("");
-								}}
-							/>
-						</Field>
-					</div>
-					<p className="text-xs text-muted-foreground">
-						{m.issue_type_icon_hint()}
-					</p>
-					{error && <FieldError>{error}</FieldError>}
+						<div className="flex flex-wrap gap-3">
+							<Field className="w-28" data-disabled={busy || undefined}>
+								<FieldLabel htmlFor={iconId}>{m.issue_type_icon()}</FieldLabel>
+								<Input
+									id={iconId}
+									value={icon}
+									maxLength={8}
+									placeholder="🐞"
+									disabled={busy}
+									onChange={(event) => {
+										setIcon(event.currentTarget.value);
+										if (error) setError("");
+									}}
+								/>
+							</Field>
+							<Field className="w-28" data-disabled={busy || undefined}>
+								<FieldLabel htmlFor={colorId}>
+									{m.issue_type_color()}
+								</FieldLabel>
+								<Input
+									id={colorId}
+									type="color"
+									value={color}
+									disabled={busy}
+									onChange={(event) => {
+										setColor(event.currentTarget.value);
+										if (error) setError("");
+									}}
+								/>
+							</Field>
+						</div>
+						<FieldDescription>{m.issue_type_icon_hint()}</FieldDescription>
+					</FieldGroup>
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
 					<DialogFooter>
 						<Button
 							type="button"
@@ -895,52 +960,89 @@ function AttachFieldDialog({
 					<DialogTitle>{m.issue_type_field_add()}</DialogTitle>
 					<DialogDescription>{m.issue_type_field_add_hint()}</DialogDescription>
 				</DialogHeader>
-				{fields.length === 0 ? (
-					<p className="text-sm text-muted-foreground">
-						{m.issue_type_field_none_unattached()}
-					</p>
-				) : (
-					<>
-						<ul className="flex max-h-64 flex-col divide-y overflow-y-auto rounded-lg border">
-							{fields.map((field) => (
-								<li key={field.id}>
-									<button
-										type="button"
-										aria-pressed={fieldId === field.id}
-										disabled={busy}
-										onClick={() => {
-											setFieldId(field.id);
-											if (error) setError("");
-										}}
-										className={cn(
-											"flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-muted",
-											fieldId === field.id && "bg-muted font-medium",
-										)}
-									>
-										<span className="min-w-0 flex-1 truncate">
-											{field.name}
-										</span>
-										<Badge variant="outline">{field.key}</Badge>
-										<Badge variant="ghost">
-											{fieldTypeLabels[field.type]()}
-										</Badge>
-									</button>
-								</li>
-							))}
-						</ul>
-						<span className="flex items-center gap-2 text-sm">
-							<Switch
-								aria-label={m.issue_type_field_required()}
-								size="sm"
-								checked={required}
-								disabled={busy}
-								onCheckedChange={setRequired}
-							/>
-							{m.issue_type_field_required()}
-						</span>
-					</>
+				<FieldGroup className="gap-4">
+					{fields.length === 0 ? (
+						<Empty className="border p-6">
+							<EmptyHeader>
+								<EmptyDescription>
+									{m.issue_type_field_none_unattached()}
+								</EmptyDescription>
+							</EmptyHeader>
+						</Empty>
+					) : (
+						<>
+							<FieldSet className="gap-2">
+								<FieldLegend variant="label">{m.field_settings()}</FieldLegend>
+								<RadioGroup
+									aria-label={m.issue_type_field_add()}
+									value={fieldId || null}
+									disabled={busy}
+									onValueChange={(value) => {
+										setFieldId(typeof value === "string" ? value : "");
+										if (error) setError("");
+									}}
+									className="max-h-64 gap-1 overflow-y-auto rounded-lg border p-2"
+								>
+									{fields.map((field) => {
+										const id = `attach-field-${field.id}`;
+										return (
+											<Field
+												key={field.id}
+												orientation="horizontal"
+												data-disabled={busy || undefined}
+												className="gap-2"
+											>
+												<RadioGroupItem
+													id={id}
+													value={field.id}
+													disabled={busy}
+												/>
+												<FieldLabel
+													htmlFor={id}
+													className="min-w-0 flex-1 justify-between gap-2 font-normal"
+												>
+													<span className="min-w-0 flex-1 truncate">
+														{field.name}
+													</span>
+													<span className="flex shrink-0 items-center gap-1">
+														<Badge variant="outline">{field.key}</Badge>
+														<Badge variant="ghost">
+															{fieldTypeLabels[field.type]()}
+														</Badge>
+													</span>
+												</FieldLabel>
+											</Field>
+										);
+									})}
+								</RadioGroup>
+							</FieldSet>
+							<Field
+								orientation="horizontal"
+								data-disabled={busy || undefined}
+								className="w-auto gap-2"
+							>
+								<Switch
+									id="attach-field-required"
+									size="sm"
+									checked={required}
+									disabled={busy}
+									onCheckedChange={setRequired}
+								/>
+								<FieldLabel
+									htmlFor="attach-field-required"
+									className="font-normal"
+								>
+									{m.issue_type_field_required()}
+								</FieldLabel>
+							</Field>
+						</>
+					)}
+				</FieldGroup>
+				{error && (
+					<Alert variant="destructive">
+						<AlertDescription>{error}</AlertDescription>
+					</Alert>
 				)}
-				{error && <FieldError>{error}</FieldError>}
 				<DialogFooter>
 					<Button
 						type="button"
