@@ -10,6 +10,7 @@
   "projects": "项目",
   "sidebar_group_work": "工作",
   "sidebar_group_personal": "个人",
+  "sidebar_all_projects": "全部项目",
   "project_new": "新建项目",
   "project_name": "项目名称",
   "project_name_placeholder": "例如：论文复现",
