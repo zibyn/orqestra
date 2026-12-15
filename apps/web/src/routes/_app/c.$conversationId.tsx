@@ -50,6 +50,7 @@ import { MessageResponse } from "#/components/ai-elements/message";
 import { Reasoning } from "#/components/ai-elements/reasoning";
 import { type Choice, Composer } from "#/components/Composer";
 import { FormSheet, useSheet } from "#/components/ConsolePage";
+import { ProjectConversationContextBar } from "#/components/ProjectConversationContextBar";
 import { TaskForm } from "#/components/TaskForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
@@ -338,6 +339,15 @@ function ConversationView() {
 	const panelActions = useMemo(() => ({ open: openPanel }), [openPanel]);
 	const panelReplies = useMemo(() => ({ replies }), [replies]);
 	const running = conversation.status === "running";
+	// a private Project Conversation shows its Project context; personal, Incognito and Issue comment ones show none
+	const contextProject =
+		conversation.private && !conversation.incognito
+			? conversation.project
+			: null;
+	const contextAgentName = conversation.agentId
+		? (agents.find((agent) => agent.id === conversation.agentId)?.name ??
+			conversation.agentId)
+		: "";
 	const draftSheet = useSheet<TaskDraft>();
 	const lastUser = conversation.messages
 		.filter((row) => row.message.role === "user")
@@ -416,6 +426,13 @@ function ConversationView() {
 		<PanelActionsContext value={panelActions}>
 			<RepliesContext value={panelReplies}>
 				<div className="flex min-h-0 flex-1 flex-col">
+					{contextProject && (
+						<ProjectConversationContextBar
+							project={contextProject}
+							title={conversation.title}
+							agentName={contextAgentName}
+						/>
+					)}
 					<Thread
 						busy={running}
 						className="mx-auto w-full max-w-3xl gap-6 px-4 py-6"

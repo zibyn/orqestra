@@ -84,7 +84,11 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pg from "pg";
-import { type ListAgentRunsQuery, listAgentRunsOf } from "./agent-runs.ts";
+import {
+	type ListAgentRunsQuery,
+	listAgentRunsOf,
+	summarizeAgentRunsOf,
+} from "./agent-runs.ts";
 import { alerts } from "./alerts.ts";
 import {
 	askToCancel,
@@ -138,6 +142,7 @@ export type {
 	AgentRun,
 	AgentRunPage,
 	AgentRunStatus,
+	AgentRunSummary,
 	ListAgentRunsQuery,
 } from "./agent-runs.ts";
 export { ConversationError } from "./errors.ts";
@@ -162,6 +167,8 @@ export {
 	queueInput,
 } from "./runs.ts";
 export { ensureSandbox } from "./sandbox.ts";
+export type { SearchConversation } from "./search.ts";
+export { searchConversations } from "./search.ts";
 export {
 	type MemoryMessage,
 	NoSuchSubagent,
@@ -1848,6 +1855,9 @@ export function createConversations({
 			const names = new Map(cfg.agents.map((a) => [a.id, a.name]));
 			return listAgentRunsOf(userId, query, (id) => names.get(id) ?? id);
 		},
+
+		/** All of the User's visible Project Agent sessions, summarized per Project and Agent; read-only. */
+		summarizeAgentRuns: (userId: string) => summarizeAgentRunsOf(userId),
 
 		list: (userId: string) =>
 			db

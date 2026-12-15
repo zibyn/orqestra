@@ -16,9 +16,11 @@ const {
 	finishPurge,
 	getProject,
 	listActivity,
+	listIssueTypes,
 	listMembers,
 	listProjects,
 	listProjectsForAdmin,
+	listStatuses,
 	markDeleting,
 	projectRole,
 	readableProject,
@@ -84,6 +86,200 @@ describe.skipIf(!url)("Projects (Postgres)", () => {
 		expect(await listProjects("u1")).toEqual([
 			expect.objectContaining({ id, name: "Paper", role: "owner" }),
 		]);
+	});
+
+	it("seeds Chinese default Statuses and Issue Types when locale is zh", async () => {
+		const id = await createProject("owner", { name: "文章", locale: "zh" });
+		const statuses = await listStatuses("user", "owner", id);
+		expect(statuses.map((status) => [status.name, status.type])).toEqual([
+			["待办", "todo"],
+			["进行中", "active"],
+			["已完成", "done"],
+		]);
+		const types = await listIssueTypes("user", "owner", id);
+		expect(types.map((type) => [type.name, type.isDefault])).toEqual([
+			["任务", true],
+			["缺陷", false],
+			["功能", false],
+		]);
+	});
+
+	it("keeps English default Statuses and Issue Types when locale is en or omitted", async () => {
+		const en = await createProject("owner", { name: "Paper", locale: "en" });
+		expect(
+			(await listStatuses("user", "owner", en)).map((status) => [
+				status.name,
+				status.type,
+			]),
+		).toEqual([
+			["Todo", "todo"],
+			["Doing", "active"],
+			["Done", "done"],
+		]);
+		expect(
+			(await listIssueTypes("user", "owner", en)).map((type) => [
+				type.name,
+				type.isDefault,
+			]),
+		).toEqual([
+			["Task", true],
+			["Bug", false],
+			["Feature", false],
+		]);
+
+		const omitted = await createProject("owner", { name: "Legacy" });
+		expect(
+			(await listStatuses("user", "owner", omitted)).map(
+				(status) => status.name,
+			),
+		).toEqual(["Todo", "Doing", "Done"]);
+		expect(
+			(await listIssueTypes("user", "owner", omitted)).map((type) => type.name),
+		).toEqual(["Task", "Bug", "Feature"]);
+	});
+
+	it("lists each Project with its member, Agent and Issue counts for a Member", async () => {
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper", "does helpful things");
+		await addAgent("scout", "Scout", "looks around");
+		const id = await createProject("owner", { name: "Paper" });
+		await updateProject("owner", id, { description: "Launch plan" });
+		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
+		await addAgentMember("owner", id, { agentId: "helper", role: "viewer" });
+		await addAgentMember("owner", id, { agentId: "scout", role: "editor" });
+		await db.insert(schema.issueStatus).values({
+			projectId: id,
+			name: "Dropped",
+			type: "canceled",
+			position: 3,
+		});
+		const [type] = await db
+			.select({ id: schema.issueType.id })
+			.from(schema.issueType)
+			.where(eq(schema.issueType.projectId, id))
+			.limit(1);
+		const statuses = await db
+			.select({ id: schema.issueStatus.id, type: schema.issueStatus.type })
+			.from(schema.issueStatus)
+			.where(eq(schema.issueStatus.projectId, id));
+		const statusId = (statusType: string) =>
+			statuses.find((status) => status.type === statusType)?.id as string;
+		await db.insert(schema.issue).values(
+			["todo", "active", "done", "canceled"].map((statusType, index) => ({
+				projectId: id,
+				number: index + 1,
+				typeId: type.id,
+				title: `Issue ${index + 1}`,
+				statusId: statusId(statusType),
+				createdByKind: "user" as const,
+				createdById: "owner",
+			})),
+		);
+
+		expect((await listProjects("owner")).find((row) => row.id === id)).toEqual(
+			expect.objectContaining({
+				id,
+				name: "Paper",
+				description: "Launch plan",
+				state: "active",
+				role: "owner",
+				createdAt: expect.any(Date),
+				updatedAt: expect.any(Date),
+				memberCount: 4,
+				agentMemberCount: 2,
+				issueCount: 4,
+				openIssueCount: 2,
+			}),
+		);
+		expect((await listProjects("ada")).find((row) => row.id === id)).toEqual(
+			expect.objectContaining({
+				role: "editor",
+				memberCount: 4,
+				agentMemberCount: 2,
+				issueCount: 4,
+				openIssueCount: 2,
+			}),
+		);
+	});
+
+	it("lists the health and time of each Project's latest Update, or nulls when it has none", async () => {
+		const withUpdates = await createProject("owner", { name: "Paper" });
+		const withoutUpdates = await createProject("owner", { name: "Fresh" });
+		const older = new Date("2026-01-01T10:00:00.000Z");
+		const newer = new Date("2026-02-01T10:00:00.000Z");
+		await db.insert(schema.projectUpdate).values([
+			{
+				projectId: withUpdates,
+				authorUserId: "owner",
+				health: "on_track",
+				body: "Started.",
+				createdAt: older,
+				updatedAt: older,
+			},
+			{
+				projectId: withUpdates,
+				authorUserId: "owner",
+				health: "at_risk",
+				body: "Waiting on data.",
+				createdAt: newer,
+				updatedAt: newer,
+			},
+		]);
+
+		const rows = await listProjects("owner");
+		expect(rows.find((row) => row.id === withUpdates)).toEqual({
+			id: withUpdates,
+			name: "Paper",
+			description: "",
+			state: "active",
+			role: "owner",
+			createdAt: expect.any(Date),
+			updatedAt: expect.any(Date),
+			memberCount: 1,
+			agentMemberCount: 0,
+			issueCount: 0,
+			openIssueCount: 0,
+			latestUpdateHealth: "at_risk",
+			latestUpdateAt: newer,
+		});
+		expect(rows.find((row) => row.id === withoutUpdates)).toEqual(
+			expect.objectContaining({
+				latestUpdateHealth: null,
+				latestUpdateAt: null,
+			}),
+		);
+	});
+
+	it("keeps the list newest first, keeps archived Projects and hides deleting ones", async () => {
+		const oldest = await createProject("owner", { name: "Oldest" });
+		const middle = await createProject("owner", { name: "Middle" });
+		const newest = await createProject("owner", { name: "Newest" });
+		const archived = await createProject("owner", { name: "Archived" });
+		const deleting = await createProject("owner", { name: "Deleting" });
+		await archiveProject("owner", archived);
+		await archiveProject("owner", deleting);
+		await markDeleting("owner", deleting);
+		const timestamps: [string, string][] = [
+			[oldest, "2026-01-01T00:00:00.000Z"],
+			[middle, "2026-01-04T00:00:00.000Z"],
+			[newest, "2026-01-06T00:00:00.000Z"],
+			[archived, "2026-01-05T00:00:00.000Z"],
+			[deleting, "2026-01-07T00:00:00.000Z"],
+		];
+		for (const [id, at] of timestamps)
+			await db.execute(
+				sql`update project set updated_at = ${new Date(at)} where id = ${id}`,
+			);
+
+		const rows = await listProjects("owner");
+		expect(rows.map((row) => row.id)).toEqual([
+			newest,
+			archived,
+			middle,
+			oldest,
+		]);
+		expect(rows.find((row) => row.id === archived)?.state).toBe("archived");
+		expect(rows.find((row) => row.id === oldest)?.role).toBe("owner");
 	});
 
 	it("never lists or returns another User's Project", async () => {

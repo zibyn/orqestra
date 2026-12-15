@@ -18,7 +18,6 @@ import {
 	MoreHorizontalIcon,
 	PencilIcon,
 	PlugIcon,
-	PlusIcon,
 	SquarePenIcon,
 	Trash2Icon,
 	XCircleIcon,
@@ -151,9 +150,13 @@ export function AppSidebar({
 		{ to: "/my-work", label: m.my_work_page(), icon: ListTodoIcon },
 		{ to: "/agents", label: m.agents_page(), icon: BotIcon },
 	];
-	const personalNav: NavItem[] = [
+	const libraryNav: NavItem[] = [
 		{ to: "/library", label: m.library_page(), icon: LibraryIcon },
+	];
+	const tasksNav: NavItem[] = [
 		{ to: "/tasks", label: m.tasks_page(), icon: CalendarClockIcon },
+	];
+	const morePersonalNav: NavItem[] = [
 		{ to: "/memory", label: m.memory_page(), icon: BrainIcon },
 		{ to: "/connections", label: m.connections_page(), icon: PlugIcon },
 	];
@@ -180,15 +183,17 @@ export function AppSidebar({
 				<SidebarGroup>
 					<SidebarGroupLabel>{m.sidebar_group_work()}</SidebarGroupLabel>
 					<SidebarMenu>{navItems(workNav)}</SidebarMenu>
-					<SidebarGroupLabel className="mt-2">{m.projects()}</SidebarGroupLabel>
+				</SidebarGroup>
+				<SidebarGroup>
+					<SidebarGroupLabel>{m.projects()}</SidebarGroupLabel>
 					<SidebarMenu>
 						<SidebarMenuItem>
 							<SidebarMenuButton
 								isActive={pathname === "/projects"}
 								render={<Link to="/projects" />}
 							>
-								<PlusIcon />
-								{m.project_new()}
+								<FolderKanbanIcon />
+								{m.sidebar_all_projects()}
 							</SidebarMenuButton>
 						</SidebarMenuItem>
 						{activeProjects.map((project) => (
@@ -222,15 +227,7 @@ export function AppSidebar({
 								{m.new_conversation()}
 							</Button>
 						</SidebarMenuItem>
-						{navItems(personalNav)}
 					</SidebarMenu>
-					{!!tasks.length && (
-						<SidebarMenu className="mt-1">
-							{tasks.map((t) => (
-								<TaskItem key={t.id} task={t} />
-							))}
-						</SidebarMenu>
-					)}
 					<SidebarGroupLabel className="mt-2">
 						{m.conversations()}
 					</SidebarGroupLabel>
@@ -238,6 +235,14 @@ export function AppSidebar({
 						{rows.map((row) => (
 							<ConversationItem key={row.id} conversation={row} />
 						))}
+					</SidebarMenu>
+					<SidebarMenu className="mt-1">
+						{navItems(libraryNav)}
+						{navItems(tasksNav)}
+						{tasks.map((t) => (
+							<TaskItem key={t.id} task={t} />
+						))}
+						{navItems(morePersonalNav)}
 					</SidebarMenu>
 				</SidebarGroup>
 			</SidebarContent>

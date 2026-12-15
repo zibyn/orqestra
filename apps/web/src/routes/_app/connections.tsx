@@ -12,7 +12,8 @@ import {
 	TriangleAlertIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { ConsolePage, Item, ItemList } from "#/components/ConsolePage";
+import { Item, ItemList } from "#/components/ConsolePage";
+import { PageFrame } from "#/components/PageFrame";
 import { Picker } from "#/components/Picker";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
@@ -289,253 +290,250 @@ function ConnectionsPage() {
 		new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(names);
 
 	return (
-		<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
-			<ConsolePage
-				title={m.connections_page()}
-				description={m.connections_page_hint()}
-			>
-				{error && (
+		<PageFrame
+			title={m.connections_page()}
+			description={m.connections_page_hint()}
+		>
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
+			{linkedTo && (
+				<Alert>
+					<CheckCircle2Icon />
+					<AlertDescription>
+						{m.connections_link_done({ integration: linkedTo })}
+					</AlertDescription>
+				</Alert>
+			)}
+			{search.link &&
+				pending &&
+				("invalid" in pending ? (
 					<Alert variant="destructive">
-						<AlertDescription>{error}</AlertDescription>
+						<TriangleAlertIcon />
+						<AlertDescription>{m.link_invalid()}</AlertDescription>
 					</Alert>
-				)}
-				{linkedTo && (
+				) : (
 					<Alert>
-						<CheckCircle2Icon />
-						<AlertDescription>
-							{m.connections_link_done({ integration: linkedTo })}
+						<LinkIcon />
+						<AlertDescription className="flex flex-col gap-3">
+							{m.connections_link_confirm({
+								integration: pending.integration,
+								name: pending.name,
+							})}
+							<span className="flex gap-2">
+								<Button
+									size="sm"
+									disabled={linking}
+									onClick={() =>
+										void confirmLink(search.link ?? "", pending.integration)
+									}
+								>
+									{m.connections_link_button()}
+								</Button>
+								<Button
+									size="sm"
+									variant="ghost"
+									disabled={linking}
+									onClick={() => void navigate({ search: {}, replace: true })}
+								>
+									{m.cancel()}
+								</Button>
+							</span>
 						</AlertDescription>
 					</Alert>
-				)}
-				{search.link &&
-					pending &&
-					("invalid" in pending ? (
-						<Alert variant="destructive">
-							<TriangleAlertIcon />
-							<AlertDescription>{m.link_invalid()}</AlertDescription>
-						</Alert>
-					) : (
-						<Alert>
-							<LinkIcon />
-							<AlertDescription className="flex flex-col gap-3">
-								{m.connections_link_confirm({
-									integration: pending.integration,
-									name: pending.name,
-								})}
-								<span className="flex gap-2">
-									<Button
-										size="sm"
-										disabled={linking}
-										onClick={() =>
-											void confirmLink(search.link ?? "", pending.integration)
-										}
-									>
-										{m.connections_link_button()}
-									</Button>
-									<Button
-										size="sm"
-										variant="ghost"
-										disabled={linking}
-										onClick={() => void navigate({ search: {}, replace: true })}
-									>
-										{m.cancel()}
-									</Button>
-								</span>
-							</AlertDescription>
-						</Alert>
-					))}
-				<ItemList
-					empty={{
-						icon: PlugIcon,
-						title: m.connections_empty(),
-						hint: m.connections_empty_hint(),
-					}}
-				>
-					{integrations.map((i) => {
-						const status = integrationStatus(i);
-						const { mcp } = i;
-						return (
-							<Item
-								key={integrationKey(i.kind)}
-								title={
-									<>
-										{i.name}
-										<StatusBadge status={status} />
-									</>
-								}
-								description={
-									i.account
-										? m.connections_integration_as({ name: i.account.name }) +
-											m.connections_since({
-												date: date(i.account.createdAt),
-											})
-										: status === "needs_reconnect"
-											? m.connections_reconnect_hint({ server: i.name })
-											: mcp
-												? m.connections_integration_mcp_hint({ name: i.name })
-												: i.proof === "private-link"
-													? m.connections_private_link_hint({
-															workspace: i.workspace ?? i.name,
-														})
-													: m.connections_integration_hint({ name: i.name })
-								}
-								actions={
-									<>
-										{status !== "none" && (
-											<Button
-												size="sm"
-												variant="ghost"
-												disabled={!!busy}
-												onClick={() =>
-													askDisconnect(
-														mcp ?? integrationKey(i.kind),
-														mcp
-															? m.connections_integration_disconnect_confirm({
-																	name: i.name,
-																})
-															: m.connections_integration_unlink_confirm({
-																	name: i.name,
-																}),
-													)
-												}
-											>
-												{m.connections_disconnect()}
-											</Button>
-										)}
-										{status !== "connected" &&
-											(mcp
-												? i.connection?.status !== "connected"
-												: i.proof === "oauth") && (
-												<Button
-													size="sm"
-													disabled={!!busy}
-													onClick={() =>
-														void connect(mcp ?? integrationKey(i.kind))
-													}
-												>
-													<ExternalLinkIcon data-icon="inline-start" />
-													{status === "needs_reconnect"
-														? m.connections_reconnect()
-														: m.connections_connect()}
-												</Button>
-											)}
-									</>
-								}
-							>
-								{i.account && !!agents.length && (
-									<div className="max-w-xs">
-										<Picker
-											label={m.connections_integration_agent()}
-											hint={m.connections_integration_agent_hint({
-												name: i.name,
-											})}
-											value={
-												agents.some((a) => a.id === i.account?.agentId)
-													? (i.account.agentId ?? defaultAgent)
-													: defaultAgent
-											}
-											onChange={(agentId) => void pickAgent(i.kind, agentId)}
-											items={agents.map((a) => ({
-												value: a.id,
-												label: a.name,
-											}))}
-										/>
-									</div>
-								)}
-							</Item>
-						);
-					})}
-					{rows.map((r) => (
+				))}
+			<ItemList
+				empty={{
+					icon: PlugIcon,
+					title: m.connections_empty(),
+					hint: m.connections_empty_hint(),
+				}}
+			>
+				{integrations.map((i) => {
+					const status = integrationStatus(i);
+					const { mcp } = i;
+					return (
 						<Item
-							key={r.id}
+							key={integrationKey(i.kind)}
 							title={
 								<>
-									{r.name}
-									<StatusBadge status={r.status} />
+									{i.name}
+									<StatusBadge status={status} />
 								</>
 							}
 							description={
-								<>
-									{!!r.agents.length &&
-										m.connections_used_by({ agents: list(r.agents) })}
-									{r.status === "connected" &&
-										r.connectedAt &&
-										m.connections_since({ date: date(r.connectedAt) })}
-								</>
+								i.account
+									? m.connections_integration_as({ name: i.account.name }) +
+										m.connections_since({
+											date: date(i.account.createdAt),
+										})
+									: status === "needs_reconnect"
+										? m.connections_reconnect_hint({ server: i.name })
+										: mcp
+											? m.connections_integration_mcp_hint({ name: i.name })
+											: i.proof === "private-link"
+												? m.connections_private_link_hint({
+														workspace: i.workspace ?? i.name,
+													})
+												: m.connections_integration_hint({ name: i.name })
 							}
 							actions={
 								<>
-									{r.status !== "none" && (
+									{status !== "none" && (
 										<Button
 											size="sm"
 											variant="ghost"
 											disabled={!!busy}
 											onClick={() =>
 												askDisconnect(
-													r.id,
-													m.connections_disconnect_confirm({
-														server: r.name,
-													}),
+													mcp ?? integrationKey(i.kind),
+													mcp
+														? m.connections_integration_disconnect_confirm({
+																name: i.name,
+															})
+														: m.connections_integration_unlink_confirm({
+																name: i.name,
+															}),
 												)
 											}
 										>
 											{m.connections_disconnect()}
 										</Button>
 									)}
-									{r.status !== "connected" && (
-										<Button
-											size="sm"
-											disabled={!!busy}
-											onClick={() => void connect(r.id)}
-										>
-											<ExternalLinkIcon data-icon="inline-start" />
-											{r.status === "needs_reconnect"
-												? m.connections_reconnect()
-												: m.connections_connect()}
-										</Button>
-									)}
+									{status !== "connected" &&
+										(mcp
+											? i.connection?.status !== "connected"
+											: i.proof === "oauth") && (
+											<Button
+												size="sm"
+												disabled={!!busy}
+												onClick={() =>
+													void connect(mcp ?? integrationKey(i.kind))
+												}
+											>
+												<ExternalLinkIcon data-icon="inline-start" />
+												{status === "needs_reconnect"
+													? m.connections_reconnect()
+													: m.connections_connect()}
+											</Button>
+										)}
 								</>
 							}
 						>
-							{r.status === "needs_reconnect" && (
-								<Alert>
-									<TriangleAlertIcon />
-									<AlertDescription>
-										{m.connections_reconnect_hint({ server: r.name })}
-									</AlertDescription>
-								</Alert>
+							{i.account && !!agents.length && (
+								<div className="max-w-xs">
+									<Picker
+										label={m.connections_integration_agent()}
+										hint={m.connections_integration_agent_hint({
+											name: i.name,
+										})}
+										value={
+											agents.some((a) => a.id === i.account?.agentId)
+												? (i.account.agentId ?? defaultAgent)
+												: defaultAgent
+										}
+										onChange={(agentId) => void pickAgent(i.kind, agentId)}
+										items={agents.map((a) => ({
+											value: a.id,
+											label: a.name,
+										}))}
+									/>
+								</div>
 							)}
 						</Item>
-					))}
-				</ItemList>
-				<AlertDialog
-					open={confirmingDisconnect}
-					onOpenChange={(open) => setConfirmingDisconnect(open)}
-				>
-					<AlertDialogContent>
-						<AlertDialogHeader>
-							<AlertDialogTitle>{m.connections_disconnect()}</AlertDialogTitle>
-							<AlertDialogDescription>
-								{disconnectTarget?.description}
-							</AlertDialogDescription>
-						</AlertDialogHeader>
-						<AlertDialogFooter>
-							<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
-							<AlertDialogAction
-								variant="destructive"
-								disabled={!!busy}
-								onClick={() => {
-									setConfirmingDisconnect(false);
-									if (disconnectTarget)
-										void disconnect(disconnectTarget.target);
-								}}
-							>
-								{m.connections_disconnect()}
-							</AlertDialogAction>
-						</AlertDialogFooter>
-					</AlertDialogContent>
-				</AlertDialog>
-			</ConsolePage>
-		</div>
+					);
+				})}
+				{rows.map((r) => (
+					<Item
+						key={r.id}
+						title={
+							<>
+								{r.name}
+								<StatusBadge status={r.status} />
+							</>
+						}
+						description={
+							<>
+								{!!r.agents.length &&
+									m.connections_used_by({ agents: list(r.agents) })}
+								{r.status === "connected" &&
+									r.connectedAt &&
+									m.connections_since({ date: date(r.connectedAt) })}
+							</>
+						}
+						actions={
+							<>
+								{r.status !== "none" && (
+									<Button
+										size="sm"
+										variant="ghost"
+										disabled={!!busy}
+										onClick={() =>
+											askDisconnect(
+												r.id,
+												m.connections_disconnect_confirm({
+													server: r.name,
+												}),
+											)
+										}
+									>
+										{m.connections_disconnect()}
+									</Button>
+								)}
+								{r.status !== "connected" && (
+									<Button
+										size="sm"
+										disabled={!!busy}
+										onClick={() => void connect(r.id)}
+									>
+										<ExternalLinkIcon data-icon="inline-start" />
+										{r.status === "needs_reconnect"
+											? m.connections_reconnect()
+											: m.connections_connect()}
+									</Button>
+								)}
+							</>
+						}
+					>
+						{r.status === "needs_reconnect" && (
+							<Alert>
+								<TriangleAlertIcon />
+								<AlertDescription>
+									{m.connections_reconnect_hint({ server: r.name })}
+								</AlertDescription>
+							</Alert>
+						)}
+					</Item>
+				))}
+			</ItemList>
+			<AlertDialog
+				open={confirmingDisconnect}
+				onOpenChange={(open) => setConfirmingDisconnect(open)}
+			>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.connections_disconnect()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{disconnectTarget?.description}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							disabled={!!busy}
+							onClick={() => {
+								setConfirmingDisconnect(false);
+								if (disconnectTarget) void disconnect(disconnectTarget.target);
+							}}
+						>
+							{m.connections_disconnect()}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+		</PageFrame>
 	);
 }

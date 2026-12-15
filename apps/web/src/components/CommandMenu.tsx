@@ -5,11 +5,13 @@ import {
 	type ReactNode,
 	use,
 	useCallback,
+	useEffect,
 	useMemo,
 	useRef,
 	useState,
 } from "react";
 import { Alert, AlertDescription } from "#/components/ui/alert";
+import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	Command,
@@ -42,8 +44,9 @@ import {
 import {
 	allProjectJumps,
 	type NavigationProject,
+	navigationActions,
 	type ProjectJump,
-	projectJumps,
+	projectQuickActions,
 } from "#/lib/navigation";
 import { m } from "#/paraglide/messages";
 
@@ -124,13 +127,44 @@ export function CommandMenuProvider({
 
 type Picker = "status" | "priority" | "assign";
 
+type SearchResults = {
+	projects: { id: string; name: string }[];
+	issues: {
+		id: string;
+		projectId: string;
+		projectName: string;
+		number: number;
+		title: string;
+	}[];
+	conversations: {
+		id: string;
+		title: string;
+		projectName?: string | null;
+	}[];
+};
+
+const emptySearch: SearchResults = {
+	projects: [],
+	issues: [],
+	conversations: [],
+};
+
 type CommandOption = {
 	id: string;
 	label: string;
 	/** Extra words that should match the filter, such as English aliases. */
 	keywords?: string;
+	/** Secondary text shown beside the label, such as the Project name. */
+	meta?: string;
+	metaAsBadge?: boolean;
 	disabled?: boolean;
 	run: () => void | Promise<void>;
+};
+
+type CommandGroupModel = {
+	key: string;
+	heading?: string;
+	options: CommandOption[];
 };
 
 const pickerTitle = (picker: Picker) =>
@@ -159,8 +193,32 @@ function CommandMenu({
 	const [query, setQuery] = useState("");
 	const [picker, setPicker] = useState<Picker | null>(null);
 	const [error, setError] = useState("");
+	const [results, setResults] = useState<SearchResults>(emptySearch);
 	const issueId = openIssueId ?? context?.highlightedIssueId ?? null;
 	const sessionRef = useRef(0);
+
+	// the query searches through the api after a short pause; a stale answer is dropped
+	useEffect(() => {
+		const q = query.trim();
+		if (!open || picker || !q) {
+			setResults(emptySearch);
+			return;
+		}
+		let cancelled = false;
+		setResults(emptySearch);
+		const timer = window.setTimeout(async () => {
+			try {
+				const data = await ok(api().api.search.get({ query: { q } }));
+				if (!cancelled) setResults(data);
+			} catch {
+				if (!cancelled) setResults(emptySearch);
+			}
+		}, 200);
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [open, picker, query]);
 
 	// every closing starts the menu over, and so does every picker change
 	const reset = useCallback(() => {
@@ -242,59 +300,17 @@ function CommandMenu({
 		}
 	}, [close, context, issueId]);
 
-	const navigationCommands: CommandOption[] = [
-		{
-			id: "go-inbox",
-			label: m.inbox_page(),
-			run: () => void navigate({ to: "/inbox" }),
-		},
-		{
-			id: "go-my-work",
-			label: m.my_work_page(),
-			run: () => void navigate({ to: "/my-work" }),
-		},
-		{
-			id: "go-agents",
-			label: m.agents_page(),
-			run: () => void navigate({ to: "/agents" }),
-		},
-		{
-			id: "go-projects",
-			label: m.projects(),
-			run: () => void navigate({ to: "/projects" }),
-		},
-		{
-			id: "go-library",
-			label: m.library_page(),
-			run: () => void navigate({ to: "/library" }),
-		},
-		{
-			id: "go-tasks",
-			label: m.tasks_page(),
-			run: () => void navigate({ to: "/tasks" }),
-		},
-		{
-			id: "go-memory",
-			label: m.memory_page(),
-			run: () => void navigate({ to: "/memory" }),
-		},
-		{
-			id: "go-connections",
-			label: m.connections_page(),
-			run: () => void navigate({ to: "/connections" }),
-		},
-		{
-			id: "new-conversation",
-			label: m.new_conversation(),
-			run: () => void navigate({ to: "/" }),
-		},
-	].map((command) => ({
-		...command,
-		run: () => {
-			close();
-			command.run();
-		},
-	}));
+	const navigationCommands: CommandOption[] = navigationActions().map(
+		(action) => ({
+			id: action.id,
+			label: action.label,
+			keywords: action.keywords,
+			run: () => {
+				close();
+				void navigate({ to: action.route });
+			},
+		}),
+	);
 
 	const jumpCommands = (jumps: ProjectJump[]): CommandOption[] =>
 		jumps.map((jump) => ({
@@ -306,33 +322,43 @@ function CommandMenu({
 				void navigate({
 					to: "/projects/$projectId",
 					params: { projectId: jump.projectId },
-					search: (prev) => ({ ...prev, ...jump.search }),
+					search: jump.search,
 				});
 			},
 		}));
 
 	const projectCommands: CommandOption[] = context
-		? [
-				...(context.canWrite
-					? [
-							{
-								id: "new-issue",
-								label: m.issue_new(),
-								keywords: "new issue",
-								run: () => {
-									close();
-									context.openCreateIssue();
-								},
+		? projectQuickActions(context.project, {
+				canWrite: context.canWrite,
+			}).map((action) =>
+				action.id === "new-issue"
+					? {
+							id: action.id,
+							label: action.label,
+							keywords: action.keywords,
+							run: () => {
+								close();
+								context.openCreateIssue();
 							},
-						]
-					: []),
-				...jumpCommands(projectJumps(context.project)),
-			]
+						}
+					: {
+							id: action.id,
+							label: action.label,
+							keywords: action.keywords,
+							run: () => {
+								close();
+								void navigate({
+									to: "/projects/$projectId",
+									params: { projectId: context.project.id },
+									search: action.search ?? { tab: "settings" },
+								});
+							},
+						},
+			)
 		: [];
 
-	const globalProjectCommands: CommandOption[] = context
-		? []
-		: jumpCommands(allProjectJumps(projects));
+	const globalProjectCommands: CommandOption[] =
+		context || query.trim() ? [] : jumpCommands(allProjectJumps(projects));
 
 	const issueCommands: CommandOption[] =
 		context && issueId
@@ -401,6 +427,55 @@ function CommandMenu({
 		}));
 	})();
 
+	const searchProjectCommands: CommandOption[] = results.projects.map(
+		(project) => ({
+			id: `search-project-${project.id}`,
+			label: project.name,
+			keywords: `project ${project.name}`,
+			run: () => {
+				close();
+				void navigate({
+					to: "/projects/$projectId",
+					params: { projectId: project.id },
+					search: { tab: "overview" },
+				});
+			},
+		}),
+	);
+
+	const searchIssueCommands: CommandOption[] = results.issues.map((issue) => ({
+		id: `search-issue-${issue.id}`,
+		label: `#${issue.number} — ${issue.title}`,
+		keywords: `${issue.projectName} #${issue.number} ${issue.title}`,
+		meta: issue.projectName,
+		run: () => {
+			close();
+			void navigate({
+				to: "/projects/$projectId/issues/$issueId",
+				params: { projectId: issue.projectId, issueId: issue.id },
+			});
+		},
+	}));
+
+	const searchConversationCommands: CommandOption[] = results.conversations.map(
+		(conversation) => ({
+			id: `search-conversation-${conversation.id}`,
+			label: conversation.title,
+			keywords: conversation.projectName
+				? `${conversation.projectName} ${conversation.title}`
+				: conversation.title,
+			meta: conversation.projectName ?? undefined,
+			metaAsBadge: true,
+			run: () => {
+				close();
+				void navigate({
+					to: "/c/$conversationId",
+					params: { conversationId: conversation.id },
+				});
+			},
+		}),
+	);
+
 	const title = picker ? pickerTitle(picker) : m.command_menu();
 
 	const valueCounts = new Map<string, number>();
@@ -416,19 +491,60 @@ function CommandMenu({
 				disabled={option.disabled}
 				onSelect={() => void option.run()}
 			>
-				{option.label}
+				<span className="min-w-0 flex-1 truncate">{option.label}</span>
+				{option.meta &&
+					(option.metaAsBadge ? (
+						<Badge variant="secondary" className="shrink-0">
+							{option.meta}
+						</Badge>
+					) : (
+						<span className="shrink-0 text-xs text-muted-foreground">
+							{option.meta}
+						</span>
+					))}
 			</CommandItem>
 		);
 	};
 
-	const groups = (
+	const groups: CommandGroupModel[] = (
 		picker
 			? [{ key: picker, options: pickerCommands }]
 			: [
-					{ key: "navigation", options: navigationCommands },
-					{ key: "project", options: projectCommands },
-					{ key: "issue", options: issueCommands },
-					{ key: "projects", options: globalProjectCommands },
+					{
+						key: "navigation",
+						heading: m.command_group_navigation(),
+						options: navigationCommands,
+					},
+					{
+						key: "project",
+						heading: m.command_group_project(),
+						options: projectCommands,
+					},
+					{
+						key: "issue",
+						heading: m.command_group_issue(),
+						options: issueCommands,
+					},
+					{
+						key: "search-projects",
+						heading: m.command_group_projects(),
+						options: searchProjectCommands,
+					},
+					{
+						key: "search-issues",
+						heading: m.command_group_issues(),
+						options: searchIssueCommands,
+					},
+					{
+						key: "search-conversations",
+						heading: m.command_group_conversations(),
+						options: searchConversationCommands,
+					},
+					{
+						key: "projects",
+						heading: m.command_group_projects(),
+						options: globalProjectCommands,
+					},
 				]
 	).filter((group) => group.options.length > 0);
 
@@ -468,7 +584,11 @@ function CommandMenu({
 					<CommandList label={title} className="max-h-none min-h-0 flex-1">
 						<CommandEmpty>{m.command_no_results()}</CommandEmpty>
 						{groups.map((group) => (
-							<CommandGroup key={group.key} value={group.key}>
+							<CommandGroup
+								key={group.key}
+								value={group.key}
+								heading={group.heading}
+							>
 								{group.options.map(renderOption)}
 							</CommandGroup>
 						))}

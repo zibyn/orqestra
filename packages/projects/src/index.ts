@@ -1,6 +1,7 @@
 import { db } from "@orqestra/db";
 import {
 	agent,
+	attention,
 	conversation,
 	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
 	DEFAULT_MAX_PROJECTS_PER_USER,
@@ -10,10 +11,12 @@ import {
 	limits,
 	type ProjectMemberKind,
 	type ProjectRole,
+	type ProjectUpdateHealth,
 	project,
 	projectAgentConfig,
 	projectEvent,
 	projectMember,
+	projectUpdate,
 	user,
 } from "@orqestra/db/schema";
 import {
@@ -38,6 +41,8 @@ export {
 	getProjectAgentConfig,
 	updateProjectAgentConfig,
 } from "./agent-config.ts";
+export type { ProjectAgentMember } from "./agent-members.ts";
+export { listAgentMembers } from "./agent-members.ts";
 export {
 	listAttention,
 	markAllAttentionRead,
@@ -87,6 +92,12 @@ export {
 	addIssueRelation,
 	removeIssueRelation,
 } from "./relations.ts";
+export type {
+	SearchIssue,
+	SearchProject,
+	WorkspaceSearch,
+} from "./search.ts";
+export { searchWorkspace } from "./search.ts";
 export {
 	createStatus,
 	deleteStatus,
@@ -250,6 +261,7 @@ const recordMemberEvent = (
 type ProjectInput = {
 	name: string;
 	description?: string;
+	locale?: "zh" | "en";
 };
 
 /** What an Owner or Editor may change; absent fields stay as they are, the Brief replaced whole. */
@@ -301,21 +313,42 @@ export async function createProject(
 			actorId: userId,
 			role: "owner",
 		});
+		const chinese = input.locale === "zh";
 		await tx.insert(issueStatus).values([
-			{ projectId: id, name: "Todo", type: "todo", position: 0 },
-			{ projectId: id, name: "Doing", type: "active", position: 1 },
-			{ projectId: id, name: "Done", type: "done", position: 2 },
+			{
+				projectId: id,
+				name: chinese ? "待办" : "Todo",
+				type: "todo",
+				position: 0,
+			},
+			{
+				projectId: id,
+				name: chinese ? "进行中" : "Doing",
+				type: "active",
+				position: 1,
+			},
+			{
+				projectId: id,
+				name: chinese ? "已完成" : "Done",
+				type: "done",
+				position: 2,
+			},
 		]);
 		await tx.insert(issueType).values([
-			{ projectId: id, name: "Task", position: 0, isDefault: true },
-			{ projectId: id, name: "Bug", position: 1 },
-			{ projectId: id, name: "Feature", position: 2 },
+			{
+				projectId: id,
+				name: chinese ? "任务" : "Task",
+				position: 0,
+				isDefault: true,
+			},
+			{ projectId: id, name: chinese ? "缺陷" : "Bug", position: 1 },
+			{ projectId: id, name: chinese ? "功能" : "Feature", position: 2 },
 		]);
 		return id;
 	});
 }
 
-/** The Projects the User takes part in, with their role, most recently updated first. */
+/** The Projects the User takes part in, with their role and read-only counts, most recently updated first. */
 export async function listProjects(userId: string) {
 	return (
 		db
@@ -327,6 +360,36 @@ export async function listProjects(userId: string) {
 				role: projectMember.role,
 				createdAt: project.createdAt,
 				updatedAt: project.updatedAt,
+				/** User and Agent Members alike. */
+				memberCount: sql<number>`(
+					select count(*) from project_member pm where pm.project_id = ${project.id}
+				)::int`,
+				agentMemberCount: sql<number>`(
+					select count(*) from project_member pm
+					where pm.project_id = ${project.id} and pm.actor_kind = 'agent'
+				)::int`,
+				/** Every Issue, done and canceled included. */
+				issueCount: sql<number>`(
+					select count(*) from issue i where i.project_id = ${project.id}
+				)::int`,
+				/** Issues whose Status type is todo or active. */
+				openIssueCount: sql<number>`(
+					select count(*) from issue i
+					join issue_status s on s.id = i.status_id
+					where i.project_id = ${project.id} and s.type in ('todo', 'active')
+				)::int`,
+				latestUpdateHealth: sql<ProjectUpdateHealth | null>`(
+					select u.health from project_update u
+					where u.project_id = ${project.id}
+					order by u.created_at desc, u.id desc
+					limit 1
+				)`,
+				latestUpdateAt: sql<Date | null>`(
+					select u.created_at from project_update u
+					where u.project_id = ${project.id}
+					order by u.created_at desc, u.id desc
+					limit 1
+				)`.mapWith(projectUpdate.createdAt),
 			})
 			.from(project)
 			.innerJoin(
@@ -839,6 +902,14 @@ export async function removeMember(
 				);
 		// a User's private Project Conversations lose their Project context; the transcript stays theirs
 		if (input.actorKind === "user") {
+			await tx
+				.delete(attention)
+				.where(
+					and(
+						eq(attention.projectId, projectId),
+						eq(attention.userId, input.actorId),
+					),
+				);
 			await tx
 				.update(conversation)
 				.set({ contextProjectId: null })

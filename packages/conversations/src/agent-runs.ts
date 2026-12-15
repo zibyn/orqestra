@@ -39,6 +39,16 @@ export type AgentRunPage = {
 	next?: string;
 };
 
+/** One Project Agent's visible top-level sessions, aggregated over all of them. */
+export type AgentRunSummary = {
+	projectId: string;
+	agentId: string;
+	status: AgentRunStatus;
+	/** Sessions that are not idle. */
+	activeCount: number;
+	totalCount: number;
+};
+
 export type ListAgentRunsQuery = {
 	projectId?: string;
 	agentId?: string;
@@ -59,10 +69,36 @@ end`;
 
 const effectiveProjectId = sql`coalesce(${conversation.projectId}, ${conversation.contextProjectId})`;
 
+const summaryStatus = sql<AgentRunStatus>`case
+	when bool_or((${runStatus}) = 'waiting') then 'waiting'
+	when bool_or((${runStatus}) = 'failed') then 'failed'
+	when bool_or((${runStatus}) = 'running') then 'running'
+	else 'idle'
+end`;
+
 const MAX_LIMIT = 100;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AT = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?$/;
+
+/** The one visibility predicate for Agent sessions: top-level, with an Agent, in a Project the caller may see. */
+const visibleAgentRuns = (userId: string) =>
+	and(
+		isNotNull(conversation.agentId),
+		isNull(conversation.parentId),
+		ne(project.state, "deleting"),
+		or(
+			and(
+				isNotNull(conversation.projectId),
+				readableProject("user", userId, conversation.projectId),
+			),
+			and(
+				isNull(conversation.projectId),
+				isNotNull(conversation.contextProjectId),
+				eq(conversation.userId, userId),
+			),
+		),
+	);
 
 /** Whether `text` is a real date and time in years 0001-9999, rather than one Postgres would reject. */
 function validAt(text: string) {
@@ -145,20 +181,7 @@ export async function listAgentRunsOf(
 		)
 		.where(
 			and(
-				isNotNull(conversation.agentId),
-				isNull(conversation.parentId),
-				ne(project.state, "deleting"),
-				or(
-					and(
-						isNotNull(conversation.projectId),
-						readableProject("user", userId, conversation.projectId),
-					),
-					and(
-						isNull(conversation.projectId),
-						isNotNull(conversation.contextProjectId),
-						eq(conversation.userId, userId),
-					),
-				),
+				visibleAgentRuns(userId),
 				query.projectId ? eq(project.id, query.projectId) : undefined,
 				query.agentId ? eq(conversation.agentId, query.agentId) : undefined,
 				query.status ? sql`${runStatus} = ${query.status}` : undefined,
@@ -217,4 +240,23 @@ export async function listAgentRunsOf(
 				? encodeCursor({ at: last.cursorAt, id: last.id })
 				: undefined,
 	};
+}
+
+/** Aggregates the caller's visible Project Agent sessions per Project and Agent; read-only. */
+export async function summarizeAgentRunsOf(
+	userId: string,
+): Promise<AgentRunSummary[]> {
+	return db
+		.select({
+			projectId: project.id,
+			agentId: sql<string>`${conversation.agentId}`,
+			status: summaryStatus,
+			activeCount: sql<number>`(count(*) filter (where (${runStatus}) <> 'idle'))::int`,
+			totalCount: sql<number>`count(*)::int`,
+		})
+		.from(conversation)
+		.innerJoin(project, sql`${project.id} = ${effectiveProjectId}`)
+		.where(visibleAgentRuns(userId))
+		.groupBy(project.id, conversation.agentId)
+		.orderBy(project.id, conversation.agentId);
 }

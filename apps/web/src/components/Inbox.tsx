@@ -1,7 +1,7 @@
 import { Link, useRouter } from "@tanstack/react-router";
 import { CheckCheckIcon, InboxIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
-import { Badge } from "#/components/ui/badge";
+import { PageFrame } from "#/components/PageFrame";
 import { Button } from "#/components/ui/button";
 import {
 	Empty,
@@ -53,13 +53,11 @@ const all = "all";
 export function InboxView({
 	items,
 	projects,
-	titles,
 	filter,
 	onFilter,
 }: {
 	items: AttentionItem[];
 	projects: { id: string; name: string }[];
-	titles: Record<string, string>;
 	filter: InboxFilter;
 	onFilter: (filter: InboxFilter) => void;
 }) {
@@ -99,208 +97,191 @@ export function InboxView({
 	}
 
 	return (
-		<div className="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-10">
-			<div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-				<header className="flex flex-wrap items-end justify-between gap-4">
-					<div className="flex flex-col gap-1">
-						<h1 className="text-2xl font-semibold tracking-tight">
-							{m.inbox_page()}
-						</h1>
-						<p className="text-sm text-muted-foreground">{m.inbox_hint()}</p>
-					</div>
-					<div className="flex flex-wrap items-center gap-2">
-						<Button
-							variant="outline"
-							size="sm"
-							aria-label={m.inbox_refresh()}
-							disabled={busy}
-							onClick={() => void router.invalidate()}
-						>
-							<RefreshCwIcon data-icon="inline-start" />
-							{m.inbox_refresh()}
-						</Button>
-						<Button
-							variant="outline"
-							size="sm"
-							disabled={busy || !items.some((item) => !item.readAt)}
-							onClick={() => void markAllRead()}
-						>
-							{busy ? (
-								<Spinner data-icon="inline-start" />
-							) : (
-								<CheckCheckIcon data-icon="inline-start" />
-							)}
-							{m.inbox_mark_all_read()}
-						</Button>
-					</div>
-				</header>
-
-				<div className="flex flex-wrap items-center gap-2">
-					<ToggleGroup
+		<PageFrame
+			title={m.inbox_page()}
+			description={m.inbox_hint()}
+			actions={
+				<>
+					<Button
 						variant="outline"
 						size="sm"
-						spacing={0}
-						aria-label={m.inbox_group_label()}
-						value={[group]}
-						onValueChange={([value]) => {
-							if (value === "priority" || value === "other") setGroup(value);
-						}}
+						aria-label={m.inbox_refresh()}
+						disabled={busy}
+						onClick={() => void router.invalidate()}
 					>
-						<ToggleGroupItem value="priority">
-							{m.inbox_group_priority()}
-						</ToggleGroupItem>
-						<ToggleGroupItem value="other">
-							{m.inbox_group_other()}
-						</ToggleGroupItem>
-					</ToggleGroup>
-					<Select
-						items={[
-							{ value: all, label: m.inbox_filter_all_projects() },
-							...projects.map((project) => ({
-								value: project.id,
-								label: project.name,
-							})),
-						]}
-						value={filter.projectId ?? all}
-						onValueChange={(value) =>
-							onFilter({
-								...filter,
-								projectId: value === all ? undefined : (value ?? undefined),
-							})
-						}
+						<RefreshCwIcon data-icon="inline-start" />
+						{m.inbox_refresh()}
+					</Button>
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={busy || !items.some((item) => !item.readAt)}
+						onClick={() => void markAllRead()}
 					>
-						<SelectTrigger
-							className="w-52"
-							aria-label={m.inbox_filter_project()}
-						>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectGroup>
-								<SelectItem value={all}>
-									{m.inbox_filter_all_projects()}
+						{busy ? (
+							<Spinner data-icon="inline-start" />
+						) : (
+							<CheckCheckIcon data-icon="inline-start" />
+						)}
+						{m.inbox_mark_all_read()}
+					</Button>
+				</>
+			}
+		>
+			<div className="flex flex-wrap items-center gap-2">
+				<ToggleGroup
+					variant="outline"
+					size="sm"
+					spacing={0}
+					aria-label={m.inbox_group_label()}
+					value={[group]}
+					onValueChange={([value]) => {
+						if (value === "priority" || value === "other") setGroup(value);
+					}}
+				>
+					<ToggleGroupItem value="priority">
+						{m.inbox_group_priority()}
+					</ToggleGroupItem>
+					<ToggleGroupItem value="other">
+						{m.inbox_group_other()}
+					</ToggleGroupItem>
+				</ToggleGroup>
+				<Select
+					items={[
+						{ value: all, label: m.inbox_filter_all_projects() },
+						...projects.map((project) => ({
+							value: project.id,
+							label: project.name,
+						})),
+					]}
+					value={filter.projectId ?? all}
+					onValueChange={(value) =>
+						onFilter({
+							...filter,
+							projectId: value === all ? undefined : (value ?? undefined),
+						})
+					}
+				>
+					<SelectTrigger className="w-52" aria-label={m.inbox_filter_project()}>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectGroup>
+							<SelectItem value={all}>
+								{m.inbox_filter_all_projects()}
+							</SelectItem>
+							{projects.map((project) => (
+								<SelectItem key={project.id} value={project.id}>
+									{project.name}
 								</SelectItem>
-								{projects.map((project) => (
-									<SelectItem key={project.id} value={project.id}>
-										{project.name}
+							))}
+						</SelectGroup>
+					</SelectContent>
+				</Select>
+				<Select
+					items={[
+						{ value: all, label: m.inbox_filter_all_reasons() },
+						...(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
+							(reason) => ({
+								value: reason,
+								label: attentionReasonLabels[reason](),
+							}),
+						),
+					]}
+					value={filter.reason ?? all}
+					onValueChange={(value) =>
+						onFilter({
+							...filter,
+							reason:
+								value === all
+									? undefined
+									: ((value ?? undefined) as AttentionReason | undefined),
+						})
+					}
+				>
+					<SelectTrigger className="w-48" aria-label={m.inbox_filter_reason()}>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectGroup>
+							<SelectItem value={all}>
+								{m.inbox_filter_all_reasons()}
+							</SelectItem>
+							{(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
+								(reason) => (
+									<SelectItem key={reason} value={reason}>
+										{attentionReasonLabels[reason]()}
 									</SelectItem>
-								))}
-							</SelectGroup>
-						</SelectContent>
-					</Select>
-					<Select
-						items={[
-							{ value: all, label: m.inbox_filter_all_reasons() },
-							...(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
-								(reason) => ({
-									value: reason,
-									label: attentionReasonLabels[reason](),
-								}),
-							),
-						]}
-						value={filter.reason ?? all}
-						onValueChange={(value) =>
-							onFilter({
-								...filter,
-								reason:
-									value === all
-										? undefined
-										: ((value ?? undefined) as AttentionReason | undefined),
-							})
-						}
-					>
-						<SelectTrigger
-							className="w-48"
-							aria-label={m.inbox_filter_reason()}
-						>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectGroup>
-								<SelectItem value={all}>
-									{m.inbox_filter_all_reasons()}
-								</SelectItem>
-								{(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
-									(reason) => (
-										<SelectItem key={reason} value={reason}>
-											{attentionReasonLabels[reason]()}
-										</SelectItem>
-									),
-								)}
-							</SelectGroup>
-						</SelectContent>
-					</Select>
-					<ToggleGroup
-						variant="outline"
-						size="sm"
-						spacing={0}
-						value={[filter.unread ? "unread" : "all"]}
-						onValueChange={([value]) =>
-							onFilter({ ...filter, unread: value === "unread" || undefined })
-						}
-					>
-						<ToggleGroupItem value="all">
-							{m.inbox_filter_all()}
-						</ToggleGroupItem>
-						<ToggleGroupItem value="unread">
-							{m.inbox_filter_unread()}
-						</ToggleGroupItem>
-					</ToggleGroup>
-				</div>
-
-				{visible.length ? (
-					<ItemGroup className="divide-y rounded-xl border">
-						{visible.map((item) => (
-							<InboxRow
-								key={item.id}
-								item={item}
-								projectName={
-									item.projectId ? projectNames.get(item.projectId) : undefined
-								}
-								title={inboxTitle(item, titles)}
-								locale={locale}
-							/>
-						))}
-					</ItemGroup>
-				) : (
-					<Empty className="border">
-						<EmptyHeader>
-							<EmptyMedia variant="icon">
-								<InboxIcon />
-							</EmptyMedia>
-							<EmptyTitle>{empty.title}</EmptyTitle>
-							<EmptyDescription>{empty.hint}</EmptyDescription>
-						</EmptyHeader>
-					</Empty>
-				)}
+								),
+							)}
+						</SelectGroup>
+					</SelectContent>
+				</Select>
+				<ToggleGroup
+					variant="outline"
+					size="sm"
+					spacing={0}
+					value={[filter.unread ? "unread" : "all"]}
+					onValueChange={([value]) =>
+						onFilter({ ...filter, unread: value === "unread" || undefined })
+					}
+				>
+					<ToggleGroupItem value="all">{m.inbox_filter_all()}</ToggleGroupItem>
+					<ToggleGroupItem value="unread">
+						{m.inbox_filter_unread()}
+					</ToggleGroupItem>
+				</ToggleGroup>
 			</div>
-		</div>
+
+			{visible.length ? (
+				<ItemGroup className="divide-y rounded-xl border">
+					{visible.map((item) => (
+						<InboxRow
+							key={item.id}
+							item={item}
+							projectName={
+								item.projectName ??
+								(item.projectId ? projectNames.get(item.projectId) : undefined)
+							}
+							locale={locale}
+						/>
+					))}
+				</ItemGroup>
+			) : (
+				<Empty className="border">
+					<EmptyHeader>
+						<EmptyMedia variant="icon">
+							<InboxIcon />
+						</EmptyMedia>
+						<EmptyTitle>{empty.title}</EmptyTitle>
+						<EmptyDescription>{empty.hint}</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
+			)}
+		</PageFrame>
 	);
 }
 
-/** The Issue or Conversation title an Attention is about, when the loader found it. */
-function inboxTitle(item: AttentionItem, titles: Record<string, string>) {
-	if (item.subjectKind === "issue") return titles[`issue:${item.subjectId}`];
-	if (item.issueId) return titles[`issue:${item.issueId}`];
-	if (item.conversationId) return titles[`conversation:${item.conversationId}`];
-	return titles[`${item.subjectKind}:${item.subjectId}`];
-}
-
-/** One Attention: why it was recorded, its subject, the Project and when; opening it marks it read. */
+/** One Attention: who did what, its Issue or Conversation, the Project and when; opening it marks it read. */
 function InboxRow({
 	item,
 	projectName,
-	title,
 	locale,
 }: {
 	item: AttentionItem;
 	projectName?: string;
-	title?: string;
 	locale: string;
 }) {
 	const router = useRouter();
 	const timeZone = useTimeZone();
 	const unread = !item.readAt;
+	const actorName =
+		item.actorName ??
+		(item.actorKind === "system" ? m.inbox_actor_system() : item.actorId);
+	const title =
+		item.issueNumber !== null && item.issueTitle !== null
+			? `#${item.issueNumber} ${item.issueTitle}`
+			: (item.conversationTitle ?? m.untitled_conversation());
 	const body = (
 		<>
 			<span
@@ -310,25 +291,20 @@ function InboxRow({
 				)}
 			/>
 			<ItemContent className="min-w-0 gap-1">
-				<ItemTitle className="flex-wrap">
-					{attentionReasonLabels[item.reason]()}
-					<Badge variant="outline" title={item.actorId}>
-						{item.actorKind === "agent"
-							? m.inbox_actor_agent()
-							: item.actorKind === "user"
-								? m.inbox_actor_user()
-								: m.inbox_actor_system()}
-					</Badge>
+				<ItemTitle className="flex-wrap items-baseline gap-x-1.5">
+					<span className="font-medium">{actorName}</span>
+					<span className="text-muted-foreground">
+						{attentionReasonLabels[item.reason]()}
+					</span>
 				</ItemTitle>
 				<ItemDescription className="truncate">
-					{title ?? m.untitled_conversation()}
+					{title}
 					{projectName ? ` · ${projectName}` : ""}
 				</ItemDescription>
 			</ItemContent>
 			<time className="shrink-0 text-xs text-muted-foreground">
 				{threadTime(item.createdAt, locale, timeZone)}
 			</time>
-			{unread && <Badge variant="default">{m.inbox_unread()}</Badge>}
 		</>
 	);
 

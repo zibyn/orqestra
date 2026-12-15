@@ -1,6 +1,7 @@
 /** The Inbox and My Work shapes, and the error texts of Members and Statuses. */
 
-import type { ActorKind, ThreadParticipant } from "#/lib/threads";
+import type { IssueListSummary } from "#/lib/issues";
+import type { ActorKind } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
 export type AttentionReason =
@@ -21,8 +22,13 @@ export type AttentionItem = {
 	messageId: number | null;
 	/** The Issue the Conversation comments on; null when it is not an Issue comment feed. */
 	issueId: string | null;
+	projectName: string | null;
+	issueNumber: number | null;
+	issueTitle: string | null;
+	conversationTitle: string | null;
 	actorKind: ActorKind | "system";
 	actorId: string;
+	actorName: string | null;
 	readAt: Date | string | null;
 	createdAt: Date | string;
 };
@@ -63,27 +69,10 @@ export const myWorkTabs = [
 export const isMyWorkTab = (value: unknown): value is MyWorkTab =>
 	typeof value === "string" && myWorkTabs.some((tab) => tab.value === value);
 
-/** A My Work row's Actor, with the name the issue detail carries when it has one. */
-export type MyWorkParticipant = ThreadParticipant & {
-	name?: string | null;
-	email?: string | null;
-};
-
-export type MyWorkIssue = {
+/** A My Work Issue: the API's Issue summary plus its Project and the roles that put it there. */
+export type MyWorkIssue = IssueListSummary & {
 	kind: "issue";
-	id: string;
-	projectId: string;
 	projectName: string;
-	title: string;
-	status: { id: string; name: string; type: string };
-	type?: {
-		id: string;
-		name: string;
-		icon: string | null;
-		color: string | null;
-	};
-	updatedAt: Date | string;
-	participants?: MyWorkParticipant[];
 	roles: MyWorkTab[];
 };
 

@@ -83,7 +83,7 @@ A display-only link between two Issues of the same Project, seen from each Issue
 _Avoid_: Dependency, Link (a Link is a titled URL, pull request or document), Parent Issue (that is hierarchy)
 
 **Issue Type**:
-A Project-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Project starts with Task (default), Bug and Feature, and may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
+A Project-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Project starts with Task (default), Bug and Feature, whose default names are seeded from the creator's language (`en`: Task, Bug, Feature; `zh`: 任务, 缺陷, 功能); existing Projects keep their names. It may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
 _Avoid_: Status, workflow, template, category
 
 **Issue Template**:
@@ -106,7 +106,7 @@ An action on an Issue that makes an Agent Member a Participant, ensures that Age
 _Avoid_: Assignee (the v2 term), owner, delegate
 
 **Issue Status**:
-One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, and may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Project may define a `Review` Status; sign-off is a normal Status change plus a comment, with no Review object or policy.
+One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, whose default names are seeded from the creator's language (`en`: Todo, Doing, Done; `zh`: 待办, 进行中, 已完成); existing Projects keep their names. It may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Project may define a `Review` Status; sign-off is a normal Status change plus a comment, with no Review object or policy.
 _Avoid_: State (a fixed state machine), workflow stage, column
 
 **Issue Comment**:
@@ -126,7 +126,7 @@ A URL attached to exactly one Issue, optionally titled. It carries no version, l
 _Avoid_: Artifact, evidence store, versioned link
 
 **Attention**:
-A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue or set as its Lead, a Question or a failed Run. It records the Project, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue or set as its Lead by someone else, a Question or a failed Run. Setting yourself as Lead or adding yourself as a Participant records no `assigned` Attention for you. It records the Project, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Identity Provider**:

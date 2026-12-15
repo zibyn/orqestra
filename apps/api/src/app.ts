@@ -26,6 +26,7 @@ import { providers } from "./providers.ts";
 import { pushRoutes } from "./push.ts";
 import { sandboxProvider } from "./sandbox-provider.ts";
 import { scheduledTaskRoutes } from "./scheduled-tasks.ts";
+import { searchRoutes } from "./search.ts";
 import { searchProviders } from "./search-providers.ts";
 import { skills } from "./skills.ts";
 import { usageRoutes } from "./usage.ts";
@@ -107,11 +108,12 @@ export function createApp({
 				.use(user)
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
-				.use(agentRuns(user, conversations))
+				.use(agentRuns(user, conversations, config.agents))
 				.use(projectRoutes(user, conversations))
 				.use(activityRoutes(user))
 				.use(issueRoutes(user, conversations))
 				.use(inboxRoutes(user, conversations))
+				.use(searchRoutes(user))
 				.use(adminProjectRoutes(user, conversations))
 				.use(scheduledTaskRoutes(user, conversations))
 				.use(pushRoutes(user, conversations))

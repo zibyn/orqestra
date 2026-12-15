@@ -15,8 +15,7 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MessageResponse } from "#/components/ai-elements/message";
-import { IssueTimeline } from "#/components/CommentFeed";
+import { AgentQuestionCard, IssueTimeline } from "#/components/CommentFeed";
 import { TypeMark } from "#/components/IssueCard";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
@@ -32,7 +31,6 @@ import {
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
-import { Badge } from "#/components/ui/badge";
 import {
 	Breadcrumb,
 	BreadcrumbItem,
@@ -41,23 +39,17 @@ import {
 	BreadcrumbPage,
 	BreadcrumbSeparator,
 } from "#/components/ui/breadcrumb";
-import { Bubble, BubbleContent } from "#/components/ui/bubble";
 import { Button } from "#/components/ui/button";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuGroup,
-	DropdownMenuItem,
-	DropdownMenuLabel,
-	DropdownMenuTrigger,
-} from "#/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
-import { Spinner } from "#/components/ui/spinner";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
-import { type CommentPage, questionAnswerMentions } from "#/lib/comments";
+import {
+	type CommentPage,
+	commentActivity,
+	questionAnswerMentions,
+} from "#/lib/comments";
 import {
 	editorDraft,
 	fieldErrorKeys,
@@ -66,7 +58,6 @@ import {
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
-	agentStatusLabels,
 	dueDateParam,
 	type IssueDetail,
 	type IssueListSummary,
@@ -74,7 +65,6 @@ import {
 	type IssueType,
 	issueAgentStatus,
 	issueErrorText,
-	memberLabel,
 	type ProjectMember,
 	type ProjectStatus,
 	type TypeField,
@@ -163,6 +153,8 @@ export function IssueDetailView({
 	const [leadError, setLeadError] = useState("");
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
+	const [agentBusy, setAgentBusy] = useState(false);
+	const [agentError, setAgentError] = useState("");
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
 	const [relationsBusy, setRelationsBusy] = useState(false);
@@ -178,42 +170,22 @@ export function IssueDetailView({
 	const fields = typeFields[draft.typeId] ?? [];
 	const subIssues = [...detail.subIssues].sort((a, b) => a.number - b.number);
 	const issueById = new Map(issues.map((item) => [item.id, item]));
-	const agentParticipants = detail.participants.filter(
-		(participant) => participant.actorKind === "agent",
-	);
-	const agentMembers = members.filter((member) => member.actorKind === "agent");
 	const agentSummary = detail.agentSummary;
-	const primaryAgentId =
-		agentSummary?.agentId ??
-		comments.agent?.id ??
-		agentParticipants[0]?.actorId ??
-		null;
-	const primaryAgent = primaryAgentId
-		? {
-				id: primaryAgentId,
-				name:
-					memberName(members, "agent", primaryAgentId) ||
-					agentParticipants.find(
-						(participant) => participant.actorId === primaryAgentId,
-					)?.name ||
-					(comments.agent?.id === primaryAgentId
-						? comments.agent.name
-						: null) ||
-					primaryAgentId,
-			}
-		: null;
 	const agentStatus = agentSummary
 		? issueAgentStatus(agentSummary)
 		: issueAgentStatus(comments);
 	const waitingQuestion = agentSummary?.awaitingReply
 		? agentSummary.question
 		: null;
-	const failureText =
-		agentStatus === "failed" && agentSummary?.failure
-			? agentSummary.failure === "spending_limit"
-				? m.run_failed_spending_limit()
-				: m.run_failed()
-			: "";
+	const questionInTimeline =
+		!!waitingQuestion &&
+		comments.comments.some(
+			(comment) =>
+				commentActivity(comment).question?.question ===
+				waitingQuestion.question,
+		);
+	const fallbackQuestion =
+		waitingQuestion && !questionInTimeline ? waitingQuestion : null;
 
 	const updateDraft = useCallback((next: IssueDraft) => {
 		draftRef.current = next;
@@ -509,14 +481,6 @@ export function IssueDetailView({
 		}
 	}
 
-	function openDiscussion() {
-		const section = document.getElementById("issue-discussion");
-		section?.scrollIntoView({ behavior: "smooth", block: "start" });
-		section
-			?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
-			?.focus({ preventScroll: true });
-	}
-
 	// an answer goes through the same comment endpoint as the discussion composer
 	async function answerQuestion(text: string) {
 		if (!canWrite || answering !== null) return;
@@ -585,8 +549,8 @@ export function IssueDetailView({
 	}
 
 	async function assignAgent(agentId: string, wake: boolean) {
-		setPeopleBusy(true);
-		setPeopleError("");
+		setAgentBusy(true);
+		setAgentError("");
 		try {
 			await ok(
 				api()
@@ -596,9 +560,9 @@ export function IssueDetailView({
 			);
 			await router.invalidate();
 		} catch (e) {
-			setPeopleError(issueErrorText(e));
+			setAgentError(issueErrorText(e));
 		} finally {
-			setPeopleBusy(false);
+			setAgentBusy(false);
 		}
 	}
 
@@ -806,127 +770,6 @@ export function IssueDetailView({
 						</AlertDialogFooter>
 					</AlertDialogContent>
 				</AlertDialog>
-
-				{primaryAgent && (
-					<Bubble variant="muted" className="w-full max-w-full">
-						<BubbleContent className="flex w-full flex-col gap-2">
-							<div className="flex flex-wrap items-center gap-2">
-								<BotIcon className="size-4 shrink-0" />
-								<span className="font-medium">{primaryAgent.name}</span>
-								<Badge
-									variant="outline"
-									title={m.issue_agent_status_title()}
-									className="gap-1.5"
-								>
-									{agentStatus === "running" ? (
-										<Spinner className="text-signal" />
-									) : (
-										<span
-											className={cn(
-												"size-1.5 rounded-full",
-												agentStatus === "failed"
-													? "bg-destructive"
-													: agentStatus === "waiting"
-														? "bg-warning"
-														: "bg-muted-foreground/50",
-											)}
-										/>
-									)}
-									{agentStatusLabels[agentStatus]()}
-								</Badge>
-								{failureText && (
-									<span className="text-xs text-destructive">
-										{failureText}
-									</span>
-								)}
-								<div className="ml-auto flex items-center gap-1">
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										onClick={openDiscussion}
-									>
-										{m.issue_agent_open_discussion()}
-									</Button>
-									{canWrite && (
-										<DropdownMenu>
-											<DropdownMenuTrigger
-												render={
-													<Button
-														type="button"
-														variant="outline"
-														size="sm"
-														disabled={peopleBusy || agentMembers.length === 0}
-													/>
-												}
-											>
-												<BotIcon data-icon="inline-start" />
-												{m.issue_assign()}
-											</DropdownMenuTrigger>
-											<DropdownMenuContent align="end">
-												<DropdownMenuGroup>
-													<DropdownMenuLabel>
-														{m.issue_assign_agent()}
-													</DropdownMenuLabel>
-													{agentMembers.map((member) => (
-														<DropdownMenuItem
-															key={member.actorId}
-															onClick={() =>
-																void assignAgent(member.actorId, false)
-															}
-														>
-															{memberLabel(member)}
-														</DropdownMenuItem>
-													))}
-												</DropdownMenuGroup>
-											</DropdownMenuContent>
-										</DropdownMenu>
-									)}
-								</div>
-							</div>
-							{waitingQuestion && (
-								<Bubble variant="outline" className="max-w-full self-start">
-									<BubbleContent className="flex w-full flex-col items-start gap-2">
-										<p className="text-xs font-medium text-muted-foreground">
-											{m.comment_question()}
-										</p>
-										<MessageResponse>
-											{waitingQuestion.question}
-										</MessageResponse>
-										{waitingQuestion.suggestions.length > 0 && (
-											<div className="flex flex-wrap items-center gap-2">
-												<span className="text-xs text-muted-foreground">
-													{m.comment_suggested_replies()}
-												</span>
-												{waitingQuestion.suggestions.map((suggestion, i) => (
-													<Button
-														// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
-														key={`${suggestion}-${i}`}
-														type="button"
-														variant="outline"
-														size="sm"
-														disabled={!canWrite || answering !== null}
-														onClick={() => void answerQuestion(suggestion)}
-													>
-														{answering === suggestion && (
-															<Spinner data-icon="inline-start" />
-														)}
-														{suggestion}
-													</Button>
-												))}
-											</div>
-										)}
-										{answerError && (
-											<Alert variant="destructive" className="w-full">
-												<AlertDescription>{answerError}</AlertDescription>
-											</Alert>
-										)}
-									</BubbleContent>
-								</Bubble>
-							)}
-						</BubbleContent>
-					</Bubble>
-				)}
 
 				{!canWrite && (
 					<Alert>
@@ -1152,6 +995,18 @@ export function IssueDetailView({
 							</section>
 						)}
 
+						{fallbackQuestion && (
+							<AgentQuestionCard
+								id="issue-question"
+								question={fallbackQuestion.question}
+								suggestions={fallbackQuestion.suggestions}
+								status="waiting"
+								answering={answering}
+								canWrite={canWrite}
+								onAnswer={(text) => void answerQuestion(text)}
+							/>
+						)}
+
 						<IssueTimeline
 							key={issue.id}
 							projectId={project.id}
@@ -1194,6 +1049,9 @@ export function IssueDetailView({
 						leadBusy={leadBusy}
 						leadError={leadError}
 						onLeadChange={(leadUserId) => void changeLead(leadUserId)}
+						agentStatus={agentStatus}
+						agentBusy={agentBusy}
+						agentError={agentError}
 						peopleBusy={peopleBusy}
 						peopleError={peopleError}
 						onAddParticipant={(member) => void addParticipant(member)}

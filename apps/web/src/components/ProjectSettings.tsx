@@ -288,7 +288,7 @@ export function ProjectSettings({
 						<Link
 							to="/projects/$projectId"
 							params={{ projectId: project.id }}
-							search={{ tab: "issues" }}
+							search={{ tab: "overview" }}
 						/>
 					}
 				>

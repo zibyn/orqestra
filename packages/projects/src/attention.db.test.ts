@@ -19,6 +19,8 @@ const {
 	recordAssignedAttention,
 	recordMentionAttention,
 	recordReplyAttention,
+	removeMember,
+	updateIssue,
 } = await import("./index.ts");
 
 /** A row the test knows was inserted, rather than a deduplicated `undefined`. */
@@ -28,10 +30,8 @@ const inserted = <T>(row: T | undefined): T => {
 };
 
 /** A User who has signed in at least once, as the email lookup reads them. */
-const addUser = (id: string, email: string) =>
-	db
-		.insert(schema.user)
-		.values({ id, name: id, email, lastActiveAt: new Date() });
+const addUser = (id: string, email: string, name = id) =>
+	db.insert(schema.user).values({ id, name, email, lastActiveAt: new Date() });
 
 /** An Agent Definition as the console stores it. */
 const addAgent = (id: string, name: string) =>
@@ -52,11 +52,12 @@ const newConversation = async (
 	userId: string,
 	projectId: string,
 	actorId: string | null = null,
+	extra: { issueId?: string; title?: string } = {},
 ) =>
 	(
 		await db
 			.insert(schema.conversation)
-			.values({ userId, projectId, actorId })
+			.values({ userId, projectId, actorId, ...extra })
 			.returning({ id: schema.conversation.id })
 	)[0].id;
 
@@ -120,7 +121,17 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		);
 
 		const inbox = await listAttention("ada");
-		expect(inbox.items).toEqual([{ ...created, issueId: null }]);
+		expect(inbox.items).toEqual([
+			{
+				...created,
+				issueId: null,
+				projectName: "Paper",
+				issueNumber: issue.number,
+				issueTitle: "Review it",
+				conversationTitle: null,
+				actorName: "owner",
+			},
+		]);
 		expect(inbox.next).toBeUndefined();
 		expect((await listAttention("owner")).items).toEqual([]);
 	});
@@ -229,6 +240,130 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 			}),
 		).toBeDefined();
 		expect((await listAttention("ada")).items).toHaveLength(3);
+	});
+
+	it("enriches an Issue Attention with the Project, Issue and actor name", async () => {
+		await addUser("owner", "owner@x.io", "Owner Name");
+		await addUser("ada", "ada@x.io", "Ada Lovelace");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Review it",
+			leadUserId: "ada",
+		});
+
+		const [row] = (await listAttention("ada")).items;
+		expect(row).toEqual(
+			expect.objectContaining({
+				reason: "assigned",
+				subjectId: issue.id,
+				projectName: "Paper",
+				issueNumber: issue.number,
+				issueTitle: "Review it",
+				actorKind: "user",
+				actorId: "owner",
+				actorName: "Owner Name",
+			}),
+		);
+	});
+
+	it("names an Agent actor from its definition, falling back to its id, and leaves system null", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Names",
+		});
+		const record = (
+			reason: "mention" | "reply" | "question" | "run_failed",
+			actorKind: "user" | "agent" | "system",
+			actorId: string,
+		) =>
+			recordAttention("ada", {
+				projectId,
+				reason,
+				subjectKind: "issue",
+				subjectId: issue.id,
+				actorKind,
+				actorId,
+			});
+
+		await record("mention", "agent", "helper");
+		await record("reply", "agent", "ghost-agent");
+		await record("question", "system", "run");
+		await record("run_failed", "user", "ghost-user");
+		const byReason = new Map(
+			(await listAttention("ada")).items.map((row) => [row.reason, row]),
+		);
+		expect(byReason.get("mention")?.actorName).toBe("Helper");
+		expect(byReason.get("reply")?.actorName).toBe("ghost-agent");
+		expect(byReason.get("question")?.actorName).toBeNull();
+		expect(byReason.get("run_failed")?.actorName).toBe("ghost-user");
+	});
+
+	it("resolves Issue fields through a comment Conversation and keeps conversation title as fallback", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		await addUserMember("owner", projectId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Commented",
+		});
+		const linked = await newConversation("owner", projectId, null, {
+			issueId: issue.id,
+			title: "Issue comments",
+		});
+		const linkedMessage = await say(linked, "user", "owner");
+		await recordMentionAttention(
+			"ada",
+			{ projectId, conversationId: linked, messageId: linkedMessage },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		const plain = await newConversation("owner", projectId, null, {
+			title: "Team chat",
+		});
+		const plainMessage = await say(plain, "user", "owner");
+		await recordMentionAttention(
+			"ada",
+			{ projectId, conversationId: plain, messageId: plainMessage },
+			{ actorKind: "user", actorId: "owner" },
+		);
+
+		const byConversation = new Map(
+			(await listAttention("ada")).items.map((row) => [
+				row.conversationId,
+				row,
+			]),
+		);
+		expect(byConversation.get(linked)).toEqual(
+			expect.objectContaining({
+				issueId: issue.id,
+				projectName: "Paper",
+				issueNumber: issue.number,
+				issueTitle: "Commented",
+				conversationTitle: "Issue comments",
+			}),
+		);
+		expect(byConversation.get(plain)).toEqual(
+			expect.objectContaining({
+				issueId: null,
+				projectName: "Paper",
+				issueNumber: null,
+				issueTitle: null,
+				conversationTitle: "Team chat",
+			}),
+		);
 	});
 
 	it("filters by Project, reason and read state, newest first with a stable cursor", async () => {
@@ -366,6 +501,66 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 		).toEqual([bobAssigned.id]);
 	});
 
+	it("drops a removed User's Attention for the Project and keeps other Projects' rows", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		const otherProjectId = await createProject("owner", { name: "Other" });
+		for (const id of [projectId, otherProjectId])
+			await addUserMember("owner", id, {
+				email: "ada@x.io",
+				role: "editor",
+			});
+		await createIssue("user", "owner", projectId, {
+			title: "Assigned here",
+			leadUserId: "ada",
+		});
+		const otherIssue = await createIssue("user", "owner", otherProjectId, {
+			title: "Assigned elsewhere",
+			leadUserId: "ada",
+		});
+
+		expect(
+			(await listAttention("ada")).items.map((row) => row.projectId).sort(),
+		).toEqual([projectId, otherProjectId].sort());
+
+		await removeMember("owner", projectId, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+
+		const remaining = await listAttention("ada");
+		expect(
+			remaining.items.map((row) => ({
+				projectId: row.projectId,
+				subjectId: row.subjectId,
+			})),
+		).toEqual([{ projectId: otherProjectId, subjectId: otherIssue.id }]);
+	});
+
+	it("does not notify a User who makes themselves Lead", async () => {
+		await addUser("owner", "owner@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+
+		await createIssue("user", "owner", projectId, {
+			title: "Mine",
+			leadUserId: "owner",
+		});
+		expect(
+			(await listAttention("owner", { reason: "assigned" })).items,
+		).toEqual([]);
+
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Later mine",
+		});
+		await updateIssue("user", "owner", projectId, issue.id, {
+			leadUserId: "owner",
+		});
+		expect(
+			(await listAttention("owner", { reason: "assigned" })).items,
+		).toEqual([]);
+	});
+
 	it("notifies a mentioned User about the message, once while unread", async () => {
 		const projectId = await createProject("owner", { name: "Paper" });
 		await addUser("ada", "ada@x.io");
@@ -500,6 +695,23 @@ describe.skipIf(!url)("Project Attention (Postgres)", () => {
 			actor,
 		);
 		expect((await listAttention("helper")).items).toEqual([]);
+	});
+
+	it("does not notify a User who adds themselves as an Issue Participant", async () => {
+		await addUser("owner", "owner@x.io");
+		const projectId = await createProject("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", projectId, {
+			title: "Join my own",
+		});
+
+		await recordAssignedAttention(
+			{ actorKind: "user", actorId: "owner" },
+			{ projectId, issueId: issue.id },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		expect(
+			(await listAttention("owner", { reason: "assigned" })).items,
+		).toEqual([]);
 	});
 
 	it("notifies a Question or failed Run's Sponsor, starter and Issue Participants", async () => {

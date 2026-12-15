@@ -10,49 +10,6 @@ export type Reference = {
 	title: string;
 };
 
-/** A private Project Conversation as `GET /projects/:id/conversations` lists it. */
-export type ProjectConversation = {
-	id: string;
-	title: string | null;
-	agentId: string | null;
-	agent: { id: string; name: string } | null;
-	unread: boolean;
-	unreadCount: number;
-	createdAt: string | Date;
-	updatedAt: string | Date;
-};
-
-/** A chat's title, falling back to the untitled label. */
-export const conversationTitle = (conversation: ProjectConversation) =>
-	conversation.title ?? m.untitled_conversation();
-
-/** The Project page's empty state, or undefined while there is a chat to show. */
-export const emptyState = (conversations: ProjectConversation[]) =>
-	conversations.length === 0 ? m.project_chat_empty() : undefined;
-
-/** The chats grouped under the Agent that replies, newest group first. */
-export function groupConversations(conversations: ProjectConversation[]) {
-	const groups: {
-		agentId: string;
-		name: string;
-		conversations: ProjectConversation[];
-	}[] = [];
-	for (const conversation of conversations) {
-		const agentId = conversation.agentId ?? "";
-		let group = groups.find((candidate) => candidate.agentId === agentId);
-		if (!group) {
-			group = {
-				agentId,
-				name: conversation.agent?.name ?? conversation.agentId ?? "",
-				conversations: [],
-			};
-			groups.push(group);
-		}
-		group.conversations.push(conversation);
-	}
-	return groups;
-}
-
 /** The references a message's JSON carries, ignoring anything that is not a chip. */
 export function messageReferences(message: unknown): Reference[] {
 	const references = (message as { references?: unknown }).references;

@@ -1,13 +1,16 @@
 import { db } from "@orqestra/db";
 import {
 	type AttentionReason,
+	agent,
 	attention,
 	conversation,
 	issue,
 	issueParticipant,
 	message,
 	type ProjectMemberKind,
+	project,
 	projectMember,
+	user,
 } from "@orqestra/db/schema";
 import {
 	and,
@@ -49,10 +52,15 @@ export type ListAttentionQuery = {
 	limit?: number;
 };
 
-/** One Inbox row as the list shows it, with the Issue its Conversation comments on. */
+/** One Inbox row as the list shows it, with its Project, Issue, Conversation and actor names. */
 export type AttentionRow = Attention & {
 	/** The Issue the Conversation is the hidden comment feed of; null when it is not one. */
 	issueId: string | null;
+	projectName: string | null;
+	issueNumber: number | null;
+	issueTitle: string | null;
+	conversationTitle: string | null;
+	actorName: string | null;
 };
 
 export type AttentionPage = {
@@ -313,6 +321,8 @@ export async function recordAssignedAttention(
 	actor: AttentionActor,
 ): Promise<void> {
 	if (participant.actorKind !== "user") return;
+	if (actor.actorKind === "user" && actor.actorId === participant.actorId)
+		return;
 	await recordAttention(participant.actorId, {
 		projectId: context.projectId,
 		reason: "assigned",
@@ -335,6 +345,8 @@ export async function recordAssignedAttentionIn(
 	actor: AttentionActor,
 ): Promise<void> {
 	if (participant.actorKind !== "user") return;
+	if (actor.actorKind === "user" && actor.actorId === participant.actorId)
+		return;
 	await tx.execute(sql`
 		insert into attention
 			(user_id, project_id, reason, subject_kind, subject_id, actor_kind, actor_id, created_at)
@@ -500,10 +512,35 @@ export async function listAttention(
 			readAt: attention.readAt,
 			createdAt: attention.createdAt,
 			issueId: conversation.issueId,
+			projectName: project.name,
+			issueNumber: issue.number,
+			issueTitle: issue.title,
+			conversationTitle: conversation.title,
+			actorName: sql<string | null>`case ${attention.actorKind}
+				when 'user' then coalesce(${user.name}, ${attention.actorId})
+				when 'agent' then coalesce(${agent.definition}->>'name', ${attention.actorId})
+				else null
+			end`,
 			cursorAt: sql<string>`to_char(${attention.createdAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 		})
 		.from(attention)
 		.leftJoin(conversation, eq(conversation.id, attention.conversationId))
+		.leftJoin(project, eq(project.id, attention.projectId))
+		.leftJoin(
+			user,
+			and(eq(attention.actorKind, "user"), eq(user.id, attention.actorId)),
+		)
+		.leftJoin(
+			agent,
+			and(eq(attention.actorKind, "agent"), eq(agent.id, attention.actorId)),
+		)
+		.leftJoin(
+			issue,
+			sql`${issue.id} = coalesce(
+				case when ${attention.subjectKind} = 'issue' then ${attention.subjectId}::uuid end,
+				${conversation.issueId}
+			)`,
+		)
 		.where(and(...conditions))
 		.orderBy(desc(attention.createdAt), desc(attention.id))
 		.limit(limit + 1);

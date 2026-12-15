@@ -239,6 +239,89 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		).toBe(404);
 	});
 
+	it("suppresses self-assignment and enriches Inbox rows with actor, Project and Issue fields", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		const call = app(ada);
+		const projectId = await createProject(call, "Paper");
+		await call("POST", `/api/projects/${projectId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		const issues = `/api/projects/${projectId}/issues`;
+
+		const ownLead = await call("POST", issues, {
+			title: "Self lead",
+			leadUserId: "ada",
+		});
+		expect(ownLead.status).toBe(200);
+		const ownUpdate = await call("POST", issues, { title: "Self update" });
+		expect(
+			(
+				await call("PATCH", `${issues}/${ownUpdate.body.issue.id}`, {
+					leadUserId: "ada",
+				})
+			).status,
+		).toBe(200);
+		const ownParticipant = await call("POST", issues, {
+			title: "Self participant",
+		});
+		expect(
+			(
+				await call(
+					"POST",
+					`${issues}/${ownParticipant.body.issue.id}/participants`,
+					{
+						actorKind: "user",
+						actorId: "ada",
+					},
+				)
+			).status,
+		).toBe(200);
+		expect(
+			(await call("GET", "/api/inbox?reason=assigned")).body.items,
+		).toEqual([]);
+
+		const assigned = await call("POST", issues, {
+			title: "Review it",
+			leadUserId: "bob",
+		});
+		expect(assigned.status).toBe(200);
+		await call("POST", `${issues}/${assigned.body.issue.id}/comments`, {
+			text: "hey @bob",
+			mentions: [{ actorKind: "user", actorId: "bob" }],
+		});
+		const inbox = await app(bob)("GET", "/api/inbox");
+		expect(inbox.status).toBe(200);
+		expect(inbox.body.items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					reason: "assigned",
+					subjectId: assigned.body.issue.id,
+					projectId,
+					projectName: "Paper",
+					issueNumber: assigned.body.issue.number,
+					issueTitle: "Review it",
+					actorKind: "user",
+					actorId: "ada",
+					actorName: "Ada",
+				}),
+				expect.objectContaining({
+					reason: "mention",
+					issueId: assigned.body.issue.id,
+					projectId,
+					projectName: "Paper",
+					issueNumber: assigned.body.issue.number,
+					issueTitle: "Review it",
+					actorKind: "user",
+					actorId: "ada",
+					actorName: "Ada",
+				}),
+			]),
+		);
+	});
+
 	it("aggregates My Work across Projects with filters and a cursor", async () => {
 		await addUser(ada);
 		await addUser(bob);

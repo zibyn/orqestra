@@ -6,11 +6,11 @@ import {
 	FileTextIcon,
 	MoreHorizontalIcon,
 	PencilLineIcon,
-	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
 import { Fragment, useState } from "react";
 import { z } from "zod";
+import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import {
 	activityKindLabel,
@@ -71,9 +71,16 @@ import {
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import type { AgentRunStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage } from "#/lib/form-errors";
 import { memberLabel, statusTypeLabels } from "#/lib/issues";
+import {
+	healthClasses,
+	healthLabels,
+	type ProjectUpdateHealth,
+	roleLabels,
+} from "#/lib/labels";
 import {
 	type ActivityEvent,
 	type IssueSummary,
@@ -83,8 +90,6 @@ import {
 } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-export type ProjectUpdateHealth = "on_track" | "at_risk" | "off_track";
 
 export type ProjectUpdate = {
 	id: string;
@@ -105,24 +110,6 @@ export type ProjectIssueStats = {
 };
 
 const healthOrder: ProjectUpdateHealth[] = ["on_track", "at_risk", "off_track"];
-
-const healthLabels: Record<ProjectUpdateHealth, () => string> = {
-	on_track: m.project_update_health_on_track,
-	at_risk: m.project_update_health_at_risk,
-	off_track: m.project_update_health_off_track,
-};
-
-const healthClasses: Record<ProjectUpdateHealth, string> = {
-	on_track: "border-success/40 text-success",
-	at_risk: "border-warning/40 text-warning",
-	off_track: "",
-};
-
-const roleLabels: Record<ProjectMember["role"], () => string> = {
-	owner: m.project_role_owner,
-	editor: m.project_role_editor,
-	viewer: m.project_role_viewer,
-};
 
 const updateErrorTexts: Record<string, () => string> = {
 	invalid: m.project_update_error_invalid,
@@ -215,7 +202,7 @@ function UpdateActions({
 }
 
 /**
- * The Project's Overview: quick actions, the latest status update with its history and composer, the Brief
+ * The Project's Overview: status update actions, the latest status update with its history and composer, the Brief
  * summary, exact Issue counts, Members and Agents, and recent Activity.
  */
 export function ProjectOverview({
@@ -228,7 +215,7 @@ export function ProjectOverview({
 	issues,
 	canWrite,
 	currentUserId,
-	onNewIssue,
+	agentStatuses,
 }: {
 	project: { id: string; brief: string };
 	updates: ProjectUpdate[];
@@ -239,7 +226,7 @@ export function ProjectOverview({
 	issues: IssueSummary[];
 	canWrite: boolean;
 	currentUserId: string;
-	onNewIssue: () => void;
+	agentStatuses: Record<string, AgentRunStatus>;
 }) {
 	const router = useRouter();
 	const locale = getLocale();
@@ -280,6 +267,8 @@ export function ProjectOverview({
 		const member = userMembers.find((row) => row.actorId === id);
 		return member ? memberLabel(member) : id;
 	};
+	const agentStatusOf = (member: ProjectMember) =>
+		agentStatuses[member.actorId] ?? "idle";
 
 	async function loadMore() {
 		if (!nextCursor || loadingMore) return;
@@ -361,12 +350,6 @@ export function ProjectOverview({
 		<div className="flex flex-col gap-6">
 			<div className="flex flex-wrap items-center gap-2">
 				{canWrite && (
-					<Button onClick={onNewIssue}>
-						<PlusIcon data-icon="inline-start" />
-						{m.issue_new()}
-					</Button>
-				)}
-				{canWrite && (
 					<Button variant="outline" onClick={openWrite}>
 						<PencilLineIcon data-icon="inline-start" />
 						{m.project_update_write()}
@@ -379,7 +362,7 @@ export function ProjectOverview({
 						<Link
 							to="/projects/$projectId"
 							params={{ projectId: project.id }}
-							search={{ tab: "brief" }}
+							search={{ tab: "context", context: "brief" }}
 						/>
 					}
 				>
@@ -595,7 +578,7 @@ export function ProjectOverview({
 								<Link
 									to="/projects/$projectId"
 									params={{ projectId: project.id }}
-									search={{ tab: "brief" }}
+									search={{ tab: "context", context: "brief" }}
 									className="text-xs text-muted-foreground hover:text-foreground"
 								>
 									{m.project_overview_open_brief()}
@@ -681,10 +664,16 @@ export function ProjectOverview({
 													{roleLabels[member.role]()}
 												</Badge>
 												{member.actorKind === "agent" && (
-													<Badge variant="secondary">
-														<BotIcon />
-														{m.member_agent_badge()}
-													</Badge>
+													<>
+														<Badge variant="secondary">
+															<BotIcon />
+															{m.member_agent_badge()}
+														</Badge>
+														<AgentStatusBadge
+															status={agentStatusOf(member)}
+															title={m.issue_agent_status_title()}
+														/>
+													</>
 												)}
 											</div>
 											{member.actorKind === "agent" && member.sponsorUserId && (

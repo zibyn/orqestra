@@ -36,27 +36,7 @@ export const Route = createFileRoute("/_app/inbox")({
 				},
 			}),
 		);
-		// each row links to its Issue; the titles make the list readable
-		const titles: Record<string, string> = {};
-		const projectIds = [
-			...new Set(
-				inbox.items.flatMap((item) => (item.projectId ? [item.projectId] : [])),
-			),
-		];
-		await Promise.all(
-			projectIds.map(async (projectId) => {
-				// an Issue comment's hidden Conversation names its Issue, which the row links to
-				const issues = await api()
-					.api.projects({ id: projectId })
-					.issues.get({ query: { limit: 100 } });
-				for (const issue of issues.data?.issues ?? [])
-					titles[`issue:${issue.id}`] = issue.title;
-			}),
-		);
-		return {
-			items: inbox.items as unknown as AttentionItem[],
-			titles,
-		};
+		return { items: inbox.items as unknown as AttentionItem[] };
 	},
 	component: InboxPage,
 });
@@ -64,7 +44,7 @@ export const Route = createFileRoute("/_app/inbox")({
 const app = getRouteApi("/_app");
 
 function InboxPage() {
-	const { items, titles } = Route.useLoaderData();
+	const { items } = Route.useLoaderData();
 	const { projects } = app.useLoaderData();
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
@@ -75,7 +55,6 @@ function InboxPage() {
 				id: project.id,
 				name: project.name,
 			}))}
-			titles={titles}
 			filter={search}
 			onFilter={(filter) =>
 				void navigate({
