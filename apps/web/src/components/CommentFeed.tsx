@@ -703,6 +703,8 @@ export function CommentComposer({
 								<PopoverContent
 									align="start"
 									side="top"
+									initialFocus={false}
+									finalFocus={false}
 									className="w-64 gap-0 p-0"
 								>
 									<div ref={mentionList}>
