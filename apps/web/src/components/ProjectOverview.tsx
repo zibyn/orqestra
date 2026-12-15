@@ -1,3 +1,4 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
 	BotIcon,
@@ -9,6 +10,7 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { Fragment, useState } from "react";
+import { z } from "zod";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import {
 	activityKindLabel,
@@ -54,7 +56,12 @@ import {
 	EmptyHeader,
 	EmptyTitle,
 } from "#/components/ui/empty";
-import { Field, FieldGroup, FieldTitle } from "#/components/ui/field";
+import {
+	Field,
+	FieldError,
+	FieldGroup,
+	FieldTitle,
+} from "#/components/ui/field";
 import {
 	Item,
 	ItemContent,
@@ -64,6 +71,7 @@ import {
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
+import { formErrorMessage } from "#/lib/form-errors";
 import { memberLabel, statusTypeLabels } from "#/lib/issues";
 import {
 	type ActivityEvent,
@@ -133,6 +141,19 @@ function updateErrorText(error: unknown, fallback: () => string) {
 	const code = errors && Object.values(errors)[0]?.code;
 	if (code && code in updateErrorTexts) return updateErrorTexts[code]();
 	return fallback();
+}
+
+function updateSchema() {
+	return z.object({
+		health: z.enum(["on_track", "at_risk", "off_track"]),
+		body: z
+			.string()
+			.refine((body) => body.trim().length > 0, m.project_update_error_body())
+			.refine(
+				(body) => body.length <= 20_000,
+				m.project_update_error_too_long(),
+			),
+	});
 }
 
 /** Whether an Update has been edited after it was posted. */
@@ -221,17 +242,14 @@ export function ProjectOverview({
 }) {
 	const router = useRouter();
 	const locale = getLocale();
-	const [composer, setComposer] = useState<"new" | { updateId: string } | null>(
-		null,
-	);
+	const [composer, setComposer] = useState<
+		"new" | { update: ProjectUpdate } | null
+	>(null);
+	const [composerKey, setComposerKey] = useState(0);
 	const editingId =
 		composer !== null && typeof composer === "object"
-			? composer.updateId
+			? composer.update.id
 			: null;
-	const [health, setHealth] = useState<ProjectUpdateHealth>("on_track");
-	const [body, setBody] = useState("");
-	const [saving, setSaving] = useState(false);
-	const [error, setError] = useState("");
 	const [olderUpdates, setOlderUpdates] = useState<ProjectUpdate[]>([]);
 	const [nextCursor, setNextCursor] = useState(updatesNext);
 	const [loadingMore, setLoadingMore] = useState(false);
@@ -282,21 +300,16 @@ export function ProjectOverview({
 
 	function openWrite() {
 		setComposer("new");
-		setHealth("on_track");
-		setBody("");
-		setError("");
+		setComposerKey((key) => key + 1);
 	}
 
 	function openEdit(update: ProjectUpdate) {
-		setComposer({ updateId: update.id });
-		setHealth(update.health);
-		setBody(update.body);
-		setError("");
+		setComposer({ update });
+		setComposerKey((key) => key + 1);
 	}
 
 	function closeComposer() {
 		setComposer(null);
-		setError("");
 	}
 
 	function openDelete(update: ProjectUpdate) {
@@ -310,42 +323,6 @@ export function ProjectOverview({
 		setDeleteError("");
 	}
 
-	async function postUpdate(event: React.FormEvent) {
-		event.preventDefault();
-		if (saving || !body.trim()) return;
-		setSaving(true);
-		setError("");
-		try {
-			if (editingId) {
-				await ok(
-					api()
-						.api.projects({ id: project.id })
-						.updates({ updateId: editingId })
-						.patch({ health, body }),
-				);
-			} else {
-				await ok(
-					api().api.projects({ id: project.id }).updates.post({ health, body }),
-				);
-			}
-			setBody("");
-			setHealth("on_track");
-			setComposer(null);
-			await router.invalidate();
-		} catch (e) {
-			setError(
-				updateErrorText(
-					e,
-					editingId
-						? m.project_update_save_failed
-						: m.project_update_error_failed,
-				),
-			);
-		} finally {
-			setSaving(false);
-		}
-	}
-
 	async function confirmDelete() {
 		if (!deleting || deleteBusy) return;
 		setDeleteBusy(true);
@@ -357,12 +334,7 @@ export function ProjectOverview({
 					.updates({ updateId: deleting.id })
 					.delete(),
 			);
-			if (editingId === deleting.id) {
-				setComposer(null);
-				setBody("");
-				setHealth("on_track");
-				setError("");
-			}
+			if (editingId === deleting.id) setComposer(null);
 			setDeleting(null);
 			await router.invalidate();
 		} catch (e) {
@@ -419,87 +391,14 @@ export function ProjectOverview({
 					<section className="flex flex-col gap-3">
 						<h2 className="text-base font-medium">{m.project_updates()}</h2>
 						{composer !== null && canWrite && (
-							<form onSubmit={postUpdate} className="flex flex-col gap-3">
-								<FieldGroup className="gap-4">
-									{editingId && (
-										<h3 className="text-sm font-medium">
-											{m.project_update_edit()}
-										</h3>
-									)}
-									<Field className="gap-2">
-										<FieldTitle id="project-update-health">
-											{m.project_update_health()}
-										</FieldTitle>
-										<ToggleGroup
-											aria-labelledby="project-update-health"
-											variant="outline"
-											size="sm"
-											spacing={0}
-											disabled={saving}
-											value={[health]}
-											onValueChange={([next]) => {
-												if (
-													next === "on_track" ||
-													next === "at_risk" ||
-													next === "off_track"
-												)
-													setHealth(next);
-											}}
-										>
-											{healthOrder.map((value) => (
-												<ToggleGroupItem key={value} value={value}>
-													{healthLabels[value]()}
-												</ToggleGroupItem>
-											))}
-										</ToggleGroup>
-									</Field>
-									<Field>
-										<MarkdownEditor
-											id="project-update-body"
-											ariaLabel={m.project_update_body()}
-											value={body}
-											onChange={(next) => setBody(next)}
-											maxLength={20_000}
-											rows={6}
-											minHeight="10rem"
-											placeholder={m.project_update_placeholder()}
-											disabled={saving}
-											footer={
-												<div className="flex flex-col gap-2">
-													{error && (
-														<Alert variant="destructive">
-															<AlertDescription>{error}</AlertDescription>
-														</Alert>
-													)}
-													<div className="flex items-center justify-end gap-2">
-														<Button
-															type="button"
-															variant="ghost"
-															size="sm"
-															disabled={saving}
-															onClick={closeComposer}
-														>
-															{m.cancel()}
-														</Button>
-														<Button
-															type="submit"
-															size="sm"
-															disabled={saving || !body.trim()}
-														>
-															{saving && <Spinner data-icon="inline-start" />}
-															{saving
-																? m.settings_saving()
-																: editingId
-																	? m.save()
-																	: m.project_update_post()}
-														</Button>
-													</div>
-												</div>
-											}
-										/>
-									</Field>
-								</FieldGroup>
-							</form>
+							<UpdateComposer
+								key={composerKey}
+								projectId={project.id}
+								update={
+									typeof composer === "object" ? composer.update : undefined
+								}
+								onClose={closeComposer}
+							/>
 						)}
 
 						{latest ? (
@@ -838,5 +737,173 @@ export function ProjectOverview({
 				</AlertDialogContent>
 			</AlertDialog>
 		</div>
+	);
+}
+
+/** The Project Update composer: posts a new Update, or edits the one given. */
+function UpdateComposer({
+	projectId,
+	update,
+	onClose,
+}: {
+	projectId: string;
+	update?: ProjectUpdate;
+	onClose: () => void;
+}) {
+	const router = useRouter();
+	const form = useForm({
+		defaultValues: {
+			health: update?.health ?? ("on_track" as ProjectUpdateHealth),
+			body: update?.body ?? "",
+		},
+		validators: { onSubmit: updateSchema() },
+		onSubmit: async ({ value, formApi }) => {
+			try {
+				if (update) {
+					await ok(
+						api()
+							.api.projects({ id: projectId })
+							.updates({ updateId: update.id })
+							.patch({ health: value.health, body: value.body }),
+					);
+				} else {
+					await ok(
+						api()
+							.api.projects({ id: projectId })
+							.updates.post({ health: value.health, body: value.body }),
+					);
+				}
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: {
+						form: {
+							message: updateErrorText(
+								e,
+								update
+									? m.project_update_save_failed
+									: m.project_update_error_failed,
+							),
+						},
+						fields: {},
+					},
+				});
+				return;
+			}
+			onClose();
+			await router.invalidate();
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+
+	return (
+		<form
+			onSubmit={(event) => {
+				event.preventDefault();
+				if (!isSubmitting) void form.handleSubmit();
+			}}
+			className="flex flex-col gap-3"
+		>
+			<FieldGroup className="gap-4">
+				{update && (
+					<h3 className="text-sm font-medium">{m.project_update_edit()}</h3>
+				)}
+				<form.Field name="health">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid} className="gap-2">
+								<FieldTitle id="project-update-health">
+									{m.project_update_health()}
+								</FieldTitle>
+								<ToggleGroup
+									aria-labelledby="project-update-health"
+									aria-invalid={isInvalid}
+									variant="outline"
+									size="sm"
+									spacing={0}
+									disabled={isSubmitting}
+									value={[field.state.value]}
+									onValueChange={([next]) => {
+										if (
+											next === "on_track" ||
+											next === "at_risk" ||
+											next === "off_track"
+										)
+											field.handleChange(next);
+									}}
+								>
+									{healthOrder.map((value) => (
+										<ToggleGroupItem key={value} value={value}>
+											{healthLabels[value]()}
+										</ToggleGroupItem>
+									))}
+								</ToggleGroup>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				<form.Field name="body">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<MarkdownEditor
+									id="project-update-body"
+									ariaLabel={m.project_update_body()}
+									ariaInvalid={isInvalid}
+									value={field.state.value}
+									onChange={(next) => field.handleChange(next)}
+									onBlur={field.handleBlur}
+									maxLength={20_000}
+									rows={6}
+									minHeight="10rem"
+									placeholder={m.project_update_placeholder()}
+									disabled={isSubmitting}
+									footer={
+										<div className="flex flex-col gap-2">
+											{formError && (
+												<Alert variant="destructive">
+													<AlertDescription>{formError}</AlertDescription>
+												</Alert>
+											)}
+											<div className="flex items-center justify-end gap-2">
+												<Button
+													type="button"
+													variant="ghost"
+													size="sm"
+													disabled={isSubmitting}
+													onClick={onClose}
+												>
+													{m.cancel()}
+												</Button>
+												<Button
+													type="submit"
+													size="sm"
+													disabled={isSubmitting || !field.state.value.trim()}
+												>
+													{isSubmitting && <Spinner data-icon="inline-start" />}
+													{isSubmitting
+														? m.settings_saving()
+														: update
+															? m.save()
+															: m.project_update_post()}
+												</Button>
+											</div>
+										</div>
+									}
+								/>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+			</FieldGroup>
+		</form>
 	);
 }
