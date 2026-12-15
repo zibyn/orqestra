@@ -1,6 +1,17 @@
 import { useRouter } from "@tanstack/react-router";
 import { MoreHorizontalIcon, StarIcon } from "lucide-react";
 import { useState } from "react";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Button } from "#/components/ui/button";
 import {
 	Dialog,
@@ -13,10 +24,11 @@ import {
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldLabel } from "#/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
 	Select,
@@ -26,6 +38,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { api, ok } from "#/lib/api";
 import { issueErrorText } from "#/lib/issues";
 import {
@@ -36,7 +49,6 @@ import {
 	type ProjectViewConfig,
 	viewConfigFromIssueView,
 } from "#/lib/project-view";
-import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
 type SavedViewTab = {
@@ -52,14 +64,6 @@ type ViewDialog =
 	| { kind: "save" }
 	| { kind: "rename"; view: SavedViewTab }
 	| { kind: "delete"; view: SavedViewTab };
-
-const tabClass = (active: boolean) =>
-	cn(
-		"-mb-px border-b-2 px-2.5 py-1.5 text-sm transition-colors",
-		active
-			? "border-foreground font-medium text-foreground"
-			: "border-transparent text-muted-foreground hover:text-foreground",
-	);
 
 /**
  * The Issues page's view tabs: the built-ins All, Active, My items and My agents, the saved shared and
@@ -90,6 +94,12 @@ export function ViewTabs({
 	const [error, setError] = useState("");
 	const [tabsError, setTabsError] = useState("");
 	const activeBuiltIn = builtInViewId(view);
+	const selectedSaved = views.find((item) => view.savedViewId === item.id);
+	const activeTab = selectedSaved
+		? `saved:${selectedSaved.id}`
+		: activeBuiltIn
+			? `builtin:${activeBuiltIn}`
+			: null;
 
 	const scopeItems = canWriteShared
 		? [
@@ -102,6 +112,28 @@ export function ViewTabs({
 		if (item.scope === "shared")
 			return canWriteShared && item.ownerUserId === null;
 		return canManagePersonal && item.ownerUserId === currentUserId;
+	}
+
+	function selectTab(value: unknown) {
+		if (typeof value !== "string") return;
+		const [kind, id] = value.split(":", 2);
+		if (kind === "builtin") {
+			const item = builtInViews.find((candidate) => candidate.id === id);
+			if (!item) return;
+			onSelectView({
+				...issueViewFromConfig(item.config),
+				savedViewId: item.id,
+			});
+			return;
+		}
+		if (kind === "saved") {
+			const item = views.find((candidate) => candidate.id === id);
+			if (!item) return;
+			onSelectView({
+				...issueViewFromConfig(item.config),
+				savedViewId: item.id,
+			});
+		}
 	}
 
 	function closeDialog() {
@@ -210,49 +242,32 @@ export function ViewTabs({
 	return (
 		<div className="flex flex-col gap-2">
 			<div className="flex flex-wrap items-center gap-1 border-b">
-				<div
-					role="tablist"
-					aria-label={m.project_settings_views()}
-					className="flex flex-wrap items-center gap-1"
-				>
-					{builtInViews.map((item) => {
-						const active = activeBuiltIn === item.id;
-						return (
-							<button
+				<Tabs value={activeTab} onValueChange={selectTab} className="gap-0">
+					<TabsList
+						variant="line"
+						aria-label={m.project_settings_views()}
+						className="flex-wrap"
+					>
+						{builtInViews.map((item) => (
+							<TabsTrigger
 								key={item.id}
 								type="button"
-								aria-current={active ? "page" : undefined}
-								className={tabClass(active)}
-								onClick={() =>
-									onSelectView({
-										...issueViewFromConfig(item.config),
-										savedViewId: item.id,
-									})
-								}
+								value={`builtin:${item.id}`}
 							>
 								{item.label()}
-							</button>
-						);
-					})}
-					{views.map((item) => {
-						const active = view.savedViewId === item.id;
-						return (
+							</TabsTrigger>
+						))}
+						{views.map((item) => (
 							<div key={item.id} className="flex items-center">
-								<button
+								<TabsTrigger
 									type="button"
-									aria-current={active ? "page" : undefined}
+									value={`saved:${item.id}`}
 									title={
 										item.scope === "shared"
 											? m.project_view_shared()
 											: m.project_view_personal()
 									}
-									className={cn(tabClass(active), "flex items-center gap-1")}
-									onClick={() =>
-										onSelectView({
-											...issueViewFromConfig(item.config),
-											savedViewId: item.id,
-										})
-									}
+									className="gap-1"
 								>
 									{item.name}
 									{item.isDefault && (
@@ -261,7 +276,7 @@ export function ViewTabs({
 											className="size-3 fill-current"
 										/>
 									)}
-								</button>
+								</TabsTrigger>
 								{canManage(item) && (
 									<DropdownMenu>
 										<DropdownMenuTrigger
@@ -278,27 +293,29 @@ export function ViewTabs({
 											<MoreHorizontalIcon />
 										</DropdownMenuTrigger>
 										<DropdownMenuContent align="end">
-											<DropdownMenuItem onClick={() => openRename(item)}>
-												{m.project_view_rename()}
-											</DropdownMenuItem>
-											<DropdownMenuItem onClick={() => void setDefault(item)}>
-												{item.isDefault
-													? m.project_view_unset_default()
-													: m.project_view_set_default()}
-											</DropdownMenuItem>
-											<DropdownMenuItem
-												variant="destructive"
-												onClick={() => openDelete(item)}
-											>
-												{m.project_view_delete()}
-											</DropdownMenuItem>
+											<DropdownMenuGroup>
+												<DropdownMenuItem onClick={() => openRename(item)}>
+													{m.project_view_rename()}
+												</DropdownMenuItem>
+												<DropdownMenuItem onClick={() => void setDefault(item)}>
+													{item.isDefault
+														? m.project_view_unset_default()
+														: m.project_view_set_default()}
+												</DropdownMenuItem>
+												<DropdownMenuItem
+													variant="destructive"
+													onClick={() => openDelete(item)}
+												>
+													{m.project_view_delete()}
+												</DropdownMenuItem>
+											</DropdownMenuGroup>
 										</DropdownMenuContent>
 									</DropdownMenu>
 								)}
 							</div>
-						);
-					})}
-				</div>
+						))}
+					</TabsList>
+				</Tabs>
 				{canManagePersonal && (
 					<Button
 						variant="outline"
@@ -311,13 +328,13 @@ export function ViewTabs({
 				)}
 			</div>
 			{tabsError && (
-				<p role="alert" className="text-sm text-destructive">
-					{tabsError}
-				</p>
+				<Alert variant="destructive">
+					<AlertDescription>{tabsError}</AlertDescription>
+				</Alert>
 			)}
 
 			<Dialog
-				open={dialog !== null}
+				open={dialog?.kind === "save" || dialog?.kind === "rename"}
 				onOpenChange={(open) => {
 					if (!open) closeDialog();
 				}}
@@ -329,18 +346,21 @@ export function ViewTabs({
 								? m.project_view_save_title()
 								: dialog?.kind === "rename"
 									? m.project_view_rename_title()
-									: dialog?.kind === "delete"
-										? m.project_view_delete_title()
-										: ""}
+									: ""}
 						</DialogTitle>
-						{dialog?.kind === "delete" && (
+						{dialog?.kind === "save" && (
 							<DialogDescription>
-								{m.project_view_delete_confirm({ name: dialog.view.name })}
+								{m.project_view_scope_hint()}
+							</DialogDescription>
+						)}
+						{dialog?.kind === "rename" && (
+							<DialogDescription className="sr-only">
+								{m.project_view_rename_title()}
 							</DialogDescription>
 						)}
 					</DialogHeader>
 					{dialog?.kind === "save" && (
-						<div className="flex flex-col gap-4">
+						<FieldGroup className="gap-4">
 							<Field>
 								<FieldLabel htmlFor="view-save-name">
 									{m.project_view_name()}
@@ -381,44 +401,73 @@ export function ViewTabs({
 										</SelectGroup>
 									</SelectContent>
 								</Select>
-								<FieldDescription>
-									{m.project_view_scope_hint()}
-								</FieldDescription>
 							</Field>
-						</div>
+						</FieldGroup>
 					)}
 					{dialog?.kind === "rename" && (
-						<Field>
-							<FieldLabel htmlFor="view-rename-name">
-								{m.project_view_name()}
-							</FieldLabel>
-							<Input
-								id="view-rename-name"
-								value={name}
-								maxLength={60}
-								onChange={(event) => setName(event.currentTarget.value)}
-							/>
-						</Field>
+						<FieldGroup>
+							<Field>
+								<FieldLabel htmlFor="view-rename-name">
+									{m.project_view_name()}
+								</FieldLabel>
+								<Input
+									id="view-rename-name"
+									value={name}
+									maxLength={60}
+									onChange={(event) => setName(event.currentTarget.value)}
+								/>
+							</Field>
+						</FieldGroup>
 					)}
 					{error && (
-						<p role="alert" className="text-sm text-destructive">
-							{error}
-						</p>
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
 					)}
 					<DialogFooter>
 						<Button variant="outline" disabled={busy} onClick={closeDialog}>
 							{m.cancel()}
 						</Button>
-						<Button
-							variant={dialog?.kind === "delete" ? "destructive" : "default"}
-							disabled={busy}
-							onClick={() => void submit()}
-						>
-							{dialog?.kind === "delete" ? m.delete() : m.save()}
+						<Button disabled={busy} onClick={() => void submit()}>
+							{m.save()}
 						</Button>
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>
+
+			<AlertDialog
+				open={dialog?.kind === "delete"}
+				onOpenChange={(open) => {
+					if (!open) closeDialog();
+				}}
+			>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.project_view_delete_title()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{dialog?.kind === "delete" &&
+								m.project_view_delete_confirm({ name: dialog.view.name })}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					{error && (
+						<Alert variant="destructive">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
+					<AlertDialogFooter>
+						<AlertDialogCancel disabled={busy} onClick={closeDialog}>
+							{m.cancel()}
+						</AlertDialogCancel>
+						<AlertDialogAction
+							variant="destructive"
+							disabled={busy}
+							onClick={() => void submit()}
+						>
+							{m.delete()}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</div>
 	);
 }

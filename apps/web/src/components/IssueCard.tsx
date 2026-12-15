@@ -39,15 +39,15 @@ export function SubIssueProgressBadge({
 }) {
 	if (total <= 0) return null;
 	return (
-		<span
-			className="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-xs font-normal text-muted-foreground"
+		<Badge
+			variant="outline"
 			title={m.issue_sub_issues_progress({ done, total })}
 		>
-			<ListTreeIcon className="size-3.5" />
+			<ListTreeIcon />
 			<span className="tabular-nums">
 				{done}/{total}
 			</span>
-		</span>
+		</Badge>
 	);
 }
 
@@ -142,7 +142,7 @@ export function IssueCard({
 								>
 									<AvatarFallback className="text-[10px] font-medium uppercase">
 										{participant.actorKind === "agent" ? (
-											<BotIcon className="size-3" />
+											<BotIcon />
 										) : (
 											memberName(
 												members,
@@ -212,14 +212,5 @@ export function MemberBadge({ member }: { member: ProjectMember }) {
 			{member.actorKind === "agent" && <BotIcon />}
 			{memberLabel(member)}
 		</Badge>
-	);
-}
-
-/** A small hint shown when a list has nothing. */
-export function EmptyHint({ text }: { text: string }) {
-	return (
-		<p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
-			{text}
-		</p>
 	);
 }

@@ -1,6 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import { IssueCard } from "#/components/IssueCard";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { api, ok } from "#/lib/api";
 import {
 	type IssueListSummary,
@@ -59,7 +61,11 @@ export function IssueBoard({
 
 	return (
 		<div className="flex flex-col gap-2">
-			{error && <p className="text-sm text-destructive">{error}</p>}
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
 			<div className="flex gap-3 overflow-x-auto pb-2">
 				{columns.map((status) => {
 					const column = issues.filter((issue) => issue.statusId === status.id);
@@ -86,9 +92,13 @@ export function IssueBoard({
 							</header>
 							<div className="flex flex-col gap-2">
 								{column.length === 0 && (
-									<p className="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground">
-										{canWrite ? m.board_drop() : m.board_empty()}
-									</p>
+									<Empty className="gap-0 px-3 py-6">
+										<EmptyHeader>
+											<EmptyDescription className="text-xs">
+												{canWrite ? m.board_drop() : m.board_empty()}
+											</EmptyDescription>
+										</EmptyHeader>
+									</Empty>
 								)}
 								{column.map((issue) => (
 									// biome-ignore lint/a11y/noStaticElementInteractions: a card is dragged, not activated
