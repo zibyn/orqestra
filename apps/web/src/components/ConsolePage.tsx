@@ -1,12 +1,30 @@
-import { Loader2Icon, type LucideIcon, Trash2Icon } from "lucide-react";
+import { type LucideIcon, Trash2Icon } from "lucide-react";
 import {
 	Children,
 	type FormEvent,
+	Fragment,
+	isValidElement,
 	type ReactNode,
 	useId,
 	useState,
 } from "react";
 import { Button } from "#/components/ui/button";
+import {
+	Empty,
+	EmptyDescription,
+	EmptyHeader,
+	EmptyMedia,
+	EmptyTitle,
+} from "#/components/ui/empty";
+import {
+	ItemActions,
+	ItemContent,
+	ItemDescription,
+	ItemGroup,
+	Item as ItemPrimitive,
+	ItemSeparator,
+	ItemTitle,
+} from "#/components/ui/item";
 import {
 	Sheet,
 	SheetClose,
@@ -16,6 +34,7 @@ import {
 	SheetHeader,
 	SheetTitle,
 } from "#/components/ui/sheet";
+import { Spinner } from "#/components/ui/spinner";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
@@ -53,16 +72,36 @@ export function ItemList({
 	empty?: { icon: LucideIcon; title: string; hint: string };
 	children: ReactNode;
 }) {
+	const items = Children.toArray(children);
 	// rows left out (`false`) are none
-	if (!Children.toArray(children).length && empty)
+	if (!items.length && empty)
 		return (
-			<div className="flex flex-col items-center gap-2 rounded-xl border border-dashed py-12 text-center">
-				<empty.icon className="size-8 text-muted-foreground" />
-				<p className="text-lg font-medium">{empty.title}</p>
-				<p className="max-w-md text-sm text-muted-foreground">{empty.hint}</p>
-			</div>
+			<Empty className="rounded-xl border border-dashed py-12">
+				<EmptyHeader>
+					<EmptyMedia variant="icon">
+						<empty.icon />
+					</EmptyMedia>
+					<EmptyTitle>{empty.title}</EmptyTitle>
+					<EmptyDescription>{empty.hint}</EmptyDescription>
+				</EmptyHeader>
+			</Empty>
 		);
-	return <ul className="divide-y rounded-xl border">{children}</ul>;
+	return (
+		<ItemGroup className="gap-0 overflow-hidden rounded-xl border">
+			{items.map((child, index) => (
+				<Fragment
+					key={
+						isValidElement(child) && child.key != null
+							? String(child.key)
+							: String(child)
+					}
+				>
+					{index > 0 && <ItemSeparator className="my-0" />}
+					{child}
+				</Fragment>
+			))}
+		</ItemGroup>
+	);
 }
 
 /** One row of an `ItemList`: name and badges, a muted line, actions on the right, and anything else (warnings) below. */
@@ -78,24 +117,20 @@ export function Item({
 	children?: ReactNode;
 }) {
 	return (
-		<li className="flex flex-col gap-3 px-4 py-3.5">
+		<ItemPrimitive className="flex-col items-stretch gap-3">
 			<div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-				<div className="flex min-w-0 flex-1 flex-col gap-1">
-					<div className="flex flex-wrap items-center gap-2 font-medium">
-						{title}
-					</div>
+				<ItemContent className="min-w-0 flex-1 gap-1">
+					<ItemTitle className="line-clamp-none flex-wrap">{title}</ItemTitle>
 					{description && (
-						<div className="truncate text-sm text-muted-foreground">
+						<ItemDescription className="truncate">
 							{description}
-						</div>
+						</ItemDescription>
 					)}
-				</div>
-				{actions && (
-					<div className="flex shrink-0 items-center gap-2">{actions}</div>
-				)}
+				</ItemContent>
+				{actions && <ItemActions className="shrink-0">{actions}</ItemActions>}
 			</div>
 			{children}
-		</li>
+		</ItemPrimitive>
 	);
 }
 
@@ -118,7 +153,7 @@ export function DeleteButton({
 			disabled={disabled || busy}
 			onClick={onClick}
 		>
-			{busy ? <Loader2Icon className="animate-spin" /> : <Trash2Icon />}
+			{busy ? <Spinner /> : <Trash2Icon />}
 		</Button>
 	);
 }
@@ -207,9 +242,7 @@ export function SheetForm({
 			</div>
 			<SheetFooter className="flex-row flex-wrap border-t">
 				<Button type="submit" form={id} disabled={busy}>
-					{busy && (
-						<Loader2Icon data-icon="inline-start" className="animate-spin" />
-					)}
+					{busy && <Spinner data-icon="inline-start" />}
 					{submitLabel}
 				</Button>
 				{extra}
