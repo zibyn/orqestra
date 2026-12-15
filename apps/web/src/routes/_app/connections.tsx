@@ -187,13 +187,17 @@ function ConnectionsPage() {
 	}, [search, navigate]);
 
 	useEffect(() => {
+		const refresh = () =>
+			void router.invalidate({
+				filter: (match) => match.routeId === "/_app/connections",
+			});
 		const heard = (e: MessageEvent) => {
 			if (e.origin !== location.origin || e.data?.type !== MESSAGE) return;
 			setError(e.data.error ? callbackText(e.data.error) : "");
-			void router.invalidate();
+			refresh();
 		};
 		// a popup whose opener the authorization server cut off (COOP) cannot tell us: look again when the User is back
-		const back = () => void router.invalidate();
+		const back = () => refresh();
 		window.addEventListener("message", heard);
 		window.addEventListener("focus", back);
 		return () => {
