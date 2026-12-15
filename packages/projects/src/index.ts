@@ -10,10 +10,12 @@ import {
 	limits,
 	type ProjectMemberKind,
 	type ProjectRole,
+	type ProjectUpdateHealth,
 	project,
 	projectAgentConfig,
 	projectEvent,
 	projectMember,
+	projectUpdate,
 	user,
 } from "@orqestra/db/schema";
 import {
@@ -315,7 +317,7 @@ export async function createProject(
 	});
 }
 
-/** The Projects the User takes part in, with their role, most recently updated first. */
+/** The Projects the User takes part in, with their role and read-only counts, most recently updated first. */
 export async function listProjects(userId: string) {
 	return (
 		db
@@ -327,6 +329,36 @@ export async function listProjects(userId: string) {
 				role: projectMember.role,
 				createdAt: project.createdAt,
 				updatedAt: project.updatedAt,
+				/** User and Agent Members alike. */
+				memberCount: sql<number>`(
+					select count(*) from project_member pm where pm.project_id = ${project.id}
+				)::int`,
+				agentMemberCount: sql<number>`(
+					select count(*) from project_member pm
+					where pm.project_id = ${project.id} and pm.actor_kind = 'agent'
+				)::int`,
+				/** Every Issue, done and canceled included. */
+				issueCount: sql<number>`(
+					select count(*) from issue i where i.project_id = ${project.id}
+				)::int`,
+				/** Issues whose Status type is todo or active. */
+				openIssueCount: sql<number>`(
+					select count(*) from issue i
+					join issue_status s on s.id = i.status_id
+					where i.project_id = ${project.id} and s.type in ('todo', 'active')
+				)::int`,
+				latestUpdateHealth: sql<ProjectUpdateHealth | null>`(
+					select u.health from project_update u
+					where u.project_id = ${project.id}
+					order by u.created_at desc, u.id desc
+					limit 1
+				)`,
+				latestUpdateAt: sql<Date | null>`(
+					select u.created_at from project_update u
+					where u.project_id = ${project.id}
+					order by u.created_at desc, u.id desc
+					limit 1
+				)`.mapWith(projectUpdate.createdAt),
 			})
 			.from(project)
 			.innerJoin(
