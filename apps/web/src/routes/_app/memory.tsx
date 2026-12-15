@@ -1,3 +1,5 @@
+import type { SaveErrors } from "@orqestra/api";
+import { useForm, useSelector } from "@tanstack/react-form";
 import {
 	createFileRoute,
 	getRouteApi,
@@ -6,6 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { BrainIcon } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
 import { pickModel } from "#/components/Composer";
 import {
 	ConsolePage,
@@ -19,6 +22,16 @@ import {
 import { Picker } from "#/components/Picker";
 import { TaskForm } from "#/components/TaskForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Button } from "#/components/ui/button";
 import {
 	Field,
@@ -28,9 +41,11 @@ import {
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
+import { Spinner } from "#/components/ui/spinner";
 import { Switch } from "#/components/ui/switch";
 import { Textarea } from "#/components/ui/textarea";
 import { api, ok } from "#/lib/api";
+import { formErrorMessage, formErrors } from "#/lib/form-errors";
 import { errorText } from "#/lib/save-errors";
 import type { TaskDraft } from "#/lib/tasks";
 import { m } from "#/paraglide/messages";
@@ -84,6 +99,12 @@ function MemoryPage() {
 	const [filter, setFilter] = useState("");
 	const [busy, setBusy] = useState<string>();
 	const [error, setError] = useState("");
+	const [confirming, setConfirming] = useState<{
+		key: string;
+		title: string;
+		message: string;
+		run: () => Promise<unknown>;
+	}>();
 
 	async function act(key: string, action: () => Promise<unknown>) {
 		setBusy(key);
@@ -162,11 +183,16 @@ function MemoryPage() {
 						<Button
 							variant="outline"
 							disabled={!!busy || !memories.length}
-							onClick={() => {
-								if (confirm(m.memory_delete_all_confirm()))
-									void act("all", () => ok(memoryApi().delete()));
-							}}
+							onClick={() =>
+								setConfirming({
+									key: "all",
+									title: m.memory_delete_all(),
+									message: m.memory_delete_all_confirm(),
+									run: () => ok(memoryApi().delete()),
+								})
+							}
 						>
+							{busy === "all" && <Spinner data-icon="inline-start" />}
 							{m.memory_delete_all()}
 						</Button>
 					</>
@@ -214,17 +240,20 @@ function MemoryPage() {
 									<DeleteButton
 										busy={busy === `delete-${x.path}`}
 										disabled={!!busy}
-										onClick={() => {
-											if (confirm(m.memory_delete_confirm()))
-												void act(`delete-${x.path}`, () =>
+										onClick={() =>
+											setConfirming({
+												key: `delete-${x.path}`,
+												title: m.delete(),
+												message: m.memory_delete_confirm(),
+												run: () =>
 													ok(
 														// Eden puts a path parameter in the URL as it is
 														memoryApi()({
 															path: encodeURIComponent(x.path),
 														}).delete(),
 													),
-												);
-										}}
+											})
+										}
 									/>
 								</>
 							}
@@ -236,7 +265,41 @@ function MemoryPage() {
 						</Item>
 					))}
 				</ItemList>
-				<FieldError>{error}</FieldError>
+				{error && (
+					<Alert variant="destructive">
+						<AlertDescription>{error}</AlertDescription>
+					</Alert>
+				)}
+				<AlertDialog
+					open={!!confirming}
+					onOpenChange={(open) => {
+						if (!open) setConfirming(undefined);
+					}}
+				>
+					{confirming && (
+						<AlertDialogContent>
+							<AlertDialogHeader>
+								<AlertDialogTitle>{confirming.title}</AlertDialogTitle>
+								<AlertDialogDescription>
+									{confirming.message}
+								</AlertDialogDescription>
+							</AlertDialogHeader>
+							<AlertDialogFooter>
+								<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+								<AlertDialogAction
+									variant="destructive"
+									onClick={() => {
+										const { key, run } = confirming;
+										setConfirming(undefined);
+										void act(key, run);
+									}}
+								>
+									{m.delete()}
+								</AlertDialogAction>
+							</AlertDialogFooter>
+						</AlertDialogContent>
+					)}
+				</AlertDialog>
 				<FormSheet
 					open={sheet.open}
 					onClose={sheet.close}
@@ -283,6 +346,25 @@ function From({ memory }: { memory: Memory }) {
 	);
 }
 
+/** The form's rules: a required path, a known source, and a body within the byte limit the server checks. */
+function memorySchema(limits: Data["limits"]) {
+	return z.object({
+		path: z
+			.string()
+			.refine((path) => path.trim().length > 0, m.save_required()),
+		description: z.string(),
+		source: z.enum(["stated", "confirmed", "inferred"]),
+		body: z.string().superRefine((body, ctx) => {
+			const bytes = new TextEncoder().encode(body).length;
+			if (bytes > limits.body)
+				ctx.addIssue({
+					code: "custom",
+					message: m.memory_body_too_long({ max: limits.body, bytes }),
+				});
+		}),
+	});
+}
+
 /** Adds a Memory, or edits one's description, body and source; the server checks the same limits again. */
 function MemoryForm({
 	memory,
@@ -294,71 +376,151 @@ function MemoryForm({
 	onSaved: () => void;
 }) {
 	const router = useRouter();
-	const [path, setPath] = useState(memory.path);
-	const [description, setDescription] = useState(memory.description);
-	const [source, setSource] = useState(memory.source);
-	const [body, setBody] = useState(memory.body);
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
-	const bytes = new TextEncoder().encode(body).length;
-
-	async function save() {
-		if (bytes > limits.body)
-			return setError(m.memory_body_too_long({ max: limits.body, bytes }));
-		setBusy(true);
-		try {
-			await ok(memoryApi().put({ path, description, body, source }));
+	const form = useForm({
+		defaultValues: {
+			path: memory.path,
+			description: memory.description,
+			source: memory.source,
+			body: memory.body,
+		},
+		validators: { onSubmit: memorySchema(limits) },
+		onSubmit: async ({ value, formApi }) => {
+			try {
+				await ok(
+					memoryApi().put({
+						path: value.path,
+						description: value.description,
+						body: value.body,
+						source: value.source,
+					}),
+				);
+			} catch (e) {
+				const errors = (e as { value?: { errors?: SaveErrors } } | null)?.value
+					?.errors;
+				formApi.setErrorMap({
+					onSubmit: errors
+						? formErrors(errors)
+						: { form: { message: errorText(e) }, fields: {} },
+				});
+				return;
+			}
 			await router.invalidate();
 			onSaved();
-		} catch (e) {
-			setError(errorText(e));
-		} finally {
-			setBusy(false);
-		}
-	}
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
 
 	return (
-		<SheetForm onSubmit={() => void save()} busy={busy} submitLabel={m.save()}>
+		<SheetForm
+			onSubmit={() => {
+				if (!isSubmitting) void form.handleSubmit();
+			}}
+			busy={isSubmitting}
+			submitLabel={m.save()}
+		>
 			<FieldGroup className="gap-5">
 				{!memory.path && (
-					<Field>
-						<FieldLabel htmlFor="memory-path">{m.memory_path()}</FieldLabel>
-						<Input
-							id="memory-path"
-							className="font-mono"
-							required
-							value={path}
-							onChange={(e) => setPath(e.target.value)}
-						/>
-					</Field>
+					<form.Field name="path">
+						{(field) => {
+							const isInvalid =
+								field.state.meta.isTouched && !field.state.meta.isValid;
+							return (
+								<Field data-invalid={isInvalid}>
+									<FieldLabel htmlFor="memory-path">
+										{m.memory_path()}
+									</FieldLabel>
+									<Input
+										id="memory-path"
+										name={field.name}
+										className="font-mono"
+										value={field.state.value}
+										onBlur={field.handleBlur}
+										onChange={(e) => field.handleChange(e.currentTarget.value)}
+										aria-invalid={isInvalid}
+										autoComplete="off"
+									/>
+									<FieldError errors={field.state.meta.errors} />
+								</Field>
+							);
+						}}
+					</form.Field>
 				)}
-				<Field>
-					<FieldLabel htmlFor="memory-description">
-						{m.memory_description()}
-					</FieldLabel>
-					<Input
-						id="memory-description"
-						maxLength={limits.description}
-						value={description}
-						onChange={(e) => setDescription(e.target.value)}
-					/>
-				</Field>
-				<Picker
-					label={m.memory_source()}
-					value={source}
-					onChange={(v) => setSource(v as Source)}
-					items={sources.map((s) => ({ value: s, label: sourceLabel(s) }))}
-				/>
-				<Field>
-					<FieldLabel htmlFor="memory-body">{m.memory_body()}</FieldLabel>
-					<Textarea
-						id="memory-body"
-						className="min-h-64 font-mono text-sm"
-						value={body}
-						onChange={(e) => setBody(e.target.value)}
-					/>
-				</Field>
-				<FieldError>{error}</FieldError>
+				<form.Field name="description">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor="memory-description">
+									{m.memory_description()}
+								</FieldLabel>
+								<Input
+									id="memory-description"
+									name={field.name}
+									maxLength={limits.description}
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => field.handleChange(e.currentTarget.value)}
+									aria-invalid={isInvalid}
+								/>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				<form.Field name="source">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						const error = isInvalid
+							? field.state.meta.errors
+									.map((e) => formErrorMessage(e))
+									.filter(Boolean)
+									.join(" ")
+							: undefined;
+						return (
+							<Picker
+								label={m.memory_source()}
+								value={field.state.value}
+								onChange={(v) => field.handleChange(v as Source)}
+								items={sources.map((s) => ({
+									value: s,
+									label: sourceLabel(s),
+								}))}
+								error={error}
+							/>
+						);
+					}}
+				</form.Field>
+				<form.Field name="body">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor="memory-body">{m.memory_body()}</FieldLabel>
+								<Textarea
+									id="memory-body"
+									name={field.name}
+									className="min-h-64 font-mono text-sm"
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => field.handleChange(e.currentTarget.value)}
+									aria-invalid={isInvalid}
+								/>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				{formError && (
+					<Alert variant="destructive">
+						<AlertDescription>{formError}</AlertDescription>
+					</Alert>
+				)}
 			</FieldGroup>
 		</SheetForm>
 	);

@@ -1,33 +1,49 @@
 import { Link, useRouter } from "@tanstack/react-router";
 import {
 	BotIcon,
+	ChevronDownIcon,
 	FileTextIcon,
-	Loader2Icon,
 	MoreHorizontalIcon,
 	PencilLineIcon,
 	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import {
 	activityKindLabel,
 	activitySubjectTitle,
 } from "#/components/ProjectActivity";
+import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from "#/components/ui/dialog";
+	Card,
+	CardAction,
+	CardContent,
+	CardHeader,
+	CardTitle,
+} from "#/components/ui/card";
+import {
+	Collapsible,
+	CollapsibleContent,
+	CollapsibleTrigger,
+} from "#/components/ui/collapsible";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
@@ -38,6 +54,14 @@ import {
 	EmptyHeader,
 	EmptyTitle,
 } from "#/components/ui/empty";
+import { Field, FieldGroup, FieldTitle } from "#/components/ui/field";
+import {
+	Item,
+	ItemContent,
+	ItemGroup,
+	ItemSeparator,
+} from "#/components/ui/item";
+import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
 import { memberLabel, statusTypeLabels } from "#/lib/issues";
@@ -80,9 +104,9 @@ const healthLabels: Record<ProjectUpdateHealth, () => string> = {
 };
 
 const healthClasses: Record<ProjectUpdateHealth, string> = {
-	on_track: "border-emerald-500/40 text-emerald-700 dark:text-emerald-400",
-	at_risk: "border-amber-500/40 text-amber-700 dark:text-amber-400",
-	off_track: "border-destructive/40 text-destructive",
+	on_track: "border-success/40 text-success",
+	at_risk: "border-warning/40 text-warning",
+	off_track: "",
 };
 
 const roleLabels: Record<ProjectMember["role"], () => string> = {
@@ -117,7 +141,10 @@ const wasEdited = (update: ProjectUpdate) =>
 
 export function HealthBadge({ health }: { health: ProjectUpdateHealth }) {
 	return (
-		<Badge variant="outline" className={healthClasses[health]}>
+		<Badge
+			variant={health === "off_track" ? "destructive" : "outline"}
+			className={healthClasses[health]}
+		>
 			{healthLabels[health]()}
 		</Badge>
 	);
@@ -146,18 +173,20 @@ function UpdateActions({
 				<MoreHorizontalIcon />
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end">
-				{onEdit && (
-					<DropdownMenuItem onClick={onEdit}>
-						<PencilLineIcon />
-						{m.edit()}
-					</DropdownMenuItem>
-				)}
-				{onDelete && (
-					<DropdownMenuItem variant="destructive" onClick={onDelete}>
-						<Trash2Icon />
-						{m.delete()}
-					</DropdownMenuItem>
-				)}
+				<DropdownMenuGroup>
+					{onEdit && (
+						<DropdownMenuItem onClick={onEdit}>
+							<PencilLineIcon />
+							{m.edit()}
+						</DropdownMenuItem>
+					)}
+					{onDelete && (
+						<DropdownMenuItem variant="destructive" onClick={onDelete}>
+							<Trash2Icon />
+							{m.delete()}
+						</DropdownMenuItem>
+					)}
+				</DropdownMenuGroup>
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
@@ -391,82 +420,85 @@ export function ProjectOverview({
 						<h2 className="text-base font-medium">{m.project_updates()}</h2>
 						{composer !== null && canWrite && (
 							<form onSubmit={postUpdate} className="flex flex-col gap-3">
-								{editingId && (
-									<h3 className="text-sm font-medium">
-										{m.project_update_edit()}
-									</h3>
-								)}
-								<div className="flex flex-wrap items-center gap-2">
-									<span className="text-sm text-muted-foreground">
-										{m.project_update_health()}
-									</span>
-									<ToggleGroup
-										aria-label={m.project_update_health()}
-										variant="outline"
-										size="sm"
-										spacing={0}
-										disabled={saving}
-										value={[health]}
-										onValueChange={([next]) => {
-											if (
-												next === "on_track" ||
-												next === "at_risk" ||
-												next === "off_track"
-											)
-												setHealth(next);
-										}}
-									>
-										{healthOrder.map((value) => (
-											<ToggleGroupItem key={value} value={value}>
-												{healthLabels[value]()}
-											</ToggleGroupItem>
-										))}
-									</ToggleGroup>
-								</div>
-								<MarkdownEditor
-									id="project-update-body"
-									ariaLabel={m.project_update_body()}
-									value={body}
-									onChange={(next) => setBody(next)}
-									maxLength={20_000}
-									rows={6}
-									minHeight="10rem"
-									placeholder={m.project_update_placeholder()}
-									disabled={saving}
-									footer={
-										<div className="flex flex-wrap items-center justify-between gap-2">
-											<span
-												role="status"
-												aria-live="polite"
-												className="text-sm text-destructive"
-											>
-												{error}
-											</span>
-											<div className="flex items-center gap-2">
-												<Button
-													type="button"
-													variant="ghost"
-													size="sm"
-													disabled={saving}
-													onClick={closeComposer}
-												>
-													{m.cancel()}
-												</Button>
-												<Button
-													type="submit"
-													size="sm"
-													disabled={saving || !body.trim()}
-												>
-													{saving
-														? m.settings_saving()
-														: editingId
-															? m.save()
-															: m.project_update_post()}
-												</Button>
-											</div>
-										</div>
-									}
-								/>
+								<FieldGroup className="gap-4">
+									{editingId && (
+										<h3 className="text-sm font-medium">
+											{m.project_update_edit()}
+										</h3>
+									)}
+									<Field className="gap-2">
+										<FieldTitle id="project-update-health">
+											{m.project_update_health()}
+										</FieldTitle>
+										<ToggleGroup
+											aria-labelledby="project-update-health"
+											variant="outline"
+											size="sm"
+											spacing={0}
+											disabled={saving}
+											value={[health]}
+											onValueChange={([next]) => {
+												if (
+													next === "on_track" ||
+													next === "at_risk" ||
+													next === "off_track"
+												)
+													setHealth(next);
+											}}
+										>
+											{healthOrder.map((value) => (
+												<ToggleGroupItem key={value} value={value}>
+													{healthLabels[value]()}
+												</ToggleGroupItem>
+											))}
+										</ToggleGroup>
+									</Field>
+									<Field>
+										<MarkdownEditor
+											id="project-update-body"
+											ariaLabel={m.project_update_body()}
+											value={body}
+											onChange={(next) => setBody(next)}
+											maxLength={20_000}
+											rows={6}
+											minHeight="10rem"
+											placeholder={m.project_update_placeholder()}
+											disabled={saving}
+											footer={
+												<div className="flex flex-col gap-2">
+													{error && (
+														<Alert variant="destructive">
+															<AlertDescription>{error}</AlertDescription>
+														</Alert>
+													)}
+													<div className="flex items-center justify-end gap-2">
+														<Button
+															type="button"
+															variant="ghost"
+															size="sm"
+															disabled={saving}
+															onClick={closeComposer}
+														>
+															{m.cancel()}
+														</Button>
+														<Button
+															type="submit"
+															size="sm"
+															disabled={saving || !body.trim()}
+														>
+															{saving && <Spinner data-icon="inline-start" />}
+															{saving
+																? m.settings_saving()
+																: editingId
+																	? m.save()
+																	: m.project_update_post()}
+														</Button>
+													</div>
+												</div>
+											}
+										/>
+									</Field>
+								</FieldGroup>
 							</form>
 						)}
 
@@ -475,33 +507,39 @@ export function ProjectOverview({
 								<h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
 									{m.project_update_latest()}
 								</h3>
-								<article className="flex flex-col gap-3 rounded-xl border p-4">
-									<header className="flex flex-wrap items-center gap-2 text-sm">
-										<HealthBadge health={latest.health} />
-										<span className="font-medium">
-											{memberName(members, "user", latest.authorUserId)}
-										</span>
-										<span className="ml-auto text-xs text-muted-foreground">
-											{threadTime(latest.createdAt, locale)}
-											{wasEdited(latest) && ` · ${m.project_update_edited()}`}
-										</span>
+								<Card>
+									<CardHeader>
+										<CardTitle className="flex flex-wrap items-center gap-2 text-sm">
+											<HealthBadge health={latest.health} />
+											<span>
+												{memberName(members, "user", latest.authorUserId)}
+											</span>
+											<span className="ml-auto text-xs font-normal text-muted-foreground">
+												{threadTime(latest.createdAt, locale)}
+												{wasEdited(latest) && ` · ${m.project_update_edited()}`}
+											</span>
+										</CardTitle>
 										{(canEditUpdate(latest) || canDeleteUpdate(latest)) && (
-											<UpdateActions
-												onEdit={
-													canEditUpdate(latest)
-														? () => openEdit(latest)
-														: undefined
-												}
-												onDelete={
-													canDeleteUpdate(latest)
-														? () => openDelete(latest)
-														: undefined
-												}
-											/>
+											<CardAction>
+												<UpdateActions
+													onEdit={
+														canEditUpdate(latest)
+															? () => openEdit(latest)
+															: undefined
+													}
+													onDelete={
+														canDeleteUpdate(latest)
+															? () => openDelete(latest)
+															: undefined
+													}
+												/>
+											</CardAction>
 										)}
-									</header>
-									<MarkdownPreview value={latest.body} />
-								</article>
+									</CardHeader>
+									<CardContent>
+										<MarkdownPreview value={latest.body} />
+									</CardContent>
+								</Card>
 								{earlier.length > 0 && (
 									<div className="flex flex-col gap-2">
 										<h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -513,8 +551,8 @@ export function ProjectOverview({
 													key={update.id}
 													className="relative rounded-lg border px-3 py-2"
 												>
-													<details>
-														<summary className="flex cursor-pointer flex-wrap items-center gap-2 pr-8 text-sm">
+													<Collapsible>
+														<CollapsibleTrigger className="group flex w-full cursor-pointer flex-wrap items-center gap-2 pr-8 text-left text-sm">
 															<HealthBadge health={update.health} />
 															<span className="font-medium">
 																{memberName(
@@ -528,11 +566,14 @@ export function ProjectOverview({
 																{wasEdited(update) &&
 																	` · ${m.project_update_edited()}`}
 															</span>
-														</summary>
-														<div className="pt-3">
-															<MarkdownPreview value={update.body} />
-														</div>
-													</details>
+															<ChevronDownIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
+														</CollapsibleTrigger>
+														<CollapsibleContent>
+															<div className="pt-3">
+																<MarkdownPreview value={update.body} />
+															</div>
+														</CollapsibleContent>
+													</Collapsible>
 													{(canEditUpdate(update) ||
 														canDeleteUpdate(update)) && (
 														<div className="absolute right-2 top-1.5">
@@ -564,16 +605,13 @@ export function ProjectOverview({
 											disabled={loadingMore}
 											onClick={() => void loadMore()}
 										>
-											{loadingMore && (
-												<Loader2Icon
-													data-icon="inline-start"
-													className="animate-spin"
-												/>
-											)}
+											{loadingMore && <Spinner data-icon="inline-start" />}
 											{m.project_update_load_more()}
 										</Button>
 										{moreError && (
-											<p className="text-sm text-destructive">{moreError}</p>
+											<Alert variant="destructive">
+												<AlertDescription>{moreError}</AlertDescription>
+											</Alert>
 										)}
 									</div>
 								)}
@@ -617,174 +655,188 @@ export function ProjectOverview({
 							</Link>
 						</div>
 						{recentActivity.length ? (
-							<ul className="flex flex-col divide-y rounded-xl border">
-								{recentActivity.map((event) => (
-									<li
-										key={event.id}
-										className="flex flex-wrap items-center gap-2 px-4 py-2.5 text-sm"
-									>
-										<span className="font-medium">
-											{event.actorKind === "system"
-												? m.activity_system()
-												: memberName(members, event.actorKind, event.actorId)}
-										</span>
-										{activityKindLabel(event.kind)}
-										<Badge variant="outline">
-											{activitySubjectTitle(event, members, issues)}
-										</Badge>
-										<span className="ml-auto text-xs text-muted-foreground">
-											{threadTime(event.createdAt, locale)}
-										</span>
-									</li>
+							<ItemGroup className="gap-0 rounded-xl border">
+								{recentActivity.map((event, index) => (
+									<Fragment key={event.id}>
+										{index > 0 && <ItemSeparator className="my-0" />}
+										<Item size="sm" className="flex-wrap">
+											<span className="font-medium">
+												{event.actorKind === "system"
+													? m.activity_system()
+													: memberName(members, event.actorKind, event.actorId)}
+											</span>
+											{activityKindLabel(event.kind)}
+											<Badge variant="outline">
+												{activitySubjectTitle(event, members, issues)}
+											</Badge>
+											<span className="ml-auto text-xs text-muted-foreground">
+												{threadTime(event.createdAt, locale)}
+											</span>
+										</Item>
+									</Fragment>
 								))}
-							</ul>
+							</ItemGroup>
 						) : (
-							<p className="rounded-xl border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
-								{m.activity_empty()}
-							</p>
+							<Empty className="border">
+								<EmptyHeader>
+									<EmptyTitle>{m.activity_empty()}</EmptyTitle>
+								</EmptyHeader>
+							</Empty>
 						)}
 					</section>
 				</div>
 
 				<aside className="flex min-w-0 flex-col gap-4">
-					<section className="flex flex-col gap-2 rounded-xl border p-4">
-						<div className="flex items-center justify-between gap-2">
-							<h2 className="text-sm font-medium">{m.project_brief()}</h2>
-							<Link
-								to="/projects/$projectId"
-								params={{ projectId: project.id }}
-								search={{ tab: "brief" }}
-								className="text-xs text-muted-foreground hover:text-foreground"
-							>
-								{m.project_overview_open_brief()}
-							</Link>
-						</div>
-						{project.brief.trim() ? (
-							<div className="max-h-56 overflow-hidden">
-								<MarkdownPreview value={project.brief} />
-							</div>
-						) : (
-							<p className="text-sm text-muted-foreground">
-								{m.project_brief_empty()}
-							</p>
-						)}
-					</section>
-
-					<section className="flex flex-col gap-3 rounded-xl border p-4">
-						<h2 className="text-sm font-medium">
-							{m.project_overview_progress()}
-						</h2>
-						<dl className="grid grid-cols-2 gap-2">
-							{(
-								[
-									["todo", issueStats.todo],
-									["active", issueStats.active],
-									["done", issueStats.done],
-									["canceled", issueStats.canceled],
-								] as const
-							).map(([type, count]) => (
-								<div key={type} className="rounded-lg border px-3 py-2">
-									<dt className="text-xs text-muted-foreground">
-										{statusTypeLabels[type]()}
-									</dt>
-									<dd className="text-lg font-semibold tabular-nums">
-										{count}
-									</dd>
-								</div>
-							))}
-						</dl>
-						<p className="text-xs text-muted-foreground">
-							{m.project_overview_total_issues({ count: issueStats.total })}
-						</p>
-					</section>
-
-					<section className="flex flex-col gap-3 rounded-xl border p-4">
-						<h2 className="text-sm font-medium">
-							{m.project_overview_members()}
-						</h2>
-						<ul className="flex flex-col gap-2.5">
-							{members.map((member) => (
-								<li
-									key={`${member.actorKind}:${member.actorId}`}
-									className="flex items-start gap-2"
+					<Card size="sm">
+						<CardHeader>
+							<CardTitle>{m.project_brief()}</CardTitle>
+							<CardAction>
+								<Link
+									to="/projects/$projectId"
+									params={{ projectId: project.id }}
+									search={{ tab: "brief" }}
+									className="text-xs text-muted-foreground hover:text-foreground"
 								>
-									{member.actorKind === "agent" ? (
-										<span className="flex size-7 shrink-0 items-center justify-center rounded-full border bg-muted">
-											<BotIcon className="size-3.5" />
-										</span>
-									) : (
-										<Avatar className="size-7">
-											<AvatarFallback className="text-[11px] font-medium uppercase">
-												{memberLabel(member).charAt(0)}
-											</AvatarFallback>
-										</Avatar>
-									)}
-									<div className="min-w-0 flex-1">
-										<div className="flex flex-wrap items-center gap-1">
-											<span className="truncate text-sm font-medium">
-												{memberLabel(member)}
-											</span>
-											<Badge variant="outline">
-												{roleLabels[member.role]()}
-											</Badge>
-											{member.actorKind === "agent" && (
-												<Badge variant="secondary">
-													<BotIcon />
-													{m.member_agent_badge()}
-												</Badge>
-											)}
-										</div>
-										{member.actorKind === "agent" && member.sponsorUserId && (
-											<p className="truncate text-xs text-muted-foreground">
-												{m.member_sponsor_of({
-													name: sponsorName(member.sponsorUserId),
-												})}
-											</p>
-										)}
+									{m.project_overview_open_brief()}
+								</Link>
+							</CardAction>
+						</CardHeader>
+						<CardContent>
+							{project.brief.trim() ? (
+								<div className="max-h-56 overflow-hidden">
+									<MarkdownPreview value={project.brief} />
+								</div>
+							) : (
+								<Empty className="p-4">
+									<EmptyHeader>
+										<EmptyTitle className="text-sm font-normal text-muted-foreground">
+											{m.project_brief_empty()}
+										</EmptyTitle>
+									</EmptyHeader>
+								</Empty>
+							)}
+						</CardContent>
+					</Card>
+
+					<Card size="sm">
+						<CardHeader>
+							<CardTitle>{m.project_overview_progress()}</CardTitle>
+						</CardHeader>
+						<CardContent>
+							<dl className="grid grid-cols-2 gap-2">
+								{(
+									[
+										["todo", issueStats.todo],
+										["active", issueStats.active],
+										["done", issueStats.done],
+										["canceled", issueStats.canceled],
+									] as const
+								).map(([type, count]) => (
+									<div key={type} className="rounded-lg border px-3 py-2">
+										<dt className="text-xs text-muted-foreground">
+											{statusTypeLabels[type]()}
+										</dt>
+										<dd className="text-lg font-semibold tabular-nums">
+											{count}
+										</dd>
 									</div>
-								</li>
-							))}
-						</ul>
-					</section>
+								))}
+							</dl>
+							<p className="text-xs text-muted-foreground">
+								{m.project_overview_total_issues({ count: issueStats.total })}
+							</p>
+						</CardContent>
+					</Card>
+
+					<Card size="sm">
+						<CardHeader>
+							<CardTitle>{m.project_overview_members()}</CardTitle>
+						</CardHeader>
+						<CardContent>
+							<ItemGroup className="gap-2.5">
+								{members.map((member) => (
+									<Item
+										key={`${member.actorKind}:${member.actorId}`}
+										size="xs"
+										className="items-start p-0"
+									>
+										{member.actorKind === "agent" ? (
+											<span className="flex size-7 shrink-0 items-center justify-center rounded-full border bg-muted">
+												<BotIcon className="size-3.5" />
+											</span>
+										) : (
+											<Avatar className="size-7">
+												<AvatarFallback className="text-[11px] font-medium uppercase">
+													{memberLabel(member).charAt(0)}
+												</AvatarFallback>
+											</Avatar>
+										)}
+										<ItemContent className="min-w-0 flex-1">
+											<div className="flex flex-wrap items-center gap-1">
+												<span className="truncate text-sm font-medium">
+													{memberLabel(member)}
+												</span>
+												<Badge variant="outline">
+													{roleLabels[member.role]()}
+												</Badge>
+												{member.actorKind === "agent" && (
+													<Badge variant="secondary">
+														<BotIcon />
+														{m.member_agent_badge()}
+													</Badge>
+												)}
+											</div>
+											{member.actorKind === "agent" && member.sponsorUserId && (
+												<p className="truncate text-xs text-muted-foreground">
+													{m.member_sponsor_of({
+														name: sponsorName(member.sponsorUserId),
+													})}
+												</p>
+											)}
+										</ItemContent>
+									</Item>
+								))}
+							</ItemGroup>
+						</CardContent>
+					</Card>
 				</aside>
 			</div>
 
-			<Dialog
+			<AlertDialog
 				open={!!deleting}
 				onOpenChange={(open) => {
 					if (!open) closeDelete();
 				}}
 			>
-				<DialogContent>
-					<DialogHeader>
-						<DialogTitle>{m.project_update_delete_title()}</DialogTitle>
-						<DialogDescription>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>
+							{m.project_update_delete_title()}
+						</AlertDialogTitle>
+						<AlertDialogDescription>
 							{m.project_update_delete_confirm()}
-						</DialogDescription>
-					</DialogHeader>
+						</AlertDialogDescription>
+					</AlertDialogHeader>
 					{deleteError && (
-						<p className="text-sm text-destructive">{deleteError}</p>
+						<Alert variant="destructive">
+							<AlertDescription>{deleteError}</AlertDescription>
+						</Alert>
 					)}
-					<DialogFooter>
-						<Button
-							type="button"
-							variant="outline"
-							disabled={deleteBusy}
-							onClick={closeDelete}
-						>
+					<AlertDialogFooter>
+						<AlertDialogCancel disabled={deleteBusy}>
 							{m.cancel()}
-						</Button>
-						<Button
-							type="button"
+						</AlertDialogCancel>
+						<AlertDialogAction
 							variant="destructive"
 							disabled={deleteBusy}
 							onClick={() => void confirmDelete()}
 						>
+							{deleteBusy && <Spinner data-icon="inline-start" />}
 							{deleteBusy ? m.settings_saving() : m.delete()}
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</div>
 	);
 }
