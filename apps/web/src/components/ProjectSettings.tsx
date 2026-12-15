@@ -1,3 +1,4 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
@@ -11,6 +12,7 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { z } from "zod";
 import { FieldsSettings } from "#/components/FieldsSettings";
 import { IssueFieldInputs } from "#/components/IssueForm";
 import { IssueTypesSettings } from "#/components/IssueTypesSettings";
@@ -58,6 +60,7 @@ import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import {
 	Field,
 	FieldDescription,
+	FieldError,
 	FieldGroup,
 	FieldLabel,
 	FieldLegend,
@@ -99,6 +102,7 @@ import {
 	projectAgentConfigInput,
 } from "#/lib/agent-config";
 import { api, ok } from "#/lib/api";
+import { type FormErrors, formErrorMessage } from "#/lib/form-errors";
 import {
 	type FieldDefinition,
 	type IssuePriority,
@@ -491,6 +495,30 @@ export function ProjectSettings({
 	);
 }
 
+/** A Project request's field errors as form errors, with the Issue error messages. */
+function projectFormErrors(
+	error: unknown,
+	fields: Record<string, string>,
+): FormErrors {
+	const errors = (
+		error as { value?: { errors?: Record<string, unknown> } } | null
+	)?.value?.errors;
+	const mapped: FormErrors = { fields: {} };
+	if (errors && typeof errors === "object") {
+		for (const [field, value] of Object.entries(errors)) {
+			const target = fields[field];
+			const message = {
+				message: issueErrorText({ value: { errors: { [field]: value } } }),
+			};
+			if (target) mapped.fields[target] = message;
+			else if (!mapped.form) mapped.form = message;
+		}
+	}
+	if (!mapped.form && !Object.keys(mapped.fields).length)
+		mapped.form = { message: issueErrorText(error) };
+	return mapped;
+}
+
 const agentRoleLabels: Record<ProjectMember["role"], () => string> = {
 	owner: m.project_role_owner,
 	editor: m.project_role_editor,
@@ -649,68 +677,68 @@ function AgentConfigEditor({
 		definition: null,
 	};
 	const definition = config?.definition ?? null;
-	const [guidance, setGuidance] = useState(initial.guidance);
-	const [runMode, setRunMode] = useState<ProjectAgentRunMode>(initial.runMode);
-	const [inherit, setInherit] = useState(initial.allowedSkillIds === null);
-	const [selectedSkills, setSelectedSkills] = useState<string[]>(
-		initial.allowedSkillIds ?? [],
-	);
-	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">(
-		"idle",
-	);
-	const [error, setError] = useState("");
 	const parentSkills = definition?.allowedSkills ?? [];
 	const skillDescriptions = new Map(
 		(definition?.skills ?? []).map((skill) => [skill.name, skill.description]),
 	);
 	const toolNames = definition?.tools ?? [];
 	const connectionNames = definition?.mcpServers ?? [];
+	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">(
+		"idle",
+	);
 	const fieldsDisabled = !canWrite || status === "saving";
+	const form = useForm({
+		defaultValues: {
+			guidance: initial.guidance,
+			runMode: initial.runMode,
+			inherit: initial.allowedSkillIds === null,
+			selectedSkills: initial.allowedSkillIds ?? [],
+		},
+		validators: {
+			onSubmit: z.object({
+				guidance: z
+					.string()
+					.refine((value) => value.length <= 20_000, m.issue_error_too_long()),
+				runMode: z.enum(agentRunModes, {
+					error: m.project_agents_error_run_mode(),
+				}),
+				inherit: z.boolean(),
+				selectedSkills: z.array(z.string()),
+			}),
+		},
+		onSubmit: async ({ value, formApi }) => {
+			if (!canWrite) return;
+			setStatus("saving");
+			try {
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						.agents({ agentId: member.actorId })
+						.config.put(projectAgentConfigInput(value, definition)),
+				);
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: projectFormErrors(e, {
+						guidance: "guidance",
+						runMode: "runMode",
+						allowedSkillIds: "selectedSkills",
+					}),
+				});
+				setStatus("failed");
+				return;
+			}
+			setStatus("saved");
+			await router.invalidate();
+		},
+	});
+	const guidance = useSelector(form.store, (state) => state.values.guidance);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
 
 	function touch() {
 		setStatus("idle");
-		setError("");
-	}
-
-	function chooseSkills() {
-		setInherit(false);
-		setSelectedSkills((current) =>
-			current.length ? current : [...parentSkills],
-		);
-		touch();
-	}
-
-	function toggleSkill(name: string, checked: boolean) {
-		setSelectedSkills((current) =>
-			checked
-				? [...new Set([...current, name])]
-				: current.filter((skill) => skill !== name),
-		);
-		touch();
-	}
-
-	async function save() {
-		if (!canWrite || status === "saving") return;
-		setStatus("saving");
-		setError("");
-		try {
-			await ok(
-				api()
-					.api.projects({ id: projectId })
-					.agents({ agentId: member.actorId })
-					.config.put(
-						projectAgentConfigInput(
-							{ guidance, runMode, inherit, selectedSkills },
-							definition,
-						),
-					),
-			);
-			setStatus("saved");
-			await router.invalidate();
-		} catch (e) {
-			setStatus("failed");
-			setError(issueErrorText(e));
-		}
+		form.setErrorMap({ onSubmit: { fields: {} } });
 	}
 
 	return (
@@ -727,185 +755,265 @@ function AgentConfigEditor({
 				</div>
 			</div>
 
-			<FieldGroup className="gap-5">
-				<Field data-disabled={fieldsDisabled || undefined}>
-					<FieldLabel htmlFor={`agent-guidance-${member.actorId}`}>
-						{m.project_agents_guidance()}
-					</FieldLabel>
-					<MarkdownEditor
-						id={`agent-guidance-${member.actorId}`}
-						ariaLabel={m.project_agents_guidance()}
-						value={guidance}
-						onChange={(value) => {
-							setGuidance(value);
-							touch();
-						}}
-						placeholder={m.project_agents_guidance_placeholder()}
-						maxLength={20_000}
-						rows={8}
-						readOnly={!canWrite}
-						disabled={fieldsDisabled}
-					/>
-					<FieldDescription>
-						{m.project_agents_guidance_hint()}
-					</FieldDescription>
-				</Field>
-
-				<Field data-disabled={fieldsDisabled || undefined}>
-					<FieldLabel htmlFor={`agent-run-mode-${member.actorId}`}>
-						{m.project_agents_run_mode()}
-					</FieldLabel>
-					<Select
-						items={agentRunModes.map((value) => ({
-							value,
-							label: runModeLabels[value](),
-						}))}
-						value={runMode}
-						disabled={fieldsDisabled}
-						onValueChange={(value) => {
-							if (!value) return;
-							setRunMode(value as ProjectAgentRunMode);
-							touch();
-						}}
-					>
-						<SelectTrigger
-							id={`agent-run-mode-${member.actorId}`}
-							className="w-full max-w-md"
-							aria-label={m.project_agents_run_mode()}
-						>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectGroup>
-								{agentRunModes.map((value) => (
-									<SelectItem key={value} value={value}>
-										{runModeLabels[value]()}
-									</SelectItem>
-								))}
-							</SelectGroup>
-						</SelectContent>
-					</Select>
-					<FieldDescription>
-						{m.project_agents_run_mode_hint()}
-					</FieldDescription>
-					<p className="text-xs text-muted-foreground">
-						{runModeDescriptions[runMode]()}
-					</p>
-				</Field>
-
-				<FieldSet>
-					<FieldLegend variant="label">{m.project_agents_skills()}</FieldLegend>
-					<FieldDescription>{m.project_agents_skills_hint()}</FieldDescription>
-					{!definition ? (
-						<p className="text-sm text-muted-foreground">
-							{m.project_agents_skills_unavailable()}
-						</p>
-					) : parentSkills.length === 0 ? (
-						<p className="text-sm text-muted-foreground">
-							{m.project_agents_skills_none()}
-						</p>
-					) : inherit ? (
-						<div className="flex flex-wrap items-center gap-2">
-							<span className="text-sm">
-								{m.project_agents_skills_inherit()}
-							</span>
-							<span className="text-xs text-muted-foreground">
-								{m.project_agents_skills_inherit_detail({
-									count: parentSkills.length,
-								})}
-							</span>
-							{canWrite && (
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									onClick={chooseSkills}
+			<form
+				onSubmit={(event) => {
+					event.preventDefault();
+					if (status === "saving") return;
+					void form.handleSubmit();
+				}}
+				className="flex flex-col gap-5"
+			>
+				<FieldGroup className="gap-5">
+					<form.Field name="guidance">
+						{(field) => {
+							const isInvalid =
+								field.state.meta.isTouched && !field.state.meta.isValid;
+							return (
+								<Field
+									data-invalid={isInvalid || undefined}
+									data-disabled={fieldsDisabled || undefined}
 								>
-									{m.project_agents_skills_custom()}
-								</Button>
-							)}
-						</div>
-					) : (
-						<div className="flex flex-col gap-3">
-							<FieldGroup className="gap-3">
-								{parentSkills.map((name) => {
-									const description = skillDescriptions.get(name);
-									const checkboxId = `agent-skill-${member.actorId}-${name.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
-									return (
-										<Field
-											key={name}
-											orientation="horizontal"
-											data-disabled={fieldsDisabled || undefined}
+									<FieldLabel htmlFor={`agent-guidance-${member.actorId}`}>
+										{m.project_agents_guidance()}
+									</FieldLabel>
+									<MarkdownEditor
+										id={`agent-guidance-${member.actorId}`}
+										ariaLabel={m.project_agents_guidance()}
+										value={field.state.value}
+										onChange={(value) => {
+											field.handleChange(value);
+											touch();
+										}}
+										onBlur={field.handleBlur}
+										ariaInvalid={isInvalid}
+										placeholder={m.project_agents_guidance_placeholder()}
+										maxLength={20_000}
+										rows={8}
+										readOnly={!canWrite}
+										disabled={fieldsDisabled}
+									/>
+									<FieldDescription>
+										{m.project_agents_guidance_hint()}
+									</FieldDescription>
+									<FieldError errors={field.state.meta.errors} />
+								</Field>
+							);
+						}}
+					</form.Field>
+
+					<form.Field name="runMode">
+						{(field) => {
+							const isInvalid =
+								field.state.meta.isTouched && !field.state.meta.isValid;
+							return (
+								<Field
+									data-invalid={isInvalid || undefined}
+									data-disabled={fieldsDisabled || undefined}
+								>
+									<FieldLabel htmlFor={`agent-run-mode-${member.actorId}`}>
+										{m.project_agents_run_mode()}
+									</FieldLabel>
+									<Select
+										items={agentRunModes.map((value) => ({
+											value,
+											label: runModeLabels[value](),
+										}))}
+										value={field.state.value}
+										disabled={fieldsDisabled}
+										onValueChange={(value) => {
+											if (!value) return;
+											field.handleChange(value as ProjectAgentRunMode);
+											touch();
+										}}
+									>
+										<SelectTrigger
+											id={`agent-run-mode-${member.actorId}`}
+											className="w-full max-w-md"
+											aria-label={m.project_agents_run_mode()}
+											aria-invalid={isInvalid}
 										>
-											<Checkbox
-												id={checkboxId}
-												checked={selectedSkills.includes(name)}
-												disabled={fieldsDisabled}
-												onCheckedChange={(checked) =>
-													toggleSkill(name, checked)
-												}
-											/>
-											<FieldLabel
-												htmlFor={checkboxId}
-												className="flex-col items-start gap-0.5 font-normal"
-											>
-												<span>{name}</span>
-												{description && (
-													<span className="text-xs font-normal text-muted-foreground">
-														{description}
-													</span>
-												)}
-											</FieldLabel>
-										</Field>
-									);
-								})}
-							</FieldGroup>
-							{canWrite && (
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									className="w-fit"
-									onClick={() => {
-										setInherit(true);
-										touch();
-									}}
-								>
-									{m.project_agents_skills_restore()}
-								</Button>
-							)}
-						</div>
-					)}
-				</FieldSet>
-			</FieldGroup>
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											<SelectGroup>
+												{agentRunModes.map((value) => (
+													<SelectItem key={value} value={value}>
+														{runModeLabels[value]()}
+													</SelectItem>
+												))}
+											</SelectGroup>
+										</SelectContent>
+									</Select>
+									<FieldDescription>
+										{m.project_agents_run_mode_hint()}
+									</FieldDescription>
+									<p className="text-xs text-muted-foreground">
+										{runModeDescriptions[field.state.value]()}
+									</p>
+									<FieldError errors={field.state.meta.errors} />
+								</Field>
+							);
+						}}
+					</form.Field>
 
-			{error && (
-				<Alert variant="destructive">
-					<AlertDescription>{error}</AlertDescription>
-				</Alert>
-			)}
-			{canWrite && (
-				<div className="flex flex-wrap items-center gap-3">
-					<Button
-						type="button"
-						disabled={status === "saving"}
-						onClick={() => void save()}
-					>
-						{m.project_agents_save()}
-					</Button>
-					<span
-						role="status"
-						aria-live="polite"
-						className="text-xs text-muted-foreground"
-					>
-						{status === "saving"
-							? m.settings_saving()
-							: status === "saved"
-								? m.project_agents_saved()
-								: m.project_agents_save_hint()}
-					</span>
-				</div>
-			)}
+					<FieldSet>
+						<FieldLegend variant="label">
+							{m.project_agents_skills()}
+						</FieldLegend>
+						<FieldDescription>
+							{m.project_agents_skills_hint()}
+						</FieldDescription>
+						{!definition ? (
+							<p className="text-sm text-muted-foreground">
+								{m.project_agents_skills_unavailable()}
+							</p>
+						) : parentSkills.length === 0 ? (
+							<p className="text-sm text-muted-foreground">
+								{m.project_agents_skills_none()}
+							</p>
+						) : (
+							<form.Field name="selectedSkills">
+								{(skillsField) => {
+									const isInvalid =
+										skillsField.state.meta.isTouched &&
+										!skillsField.state.meta.isValid;
+									return (
+										<>
+											<form.Field name="inherit">
+												{(inheritField) =>
+													inheritField.state.value ? (
+														<div className="flex flex-wrap items-center gap-2">
+															<span className="text-sm">
+																{m.project_agents_skills_inherit()}
+															</span>
+															<span className="text-xs text-muted-foreground">
+																{m.project_agents_skills_inherit_detail({
+																	count: parentSkills.length,
+																})}
+															</span>
+															{canWrite && (
+																<Button
+																	type="button"
+																	variant="outline"
+																	size="sm"
+																	onClick={() => {
+																		inheritField.handleChange(false);
+																		if (!skillsField.state.value.length)
+																			skillsField.handleChange([
+																				...parentSkills,
+																			]);
+																		touch();
+																	}}
+																>
+																	{m.project_agents_skills_custom()}
+																</Button>
+															)}
+														</div>
+													) : (
+														<div className="flex flex-col gap-3">
+															<FieldGroup className="gap-3">
+																{parentSkills.map((name) => {
+																	const description =
+																		skillDescriptions.get(name);
+																	const checkboxId = `agent-skill-${member.actorId}-${name.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+																	return (
+																		<Field
+																			key={name}
+																			orientation="horizontal"
+																			data-disabled={
+																				fieldsDisabled || undefined
+																			}
+																		>
+																			<Checkbox
+																				id={checkboxId}
+																				checked={skillsField.state.value.includes(
+																					name,
+																				)}
+																				disabled={fieldsDisabled}
+																				onCheckedChange={(checked) => {
+																					skillsField.handleChange(
+																						checked
+																							? [
+																									...new Set([
+																										...skillsField.state.value,
+																										name,
+																									]),
+																								]
+																							: skillsField.state.value.filter(
+																									(skill) => skill !== name,
+																								),
+																					);
+																					touch();
+																				}}
+																			/>
+																			<FieldLabel
+																				htmlFor={checkboxId}
+																				className="flex-col items-start gap-0.5 font-normal"
+																			>
+																				<span>{name}</span>
+																				{description && (
+																					<span className="text-xs font-normal text-muted-foreground">
+																						{description}
+																					</span>
+																				)}
+																			</FieldLabel>
+																		</Field>
+																	);
+																})}
+															</FieldGroup>
+															{canWrite && (
+																<Button
+																	type="button"
+																	variant="outline"
+																	size="sm"
+																	className="w-fit"
+																	onClick={() => {
+																		inheritField.handleChange(true);
+																		touch();
+																	}}
+																>
+																	{m.project_agents_skills_restore()}
+																</Button>
+															)}
+														</div>
+													)
+												}
+											</form.Field>
+											<Field data-invalid={isInvalid || undefined}>
+												<FieldError errors={skillsField.state.meta.errors} />
+											</Field>
+										</>
+									);
+								}}
+							</form.Field>
+						)}
+					</FieldSet>
+				</FieldGroup>
+
+				{formError && (
+					<Alert variant="destructive">
+						<AlertDescription>{formError}</AlertDescription>
+					</Alert>
+				)}
+				{canWrite && (
+					<div className="flex flex-wrap items-center gap-3">
+						<Button type="submit" disabled={status === "saving"}>
+							{m.project_agents_save()}
+						</Button>
+						<span
+							role="status"
+							aria-live="polite"
+							className="text-xs text-muted-foreground"
+						>
+							{status === "saving"
+								? m.settings_saving()
+								: status === "saved"
+									? m.project_agents_saved()
+									: m.project_agents_save_hint()}
+						</span>
+					</div>
+				)}
+			</form>
 
 			<Card size="sm">
 				<CardHeader>
@@ -1580,21 +1688,58 @@ function ProjectViewsSettings({
 	const [deleteTarget, setDeleteTarget] = useState<ProjectViewRecord | null>(
 		null,
 	);
-	const [name, setName] = useState("");
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
+	const [deleteError, setDeleteError] = useState("");
 	const [listError, setListError] = useState("");
+	const renameForm = useForm({
+		defaultValues: { name: "" },
+		validators: {
+			onSubmit: z.object({
+				name: z
+					.string()
+					.refine((value) => value.trim().length > 0, m.issue_error_required())
+					.refine(
+						(value) => value.trim().length <= 60,
+						m.issue_error_too_long(),
+					),
+			}),
+		},
+		onSubmit: async ({ value, formApi }) => {
+			if (!renameTarget || busy) return;
+			const viewId = renameTarget.id;
+			setBusy(true);
+			try {
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						.views({ viewId })
+						.patch({ name: value.name }),
+				);
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: projectFormErrors(e, { name: "name" }),
+				});
+				setBusy(false);
+				return;
+			}
+			setBusy(false);
+			setRenameTarget(null);
+			await router.invalidate();
+		},
+	});
+	const renameError = useSelector(renameForm.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
 
 	function closeRename() {
 		if (busy) return;
 		setRenameTarget(null);
-		setError("");
 	}
 
 	function closeDelete() {
 		if (busy) return;
 		setDeleteTarget(null);
-		setError("");
+		setDeleteError("");
 	}
 
 	async function setDefault(item: ProjectViewRecord) {
@@ -1649,30 +1794,10 @@ function ProjectViewsSettings({
 		}
 	}
 
-	async function renameView() {
-		if (!renameTarget || busy) return;
-		setBusy(true);
-		setError("");
-		try {
-			await ok(
-				api()
-					.api.projects({ id: projectId })
-					.views({ viewId: renameTarget.id })
-					.patch({ name }),
-			);
-			setBusy(false);
-			setRenameTarget(null);
-			await router.invalidate();
-		} catch (e) {
-			setBusy(false);
-			setError(issueErrorText(e));
-		}
-	}
-
 	async function deleteView() {
 		if (!deleteTarget || busy) return;
 		setBusy(true);
-		setError("");
+		setDeleteError("");
 		try {
 			await ok(
 				api()
@@ -1685,7 +1810,7 @@ function ProjectViewsSettings({
 			await router.invalidate();
 		} catch (e) {
 			setBusy(false);
-			setError(issueErrorText(e));
+			setDeleteError(issueErrorText(e));
 		}
 	}
 
@@ -1785,8 +1910,7 @@ function ProjectViewsSettings({
 													<DropdownMenuItem
 														disabled={busy}
 														onClick={() => {
-															setName(item.name);
-															setError("");
+															renameForm.reset({ name: item.name });
 															setRenameTarget(item);
 														}}
 													>
@@ -1799,7 +1923,7 @@ function ProjectViewsSettings({
 														variant="destructive"
 														disabled={busy}
 														onClick={() => {
-															setError("");
+															setDeleteError("");
 															setDeleteTarget(item);
 														}}
 													>
@@ -1834,46 +1958,64 @@ function ProjectViewsSettings({
 								: ""}
 						</DialogDescription>
 					</DialogHeader>
-					<FieldGroup>
-						<Field
-							data-invalid={error ? true : undefined}
-							data-disabled={busy || undefined}
-						>
-							<FieldLabel htmlFor="settings-view-rename">
-								{m.project_view_name()}
-							</FieldLabel>
-							<Input
-								id="settings-view-rename"
-								value={name}
-								maxLength={60}
+					<form
+						onSubmit={(event) => {
+							event.preventDefault();
+							if (busy) return;
+							void renameForm.handleSubmit();
+						}}
+						className="flex flex-col gap-4"
+					>
+						<FieldGroup>
+							<renameForm.Field name="name">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field
+											data-invalid={isInvalid || undefined}
+											data-disabled={busy || undefined}
+										>
+											<FieldLabel htmlFor="settings-view-rename">
+												{m.project_view_name()}
+											</FieldLabel>
+											<Input
+												id="settings-view-rename"
+												name={field.name}
+												value={field.state.value}
+												maxLength={60}
+												disabled={busy}
+												aria-invalid={isInvalid}
+												onBlur={field.handleBlur}
+												onChange={(event) =>
+													field.handleChange(event.currentTarget.value)
+												}
+											/>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</renameForm.Field>
+						</FieldGroup>
+						{renameError && (
+							<Alert variant="destructive">
+								<AlertDescription>{renameError}</AlertDescription>
+							</Alert>
+						)}
+						<DialogFooter>
+							<Button
+								type="button"
+								variant="outline"
 								disabled={busy}
-								aria-invalid={error ? true : undefined}
-								onChange={(event) => setName(event.currentTarget.value)}
-							/>
-						</Field>
-					</FieldGroup>
-					{error && (
-						<Alert variant="destructive">
-							<AlertDescription>{error}</AlertDescription>
-						</Alert>
-					)}
-					<DialogFooter>
-						<Button
-							type="button"
-							variant="outline"
-							disabled={busy}
-							onClick={closeRename}
-						>
-							{m.cancel()}
-						</Button>
-						<Button
-							type="button"
-							disabled={busy}
-							onClick={() => void renameView()}
-						>
-							{m.save()}
-						</Button>
-					</DialogFooter>
+								onClick={closeRename}
+							>
+								{m.cancel()}
+							</Button>
+							<Button type="submit" disabled={busy}>
+								{m.save()}
+							</Button>
+						</DialogFooter>
+					</form>
 				</DialogContent>
 			</Dialog>
 
@@ -1892,9 +2034,9 @@ function ProjectViewsSettings({
 								: ""}
 						</AlertDialogDescription>
 					</AlertDialogHeader>
-					{error && (
+					{deleteError && (
 						<Alert variant="destructive">
-							<AlertDescription>{error}</AlertDescription>
+							<AlertDescription>{deleteError}</AlertDescription>
 						</Alert>
 					)}
 					<AlertDialogFooter>
@@ -2260,24 +2402,100 @@ function TemplateDialog({
 }) {
 	const router = useRouter();
 	const initialTypeId = template?.typeId ?? "";
-	const [name, setName] = useState(template?.name ?? "");
-	const [typeId, setTypeId] = useState(initialTypeId);
-	const [statusId, setStatusId] = useState(template?.statusId ?? "");
-	const [priority, setPriority] = useState<IssuePriority | "">(
-		template?.priority ?? "",
+	const form = useForm({
+		defaultValues: {
+			name: template?.name ?? "",
+			typeId: initialTypeId,
+			statusId: template?.statusId ?? "",
+			priority: (template?.priority ?? "") as IssuePriority | "",
+			position: template ? String(template.position) : "",
+			body: template?.body ?? "",
+			fieldValues: templateFieldInputValues(
+				template?.fieldValues ?? {},
+				templateDialogFields(initialTypeId, fields, typeFields),
+			),
+		},
+		validators: {
+			onSubmit: z.object({
+				name: z
+					.string()
+					.refine((value) => value.trim().length > 0, m.issue_error_required())
+					.refine(
+						(value) => value.trim().length <= 60,
+						m.issue_error_too_long(),
+					),
+				typeId: z.string(),
+				statusId: z.string(),
+				priority: z.union([
+					z.enum(["low", "normal", "high", "urgent"]),
+					z.literal(""),
+				]),
+				position: z
+					.string()
+					.refine(
+						(value) =>
+							value.trim() === "" ||
+							(Number.isInteger(Number(value)) && Number(value) >= 0),
+						m.project_view_error_invalid_position(),
+					),
+				body: z
+					.string()
+					.refine((value) => value.length <= 20_000, m.issue_error_too_long()),
+				fieldValues: z.record(z.string(), z.unknown()),
+			}),
+		},
+		onSubmit: async ({ value, formApi }) => {
+			const positionNumber =
+				value.position.trim() === "" ? undefined : Number(value.position);
+			const payload = {
+				name: value.name.trim(),
+				typeId: value.typeId || null,
+				statusId: value.statusId || null,
+				priority: value.priority || null,
+				fieldValues: issueFieldParams(
+					templateDialogFields(value.typeId, fields, typeFields),
+					value.fieldValues,
+				),
+				body: value.body,
+				...(positionNumber === undefined ? {} : { position: positionNumber }),
+			};
+			try {
+				if (template)
+					await ok(
+						api()
+							.api.projects({ id: projectId })
+							["issue-templates"]({ templateId: template.id })
+							.patch(payload),
+					);
+				else
+					await ok(
+						api()
+							.api.projects({ id: projectId })
+							["issue-templates"].post(payload),
+					);
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: projectFormErrors(e, {
+						name: "name",
+						typeId: "typeId",
+						statusId: "statusId",
+						priority: "priority",
+						position: "position",
+						body: "body",
+						fieldValues: "fieldValues",
+					}),
+				});
+				return;
+			}
+			onOpenChange(false);
+			await router.invalidate();
+		},
+	});
+	const typeId = useSelector(form.store, (state) => state.values.typeId);
+	const busy = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
 	);
-	const [position, setPosition] = useState(
-		template ? String(template.position) : "",
-	);
-	const [body, setBody] = useState(template?.body ?? "");
-	const [values, setValues] = useState<Record<string, unknown>>(() =>
-		templateFieldInputValues(
-			template?.fieldValues ?? {},
-			templateDialogFields(initialTypeId, fields, typeFields),
-		),
-	);
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
 	const fieldsForTemplate = templateDialogFields(typeId, fields, typeFields);
 	const orderedTypes = [...types].sort((a, b) => a.position - b.position);
 	const orderedStatuses = [...statuses].sort((a, b) => a.position - b.position);
@@ -2285,65 +2503,6 @@ function TemplateDialog({
 	function close() {
 		if (busy) return;
 		onOpenChange(false);
-	}
-
-	async function submit(event: React.FormEvent) {
-		event.preventDefault();
-		if (busy) return;
-		const trimmedName = name.trim();
-		if (!trimmedName) {
-			setError(m.issue_error_required());
-			return;
-		}
-		if (trimmedName.length > 60) {
-			setError(m.issue_error_too_long());
-			return;
-		}
-		const positionNumber =
-			position.trim() === "" ? undefined : Number(position);
-		if (
-			positionNumber !== undefined &&
-			(!Number.isInteger(positionNumber) || positionNumber < 0)
-		) {
-			setError(m.project_view_error_invalid_position());
-			return;
-		}
-		if (body.length > 20_000) {
-			setError(m.issue_error_too_long());
-			return;
-		}
-		setBusy(true);
-		setError("");
-		const payload = {
-			name: trimmedName,
-			typeId: typeId || null,
-			statusId: statusId || null,
-			priority: priority || null,
-			fieldValues: issueFieldParams(fieldsForTemplate, values),
-			body,
-			...(positionNumber === undefined ? {} : { position: positionNumber }),
-		};
-		try {
-			if (template)
-				await ok(
-					api()
-						.api.projects({ id: projectId })
-						["issue-templates"]({ templateId: template.id })
-						.patch(payload),
-				);
-			else
-				await ok(
-					api()
-						.api.projects({ id: projectId })
-						["issue-templates"].post(payload),
-				);
-			setBusy(false);
-			onOpenChange(false);
-			await router.invalidate();
-		} catch (e) {
-			setBusy(false);
-			setError(issueErrorText(e));
-		}
 	}
 
 	return (
@@ -2364,234 +2523,313 @@ function TemplateDialog({
 						{m.project_settings_templates_hint()}
 					</DialogDescription>
 				</DialogHeader>
-				<form onSubmit={submit} className="flex flex-col gap-4">
+				<form
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (busy) return;
+						void form.handleSubmit();
+					}}
+					className="flex flex-col gap-4"
+				>
 					<FieldGroup className="gap-4">
-						<Field
-							data-invalid={error ? true : undefined}
-							data-disabled={busy || undefined}
-						>
-							<FieldLabel htmlFor="template-name">
-								{m.project_template_name()}
-							</FieldLabel>
-							<Input
-								id="template-name"
-								value={name}
-								maxLength={60}
-								disabled={busy}
-								aria-invalid={error ? true : undefined}
-								placeholder={m.project_template_name_placeholder()}
-								onChange={(event) => {
-									setName(event.currentTarget.value);
-									if (error) setError("");
-								}}
-							/>
-						</Field>
+						<form.Field name="name">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid || undefined}
+										data-disabled={busy || undefined}
+									>
+										<FieldLabel htmlFor="template-name">
+											{m.project_template_name()}
+										</FieldLabel>
+										<Input
+											id="template-name"
+											name={field.name}
+											value={field.state.value}
+											maxLength={60}
+											disabled={busy}
+											aria-invalid={isInvalid}
+											placeholder={m.project_template_name_placeholder()}
+											onBlur={field.handleBlur}
+											onChange={(event) =>
+												field.handleChange(event.currentTarget.value)
+											}
+										/>
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
 						<div className="grid gap-3 sm:grid-cols-2">
-							<Field
-								data-invalid={error ? true : undefined}
-								data-disabled={busy || undefined}
-							>
-								<FieldLabel htmlFor="template-type">
-									{m.project_template_type()}
-								</FieldLabel>
-								<Select
-									items={[
-										{ value: NO_TEMPLATE_VALUE, label: m.none() },
-										...orderedTypes.map((type) => ({
-											value: type.id,
-											label: typeLabel(type),
-										})),
-									]}
-									value={typeId || NO_TEMPLATE_VALUE}
-									disabled={busy}
-									onValueChange={(value) => {
-										setTypeId(
-											!value || value === NO_TEMPLATE_VALUE ? "" : value,
-										);
-									}}
-								>
-									<SelectTrigger
-										id="template-type"
-										aria-invalid={error ? true : undefined}
-									>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											<SelectItem value={NO_TEMPLATE_VALUE}>
-												{m.none()}
-											</SelectItem>
-											{orderedTypes.map((type) => (
-												<SelectItem key={type.id} value={type.id}>
-													{typeLabel(type)}
-												</SelectItem>
-											))}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-							</Field>
-							<Field
-								data-invalid={error ? true : undefined}
-								data-disabled={busy || undefined}
-							>
-								<FieldLabel htmlFor="template-status">
-									{m.project_template_status()}
-								</FieldLabel>
-								<Select
-									items={[
-										{ value: NO_TEMPLATE_VALUE, label: m.none() },
-										...orderedStatuses.map((status) => ({
-											value: status.id,
-											label: status.name,
-										})),
-									]}
-									value={statusId || NO_TEMPLATE_VALUE}
-									disabled={busy}
-									onValueChange={(value) =>
-										setStatusId(
-											!value || value === NO_TEMPLATE_VALUE ? "" : value,
-										)
-									}
-								>
-									<SelectTrigger
-										id="template-status"
-										aria-invalid={error ? true : undefined}
-									>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											<SelectItem value={NO_TEMPLATE_VALUE}>
-												{m.none()}
-											</SelectItem>
-											{orderedStatuses.map((status) => (
-												<SelectItem key={status.id} value={status.id}>
-													{status.name}
-												</SelectItem>
-											))}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-							</Field>
-							<Field
-								data-invalid={error ? true : undefined}
-								data-disabled={busy || undefined}
-							>
-								<FieldLabel htmlFor="template-priority">
-									{m.project_template_priority()}
-								</FieldLabel>
-								<Select
-									items={[
-										{ value: NO_TEMPLATE_VALUE, label: m.none() },
-										...(Object.keys(priorityLabels) as IssuePriority[]).map(
-											(value) => ({
-												value,
-												label: priorityLabels[value](),
-											}),
-										),
-									]}
-									value={priority || NO_TEMPLATE_VALUE}
-									disabled={busy}
-									onValueChange={(value) =>
-										setPriority(
-											!value || value === NO_TEMPLATE_VALUE
-												? ""
-												: (value as IssuePriority),
-										)
-									}
-								>
-									<SelectTrigger
-										id="template-priority"
-										aria-invalid={error ? true : undefined}
-									>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											<SelectItem value={NO_TEMPLATE_VALUE}>
-												{m.none()}
-											</SelectItem>
-											{(Object.keys(priorityLabels) as IssuePriority[]).map(
-												(value) => (
-													<SelectItem key={value} value={value}>
-														{priorityLabels[value]()}
-													</SelectItem>
-												),
-											)}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-							</Field>
-							<Field
-								data-invalid={error ? true : undefined}
-								data-disabled={busy || undefined}
-							>
-								<FieldLabel htmlFor="template-position">
-									{m.project_template_position()}
-								</FieldLabel>
-								<Input
-									id="template-position"
-									type="number"
-									min={0}
-									step={1}
-									value={position}
-									disabled={busy}
-									aria-invalid={error ? true : undefined}
-									onChange={(event) => setPosition(event.currentTarget.value)}
-								/>
-								<FieldDescription>
-									{m.project_template_position_hint()}
-								</FieldDescription>
-							</Field>
+							<form.Field name="typeId">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field
+											data-invalid={isInvalid || undefined}
+											data-disabled={busy || undefined}
+										>
+											<FieldLabel htmlFor="template-type">
+												{m.project_template_type()}
+											</FieldLabel>
+											<Select
+												items={[
+													{ value: NO_TEMPLATE_VALUE, label: m.none() },
+													...orderedTypes.map((type) => ({
+														value: type.id,
+														label: typeLabel(type),
+													})),
+												]}
+												value={field.state.value || NO_TEMPLATE_VALUE}
+												disabled={busy}
+												onValueChange={(value) =>
+													field.handleChange(
+														!value || value === NO_TEMPLATE_VALUE ? "" : value,
+													)
+												}
+											>
+												<SelectTrigger
+													id="template-type"
+													aria-invalid={isInvalid}
+												>
+													<SelectValue />
+												</SelectTrigger>
+												<SelectContent>
+													<SelectGroup>
+														<SelectItem value={NO_TEMPLATE_VALUE}>
+															{m.none()}
+														</SelectItem>
+														{orderedTypes.map((type) => (
+															<SelectItem key={type.id} value={type.id}>
+																{typeLabel(type)}
+															</SelectItem>
+														))}
+													</SelectGroup>
+												</SelectContent>
+											</Select>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
+							<form.Field name="statusId">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field
+											data-invalid={isInvalid || undefined}
+											data-disabled={busy || undefined}
+										>
+											<FieldLabel htmlFor="template-status">
+												{m.project_template_status()}
+											</FieldLabel>
+											<Select
+												items={[
+													{ value: NO_TEMPLATE_VALUE, label: m.none() },
+													...orderedStatuses.map((status) => ({
+														value: status.id,
+														label: status.name,
+													})),
+												]}
+												value={field.state.value || NO_TEMPLATE_VALUE}
+												disabled={busy}
+												onValueChange={(value) =>
+													field.handleChange(
+														!value || value === NO_TEMPLATE_VALUE ? "" : value,
+													)
+												}
+											>
+												<SelectTrigger
+													id="template-status"
+													aria-invalid={isInvalid}
+												>
+													<SelectValue />
+												</SelectTrigger>
+												<SelectContent>
+													<SelectGroup>
+														<SelectItem value={NO_TEMPLATE_VALUE}>
+															{m.none()}
+														</SelectItem>
+														{orderedStatuses.map((status) => (
+															<SelectItem key={status.id} value={status.id}>
+																{status.name}
+															</SelectItem>
+														))}
+													</SelectGroup>
+												</SelectContent>
+											</Select>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
+							<form.Field name="priority">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field
+											data-invalid={isInvalid || undefined}
+											data-disabled={busy || undefined}
+										>
+											<FieldLabel htmlFor="template-priority">
+												{m.project_template_priority()}
+											</FieldLabel>
+											<Select
+												items={[
+													{ value: NO_TEMPLATE_VALUE, label: m.none() },
+													...(
+														Object.keys(priorityLabels) as IssuePriority[]
+													).map((value) => ({
+														value,
+														label: priorityLabels[value](),
+													})),
+												]}
+												value={field.state.value || NO_TEMPLATE_VALUE}
+												disabled={busy}
+												onValueChange={(value) =>
+													field.handleChange(
+														!value || value === NO_TEMPLATE_VALUE
+															? ""
+															: (value as IssuePriority),
+													)
+												}
+											>
+												<SelectTrigger
+													id="template-priority"
+													aria-invalid={isInvalid}
+												>
+													<SelectValue />
+												</SelectTrigger>
+												<SelectContent>
+													<SelectGroup>
+														<SelectItem value={NO_TEMPLATE_VALUE}>
+															{m.none()}
+														</SelectItem>
+														{(
+															Object.keys(priorityLabels) as IssuePriority[]
+														).map((value) => (
+															<SelectItem key={value} value={value}>
+																{priorityLabels[value]()}
+															</SelectItem>
+														))}
+													</SelectGroup>
+												</SelectContent>
+											</Select>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
+							<form.Field name="position">
+								{(field) => {
+									const isInvalid =
+										field.state.meta.isTouched && !field.state.meta.isValid;
+									return (
+										<Field
+											data-invalid={isInvalid || undefined}
+											data-disabled={busy || undefined}
+										>
+											<FieldLabel htmlFor="template-position">
+												{m.project_template_position()}
+											</FieldLabel>
+											<Input
+												id="template-position"
+												name={field.name}
+												type="number"
+												min={0}
+												step={1}
+												value={field.state.value}
+												disabled={busy}
+												aria-invalid={isInvalid}
+												onBlur={field.handleBlur}
+												onChange={(event) =>
+													field.handleChange(event.currentTarget.value)
+												}
+											/>
+											<FieldDescription>
+												{m.project_template_position_hint()}
+											</FieldDescription>
+											<FieldError errors={field.state.meta.errors} />
+										</Field>
+									);
+								}}
+							</form.Field>
 						</div>
-						<Field
-							data-invalid={error ? true : undefined}
-							data-disabled={busy || undefined}
-						>
-							<FieldLabel>{m.project_template_fields()}</FieldLabel>
-							<FieldDescription>
-								{m.project_template_fields_hint()}
-							</FieldDescription>
-							{fieldsForTemplate.length === 0 ? (
-								<p className="text-sm text-muted-foreground">
-									{m.issue_custom_fields_none()}
-								</p>
-							) : (
-								<IssueFieldInputs
-									compact
-									fields={fieldsForTemplate}
-									values={values}
-									members={members}
-									disabled={busy}
-									onChange={(key, value) =>
-										setValues((current) => ({ ...current, [key]: value }))
-									}
-								/>
-							)}
-						</Field>
-						<Field
-							data-invalid={error ? true : undefined}
-							data-disabled={busy || undefined}
-						>
-							<FieldLabel htmlFor="template-body">
-								{m.project_template_body()}
-							</FieldLabel>
-							<MarkdownEditor
-								id="template-body"
-								value={body}
-								ariaLabel={m.project_template_body()}
-								ariaInvalid={!!error}
-								placeholder={m.issue_body_placeholder()}
-								maxLength={20_000}
-								rows={6}
-								disabled={busy}
-								onChange={setBody}
-							/>
-						</Field>
+						<form.Field name="fieldValues">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid || undefined}
+										data-disabled={busy || undefined}
+									>
+										<FieldLabel>{m.project_template_fields()}</FieldLabel>
+										<FieldDescription>
+											{m.project_template_fields_hint()}
+										</FieldDescription>
+										{fieldsForTemplate.length === 0 ? (
+											<p className="text-sm text-muted-foreground">
+												{m.issue_custom_fields_none()}
+											</p>
+										) : (
+											<IssueFieldInputs
+												compact
+												fields={fieldsForTemplate}
+												values={field.state.value}
+												members={members}
+												disabled={busy}
+												onChange={(key, value) =>
+													field.handleChange({
+														...field.state.value,
+														[key]: value,
+													})
+												}
+											/>
+										)}
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
+						<form.Field name="body">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field
+										data-invalid={isInvalid || undefined}
+										data-disabled={busy || undefined}
+									>
+										<FieldLabel htmlFor="template-body">
+											{m.project_template_body()}
+										</FieldLabel>
+										<MarkdownEditor
+											id="template-body"
+											value={field.state.value}
+											ariaLabel={m.project_template_body()}
+											ariaInvalid={isInvalid}
+											placeholder={m.issue_body_placeholder()}
+											maxLength={20_000}
+											rows={6}
+											disabled={busy}
+											onBlur={field.handleBlur}
+											onChange={(value) => field.handleChange(value)}
+										/>
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
 					</FieldGroup>
-					{error && (
+					{formError && (
 						<Alert variant="destructive">
-							<AlertDescription>{error}</AlertDescription>
+							<AlertDescription>{formError}</AlertDescription>
 						</Alert>
 					)}
 					<DialogFooter>
