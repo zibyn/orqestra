@@ -423,7 +423,7 @@ export function IssueDetailView({
 			const target = event.target as HTMLElement | null;
 			if (
 				target?.closest(
-					'input, textarea, select, [contenteditable="true"], [role=dialog], [role=menu], [role=menuitem], [role=listbox], [role=option]',
+					'input, textarea, select, [contenteditable="true"], [role=dialog], [role=alertdialog], [role=menu], [role=menuitem], [role=listbox], [role=option]',
 				)
 			)
 				return;
@@ -466,6 +466,7 @@ export function IssueDetailView({
 	}
 
 	async function destroy() {
+		setConfirmDelete(false);
 		setBusy(true);
 		setError("");
 		try {
