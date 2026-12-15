@@ -26,7 +26,8 @@ export function useGlobalShortcuts({
 			if (event.defaultPrevented || event.isComposing) return;
 			if (isTypingTarget(event.target)) return;
 			// a dialog (Create issue, the command menu itself) owns the keyboard while it is open
-			if (document.querySelector('[role="dialog"]')) return;
+			if (document.querySelector('[role="dialog"], [role="alertdialog"]'))
+				return;
 			if (
 				event.key === "k" &&
 				(event.metaKey || event.ctrlKey) &&
