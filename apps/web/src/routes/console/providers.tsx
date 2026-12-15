@@ -1,11 +1,8 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import {
-	BoxesIcon,
-	Loader2Icon,
-	PlusIcon,
-	TriangleAlertIcon,
-} from "lucide-react";
+import { BoxesIcon, PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { z } from "zod";
 import {
 	ConsolePage,
 	DeleteButton,
@@ -17,6 +14,16 @@ import {
 } from "#/components/ConsolePage";
 import { Picker } from "#/components/Picker";
 import { Alert, AlertDescription } from "#/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "#/components/ui/alert-dialog";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -29,9 +36,11 @@ import {
 	FieldSet,
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import { Spinner } from "#/components/ui/spinner";
 import { Switch } from "#/components/ui/switch";
 import { api, ok } from "#/lib/api";
-import { errorText, firstError, saved } from "#/lib/save-errors";
+import { formErrorMessage, formErrors } from "#/lib/form-errors";
+import { errorText, saved } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
 const getProviders = () => ok(api().api.providers.get());
@@ -52,11 +61,25 @@ function Providers() {
 	const sheet = useSheet<string | undefined>();
 	const [busy, setBusy] = useState<string>();
 	const [error, setError] = useState("");
+	const [confirming, setConfirming] = useState<string>();
 	const unconfigured = catalog.filter(
 		(c) => !configured.some((p) => p.id === c.id),
 	);
 	const editing = configured.find((p) => p.id === sheet.item);
 	const editingCatalog = catalog.find((c) => c.id === sheet.item);
+
+	async function remove(id: string) {
+		setBusy(id);
+		try {
+			await ok(api().api.providers({ id }).delete());
+			setError("");
+			await router.invalidate();
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setBusy(undefined);
+		}
+	}
 
 	return (
 		<ConsolePage
@@ -106,19 +129,7 @@ function Providers() {
 									<DeleteButton
 										busy={busy === p.id}
 										disabled={!!busy}
-										onClick={async () => {
-											if (!confirm(m.delete_provider_confirm())) return;
-											setBusy(p.id);
-											try {
-												await ok(api().api.providers({ id: p.id }).delete());
-												setError("");
-												await router.invalidate();
-											} catch (e) {
-												setError(errorText(e));
-											} finally {
-												setBusy(undefined);
-											}
-										}}
+										onClick={() => setConfirming(p.id)}
 									/>
 								</>
 							}
@@ -143,11 +154,16 @@ function Providers() {
 					);
 				})}
 			</ItemList>
-			<FieldError>{error}</FieldError>
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
 			<FormSheet
 				open={sheet.open}
 				onClose={sheet.close}
 				title={editingCatalog?.name ?? m.add_provider()}
+				description={<span className="sr-only">{m.providers_hint()}</span>}
 			>
 				{editing && editingCatalog ? (
 					<ProviderForm
@@ -165,6 +181,36 @@ function Providers() {
 					)
 				)}
 			</FormSheet>
+			<AlertDialog
+				open={confirming !== undefined}
+				onOpenChange={(open) => {
+					if (!open) setConfirming(undefined);
+				}}
+			>
+				{confirming !== undefined && (
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.delete()}</AlertDialogTitle>
+							<AlertDialogDescription>
+								{m.delete_provider_confirm()}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+							<AlertDialogAction
+								variant="destructive"
+								onClick={() => {
+									const id = confirming;
+									setConfirming(undefined);
+									void remove(id);
+								}}
+							>
+								{m.delete()}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				)}
+			</AlertDialog>
 		</ConsolePage>
 	);
 }
@@ -260,7 +306,11 @@ function ModelToggles({
 					);
 				})}
 			</div>
-			<FieldError>{error}</FieldError>
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
 		</FieldSet>
 	);
 }
@@ -272,6 +322,16 @@ const costFields = [
 	["cacheRead", m.price_cache_read],
 	["cacheWrite", m.price_cache_write],
 ] as const;
+
+const priceFieldSchema = z.string().superRefine((value, ctx) => {
+	if (!value.trim()) {
+		ctx.addIssue({ code: "custom", message: m.save_required() });
+		return;
+	}
+	const n = Number(value);
+	if (!Number.isFinite(n) || n < 0)
+		ctx.addIssue({ code: "custom", message: m.field_error_invalid() });
+});
 
 /** An enabled Model's price in force and where it comes from; the Admin sets their own or goes back to the Catalog's. */
 function ModelPrice({
@@ -285,37 +345,7 @@ function ModelPrice({
 	cost: Cost;
 	custom: boolean;
 }) {
-	const router = useRouter();
-	// the prices being edited, as typed; undefined while not editing
-	const [draft, setDraft] =
-		useState<Record<(typeof costFields)[number][0], string>>();
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
-
-	async function put(next: Cost | null) {
-		setBusy(true);
-		try {
-			const error = firstError(
-				await saved(
-					api().api.providers.models.price.put({
-						providerId,
-						modelId,
-						cost: next,
-					}),
-				),
-			);
-			setError(error ?? "");
-			if (!error) {
-				setDraft(undefined);
-				await router.invalidate();
-			}
-		} catch (e) {
-			setError(errorText(e));
-		} finally {
-			setBusy(false);
-		}
-	}
-
+	const [editing, setEditing] = useState(false);
 	return (
 		<div className="flex flex-col gap-1 pl-11 text-xs">
 			<div className="flex flex-wrap items-center gap-2 text-muted-foreground">
@@ -323,90 +353,213 @@ function ModelPrice({
 				<Badge variant={custom ? "default" : "outline"}>
 					{custom ? m.model_price_custom() : m.model_price_catalog()}
 				</Badge>
-				{!draft && (
+				{!editing && (
 					<Button
 						type="button"
 						size="sm"
 						variant="ghost"
-						onClick={() =>
-							setDraft({
-								input: String(cost.input),
-								output: String(cost.output),
-								cacheRead: String(cost.cacheRead),
-								cacheWrite: String(cost.cacheWrite),
-							})
-						}
+						onClick={() => setEditing(true)}
 					>
 						{m.set_model_price()}
 					</Button>
 				)}
 			</div>
-			{draft && (
-				<form
-					onSubmit={(e) => {
-						e.preventDefault();
-						void put({
-							input: +draft.input,
-							output: +draft.output,
-							cacheRead: +draft.cacheRead,
-							cacheWrite: +draft.cacheWrite,
-						});
-					}}
-				>
-					<FieldSet className="w-full gap-2">
-						<FieldDescription>{m.model_price_hint()}</FieldDescription>
-						<div className="grid grid-cols-2 gap-2">
-							{costFields.map(([key, label]) => (
-								<Field key={key}>
-									<FieldLabel htmlFor={`${providerId}/${modelId}/${key}`}>
-										{label()}
-									</FieldLabel>
-									<Input
-										id={`${providerId}/${modelId}/${key}`}
-										type="number"
-										min={0}
-										step="any"
-										required
-										value={draft[key]}
-										onChange={(e) =>
-											setDraft({ ...draft, [key]: e.target.value })
-										}
-									/>
-								</Field>
-							))}
-						</div>
-						<div className="flex justify-end gap-2">
-							{custom && (
-								<Button
-									type="button"
-									size="sm"
-									variant="outline"
-									disabled={busy}
-									onClick={() => void put(null)}
-								>
-									{m.clear_model_price()}
-								</Button>
-							)}
-							<Button
-								type="button"
-								size="sm"
-								variant="outline"
-								disabled={busy}
-								onClick={() => setDraft(undefined)}
-							>
-								{m.cancel()}
-							</Button>
-							{/* the inputs' own min and required keep a bad price from saving */}
-							<Button type="submit" size="sm" disabled={busy}>
-								{m.save()}
-							</Button>
-						</div>
-					</FieldSet>
-				</form>
+			{editing && (
+				<ModelPriceForm
+					providerId={providerId}
+					modelId={modelId}
+					cost={cost}
+					custom={custom}
+					onDone={() => setEditing(false)}
+				/>
 			)}
-			<FieldError>{error}</FieldError>
 		</div>
 	);
+}
+
+/** The price editor: four non-negative numbers saved together; clearing goes back to the Catalog's. */
+function ModelPriceForm({
+	providerId,
+	modelId,
+	cost,
+	custom,
+	onDone,
+}: {
+	providerId: string;
+	modelId: string;
+	cost: Cost;
+	custom: boolean;
+	onDone: () => void;
+}) {
+	const router = useRouter();
+	const [clearing, setClearing] = useState(false);
+	const form = useForm({
+		defaultValues: {
+			input: String(cost.input),
+			output: String(cost.output),
+			cacheRead: String(cost.cacheRead),
+			cacheWrite: String(cost.cacheWrite),
+		},
+		validators: {
+			onSubmit: z.object({
+				input: priceFieldSchema,
+				output: priceFieldSchema,
+				cacheRead: priceFieldSchema,
+				cacheWrite: priceFieldSchema,
+			}),
+		},
+		onSubmit: async ({ value }) => {
+			await put({
+				input: +value.input,
+				output: +value.output,
+				cacheRead: +value.cacheRead,
+				cacheWrite: +value.cacheWrite,
+			});
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+	const busy = isSubmitting || clearing;
+
+	async function put(next: Cost | null) {
+		try {
+			const result = await saved(
+				api().api.providers.models.price.put({
+					providerId,
+					modelId,
+					cost: next,
+				}),
+			);
+			if (Object.keys(result.errors).length) {
+				const mapped = formErrors(result.errors);
+				const modelError = mapped.fields.modelId;
+				if (modelError) {
+					delete mapped.fields.modelId;
+					form.setErrorMap({
+						onSubmit: { ...mapped, form: mapped.form ?? modelError },
+					});
+				} else {
+					form.setErrorMap({ onSubmit: mapped });
+				}
+				return;
+			}
+		} catch (e) {
+			form.setErrorMap({
+				onSubmit: { form: { message: errorText(e) }, fields: {} },
+			});
+			return;
+		}
+		await router.invalidate();
+		onDone();
+	}
+
+	async function clear() {
+		setClearing(true);
+		try {
+			await put(null);
+		} finally {
+			setClearing(false);
+		}
+	}
+
+	return (
+		<form
+			onSubmit={(e) => {
+				e.preventDefault();
+				if (!busy) void form.handleSubmit();
+			}}
+		>
+			<FieldSet className="w-full gap-2">
+				<FieldDescription>{m.model_price_hint()}</FieldDescription>
+				<div className="grid grid-cols-2 gap-2">
+					{costFields.map(([key, label]) => (
+						<form.Field key={key} name={key}>
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field data-invalid={isInvalid}>
+										<FieldLabel htmlFor={`${providerId}/${modelId}/${key}`}>
+											{label()}
+										</FieldLabel>
+										<Input
+											id={`${providerId}/${modelId}/${key}`}
+											name={field.name}
+											type="number"
+											step="any"
+											value={field.state.value}
+											onBlur={field.handleBlur}
+											onChange={(e) =>
+												field.handleChange(e.currentTarget.value)
+											}
+											aria-invalid={isInvalid}
+										/>
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
+					))}
+				</div>
+				{formError && (
+					<Alert variant="destructive">
+						<AlertDescription>{formError}</AlertDescription>
+					</Alert>
+				)}
+				<div className="flex justify-end gap-2">
+					{custom && (
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							disabled={busy}
+							onClick={() => void clear()}
+						>
+							{m.clear_model_price()}
+						</Button>
+					)}
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						disabled={busy}
+						onClick={onDone}
+					>
+						{m.cancel()}
+					</Button>
+					<Button type="submit" size="sm" disabled={busy}>
+						{m.save()}
+					</Button>
+				</div>
+			</FieldSet>
+		</form>
+	);
+}
+
+const providerUrl = z.url({ protocol: /^https?$/ });
+
+function providerSchema(existing?: Configured) {
+	return z.object({
+		id: z.string().superRefine((value, ctx) => {
+			if (!value.trim())
+				ctx.addIssue({ code: "custom", message: m.save_required() });
+		}),
+		apiKey: z.string().superRefine((value, ctx) => {
+			if (!existing?.keyReadable && !value.trim())
+				ctx.addIssue({ code: "custom", message: m.api_key_required() });
+		}),
+		baseUrl: z.string().superRefine((value, ctx) => {
+			if (!value.trim()) {
+				ctx.addIssue({ code: "custom", message: m.save_required() });
+				return;
+			}
+			if (!providerUrl.safeParse(value).success)
+				ctx.addIssue({ code: "custom", message: m.field_error_invalid() });
+		}),
+		modelId: z.union([z.string(), z.undefined()]),
+	});
 }
 
 /** Adds a Provider (pick it from `choices`) or edits `existing`; the API key is write-only. `children` go below the fields, outside the form. */
@@ -422,119 +575,225 @@ function ProviderForm({
 	children?: ReactNode;
 }) {
 	const router = useRouter();
-	const [providerId, setProviderId] = useState(choices[0].id);
-	const catalog = choices.find((c) => c.id === providerId) ?? choices[0];
-	const [apiKey, setApiKey] = useState("");
-	// shown in full, the Catalog's included, so the Admin confirms where requests go
-	const [editedUrl, setBaseUrl] = useState<string>();
-	const baseUrl = editedUrl ?? existing?.baseUrl ?? catalog.baseUrl;
-	const [modelId, setModelId] = useState<string | undefined>(
-		existing?.enabledModels[0]?.id ?? catalog.models[0]?.id,
-	);
-	const [busy, setBusy] = useState<"save" | "test">();
 	const [result, setResult] = useState<{ ok: boolean; text: string }>();
-	const fieldId = (name: string) => `${providerId}-${name}`;
-	const values = { id: providerId, apiKey, baseUrl };
-
-	async function run(kind: "save" | "test") {
-		setBusy(kind);
-		try {
-			if (kind === "test" && !apiKey && !existing?.keyReadable)
-				setResult({ ok: false, text: m.api_key_required() });
-			else if (kind === "test" && modelId) {
-				const { error } = await ok(
-					api().api.providers.test.post({ ...values, modelId }),
+	const [testing, setTesting] = useState(false);
+	const form = useForm({
+		defaultValues: {
+			id: choices[0].id,
+			apiKey: "",
+			baseUrl: existing?.baseUrl ?? choices[0].baseUrl,
+			modelId: (existing?.enabledModels[0]?.id ?? choices[0].models[0]?.id) as
+				| string
+				| undefined,
+		},
+		validators: { onSubmit: providerSchema(existing) },
+		onSubmit: async ({ value, formApi }) => {
+			try {
+				const result = await saved(
+					api().api.providers.post({
+						id: value.id,
+						apiKey: value.apiKey,
+						baseUrl: value.baseUrl,
+					}),
 				);
-				setResult(
-					error
-						? { ok: false, text: error }
-						: { ok: true, text: m.test_connection_ok() },
-				);
-			} else {
-				const error = firstError(await saved(api().api.providers.post(values)));
-				if (error) setResult({ ok: false, text: error });
-				else {
-					await router.invalidate();
-					onSaved(providerId);
+				if (Object.keys(result.errors).length) {
+					const mapped = formErrors(result.errors);
+					const idError = existing ? mapped.fields.id : undefined;
+					if (idError) {
+						delete mapped.fields.id;
+						formApi.setErrorMap({
+							onSubmit: { ...mapped, form: mapped.form ?? idError },
+						});
+					} else {
+						formApi.setErrorMap({ onSubmit: mapped });
+					}
+					return;
 				}
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: { form: { message: errorText(e) }, fields: {} },
+				});
+				return;
 			}
+			await router.invalidate();
+			onSaved(value.id);
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+	const providerId = useSelector(form.store, (state) => state.values.id);
+	const modelId = useSelector(form.store, (state) => state.values.modelId);
+	const catalog = choices.find((c) => c.id === providerId) ?? choices[0];
+	const fieldId = (name: string) => `${providerId}-${name}`;
+
+	async function test() {
+		if (testing) return;
+		const value = form.state.values;
+		if (!value.apiKey && !existing?.keyReadable) {
+			setResult({ ok: false, text: m.api_key_required() });
+			return;
+		}
+		if (!value.modelId) return;
+		setTesting(true);
+		try {
+			const { error } = await ok(
+				api().api.providers.test.post({
+					id: value.id,
+					apiKey: value.apiKey,
+					baseUrl: value.baseUrl,
+					modelId: value.modelId,
+				}),
+			);
+			setResult(
+				error
+					? { ok: false, text: error }
+					: { ok: true, text: m.test_connection_ok() },
+			);
 		} catch (e) {
 			setResult({ ok: false, text: errorText(e) });
 		} finally {
-			setBusy(undefined);
+			setTesting(false);
 		}
 	}
 
 	return (
 		<SheetForm
-			onSubmit={() => void run("save")}
-			busy={busy === "save"}
+			onSubmit={() => {
+				if (!isSubmitting) void form.handleSubmit();
+			}}
+			busy={isSubmitting}
 			submitLabel={existing ? m.save() : m.add_provider()}
 			after={children}
 			extra={
 				<Button
 					type="button"
 					variant="outline"
-					disabled={!!busy || !modelId}
-					onClick={() => void run("test")}
+					disabled={isSubmitting || testing || !modelId}
+					onClick={() => void test()}
 				>
-					{busy === "test" && (
-						<Loader2Icon data-icon="inline-start" className="animate-spin" />
-					)}
+					{testing && <Spinner data-icon="inline-start" />}
 					{m.test_connection()}
 				</Button>
 			}
 		>
 			<FieldGroup className="gap-5">
 				{!existing && (
-					<Picker
-						label={m.provider()}
-						value={providerId}
-						onChange={(id) => {
-							setProviderId(id);
-							setBaseUrl(undefined);
-							setModelId(choices.find((c) => c.id === id)?.models[0]?.id);
-							setResult(undefined);
+					<form.Field name="id">
+						{(field) => {
+							const isInvalid =
+								field.state.meta.isTouched && !field.state.meta.isValid;
+							const error = isInvalid
+								? field.state.meta.errors
+										.map((e) => formErrorMessage(e))
+										.filter(Boolean)
+										.join(" ")
+								: undefined;
+							return (
+								<Picker
+									label={m.provider()}
+									value={field.state.value}
+									onChange={(id) => {
+										field.handleChange(id);
+										const next = choices.find((c) => c.id === id);
+										form.setFieldValue("baseUrl", next?.baseUrl ?? "");
+										form.setFieldValue("modelId", next?.models[0]?.id);
+										setResult(undefined);
+									}}
+									items={choices.map((c) => ({ value: c.id, label: c.name }))}
+									error={error}
+								/>
+							);
 						}}
-						items={choices.map((c) => ({ value: c.id, label: c.name }))}
-					/>
+					</form.Field>
 				)}
-				<Field>
-					<FieldLabel htmlFor={fieldId("key")}>{m.api_key()}</FieldLabel>
-					<Input
-						id={fieldId("key")}
-						type="password"
-						autoComplete="off"
-						required={!existing?.keyReadable}
-						value={apiKey}
-						onChange={(e) => setApiKey(e.target.value)}
-						placeholder={existing?.keyReadable ? m.api_key_set() : ""}
-					/>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={fieldId("url")}>{m.base_url()}</FieldLabel>
-					<Input
-						id={fieldId("url")}
-						type="url"
-						required
-						value={baseUrl}
-						onChange={(e) => setBaseUrl(e.target.value)}
-					/>
-				</Field>
+				<form.Field name="apiKey">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor={fieldId("key")}>{m.api_key()}</FieldLabel>
+								<Input
+									id={fieldId("key")}
+									name={field.name}
+									type="password"
+									autoComplete="off"
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => field.handleChange(e.currentTarget.value)}
+									placeholder={existing?.keyReadable ? m.api_key_set() : ""}
+									aria-invalid={isInvalid}
+								/>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
+				<form.Field name="baseUrl">
+					{(field) => {
+						const isInvalid =
+							field.state.meta.isTouched && !field.state.meta.isValid;
+						return (
+							<Field data-invalid={isInvalid}>
+								<FieldLabel htmlFor={fieldId("url")}>{m.base_url()}</FieldLabel>
+								<Input
+									id={fieldId("url")}
+									name={field.name}
+									type="text"
+									inputMode="url"
+									value={field.state.value}
+									onBlur={field.handleBlur}
+									onChange={(e) => field.handleChange(e.currentTarget.value)}
+									aria-invalid={isInvalid}
+								/>
+								<FieldError errors={field.state.meta.errors} />
+							</Field>
+						);
+					}}
+				</form.Field>
 				{modelId && (
-					<Picker
-						label={m.test_model()}
-						value={modelId}
-						onChange={setModelId}
-						items={catalog.models.map((x) => ({ value: x.id, label: x.name }))}
-					/>
+					<form.Field name="modelId">
+						{(field) => {
+							const isInvalid =
+								field.state.meta.isTouched && !field.state.meta.isValid;
+							const error = isInvalid
+								? field.state.meta.errors
+										.map((e) => formErrorMessage(e))
+										.filter(Boolean)
+										.join(" ")
+								: undefined;
+							return (
+								<Picker
+									label={m.test_model()}
+									value={field.state.value ?? ""}
+									onChange={(v) => field.handleChange(v)}
+									items={catalog.models.map((x) => ({
+										value: x.id,
+										label: x.name,
+									}))}
+									error={error}
+								/>
+							);
+						}}
+					</form.Field>
 				)}
 				{result &&
 					(result.ok ? (
-						<FieldDescription>{result.text}</FieldDescription>
+						<Alert>
+							<AlertDescription>{result.text}</AlertDescription>
+						</Alert>
 					) : (
-						<FieldError>{result.text}</FieldError>
+						<Alert variant="destructive">
+							<AlertDescription>{result.text}</AlertDescription>
+						</Alert>
 					))}
+				{formError && (
+					<Alert variant="destructive">
+						<AlertDescription>{formError}</AlertDescription>
+					</Alert>
+				)}
 			</FieldGroup>
 		</SheetForm>
 	);
