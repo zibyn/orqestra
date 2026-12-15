@@ -102,6 +102,80 @@ function mentionAt(text: string, caret: number | null) {
 	return { start: match.index + match[1].length, end, query: match[2] };
 }
 
+/** One Agent Question: its text, state and suggested replies. */
+export function AgentQuestionCard({
+	id,
+	question,
+	suggestions,
+	status,
+	answering,
+	canWrite,
+	onAnswer,
+}: {
+	id?: string;
+	question: string;
+	suggestions: string[];
+	status: "waiting" | "answered" | null;
+	answering: string | null;
+	canWrite: boolean;
+	onAnswer: (text: string) => void;
+}) {
+	return (
+		<Bubble
+			id={id}
+			tabIndex={id ? -1 : undefined}
+			variant="outline"
+			className="max-w-full self-start outline-none"
+		>
+			<BubbleContent className="flex w-full flex-col items-start gap-2">
+				<div className="flex flex-wrap items-center gap-2">
+					<p className="text-xs font-medium text-muted-foreground">
+						{m.comment_question()}
+					</p>
+					{status && (
+						<Badge variant={status === "waiting" ? "default" : "outline"}>
+							{status === "waiting"
+								? m.comment_question_waiting()
+								: m.comment_question_answered()}
+						</Badge>
+					)}
+				</div>
+				<MessageResponse>{question}</MessageResponse>
+				{suggestions.length > 0 && (
+					<div className="flex flex-wrap items-center gap-2">
+						<span className="text-xs text-muted-foreground">
+							{m.comment_suggested_replies()}
+						</span>
+						{suggestions.map((suggestion, i) =>
+							status === "waiting" ? (
+								<Button
+									// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+									key={`${suggestion}-${i}`}
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={!canWrite || answering !== null}
+									onClick={() => onAnswer(suggestion)}
+								>
+									{answering === suggestion && (
+										<Spinner data-icon="inline-start" />
+									)}
+									{suggestion}
+								</Button>
+							) : (
+								// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
+								<Badge key={`${suggestion}-${i}`} variant="outline">
+									{suggestion}
+								</Badge>
+							),
+						)}
+					</div>
+				)}
+			</BubbleContent>
+		</Bubble>
+	);
+}
+
 /** One comment: its author, text with mentions highlighted, Attachments and reply control, all left-aligned. */
 function CommentItem({
 	comment,
@@ -159,64 +233,15 @@ function CommentItem({
 					<div className="flex w-full flex-col items-start gap-3">
 						{replyText && <MessageResponse>{replyText}</MessageResponse>}
 						{activity?.question && (
-							<Bubble
+							<AgentQuestionCard
 								id={isLatestQuestion ? "issue-question" : undefined}
-								tabIndex={isLatestQuestion ? -1 : undefined}
-								variant="outline"
-								className="max-w-full self-start outline-none"
-							>
-								<BubbleContent className="flex w-full flex-col items-start gap-2">
-									<div className="flex flex-wrap items-center gap-2">
-										<p className="text-xs font-medium text-muted-foreground">
-											{m.comment_question()}
-										</p>
-										{questionStatus && (
-											<Badge
-												variant={
-													questionStatus === "waiting" ? "default" : "outline"
-												}
-											>
-												{questionStatus === "waiting"
-													? m.comment_question_waiting()
-													: m.comment_question_answered()}
-											</Badge>
-										)}
-									</div>
-									<MessageResponse>
-										{activity.question.question}
-									</MessageResponse>
-									{(activity.question.suggestions?.length ?? 0) > 0 && (
-										<div className="flex flex-wrap items-center gap-2">
-											<span className="text-xs text-muted-foreground">
-												{m.comment_suggested_replies()}
-											</span>
-											{activity.question.suggestions?.map((suggestion, i) =>
-												questionStatus === "waiting" ? (
-													<Button
-														// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
-														key={`${suggestion}-${i}`}
-														type="button"
-														variant="outline"
-														size="sm"
-														disabled={!canWrite || answering !== null}
-														onClick={() => onAnswer(suggestion)}
-													>
-														{answering === suggestion && (
-															<Spinner data-icon="inline-start" />
-														)}
-														{suggestion}
-													</Button>
-												) : (
-													// biome-ignore lint/suspicious/noArrayIndexKey: two suggestions may share a text
-													<Badge key={`${suggestion}-${i}`} variant="outline">
-														{suggestion}
-													</Badge>
-												),
-											)}
-										</div>
-									)}
-								</BubbleContent>
-							</Bubble>
+								question={activity.question.question}
+								suggestions={activity.question.suggestions ?? []}
+								status={questionStatus}
+								answering={answering}
+								canWrite={canWrite}
+								onAnswer={onAnswer}
+							/>
 						)}
 						{activity && activity.tools.length > 0 && (
 							<Trace>
