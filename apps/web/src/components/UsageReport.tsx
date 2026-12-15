@@ -1,6 +1,7 @@
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { XIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -24,19 +25,29 @@ export type UsageGroup = "user" | "agent" | "model";
 /** Drill-down filters: a User's id, an Agent's id ("" the general worker), a Model's `provider/id`. */
 type Filters = Partial<Record<UsageGroup, string>>;
 type Query = { from: string; to: string; group: UsageGroup } & Filters;
-const getAll = (query: Query) => ok(api().api.usage.get({ query }));
+const getAll = (query: Query, signal: AbortSignal) =>
+	ok(api().api.usage.get({ query, fetch: { signal } }));
 type Row = Awaited<ReturnType<typeof getAll>>["rows"][number];
 // My Usage never groups by User
-const fetchMine = (query: Query) =>
+const fetchMine = (query: Query, signal: AbortSignal) =>
 	ok(
 		api().api.usage.mine.get({
 			query: query as Query & { group: "agent" | "model" },
+			fetch: { signal },
 		}),
 	);
 type SpendingStatus = Awaited<ReturnType<typeof fetchMine>>["status"];
+type UsageResult = { rows: Row[]; status?: SpendingStatus };
 const getMine = fetchMine as (
 	query: Query,
-) => Promise<{ rows: Row[]; status?: SpendingStatus }>;
+	signal: AbortSignal,
+) => Promise<UsageResult>;
+const fetchUsage = (
+	mine: boolean,
+	query: Query,
+	signal: AbortSignal,
+): Promise<UsageResult> =>
+	mine ? getMine(query, signal) : getAll(query, signal);
 
 const presets: Record<UsagePreset | "custom", () => string> = {
 	today: m.usage_today,
@@ -65,7 +76,6 @@ export function UsageReport({ mine = false }: { mine?: boolean }) {
 	const groups: UsageGroup[] = mine
 		? ["agent", "model"]
 		: ["user", "agent", "model"];
-	const fetch = mine ? getMine : getAll;
 	const drill = !mine;
 	const [preset, setPreset] = useState<UsagePreset | "custom">("month");
 	const [custom, setCustom] = useState({ from: "", to: "" });
@@ -74,32 +84,30 @@ export function UsageReport({ mine = false }: { mine?: boolean }) {
 	const [filters, setFilters] = useState<
 		{ group: UsageGroup; key: string; name: string }[]
 	>([]);
-	const [rows, setRows] = useState<Row[]>();
-	// My Usage only, and only with a Spending Limit
-	const [status, setStatus] = useState<SpendingStatus>(null);
-	const [error, setError] = useState("");
-
+	const range = preset === "custom" ? custom : preset;
+	const enabled = preset !== "custom" || !!(custom.from && custom.to);
 	// fetched in the browser, whose time zone draws the days
-	useEffect(() => {
-		if (preset === "custom" && !(custom.from && custom.to)) return;
-		let current = true;
-		fetch({
-			...usageRange(preset === "custom" ? custom : preset),
-			group,
-			...Object.fromEntries(filters.map((f) => [f.group, f.key])),
-		}).then(
-			(r) => {
-				if (!current) return;
-				setRows(r.rows);
-				setStatus(("status" in r && r.status) || null);
-				setError("");
-			},
-			(e) => current && setError(errorText(e)),
-		);
-		return () => {
-			current = false;
-		};
-	}, [preset, custom, group, filters, fetch]);
+	const usage = useQuery({
+		queryKey: ["usage", mine, preset, range, group, filters],
+		enabled,
+		placeholderData: keepPreviousData,
+		retry: false,
+		queryFn: ({ signal }) =>
+			fetchUsage(
+				mine,
+				{
+					...usageRange(range),
+					group,
+					...Object.fromEntries(filters.map((f) => [f.group, f.key])),
+				},
+				signal,
+			),
+	});
+	const rows = usage.data?.rows;
+	// My Usage only, and only with a Spending Limit
+	const status =
+		usage.data && "status" in usage.data ? usage.data.status || null : null;
+	const error = usage.error ? errorText(usage.error) : "";
 
 	const open = groups.filter(
 		(g) => g !== group && !filters.some((f) => f.group === g),

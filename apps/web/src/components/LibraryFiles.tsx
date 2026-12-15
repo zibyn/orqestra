@@ -1,6 +1,7 @@
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { DownloadIcon, LibraryIcon, Loader2Icon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
 	DeleteButton,
 	FormSheet,
@@ -43,7 +44,6 @@ const filesApi = () => api().api.files;
 
 type OriginFilter = "all" | FileOrigin;
 type KindFilter = "all" | FileKind;
-type Status = "loading" | "ready" | "error";
 type ProjectOption = {
 	id: string;
 	name: string;
@@ -67,22 +67,15 @@ export function LibraryFiles({
 	/** Whether the User may delete a File here; a Viewer of a Project may not. */
 	canDelete?: boolean;
 }) {
-	const [files, setFiles] = useState<LibraryFile[]>([]);
-	const [next, setNext] = useState<string>();
-	const [status, setStatus] = useState<Status>("loading");
 	const [search, setSearch] = useState("");
 	const [q, setQ] = useState("");
 	const [origin, setOrigin] = useState<OriginFilter>("all");
 	const [kind, setKind] = useState<KindFilter>("all");
 	const [project, setProject] = useState<string>("all");
 	const [reload, setReload] = useState(0);
-	const [loadingMore, setLoadingMore] = useState(false);
-	const [moreError, setMoreError] = useState("");
 	const [actionError, setActionError] = useState("");
 	const [busy, setBusy] = useState<string>();
 	const sheet = useSheet<LibraryFile>();
-	// bumped whenever the list is replaced, so a load-more that answers late is dropped
-	const generation = useRef(0);
 
 	// a Project's tab or the personal Library, or the personal one narrowed to a Project
 	const projectId = fixedProjectId ?? (project === "all" ? undefined : project);
@@ -97,7 +90,10 @@ export function LibraryFiles({
 
 	// typing waits until the User pauses, so a search is one request, not one per keystroke
 	useEffect(() => {
-		const id = setTimeout(() => setQ(search.trim().slice(0, 100)), 250);
+		const id = setTimeout(() => {
+			setQ(search.trim().slice(0, 100));
+			setActionError("");
+		}, 250);
 		return () => clearTimeout(id);
 	}, [search]);
 
@@ -108,51 +104,25 @@ export function LibraryFiles({
 		projectId,
 	});
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reload asks for the first page again after a delete
-	useEffect(() => {
-		let cancelled = false;
-		generation.current += 1;
-		setLoadingMore(false);
-		setStatus("loading");
-		setFiles([]);
-		setNext(undefined);
-		setMoreError("");
-		setActionError("");
-		ok(filesApi().get({ query: query() }))
-			.then((data) => {
-				if (cancelled) return;
-				setFiles(data.files);
-				setNext(data.next);
-				setStatus("ready");
-			})
-			.catch(() => {
-				if (!cancelled) setStatus("error");
-			});
-		return () => {
-			cancelled = true;
-		};
-		// the first page again whenever the search or a filter changes, or a File was deleted
-	}, [q, origin, kind, projectId, reload]);
+	// the first page again whenever the search or a filter changes, or a File was deleted
+	const filesQuery = useInfiniteQuery({
+		queryKey: ["library-files", q, origin, kind, projectId, reload],
+		initialPageParam: undefined as string | undefined,
+		queryFn: ({ pageParam, signal }) =>
+			ok(
+				filesApi().get({
+					query: { ...query(), cursor: pageParam },
+					fetch: { signal },
+				}),
+			),
+		getNextPageParam: (lastPage) => lastPage.next,
+		retry: false,
+	});
+	const files = filesQuery.data?.pages.flatMap((page) => page.files) ?? [];
 
 	async function loadMore() {
-		if (!next || loadingMore) return;
-		const startedIn = generation.current;
-		setLoadingMore(true);
-		setMoreError("");
-		try {
-			const data = await ok(
-				filesApi().get({ query: { ...query(), cursor: next } }),
-			);
-			// the list was replaced while this page was in flight: it belongs to the old query
-			if (generation.current !== startedIn) return;
-			setFiles((current) => [...current, ...data.files]);
-			setNext(data.next);
-		} catch {
-			if (generation.current === startedIn)
-				setMoreError(m.library_load_failed());
-		} finally {
-			if (generation.current === startedIn) setLoadingMore(false);
-		}
+		if (!filesQuery.hasNextPage || filesQuery.isFetchingNextPage) return;
+		await filesQuery.fetchNextPage().catch(() => undefined);
 	}
 
 	async function remove(file: LibraryFile) {
@@ -161,7 +131,6 @@ export function LibraryFiles({
 		setActionError("");
 		try {
 			await deleteFile(api(), file.id);
-			generation.current += 1;
 			if (sheet.item?.id === file.id) sheet.close();
 			setReload((n) => n + 1);
 		} catch (error) {
@@ -205,7 +174,11 @@ export function LibraryFiles({
 					<Select
 						items={filter.project}
 						value={project}
-						onValueChange={(v) => v && setProject(v)}
+						onValueChange={(v) => {
+							if (!v) return;
+							setProject(v);
+							setActionError("");
+						}}
 					>
 						<SelectTrigger aria-label={m.library_project()} className="w-44">
 							<SelectValue />
@@ -224,7 +197,11 @@ export function LibraryFiles({
 				<Select
 					items={filter.origin}
 					value={origin}
-					onValueChange={(v) => v && setOrigin(v as OriginFilter)}
+					onValueChange={(v) => {
+						if (!v) return;
+						setOrigin(v as OriginFilter);
+						setActionError("");
+					}}
 				>
 					<SelectTrigger aria-label={m.library_origin()} className="w-40">
 						<SelectValue />
@@ -242,7 +219,11 @@ export function LibraryFiles({
 				<Select
 					items={filter.kind}
 					value={kind}
-					onValueChange={(v) => v && setKind(v as KindFilter)}
+					onValueChange={(v) => {
+						if (!v) return;
+						setKind(v as KindFilter);
+						setActionError("");
+					}}
 				>
 					<SelectTrigger aria-label={m.library_kind()} className="w-36">
 						<SelectValue />
@@ -259,7 +240,7 @@ export function LibraryFiles({
 				</Select>
 			</div>
 
-			{status === "loading" && (
+			{filesQuery.isPending && (
 				<div aria-busy="true">
 					<span className="sr-only">{m.library_loading()}</span>
 					<ul aria-hidden="true" className="divide-y rounded-xl border">
@@ -276,7 +257,7 @@ export function LibraryFiles({
 				</div>
 			)}
 
-			{status === "error" && (
+			{filesQuery.isError && !filesQuery.data && (
 				<div className="flex flex-col items-start gap-3">
 					<Alert variant="destructive">
 						<AlertDescription>{m.library_load_failed()}</AlertDescription>
@@ -284,14 +265,17 @@ export function LibraryFiles({
 					<Button
 						variant="outline"
 						size="sm"
-						onClick={() => setReload((n) => n + 1)}
+						onClick={() => {
+							setReload((n) => n + 1);
+							setActionError("");
+						}}
 					>
 						{m.retry()}
 					</Button>
 				</div>
 			)}
 
-			{status === "ready" && (
+			{filesQuery.data !== undefined && (
 				<>
 					<ItemList
 						empty={
@@ -352,14 +336,14 @@ export function LibraryFiles({
 							/>
 						))}
 					</ItemList>
-					{!!next && (
+					{filesQuery.hasNextPage && (
 						<div className="flex flex-col items-center gap-2">
 							<Button
 								variant="outline"
-								disabled={loadingMore}
+								disabled={filesQuery.isFetchingNextPage}
 								onClick={() => void loadMore()}
 							>
-								{loadingMore && (
+								{filesQuery.isFetchingNextPage && (
 									<Loader2Icon
 										data-icon="inline-start"
 										className="animate-spin"
@@ -367,7 +351,12 @@ export function LibraryFiles({
 								)}
 								{m.library_load_more()}
 							</Button>
-							<FieldError>{moreError}</FieldError>
+							<FieldError>
+								{filesQuery.isFetchNextPageError &&
+								!filesQuery.isFetchingNextPage
+									? m.library_load_failed()
+									: ""}
+							</FieldError>
 						</div>
 					)}
 					<FieldError>{actionError}</FieldError>
@@ -458,34 +447,24 @@ function ImagePreview({ file }: { file: LibraryFile }) {
 
 function PdfPreview({ file }: { file: LibraryFile }) {
 	// an iframe does not report a failed HTTP response, so ask for the headers first
-	const [status, setStatus] = useState<"checking" | "ready" | "failed">(
-		"checking",
-	);
-	useEffect(() => {
-		let cancelled = false;
-		fetch(`/api/files/${file.id}/preview`)
-			.then((response) => {
-				if (cancelled) return;
-				if (!response.ok) {
-					setStatus("failed");
-					return;
-				}
-				void response.body?.cancel();
-				setStatus("ready");
-			})
-			.catch(() => {
-				if (!cancelled) setStatus("failed");
+	const check = useQuery({
+		queryKey: ["file-preview", file.id, "pdf"],
+		retry: false,
+		queryFn: async ({ signal }) => {
+			const response = await fetch(`/api/files/${file.id}/preview`, {
+				signal,
 			});
-		return () => {
-			cancelled = true;
-		};
-	}, [file.id]);
+			if (!response.ok) return false;
+			void response.body?.cancel();
+			return true;
+		},
+	});
 
-	if (status === "checking")
+	if (check.isPending)
 		return (
 			<p className="text-sm text-muted-foreground">{m.library_loading()}</p>
 		);
-	if (status === "failed")
+	if (check.isError || !check.data)
 		return <PreviewFallback file={file} message={previewError()} />;
 	return (
 		<iframe
@@ -498,37 +477,29 @@ function PdfPreview({ file }: { file: LibraryFile }) {
 
 /** The api stops a text preview at 256 KB; no HTML is ever rendered from it. */
 function TextPreview({ file }: { file: LibraryFile }) {
-	const [preview, setPreview] = useState<{ text?: string; error?: string }>({});
-
-	useEffect(() => {
-		let cancelled = false;
-		fetch(`/api/files/${file.id}/preview`)
-			.then(async (response) => {
-				if (cancelled) return;
-				if (!response.ok) {
-					setPreview({ error: previewError(response.status) });
-					return;
-				}
-				const text = await response.text();
-				if (!cancelled) setPreview({ text });
-			})
-			.catch(() => {
-				if (!cancelled) setPreview({ error: previewError() });
+	const preview = useQuery<{ text: string } | { error: string }>({
+		queryKey: ["file-preview", file.id, "text"],
+		retry: false,
+		queryFn: async ({ signal }) => {
+			const response = await fetch(`/api/files/${file.id}/preview`, {
+				signal,
 			});
-		return () => {
-			cancelled = true;
-		};
-	}, [file.id]);
+			if (!response.ok) return { error: previewError(response.status) };
+			return { text: await response.text() };
+		},
+	});
 
-	if (preview.error)
-		return <PreviewFallback file={file} message={preview.error} />;
-	if (preview.text === undefined)
+	if (preview.isPending)
 		return (
 			<p className="text-sm text-muted-foreground">{m.library_loading()}</p>
 		);
+	if (preview.isError)
+		return <PreviewFallback file={file} message={previewError()} />;
+	if ("error" in preview.data)
+		return <PreviewFallback file={file} message={preview.data.error} />;
 	return (
 		<pre className="whitespace-pre-wrap break-words font-mono text-sm">
-			{preview.text}
+			{preview.data.text}
 		</pre>
 	);
 }
