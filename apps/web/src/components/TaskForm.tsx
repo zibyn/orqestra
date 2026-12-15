@@ -31,12 +31,7 @@ import { Switch } from "#/components/ui/switch";
 import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { ok } from "#/lib/api";
-import {
-	describeCron,
-	fromWallClock,
-	nextFirings,
-	wallClock,
-} from "#/lib/next-firing";
+import { fromWallClock, useCron, wallClock } from "#/lib/next-firing";
 import {
 	inUnits,
 	type Outcome,
@@ -140,10 +135,14 @@ export function TaskForm({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 
-	const described = describeCron(expr, getLocale());
-	const upcoming = nextFirings({ kind: "cron", expr }, timeZone, 3)
-		.map((t) => when(t))
-		.join(", ");
+	const cron = useCron();
+	const described = cron?.describe(expr, getLocale());
+	const upcoming = cron
+		? cron
+				.next(expr, timeZone, 3, new Date())
+				.map((t) => when(t))
+				.join(", ")
+		: "";
 	const zones = [
 		...new Set([
 			timeZone,
@@ -334,9 +333,11 @@ export function TaskForm({
 								onChange={(e) => setExpr(e.target.value)}
 							/>
 							<p className="text-xs text-muted-foreground">
-								{described && upcoming
-									? `${described} · ${m.task_cron_next({ times: upcoming })}`
-									: m.task_error_invalid()}
+								{!cron
+									? m.task_summary_cron({ expr })
+									: described && upcoming
+										? `${described} · ${m.task_cron_next({ times: upcoming })}`
+										: m.task_error_invalid()}
 							</p>
 						</>
 					)}
