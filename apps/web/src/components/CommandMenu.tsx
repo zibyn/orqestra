@@ -4,10 +4,11 @@ import {
 	createContext,
 	type KeyboardEvent as ReactKeyboardEvent,
 	type ReactNode,
+	use,
 	useCallback,
-	useContext,
 	useEffect,
 	useMemo,
+	useRef,
 	useState,
 } from "react";
 import { Button } from "#/components/ui/button";
@@ -65,7 +66,7 @@ const CommandMenuContext = createContext<CommandMenuApi | null>(null);
 
 /** The registration surface the Project route and the Issue overlay use to teach the menu their context. */
 export function useCommandMenu() {
-	const value = useContext(CommandMenuContext);
+	const value = use(CommandMenuContext);
 	if (!value)
 		throw new Error("useCommandMenu must be used inside CommandMenuProvider");
 	return value;
@@ -100,7 +101,7 @@ export function CommandMenuProvider({
 		[],
 	);
 	return (
-		<CommandMenuContext.Provider value={registration}>
+		<CommandMenuContext value={registration}>
 			{children}
 			<CommandMenu
 				open={menuOpen}
@@ -110,7 +111,7 @@ export function CommandMenuProvider({
 				openIssueId={openIssueId}
 			/>
 			<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-		</CommandMenuContext.Provider>
+		</CommandMenuContext>
 	);
 }
 
@@ -161,29 +162,39 @@ function CommandMenu({
 	const [activeIndex, setActiveIndex] = useState(0);
 	const [error, setError] = useState("");
 	const issueId = openIssueId ?? context?.highlightedIssueId ?? null;
+	const sessionRef = useRef(0);
 
-	const close = useCallback(() => onOpenChange(false), [onOpenChange]);
-
-	// every opening starts clean, and so does every picker
-	useEffect(() => {
-		if (!open) return;
+	// every closing starts the menu over, and so does every picker change
+	const reset = useCallback(() => {
+		sessionRef.current += 1;
 		setQuery("");
 		setPicker(null);
 		setActiveIndex(0);
 		setError("");
-	}, [open]);
+	}, []);
 
-	// entering or leaving a picker starts over, though the effect reads no state
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the picker's options replace the command list
-	useEffect(() => {
+	const close = useCallback(() => {
+		reset();
+		onOpenChange(false);
+	}, [onOpenChange, reset]);
+
+	function handleOpenChange(next: boolean) {
+		reset();
+		onOpenChange(next);
+	}
+
+	function changePicker(next: Picker | null) {
+		sessionRef.current += 1;
+		setPicker(next);
 		setQuery("");
 		setActiveIndex(0);
 		setError("");
-	}, [picker]);
+	}
 
 	const applyPatch = useCallback(
 		async (patch: IssuePatch) => {
 			if (!context || !issueId) return;
+			const session = sessionRef.current;
 			setError("");
 			try {
 				await ok(
@@ -195,7 +206,7 @@ function CommandMenu({
 				await router.invalidate();
 				close();
 			} catch (e) {
-				setError(issueErrorText(e));
+				if (sessionRef.current === session) setError(issueErrorText(e));
 			}
 		},
 		[close, context, issueId, router],
@@ -204,6 +215,7 @@ function CommandMenu({
 	const assign = useCallback(
 		async (agentId: string) => {
 			if (!context || !issueId) return;
+			const session = sessionRef.current;
 			setError("");
 			try {
 				await ok(
@@ -215,7 +227,7 @@ function CommandMenu({
 				await router.invalidate();
 				close();
 			} catch (e) {
-				setError(issueErrorText(e));
+				if (sessionRef.current === session) setError(issueErrorText(e));
 			}
 		},
 		[close, context, issueId, router],
@@ -223,13 +235,14 @@ function CommandMenu({
 
 	const copyIssueUrl = useCallback(async () => {
 		if (!context || !issueId) return;
+		const session = sessionRef.current;
 		setError("");
 		try {
 			const url = `${window.location.origin}/projects/${context.project.id}/issues/${issueId}`;
 			await navigator.clipboard.writeText(url);
 			close();
 		} catch {
-			setError(m.command_copy_failed());
+			if (sessionRef.current === session) setError(m.command_copy_failed());
 		}
 	}, [close, context, issueId]);
 
@@ -333,17 +346,17 @@ function CommandMenu({
 								{
 									id: "issue-status",
 									label: m.command_change_status(),
-									run: () => setPicker("status"),
+									run: () => changePicker("status"),
 								},
 								{
 									id: "issue-priority",
 									label: m.command_set_priority(),
-									run: () => setPicker("priority"),
+									run: () => changePicker("priority"),
 								},
 								{
 									id: "issue-assign",
 									label: m.command_assign(),
-									run: () => setPicker("assign"),
+									run: () => changePicker("assign"),
 								},
 							]
 						: []),
@@ -431,7 +444,7 @@ function CommandMenu({
 	}
 
 	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
+		<Dialog open={open} onOpenChange={handleOpenChange}>
 			<DialogContent
 				initialFocus={() => document.getElementById("command-menu-input")}
 				showCloseButton={false}
@@ -444,7 +457,7 @@ function CommandMenu({
 							variant="ghost"
 							size="icon-sm"
 							aria-label={m.command_back()}
-							onClick={() => setPicker(null)}
+							onClick={() => changePicker(null)}
 						>
 							<ArrowLeftIcon />
 						</Button>

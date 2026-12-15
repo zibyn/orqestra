@@ -46,13 +46,16 @@ export function IssueFilters({
 }) {
 	const [text, setText] = useState(view.q);
 	const emitted = useRef(view.q);
+	const [previousViewQ, setPreviousViewQ] = useState(view.q);
 
 	// a URL change such as Back updates the box; our own debounced write does not clobber typing
-	useEffect(() => {
-		if (view.q === emitted.current) return;
-		emitted.current = view.q;
-		setText(view.q);
-	}, [view.q]);
+	if (view.q !== previousViewQ) {
+		setPreviousViewQ(view.q);
+		if (view.q !== emitted.current) {
+			emitted.current = view.q;
+			setText(view.q);
+		}
+	}
 
 	useEffect(() => {
 		if (text === view.q) return;
