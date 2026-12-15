@@ -126,6 +126,8 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 		const projectApi = api().api.projects({ id: params.projectId });
 		const projectCall = projectApi.get();
 		const projectConversationsCall = projectApi.conversations.get();
+		// if the Project 404s below, the sibling is never awaited; network failures must not go unhandled
+		void projectConversationsCall.catch(() => {});
 		const project = await projectCall;
 		// not a Member, or no such Project
 		if (project.error) {
@@ -159,6 +161,8 @@ export const Route = createFileRoute("/_app/projects_/$projectId")({
 					}),
 			).then((agentConfigEntries) => Object.fromEntries(agentConfigEntries)),
 		);
+		void typeFieldsCall.catch(() => {});
+		void agentConfigsCall.catch(() => {});
 		const [
 			projectConversations,
 			members,
@@ -414,7 +418,7 @@ function ProjectView() {
 			const target = event.target as HTMLElement | null;
 			if (
 				target?.closest(
-					'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+					'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
 				)
 			)
 				return;
@@ -471,7 +475,8 @@ function ProjectView() {
 				target?.isContentEditable
 			)
 				return;
-			if (document.querySelector('[role="dialog"]')) return;
+			if (document.querySelector('[role="dialog"], [role="alertdialog"]'))
+				return;
 			event.preventDefault();
 			openCreateIssue();
 		}
