@@ -49,6 +49,11 @@ const STATES: Record<State, () => ReactNode> = {
 	finished: () => <Badge variant="outline">{m.task_state_finished()}</Badge>,
 };
 
+function OutcomeIcon({ outcome }: { outcome: keyof typeof OUTCOMES }) {
+	const { icon: Icon, className } = OUTCOMES[outcome];
+	return <Icon className={className} />;
+}
+
 /** The signed-in User's Scheduled Tasks: each with its state, schedule, next and last Firing, switch, and a drawer to edit it. */
 function TasksPage() {
 	const tasks = Route.useLoaderData();
@@ -124,7 +129,7 @@ function TasksPage() {
 						>
 							{t.last && (
 								<p className="flex items-center gap-2 text-xs">
-									{OUTCOMES[t.last.outcome].icon}
+									<OutcomeIcon outcome={t.last.outcome} />
 									{m.task_last({
 										time: when(t.last.firedAt),
 										outcome: OUTCOMES[t.last.outcome].label(),

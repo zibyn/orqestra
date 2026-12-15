@@ -1,9 +1,12 @@
+import { useForm, useSelector } from "@tanstack/react-form";
 import { useRouter } from "@tanstack/react-router";
 import { ArrowRightIcon, Link2Icon, PlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
+import { Field, FieldError } from "#/components/ui/field";
 import {
 	InputGroup,
 	InputGroupAddon,
@@ -13,9 +16,21 @@ import {
 import { Separator } from "#/components/ui/separator";
 import { Spinner } from "#/components/ui/spinner";
 import { api, ok } from "#/lib/api";
+import { formErrorMessage } from "#/lib/form-errors";
 import { type IssueLink, issueErrorText } from "#/lib/issues";
 import { linkLabel, normalizeLinkUrl } from "#/lib/links";
 import { m } from "#/paraglide/messages";
+
+function linkSchema() {
+	return z.object({
+		url: z
+			.string()
+			.refine(
+				(raw) => raw.trim().length === 0 || normalizeLinkUrl(raw) !== null,
+				m.issue_error_invalid_link(),
+			),
+	});
+}
 
 /** An Issue's Links: a quiet list of URLs, added from one paste field and removed in place. */
 export function Links({
@@ -31,54 +46,57 @@ export function Links({
 }) {
 	const router = useRouter();
 	const [adding, setAdding] = useState(false);
-	const [url, setUrl] = useState("");
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
+	const [removing, setRemoving] = useState(false);
+	const form = useForm({
+		defaultValues: { url: "" },
+		validators: { onSubmit: linkSchema() },
+		onSubmit: async ({ value, formApi }) => {
+			if (!value.url.trim()) return;
+			const normalized = normalizeLinkUrl(value.url);
+			if (!normalized) return;
+			try {
+				await ok(
+					api()
+						.api.projects({ id: projectId })
+						.issues({ issueId })
+						.links.post({ url: normalized }),
+				);
+			} catch (e) {
+				formApi.setErrorMap({
+					onSubmit: { form: { message: issueErrorText(e) }, fields: {} },
+				});
+				return;
+			}
+			formApi.reset();
+			setAdding(false);
+			await router.invalidate();
+		},
+	});
+	const isSubmitting = useSelector(form.store, (state) => state.isSubmitting);
+	const formError = useSelector(form.store, (state) =>
+		formErrorMessage(state.errorMap.onSubmit),
+	);
+	const busy = isSubmitting || removing;
 
 	function close() {
 		setAdding(false);
-		setUrl("");
-		setError("");
-	}
-
-	async function add(event: React.FormEvent) {
-		event.preventDefault();
-		if (busy || !url.trim()) return;
-		const normalized = normalizeLinkUrl(url);
-		if (!normalized) {
-			setError(m.issue_error_invalid_link());
-			return;
-		}
-		setBusy(true);
-		setError("");
-		try {
-			await ok(
-				api()
-					.api.projects({ id: projectId })
-					.issues({ issueId })
-					.links.post({ url: normalized }),
-			);
-			close();
-			await router.invalidate();
-		} catch (e) {
-			setError(issueErrorText(e));
-		} finally {
-			setBusy(false);
-		}
+		form.reset();
 	}
 
 	async function remove(linkId: string) {
-		setBusy(true);
-		setError("");
+		setRemoving(true);
+		form.setErrorMap({ onSubmit: { fields: {} } });
 		try {
 			await ok(
 				api().api.projects({ id: projectId }).links({ linkId }).delete(),
 			);
 			await router.invalidate();
 		} catch (e) {
-			setError(issueErrorText(e));
+			form.setErrorMap({
+				onSubmit: { form: { message: issueErrorText(e) }, fields: {} },
+			});
 		} finally {
-			setBusy(false);
+			setRemoving(false);
 		}
 	}
 
@@ -108,14 +126,17 @@ export function Links({
 						</Button>
 					)}
 				</div>
-				{error && (
+				{formError && (
 					<Alert variant="destructive">
-						<AlertDescription>{error}</AlertDescription>
+						<AlertDescription>{formError}</AlertDescription>
 					</Alert>
 				)}
 				{adding && canWrite && (
 					<form
-						onSubmit={add}
+						onSubmit={(event) => {
+							event.preventDefault();
+							if (!busy) void form.handleSubmit();
+						}}
 						onKeyDown={(event) => {
 							if (event.key === "Escape") {
 								event.preventDefault();
@@ -124,31 +145,47 @@ export function Links({
 							}
 						}}
 					>
-						<InputGroup className="h-8">
-							<InputGroupAddon>
-								<Link2Icon />
-							</InputGroupAddon>
-							<InputGroupInput
-								autoFocus
-								type="text"
-								inputMode="url"
-								aria-label={m.link_url()}
-								placeholder={m.link_placeholder()}
-								value={url}
-								disabled={busy}
-								onChange={(event) => setUrl(event.currentTarget.value)}
-							/>
-							<InputGroupAddon align="inline-end">
-								<InputGroupButton
-									type="submit"
-									size="icon-xs"
-									disabled={busy || !url.trim()}
-									aria-label={m.link_submit()}
-								>
-									{busy ? <Spinner /> : <ArrowRightIcon />}
-								</InputGroupButton>
-							</InputGroupAddon>
-						</InputGroup>
+						<form.Field name="url">
+							{(field) => {
+								const isInvalid =
+									field.state.meta.isTouched && !field.state.meta.isValid;
+								return (
+									<Field data-invalid={isInvalid}>
+										<InputGroup className="h-8">
+											<InputGroupAddon>
+												<Link2Icon />
+											</InputGroupAddon>
+											<InputGroupInput
+												autoFocus
+												type="text"
+												inputMode="url"
+												name={field.name}
+												aria-label={m.link_url()}
+												aria-invalid={isInvalid}
+												placeholder={m.link_placeholder()}
+												value={field.state.value}
+												disabled={busy}
+												onBlur={field.handleBlur}
+												onChange={(event) =>
+													field.handleChange(event.currentTarget.value)
+												}
+											/>
+											<InputGroupAddon align="inline-end">
+												<InputGroupButton
+													type="submit"
+													size="icon-xs"
+													disabled={busy || !field.state.value.trim()}
+													aria-label={m.link_submit()}
+												>
+													{busy ? <Spinner /> : <ArrowRightIcon />}
+												</InputGroupButton>
+											</InputGroupAddon>
+										</InputGroup>
+										<FieldError errors={field.state.meta.errors} />
+									</Field>
+								);
+							}}
+						</form.Field>
 					</form>
 				)}
 				{links.length === 0 ? (
