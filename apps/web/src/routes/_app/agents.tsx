@@ -12,7 +12,7 @@ import {
 	Loader2Icon,
 } from "lucide-react";
 import { useState } from "react";
-import { RouteError, RoutePending } from "#/components/RouteState";
+import { RouteError } from "#/components/RouteState";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -91,7 +91,6 @@ export const Route = createFileRoute("/_app/agents")({
 			next: page.next,
 		};
 	},
-	pendingComponent: RoutePending,
 	errorComponent: RouteError,
 	component: AgentsPage,
 });
