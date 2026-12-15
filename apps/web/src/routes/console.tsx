@@ -24,6 +24,7 @@ import {
 	UsersIcon,
 } from "lucide-react";
 import { NavUser } from "#/components/NavUser";
+import { RouteError } from "#/components/RouteState";
 import {
 	Breadcrumb,
 	BreadcrumbItem,
@@ -61,6 +62,7 @@ export const Route = createFileRoute("/console")({
 	},
 	// the Integrations whose apps install by credentials each have a page of their own; a disabled one is marked
 	loader: () => ok(api().api.integrations.get()),
+	errorComponent: RouteError,
 	component: Console,
 });
 
