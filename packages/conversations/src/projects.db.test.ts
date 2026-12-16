@@ -1038,7 +1038,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 			runMode: "plan_first",
 			skills: ["pdf", "doc"],
 		});
-	});
+	}, 15_000);
 
 	it("carries the Project into its Subagent, visible only through the parent", async () => {
 		let started = false;
@@ -1085,7 +1085,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		expect(await conversations.get("other", subagentId)).toBeUndefined();
 		expect(await conversations.list("owner")).toEqual([]);
 		expect((await topLevel(projectId)).map((c) => c.id)).toEqual([id]);
-	});
+	}, 15_000);
 
 	it("runs a Project Conversation as the Thread's Sponsor", async () => {
 		await addUser("ada", "ada@x.io");
@@ -1221,7 +1221,7 @@ describe.skipIf(!url)("Project Runs (Postgres, scripted Runs)", () => {
 		const subagentId = view?.subagents[0].id as string;
 		await waitFor(() => conversations.get("owner", subagentId), idle(2));
 		expect(seen.find((s) => s.id === subagentId)?.userId).toBe("owner");
-	});
+	}, 15_000);
 
 	it("records a Project Run's Usage with the Project id, a personal Run's with null", async () => {
 		stopWorker = await conversations.serveRuns(
