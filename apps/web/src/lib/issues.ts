@@ -76,7 +76,6 @@ export type IssueRecord = {
 	leadUserId: string | null;
 	priority: IssuePriority;
 	dueAt: Date | string | null;
-	parentId: string | null;
 	createdAt: Date | string;
 	updatedAt: Date | string;
 };
@@ -86,25 +85,6 @@ export type IssueLead = {
 	id: string;
 	name: string | null;
 	email: string | null;
-};
-
-/** Another Issue as a parent or sub-issue row shows it. */
-export type IssueReference = {
-	id: string;
-	number: number;
-	title: string;
-	type: IssueType;
-	status: WorkspaceStatus;
-};
-
-/** How an Issue relates to another, from the acting Issue's perspective. */
-export type IssueRelationKind = "blocks" | "blocked_by" | "related";
-
-/** One relation as `getIssue` returns it, with the other Issue and the perspective kind. */
-export type IssueRelation = {
-	id: string;
-	kind: IssueRelationKind;
-	issue: IssueReference;
 };
 
 export type IssueLink = {
@@ -156,10 +136,6 @@ export type IssueAgentSummary = {
 export type IssueDetail = {
 	issue: IssueRecord;
 	lead: IssueLead | null;
-	parent: IssueReference | null;
-	subIssues: IssueReference[];
-	progress: { total: number; done: number };
-	relations: IssueRelation[];
 	agentSummary: IssueAgentSummary | null;
 	type: IssueType;
 	status: WorkspaceStatus;
@@ -176,8 +152,6 @@ export type IssueListSummary = IssueRecord & {
 	lead: IssueLead | null;
 	participants: IssueParticipant[];
 	linkCount: number;
-	subIssueTotal: number;
-	subIssueDone: number;
 };
 
 /** The Field attachments of every Type of a Workspace, by Type id. */
@@ -426,12 +400,6 @@ const texts: Record<string, () => string> = {
 	status_in_use: m.status_error_in_use,
 	last_status: m.status_error_last,
 	invalid_link: m.issue_error_invalid_link,
-	invalid_parent: m.issue_error_invalid_parent,
-	parent_cycle: m.issue_error_parent_cycle,
-	parent_depth: m.issue_error_parent_depth,
-	parent_limit: m.issue_error_parent_limit,
-	relation_duplicate: m.issue_error_relation_duplicate,
-	invalid_relation: m.issue_error_invalid_relation,
 	invalid_run_mode: m.workspace_agents_error_run_mode,
 	invalid_skills: m.workspace_agents_error_skills,
 	invalid_config: m.workspace_view_error_invalid_config,

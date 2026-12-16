@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { SubIssueProgressBadge, TypeMark } from "#/components/IssueCard";
+import { TypeMark } from "#/components/IssueCard";
 import { Badge } from "#/components/ui/badge";
 import {
 	Table,
@@ -25,8 +25,8 @@ import { getLocale } from "#/paraglide/runtime";
 export { issuePropertyLabels };
 
 /**
- * One Issue as a list row: its Type, number and title link, sub-issue progress and the Display properties it
- * shows. The Workspace Issue list and My Work share this presentation; My Work adds its Workspace column.
+ * One Issue as a list row: its Type, number and title link, and the Display properties it shows. The Workspace
+ * Issue list and My Work share this presentation; My Work adds its Workspace column.
  */
 export function IssueListRow({
 	workspaceId,
@@ -82,10 +82,6 @@ export function IssueListRow({
 						</span>
 						{issue.title}
 					</Link>
-					<SubIssueProgressBadge
-						done={issue.subIssueDone}
-						total={issue.subIssueTotal}
-					/>
 				</div>
 			</TableCell>
 			{workspaceName !== undefined && (

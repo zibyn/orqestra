@@ -1,9 +1,7 @@
-import { Link } from "@tanstack/react-router";
-import { BotIcon, ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
+import { BotIcon, PlusIcon, XIcon } from "lucide-react";
 import { Fragment, useState } from "react";
 import { AgentStatusBadge } from "#/components/AgentStatusBadge";
-import { IssueFieldInputs, IssuePicker } from "#/components/IssueForm";
-import { IssueRelations } from "#/components/IssueRelations";
+import { IssueFieldInputs } from "#/components/IssueForm";
 import { Links } from "#/components/Links";
 import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
@@ -42,9 +40,7 @@ import {
 	type IssueAgentStatus,
 	type IssueDetail,
 	type IssueFieldValue,
-	type IssueListSummary,
 	type IssuePriority,
-	type IssueRelationKind,
 	type IssueType,
 	memberLabel,
 	NO_LEAD,
@@ -156,11 +152,10 @@ function fieldText(
 	return String(value);
 }
 
-/** The Properties rail: compact controls that save on change, People, custom Fields, Relations and Links. */
+/** The Properties rail: compact controls that save on change, People, custom Fields and Links. */
 export function IssueProperties({
 	detail,
 	members,
-	issues,
 	agent,
 	statuses,
 	types,
@@ -183,14 +178,9 @@ export function IssueProperties({
 	onAddParticipant,
 	onRemoveParticipant,
 	onAssignAgent,
-	relationsBusy,
-	relationsError,
-	onAddRelation,
-	onRemoveRelation,
 }: {
 	detail: IssueDetail;
 	members: WorkspaceMember[];
-	issues: IssueListSummary[];
 	agent: AgentSummary;
 	statuses: WorkspaceStatus[];
 	types: IssueType[];
@@ -213,13 +203,6 @@ export function IssueProperties({
 	onAddParticipant: (member: WorkspaceMember) => void;
 	onRemoveParticipant: (person: Person) => void;
 	onAssignAgent: (agentId: string, wake: boolean) => void;
-	relationsBusy: boolean;
-	relationsError: string;
-	onAddRelation: (
-		relatedIssueId: string,
-		kind: IssueRelationKind,
-	) => Promise<boolean>;
-	onRemoveRelation: (relationId: string) => Promise<boolean>;
 }) {
 	const locale = getLocale();
 	const timeZone = useTimeZone();
@@ -265,11 +248,6 @@ export function IssueProperties({
 	const createdBy =
 		memberName(members, issue.createdByKind, issue.createdById) ||
 		m.issue_unknown();
-	const parent =
-		draft.parentId === null
-			? null
-			: (issues.find((item) => item.id === draft.parentId) ??
-				(detail.parent?.id === draft.parentId ? detail.parent : null));
 	return (
 		<aside
 			aria-labelledby="issue-properties-heading"
@@ -410,83 +388,6 @@ export function IssueProperties({
 						/>
 					) : (
 						dueText(issue.dueAt, locale, timeZone)
-					)}
-				</Field>
-				<Field orientation="horizontal" className="gap-2">
-					<FieldLabel
-						htmlFor={canWrite ? "issue-property-parent" : undefined}
-						className="w-16 shrink-0 flex-none! text-muted-foreground"
-					>
-						{m.issue_parent()}
-					</FieldLabel>
-					{canWrite ? (
-						parent ? (
-							<div className="flex min-w-0 flex-1 items-center gap-1">
-								<Link
-									to="/workspaces/$workspaceId/issues/$issueId"
-									params={{
-										workspaceId: issue.workspaceId,
-										issueId: parent.id,
-									}}
-									search
-									className="min-w-0 flex-1 truncate text-sm hover:underline"
-								>
-									<span className="tabular-nums text-muted-foreground">
-										#{parent.number}
-									</span>{" "}
-									— {parent.title}
-								</Link>
-								<IssuePicker
-									issues={issues}
-									excludeId={issue.id}
-									value={draft.parentId}
-									onSelect={(parentId) => onChange({ parentId })}
-									triggerLabel={m.issue_parent_change()}
-									triggerVariant="ghost"
-									align="end"
-									className="shrink-0"
-									triggerClassName="size-7 px-0"
-									triggerContent={<ChevronDownIcon />}
-								/>
-								<Button
-									variant="ghost"
-									size="icon"
-									className="size-7 shrink-0"
-									aria-label={m.issue_parent_clear()}
-									onClick={() => onChange({ parentId: null })}
-								>
-									<XIcon />
-								</Button>
-							</div>
-						) : (
-							<IssuePicker
-								issues={issues}
-								excludeId={issue.id}
-								value={null}
-								onSelect={(parentId) => onChange({ parentId })}
-								triggerLabel={m.issue_parent_add()}
-								triggerVariant="outline"
-								className="min-w-0 flex-1"
-								triggerClassName="h-8 w-full min-w-0 justify-start font-normal text-muted-foreground"
-								triggerContent={<span>{m.issue_parent_add()}</span>}
-							/>
-						)
-					) : parent ? (
-						<Link
-							to="/workspaces/$workspaceId/issues/$issueId"
-							params={{ workspaceId: issue.workspaceId, issueId: parent.id }}
-							search
-							className="min-w-0 flex-1 truncate text-sm hover:underline"
-						>
-							<span className="tabular-nums text-muted-foreground">
-								#{parent.number}
-							</span>{" "}
-							— {parent.title}
-						</Link>
-					) : (
-						<span className="min-w-0 flex-1 text-muted-foreground">
-							{m.issue_field_none()}
-						</span>
 					)}
 				</Field>
 				<Field orientation="horizontal" className="gap-2">
@@ -788,17 +689,6 @@ export function IssueProperties({
 					</div>
 				</>
 			) : null}
-			<IssueRelations
-				workspaceId={issue.workspaceId}
-				currentIssueId={issue.id}
-				relations={detail.relations}
-				issues={issues}
-				canWrite={canWrite}
-				busy={relationsBusy}
-				error={relationsError}
-				onAddRelation={onAddRelation}
-				onRemoveRelation={onRemoveRelation}
-			/>
 			<Links
 				workspaceId={issue.workspaceId}
 				issueId={issue.id}

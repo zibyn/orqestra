@@ -275,10 +275,6 @@ export const issue = pgTable(
 			.references(() => workspace.id, { onDelete: "cascade" }),
 		// immutable, unique within its Workspace, shown as #N; never reused after deletion
 		number: integer("number").notNull(),
-		// the Parent Issue in the same Workspace; deleting it unparents its direct children
-		parentId: uuid("parent_id").references((): AnyPgColumn => issue.id, {
-			onDelete: "set null",
-		}),
 		// the optional human Lead: a User Member of the Workspace, not a permission; null when none
 		leadUserId: text("lead_user_id"),
 		// no cascade: a Type in use cannot be deleted
@@ -322,8 +318,6 @@ export const issue = pgTable(
 			sql`char_length(${table.title}) between 1 and 200`,
 		),
 		check("issue_body_length", sql`char_length(${table.body}) <= 20000`),
-		check("issue_parent_not_self", sql`${table.parentId} <> ${table.id}`),
-		index("issue_parent_idx").on(table.workspaceId, table.parentId),
 		index("issue_lead_idx").on(table.workspaceId, table.leadUserId),
 		index("issue_workspace_idx").on(
 			table.workspaceId,
@@ -377,56 +371,6 @@ export const issueParticipant = pgTable(
 	],
 );
 
-/** How an Issue Relation is stored: `blocks` is directed blocker -> blocked; `related` is symmetric. */
-export type IssueRelationKind = "blocks" | "related";
-
-// A display-only relation between two Issues of the same Workspace
-export const issueRelation = pgTable(
-	"issue_relation",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		workspaceId: uuid("workspace_id")
-			.notNull()
-			.references(() => workspace.id, { onDelete: "cascade" }),
-		issueId: uuid("issue_id")
-			.notNull()
-			.references(() => issue.id, { onDelete: "cascade" }),
-		relatedIssueId: uuid("related_issue_id")
-			.notNull()
-			.references(() => issue.id, { onDelete: "cascade" }),
-		kind: text("kind").$type<IssueRelationKind>().notNull(),
-		createdByKind: text("created_by_kind")
-			.$type<WorkspaceMemberKind>()
-			.notNull(),
-		createdById: text("created_by_id").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		check("issue_relation_kind", sql`${table.kind} in ('blocks', 'related')`),
-		check(
-			"issue_relation_not_self",
-			sql`${table.issueId} <> ${table.relatedIssueId}`,
-		),
-		check(
-			"issue_relation_related_order",
-			sql`${table.kind} <> 'related' or ${table.issueId} < ${table.relatedIssueId}`,
-		),
-		check(
-			"issue_relation_created_by_kind",
-			sql`${table.createdByKind} in ('user', 'agent')`,
-		),
-		uniqueIndex("issue_relation_pair_unique").on(
-			table.workspaceId,
-			sql`least(${table.issueId}, ${table.relatedIssueId})`,
-			sql`greatest(${table.issueId}, ${table.relatedIssueId})`,
-		),
-		index("issue_relation_issue_idx").on(table.issueId),
-		index("issue_relation_related_issue_idx").on(table.relatedIssueId),
-	],
-);
-
 // A custom Field's value on an Issue; the service allows only Fields its Type shows
 export const issueFieldValue = pgTable(
 	"issue_field_value",
@@ -458,9 +402,6 @@ export type WorkspaceEventKind =
 	| "issue_lead_changed"
 	| "issue_participant_added"
 	| "issue_participant_removed"
-	| "issue_parent_changed"
-	| "issue_relation_added"
-	| "issue_relation_removed"
 	| "link_added"
 	| "link_removed"
 	| "run_started"
@@ -875,8 +816,6 @@ export const workspaceEvent = pgTable(
 			sql`${table.kind} in (
 				'issue_created', 'issue_deleted', 'status_changed', 'issue_lead_changed',
 				'issue_participant_added', 'issue_participant_removed',
-				'issue_parent_changed',
-				'issue_relation_added', 'issue_relation_removed',
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
 				'member_added', 'member_removed', 'member_role_changed',

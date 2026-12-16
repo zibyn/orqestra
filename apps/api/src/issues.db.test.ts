@@ -914,495 +914,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toBe(404);
 	});
 
-	it("creates and moves sub-issues, returns hierarchy shapes and maps parent errors", async () => {
-		await addUser(ada);
-		const call = app(ada);
-		const { workspaceId, statuses, todo, bug } = await workspace(call);
-		const done = statuses.find((status) => status.type === "done") as {
-			id: string;
-		};
-		const createdParent = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues`,
-			{ title: "Parent", typeId: bug.id, priority: "urgent" },
-		);
-		expect(createdParent.status).toBe(200);
-		expect(createdParent.body).toMatchObject({
-			issue: {
-				title: "Parent",
-				parentId: null,
-				number: 1,
-				typeId: bug.id,
-				priority: "urgent",
-			},
-			parent: null,
-			subIssues: [],
-			progress: { total: 0, done: 0 },
-		});
-		const parentId = createdParent.body.issue.id as string;
-
-		const createdChild = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues`,
-			{ title: "Child", parentId },
-		);
-		expect(createdChild.status).toBe(200);
-		expect(createdChild.body).toMatchObject({
-			issue: {
-				title: "Child",
-				parentId,
-				number: 2,
-				typeId: bug.id,
-				priority: "urgent",
-				statusId: todo.id,
-			},
-			parent: {
-				id: parentId,
-				number: 1,
-				title: "Parent",
-				type: { id: bug.id, name: "Bug" },
-				status: { id: todo.id, name: "Todo", type: "todo" },
-			},
-			subIssues: [],
-			progress: { total: 0, done: 0 },
-		});
-		const childId = createdChild.body.issue.id as string;
-
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues/${parentId}`))
-				.body,
-		).toMatchObject({
-			parent: null,
-			subIssues: [
-				{
-					id: childId,
-					number: 2,
-					title: "Child",
-					type: { id: bug.id, name: "Bug" },
-					status: { id: todo.id, name: "Todo", type: "todo" },
-				},
-			],
-			progress: { total: 1, done: 0 },
-		});
-
-		expect(
-			(
-				await call(
-					"PATCH",
-					`/api/workspaces/${workspaceId}/issues/${childId}`,
-					{
-						statusId: done.id,
-					},
-				)
-			).status,
-		).toBe(200);
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues/${parentId}`))
-				.body,
-		).toMatchObject({ progress: { total: 1, done: 1 } });
-
-		const list = await call("GET", `/api/workspaces/${workspaceId}/issues`);
-		expect(list.status).toBe(200);
-		const rows = new Map(
-			(list.body.issues as { title: string }[]).map((row) => [row.title, row]),
-		);
-		expect(rows.get("Parent")).toMatchObject({
-			parentId: null,
-			subIssueTotal: 1,
-			subIssueDone: 1,
-		});
-		expect(rows.get("Child")).toMatchObject({
-			parentId,
-			subIssueTotal: 0,
-			subIssueDone: 0,
-		});
-
-		const missingId = "00000000-0000-0000-0000-000000000000";
-		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Missing parent",
-				parentId: missingId,
-			}),
-		).toEqual({
-			status: 404,
-			body: { errors: { parentId: { code: "not_found" } } },
-		});
-		const other = await workspace(call);
-		const foreignId = (
-			await call("POST", `/api/workspaces/${other.workspaceId}/issues`, {
-				title: "Foreign",
-			})
-		).body.issue.id as string;
-		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Foreign parent",
-				parentId: foreignId,
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { parentId: { code: "invalid_parent" } } },
-		});
-		expect(
-			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${parentId}`, {
-				parentId,
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { parentId: { code: "parent_cycle" } } },
-		});
-		expect(
-			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${parentId}`, {
-				parentId: childId,
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { parentId: { code: "parent_cycle" } } },
-		});
-		expect(
-			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${childId}`, {
-				parentId: "not-a-uuid",
-			}),
-		).toMatchObject({ status: 422 });
-
-		const removed = await call(
-			"PATCH",
-			`/api/workspaces/${workspaceId}/issues/${childId}`,
-			{ parentId: null },
-		);
-		expect(removed).toMatchObject({
-			status: 200,
-			body: {
-				issue: { parentId: null },
-				parent: null,
-			},
-		});
-		expect(removed.body.activity).toContainEqual(
-			expect.objectContaining({
-				kind: "issue_parent_changed",
-				payload: { from: parentId, to: null },
-			}),
-		);
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues/${parentId}`))
-				.body,
-		).toMatchObject({ subIssues: [], progress: { total: 0, done: 0 } });
-
-		let leaf = parentId;
-		for (let level = 2; level <= 8; level++) {
-			const nested = await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues`,
-				{
-					title: `Level ${level}`,
-					parentId: leaf,
-				},
-			);
-			expect(nested.status).toBe(200);
-			leaf = nested.body.issue.id as string;
-		}
-		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Too deep",
-				parentId: leaf,
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { parentId: { code: "parent_depth" } } },
-		});
-	});
-
-	it("adds and removes Issue relations through the api and returns them on both sides", async () => {
-		await addUser(ada);
-		const call = app(ada);
-		const { workspaceId } = await workspace(call);
-		const issueA = (
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "A",
-			})
-		).body.issue.id as string;
-		const issueB = (
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "B",
-			})
-		).body.issue.id as string;
-
-		const added = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueA}/relations`,
-			{ relatedIssueId: issueB, kind: "blocks" },
-		);
-		expect(added).toMatchObject({
-			status: 200,
-			body: {
-				kind: "blocks",
-				issue: {
-					id: issueB,
-					number: 2,
-					title: "B",
-					type: expect.objectContaining({ name: "Task" }),
-					status: expect.objectContaining({ name: "Todo", type: "todo" }),
-				},
-			},
-		});
-		const relationId = added.body.id as string;
-		expect(typeof relationId).toBe("string");
-
-		const detailA = (
-			await call("GET", `/api/workspaces/${workspaceId}/issues/${issueA}`)
-		).body;
-		expect(detailA.relations).toEqual([
-			expect.objectContaining({
-				id: relationId,
-				kind: "blocks",
-				issue: {
-					id: issueB,
-					number: 2,
-					title: "B",
-					type: expect.objectContaining({ name: "Task", isDefault: true }),
-					status: expect.objectContaining({
-						name: "Todo",
-						type: "todo",
-						position: 0,
-					}),
-				},
-			}),
-		]);
-		expect(detailA.activity).toContainEqual(
-			expect.objectContaining({
-				kind: "issue_relation_added",
-				subjectKind: "issue",
-				subjectId: issueA,
-				payload: {
-					relationId,
-					relatedIssueId: issueB,
-					kind: "blocks",
-					relatedNumber: 2,
-					relatedTitle: "B",
-				},
-			}),
-		);
-		const detailB = (
-			await call("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`)
-		).body;
-		expect(detailB.relations).toEqual([
-			expect.objectContaining({
-				id: relationId,
-				kind: "blocked_by",
-				issue: expect.objectContaining({ id: issueA, number: 1, title: "A" }),
-			}),
-		]);
-
-		// removing from the opposite side works through its endpoint
-		expect(
-			(
-				await call(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/issues/${issueB}/relations/${relationId}`,
-				)
-			).status,
-		).toBe(200);
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueA}`))
-				.body.relations,
-		).toEqual([]);
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`))
-				.body.relations,
-		).toEqual([]);
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`))
-				.body.activity,
-		).toContainEqual(
-			expect.objectContaining({
-				kind: "issue_relation_removed",
-				subjectId: issueB,
-				payload: {
-					relationId,
-					relatedIssueId: issueA,
-					kind: "blocked_by",
-					relatedNumber: 1,
-					relatedTitle: "A",
-				},
-			}),
-		);
-	});
-
-	it("maps relation errors to the Workspace envelope and enforces roles", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		const call = app(ada);
-		const { workspaceId } = await workspace(call);
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "viewer",
-		});
-		const issueA = (
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "A",
-			})
-		).body.issue.id as string;
-		const issueB = (
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "B",
-			})
-		).body.issue.id as string;
-		const issueC = (
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "C",
-			})
-		).body.issue.id as string;
-		const missingId = "00000000-0000-0000-0000-000000000000";
-		const relationsUrl = `/api/workspaces/${workspaceId}/issues/${issueA}/relations`;
-
-		const added = await call("POST", relationsUrl, {
-			relatedIssueId: issueB,
-			kind: "related",
-		});
-		expect(added.status).toBe(200);
-		const relationId = added.body.id as string;
-
-		// a Viewer reads from either side, and gets 403 on writes
-		const viewer = app(bob);
-		expect(
-			(await viewer("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`))
-				.body.relations,
-		).toEqual([expect.objectContaining({ id: relationId, kind: "related" })]);
-		expect(
-			await viewer("POST", relationsUrl, {
-				relatedIssueId: issueC,
-				kind: "blocks",
-			}),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		expect(
-			await viewer(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/issues/${issueA}/relations/${relationId}`,
-			),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		// a non-Member reads the Workspace as missing
-		expect(
-			await app(cara)("POST", relationsUrl, {
-				relatedIssueId: issueC,
-				kind: "blocks",
-			}),
-		).toEqual({
-			status: 404,
-			body: { errors: { workspace: { code: "not_found" } } },
-		});
-
-		// duplicate, self and cross-Workspace are 422; missing related Issue is 404
-		expect(
-			await call("POST", relationsUrl, {
-				relatedIssueId: issueB,
-				kind: "blocks",
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { relatedIssueId: { code: "relation_duplicate" } } },
-		});
-		expect(
-			await call("POST", relationsUrl, {
-				relatedIssueId: issueA,
-				kind: "blocks",
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { relatedIssueId: { code: "invalid_relation" } } },
-		});
-		const other = await workspace(call);
-		const foreignId = (
-			await call("POST", `/api/workspaces/${other.workspaceId}/issues`, {
-				title: "Foreign",
-			})
-		).body.issue.id as string;
-		expect(
-			await call("POST", relationsUrl, {
-				relatedIssueId: foreignId,
-				kind: "blocks",
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { relatedIssueId: { code: "invalid_relation" } } },
-		});
-		expect(
-			await call("POST", relationsUrl, {
-				relatedIssueId: missingId,
-				kind: "blocks",
-			}),
-		).toEqual({
-			status: 404,
-			body: { errors: { relatedIssueId: { code: "not_found" } } },
-		});
-		expect(
-			await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues/${missingId}/relations`,
-				{ relatedIssueId: issueB, kind: "blocks" },
-			),
-		).toEqual({
-			status: 404,
-			body: { errors: { issueId: { code: "not_found" } } },
-		});
-		expect(
-			await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues/${foreignId}/relations`,
-				{ relatedIssueId: issueB, kind: "blocks" },
-			),
-		).toEqual({
-			status: 404,
-			body: { errors: { issueId: { code: "not_found" } } },
-		});
-		// unknown kind and malformed body are refused
-		expect(
-			(
-				await call("POST", relationsUrl, {
-					relatedIssueId: issueC,
-					kind: "owns",
-				})
-			).status,
-		).toBe(422);
-		expect((await call("POST", relationsUrl, { kind: "blocks" })).status).toBe(
-			422,
-		);
-
-		// deleting through the wrong Issue or a missing relation is 404
-		expect(
-			await call(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/issues/${issueC}/relations/${relationId}`,
-			),
-		).toEqual({
-			status: 404,
-			body: { errors: { relationId: { code: "not_found" } } },
-		});
-		expect(
-			await call(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/issues/${issueA}/relations/${missingId}`,
-			),
-		).toEqual({
-			status: 404,
-			body: { errors: { relationId: { code: "not_found" } } },
-		});
-		expect(
-			await call(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/issues/${missingId}/relations/${relationId}`,
-			),
-		).toEqual({
-			status: 404,
-			body: { errors: { issueId: { code: "not_found" } } },
-		});
-	});
-
 	it("returns the Issue's Agent conversation summary on the Issue detail API", async () => {
 		await addUser(ada);
 		await addUser(bob);
@@ -1934,6 +1445,101 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toEqual({
 			status: 409,
 			body: { errors: { workspace: { code: "archived" } } },
+		});
+	});
+
+	it("keeps Issue payloads flat and ignores removed parent inputs", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId, task, bug } = await workspace(call);
+		const parent = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+			title: "Parent",
+			typeId: bug.id,
+			priority: "urgent",
+		});
+		const parentId = parent.body.issue.id as string;
+		const child = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+			title: "Child",
+			parentId,
+		});
+		expect(child.status).toBe(200);
+		expect(child.body.issue).not.toHaveProperty("parentId");
+		expect(child.body.issue.typeId).toBe(task.id);
+		expect(child.body.issue.priority).toBe("normal");
+		for (const key of ["parent", "subIssues", "progress", "relations"])
+			expect(child.body).not.toHaveProperty(key);
+		const childId = child.body.issue.id as string;
+
+		const detail = await call(
+			"GET",
+			`/api/workspaces/${workspaceId}/issues/${childId}`,
+		);
+		expect(detail.body.issue).not.toHaveProperty("parentId");
+		for (const key of ["parent", "subIssues", "progress", "relations"])
+			expect(detail.body).not.toHaveProperty(key);
+
+		const list = await call("GET", `/api/workspaces/${workspaceId}/issues`);
+		for (const row of list.body.issues as Record<string, unknown>[]) {
+			expect(row).not.toHaveProperty("parentId");
+			expect(row).not.toHaveProperty("subIssueTotal");
+			expect(row).not.toHaveProperty("subIssueDone");
+		}
+
+		const patched = await call(
+			"PATCH",
+			`/api/workspaces/${workspaceId}/issues/${childId}`,
+			{ title: "Child renamed", parentId },
+		);
+		expect(patched.status).toBe(200);
+		expect(patched.body.issue).not.toHaveProperty("parentId");
+		for (const key of ["parent", "subIssues", "progress", "relations"])
+			expect(patched.body).not.toHaveProperty(key);
+
+		const garbageParent = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{ title: "Garbage parent", parentId: "not-a-uuid" },
+		);
+		expect(garbageParent.status).toBe(200);
+		expect(garbageParent.body.issue).not.toHaveProperty("parentId");
+		expect(
+			(
+				await call(
+					"PATCH",
+					`/api/workspaces/${workspaceId}/issues/${childId}`,
+					{ parentId: "not-a-uuid" },
+				)
+			).status,
+		).toBe(200);
+	});
+
+	it("has no Issue relation endpoints", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		const issueA = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "A",
+			})
+		).body.issue.id as string;
+		const issueB = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "B",
+			})
+		).body.issue.id as string;
+		const base = `/api/workspaces/${workspaceId}/issues/${issueA}/relations`;
+		const added = await call("POST", base, {
+			relatedIssueId: issueB,
+			kind: "blocks",
+		});
+		expect(added.status).toBe(404);
+		const removed = await call(
+			"DELETE",
+			`${base}/00000000-0000-0000-0000-000000000000`,
+		);
+		expect(removed.status).toBe(404);
+		expect(removed.body).not.toEqual({
+			errors: { relationId: { code: "not_found" } },
 		});
 	});
 });

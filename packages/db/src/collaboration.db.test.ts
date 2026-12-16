@@ -276,6 +276,12 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 		await rejects(insert("issue_liked", "issue", "user"));
 		await rejects(insert("issue_created", "message", "user"));
 		await rejects(insert("issue_created", "issue", "robot"));
+		for (const removed of [
+			"issue_parent_changed",
+			"issue_relation_added",
+			"issue_relation_removed",
+		])
+			await rejects(insert(removed, "issue", "user"));
 		await insert("issue_created", "issue", "agent");
 	});
 
@@ -388,6 +394,16 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			expect(tables.rows.map((row) => row.tablename).sort()).toEqual(
 				[...names].sort(),
 			);
+			const relation = await client.query(
+				`select tablename from pg_tables
+				 where schemaname = 'public' and tablename = 'issue_relation'`,
+			);
+			expect(relation.rows).toEqual([]);
+			const parent = await client.query(
+				`select column_name from information_schema.columns
+				 where table_schema = 'public' and table_name = 'issue' and column_name = 'parent_id'`,
+			);
+			expect(parent.rows).toEqual([]);
 		} finally {
 			await client.end();
 		}

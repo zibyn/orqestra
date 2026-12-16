@@ -137,34 +137,24 @@ export const inboxRoutes = (
 					}[]
 				>();
 				const linkCountByIssue = new Map<string, number>();
-				const subIssueCountsByParent = new Map<
-					string,
-					{ total: number; done: number }
-				>();
 				if (ids.length) {
-					const [participantsResult, linksResult, subIssuesResult] =
-						await Promise.all([
-							db.$client.query<{
-								issueId: string;
-								actorKind: "user" | "agent";
-								actorId: string;
-								addedByKind: "user" | "agent";
-								addedById: string;
-								createdAt: Date;
-								name: string | null;
-								email: string | null;
-								description: string | null;
-							}>(PARTICIPANTS_SQL, [ids]),
-							db.$client.query<{ issueId: string; count: number }>(
-								LINK_COUNTS_SQL,
-								[workspaceIds, ids],
-							),
-							db.$client.query<{
-								parentId: string;
-								total: number;
-								done: number;
-							}>(SUB_ISSUE_COUNTS_SQL, [workspaceIds, ids]),
-						]);
+					const [participantsResult, linksResult] = await Promise.all([
+						db.$client.query<{
+							issueId: string;
+							actorKind: "user" | "agent";
+							actorId: string;
+							addedByKind: "user" | "agent";
+							addedById: string;
+							createdAt: Date;
+							name: string | null;
+							email: string | null;
+							description: string | null;
+						}>(PARTICIPANTS_SQL, [ids]),
+						db.$client.query<{ issueId: string; count: number }>(
+							LINK_COUNTS_SQL,
+							[workspaceIds, ids],
+						),
+					]);
 					for (const { issueId, ...participant } of participantsResult.rows) {
 						const list = participantsByIssue.get(issueId);
 						if (list) list.push(participant);
@@ -172,8 +162,6 @@ export const inboxRoutes = (
 					}
 					for (const { issueId, count } of linksResult.rows)
 						linkCountByIssue.set(issueId, count);
-					for (const { parentId, total, done } of subIssuesResult.rows)
-						subIssueCountsByParent.set(parentId, { total, done });
 				}
 				const workspaceNames = new Map(
 					workspaces.map((workspace) => [workspace.id, workspace.name]),
@@ -197,7 +185,6 @@ export const inboxRoutes = (
 									sponsored,
 								})[role],
 						);
-						const subIssueCounts = subIssueCountsByParent.get(row.id);
 						return {
 							kind: "issue" as const,
 							...row,
@@ -210,8 +197,6 @@ export const inboxRoutes = (
 								: null,
 							participants: participantsByIssue.get(row.id) ?? [],
 							linkCount: linkCountByIssue.get(row.id) ?? 0,
-							subIssueTotal: subIssueCounts?.total ?? 0,
-							subIssueDone: subIssueCounts?.done ?? 0,
 							workspaceName: workspaceNames.get(row.workspaceId) ?? "",
 							roles,
 						};
@@ -244,7 +229,6 @@ type MyWorkRow = {
 	id: string;
 	workspaceId: string;
 	number: number;
-	parentId: string | null;
 	leadUserId: string | null;
 	typeId: string;
 	title: string;
@@ -335,7 +319,6 @@ const MY_WORK_SQL = `
 		i.id,
 		i.workspace_id as "workspaceId",
 		i.number,
-		i.parent_id as "parentId",
 		i.lead_user_id as "leadUserId",
 		i.type_id as "typeId",
 		i.title,
@@ -393,17 +376,6 @@ const LINK_COUNTS_SQL = `
 	from link
 	where workspace_id = any($1::uuid[]) and subject_kind = 'issue' and subject_id = any($2::uuid[])
 	group by subject_id
-`;
-
-const SUB_ISSUE_COUNTS_SQL = `
-	select
-		i.parent_id as "parentId",
-		count(*)::int as total,
-		(count(*) filter (where s.type = 'done'))::int as done
-	from issue i
-	join issue_status s on s.id = i.status_id
-	where i.workspace_id = any($1::uuid[]) and i.parent_id = any($2::uuid[])
-	group by i.parent_id
 `;
 
 /** An offset into the merged My Work list, opaque to the browser. */

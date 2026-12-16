@@ -6,7 +6,6 @@ import {
 	UsersIcon,
 	XIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
 import { z } from "zod";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -18,13 +17,6 @@ import {
 	CollapsibleContent,
 	CollapsibleTrigger,
 } from "#/components/ui/collapsible";
-import {
-	Command,
-	CommandEmpty,
-	CommandInput,
-	CommandItem,
-	CommandList,
-} from "#/components/ui/command";
 import {
 	DropdownMenu,
 	DropdownMenuCheckboxItem,
@@ -46,11 +38,6 @@ import {
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
-	Popover,
-	PopoverContent,
-	PopoverTrigger,
-} from "#/components/ui/popover";
-import {
 	Select,
 	SelectContent,
 	SelectGroup,
@@ -68,7 +55,6 @@ import {
 	dueDateParam,
 	fieldMissing,
 	fieldTypeLabels,
-	type IssueListSummary,
 	type IssuePriority,
 	type IssueTemplate,
 	type IssueType,
@@ -470,7 +456,6 @@ function issueSchema(typeFields: TypeFields) {
 					date.toISOString().slice(0, 10) === value
 				);
 			}, m.issue_error_invalid_due_at()),
-			parentId: z.string().nullable(),
 			leadUserId: z.string().nullable(),
 			templateId: z.string().nullable(),
 			participantKeys: z.array(z.string()),
@@ -510,120 +495,6 @@ function fieldErrorText(errors: readonly unknown[]) {
 	return messages.length ? messages.join(" ") : undefined;
 }
 
-export type IssueChoice = Pick<IssueListSummary, "id" | "number" | "title">;
-
-/** A searchable picker over the Workspace's loaded Issues. */
-export function IssuePicker({
-	issues,
-	excludeId,
-	value,
-	onSelect,
-	triggerContent,
-	triggerLabel,
-	triggerClassName,
-	triggerVariant = "outline",
-	align = "start",
-	className,
-}: {
-	issues: IssueChoice[];
-	excludeId?: string;
-	value: string | null;
-	onSelect: (issueId: string) => void;
-	triggerContent: ReactNode;
-	triggerLabel: string;
-	triggerClassName?: string;
-	triggerVariant?: "outline" | "ghost";
-	align?: "start" | "end";
-	className?: string;
-}) {
-	const [open, setOpen] = useState(false);
-	const [query, setQuery] = useState("");
-	const needle = query.trim().toLowerCase();
-	const options = issues
-		.filter((issue) => issue.id !== excludeId)
-		.filter(
-			(issue) =>
-				!needle ||
-				`#${issue.number} ${issue.title}`.toLowerCase().includes(needle),
-		)
-		.sort((a, b) => a.number - b.number);
-
-	function select(issueId: string) {
-		onSelect(issueId);
-		setOpen(false);
-		setQuery("");
-	}
-
-	return (
-		<div className={className}>
-			<Popover
-				open={open}
-				onOpenChange={(next) => {
-					setOpen(next);
-					if (next) setQuery("");
-				}}
-			>
-				<PopoverTrigger
-					render={
-						<Button
-							type="button"
-							variant={triggerVariant}
-							size="sm"
-							aria-label={triggerLabel}
-							className={triggerClassName}
-						/>
-					}
-				>
-					{triggerContent}
-				</PopoverTrigger>
-				<PopoverContent
-					align={align}
-					sideOffset={4}
-					className="w-72 max-w-[min(20rem,calc(100vw-2rem))] gap-0 p-0"
-				>
-					<Command shouldFilter={false} label={triggerLabel}>
-						<CommandInput
-							autoFocus
-							aria-label={m.issue_parent_search()}
-							placeholder={m.issue_parent_search()}
-							value={query}
-							onValueChange={setQuery}
-						/>
-						<CommandList>
-							<CommandEmpty>{m.issue_parent_none()}</CommandEmpty>
-							{options.map((issue) => (
-								<CommandItem
-									key={issue.id}
-									value={`#${issue.number} ${issue.title}`}
-									data-checked={issue.id === value || undefined}
-									className={cn(issue.id === value && "bg-muted")}
-									onSelect={() => select(issue.id)}
-								>
-									<span className="shrink-0 text-muted-foreground tabular-nums">
-										#{issue.number}
-									</span>
-									<span className="truncate">{issue.title}</span>
-								</CommandItem>
-							))}
-						</CommandList>
-						<p className="px-3 pb-2 text-[11px] text-muted-foreground">
-							{m.issue_parent_picker_hint()}
-						</p>
-					</Command>
-				</PopoverContent>
-			</Popover>
-		</div>
-	);
-}
-
-export type InitialIssueParent = {
-	id: string;
-	number: number;
-	title: string;
-	typeId: string;
-	priority: IssuePriority;
-};
-
 /** The compact Create issue composer: borderless title, Markdown description, property pills, Fields and footer. */
 export function IssueForm({
 	workspaceId,
@@ -631,11 +502,8 @@ export function IssueForm({
 	statuses,
 	typeFields,
 	members,
-	issues,
 	currentUserId,
 	templates = [],
-	initialParent,
-	stayOpenOnCreate = false,
 	onCreated,
 }: {
 	workspaceId: string;
@@ -643,27 +511,20 @@ export function IssueForm({
 	statuses: WorkspaceStatus[];
 	typeFields: TypeFields;
 	members: WorkspaceMember[];
-	issues: IssueListSummary[];
 	currentUserId: string;
 	templates?: IssueTemplate[];
-	initialParent?: InitialIssueParent;
-	/** Keep the composer open and reset it after creating, for adding several sub-issues in a row. */
-	stayOpenOnCreate?: boolean;
 	onCreated: (issueId: string) => void;
 }) {
 	const initialType =
 		types.find((type) => type.isDefault) ?? types[0] ?? undefined;
-	const [typeTouched, setTypeTouched] = useState(false);
-	const [priorityTouched, setPriorityTouched] = useState(false);
 	const form = useForm({
 		defaultValues: {
 			title: "",
 			body: "",
-			typeId: initialParent?.typeId ?? initialType?.id ?? "",
+			typeId: initialType?.id ?? "",
 			statusId: defaultStatusId(statuses),
-			priority: (initialParent?.priority ?? "normal") as IssuePriority,
+			priority: "normal" as IssuePriority,
 			due: "",
-			parentId: initialParent?.id ?? (null as string | null),
 			leadUserId: null as string | null,
 			templateId: null as string | null,
 			participantKeys: [] as string[],
@@ -682,7 +543,6 @@ export function IssueForm({
 							body: value.body || undefined,
 							statusId: value.statusId || undefined,
 							priority: value.priority,
-							parentId: value.parentId ?? undefined,
 							dueAt: value.due ? dueDateParam(value.due) : undefined,
 							participantIds: value.participantKeys.map((key) => {
 								const [actorKind, ...id] = key.split(":");
@@ -700,17 +560,7 @@ export function IssueForm({
 								: undefined,
 						}),
 				);
-				if (stayOpenOnCreate) {
-					formApi.reset();
-					setTypeTouched(false);
-					setPriorityTouched(false);
-					onCreated(created.issue.id);
-					requestAnimationFrame(() =>
-						document.getElementById("new-issue-title")?.focus(),
-					);
-				} else {
-					onCreated(created.issue.id);
-				}
+				onCreated(created.issue.id);
 			} catch (e) {
 				const message = issueErrorText(e);
 				const fieldErrors: Record<string, FormError> = {};
@@ -720,8 +570,7 @@ export function IssueForm({
 					else if (
 						key === "typeId" ||
 						key === "statusId" ||
-						key === "leadUserId" ||
-						key === "parentId"
+						key === "leadUserId"
 					)
 						fieldErrors[key] = { message };
 					else {
@@ -773,12 +622,10 @@ export function IssueForm({
 		const template =
 			id === NO_TEMPLATE ? null : templates.find((item) => item.id === id);
 		if (id !== NO_TEMPLATE && !template) return;
-		const defaultTypeId = initialParent?.typeId ?? initialType?.id ?? "";
-		const defaultPriority = initialParent?.priority ?? "normal";
 		const prefill = templateFormPrefill(template ?? null, {
-			defaultTypeId,
+			defaultTypeId: initialType?.id ?? "",
 			defaultStatusId: defaultStatusId(statuses),
-			defaultPriority,
+			defaultPriority: "normal",
 			types,
 			statuses,
 			typeFields,
@@ -792,27 +639,7 @@ export function IssueForm({
 			"values",
 			slotFormValues(typeFields[prefill.typeId] ?? [], prefill.values),
 		);
-		setTypeTouched(
-			prefill.templateId !== null && template?.typeId === prefill.typeId,
-		);
-		setPriorityTouched(
-			prefill.templateId !== null && template?.priority === prefill.priority,
-		);
 		form.setErrorMap({ onSubmit: { fields: {} } });
-	}
-
-	function chooseParent(nextParentId: string) {
-		const parent =
-			issues.find((issue) => issue.id === nextParentId) ??
-			(initialParent?.id === nextParentId ? initialParent : undefined);
-		form.setFieldValue("parentId", nextParentId);
-		if (!parent) return;
-		if (!typeTouched) {
-			form.setFieldValue("typeId", parent.typeId);
-			form.setFieldValue("values", {});
-			form.setErrorMap({ onSubmit: { fields: {} } });
-		}
-		if (!priorityTouched) form.setFieldValue("priority", parent.priority);
 	}
 
 	function submitOnModifierEnter(event: React.KeyboardEvent<HTMLFormElement>) {
@@ -972,7 +799,6 @@ export function IssueForm({
 									onValueChange={(value) => {
 										if (!value) return;
 										formField.handleChange(value);
-										setTypeTouched(true);
 										form.setFieldValue("values", {});
 										form.setErrorMap({ onSubmit: { fields: {} } });
 									}}
@@ -1051,7 +877,6 @@ export function IssueForm({
 									onValueChange={(value) => {
 										if (!value) return;
 										formField.handleChange(value as IssuePriority);
-										setPriorityTouched(true);
 									}}
 								>
 									<SelectTrigger
@@ -1265,60 +1090,6 @@ export function IssueForm({
 										</DropdownMenuContent>
 									</DropdownMenu>
 								</>
-							);
-						}}
-					</form.Field>
-
-					<form.Field name="parentId">
-						{(formField) => {
-							const parentId = formField.state.value;
-							const selectedParent = parentId
-								? (issues.find((issue) => issue.id === parentId) ??
-									(initialParent?.id === parentId ? initialParent : undefined))
-								: undefined;
-							return parentId && selectedParent ? (
-								<span className="inline-flex h-7 items-center gap-1 rounded-full border border-input bg-background pl-2.5 pr-1 text-xs shadow-xs">
-									<IssuePicker
-										issues={issues}
-										value={parentId}
-										onSelect={chooseParent}
-										triggerLabel={m.issue_parent_change()}
-										triggerVariant="ghost"
-										triggerClassName="h-6 gap-1 rounded-full px-0 text-xs font-normal shadow-none hover:bg-transparent"
-										triggerContent={
-											<>
-												<span className={pillLabelClass}>
-													{m.issue_parent()}
-												</span>
-												<span className="max-w-40 truncate">
-													#{selectedParent.number} {selectedParent.title}
-												</span>
-											</>
-										}
-									/>
-									<Button
-										type="button"
-										variant="ghost"
-										size="icon-xs"
-										className="rounded-full text-muted-foreground hover:text-foreground"
-										aria-label={m.issue_parent_clear()}
-										onClick={() => formField.handleChange(null)}
-									>
-										<XIcon />
-									</Button>
-								</span>
-							) : (
-								<IssuePicker
-									issues={issues}
-									value={null}
-									onSelect={chooseParent}
-									triggerLabel={m.issue_parent_add()}
-									triggerVariant="outline"
-									triggerClassName="h-7 gap-1 rounded-full px-2.5 text-xs font-normal shadow-xs"
-									triggerContent={
-										<span className={pillLabelClass}>{m.issue_parent()}</span>
-									}
-								/>
 							);
 						}}
 					</form.Field>

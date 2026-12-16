@@ -698,7 +698,6 @@ function WorkspaceView() {
 				statuses={statuses}
 				typeFields={typeFields}
 				members={members}
-				issues={issues}
 				currentUserId={user.id}
 				templates={templates}
 				onCreated={(issueId) => {

@@ -81,7 +81,6 @@ const issue = (
 	leadUserId: null,
 	priority: "normal",
 	dueAt: null,
-	parentId: null,
 	createdAt: "2026-01-01T00:00:00.000Z",
 	updatedAt: "2026-01-02T00:00:00.000Z",
 	type: {
@@ -96,8 +95,6 @@ const issue = (
 	lead: null,
 	participants: [],
 	linkCount: 0,
-	subIssueTotal: 0,
-	subIssueDone: 0,
 	...overrides,
 });
 

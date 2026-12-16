@@ -1,13 +1,7 @@
-import {
-	createFileRoute,
-	getRouteApi,
-	notFound,
-	useRouter,
-} from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { createFileRoute, getRouteApi, notFound } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueDetailView } from "#/components/IssueDetail";
-import { NewIssueDialog } from "#/components/NewIssueDialog";
 import { api, ok } from "#/lib/api";
 import {
 	filterIssues,
@@ -45,20 +39,10 @@ const workspaceRoute = getRouteApi("/_app/workspaces_/$workspaceId");
 
 function IssuePage() {
 	const { detail, comments } = Route.useLoaderData();
-	const {
-		workspace,
-		issues,
-		statuses,
-		members,
-		types,
-		typeFields,
-		views,
-		templates,
-	} = workspaceRoute.useLoaderData();
+	const { workspace, issues, statuses, members, types, typeFields, views } =
+		workspaceRoute.useLoaderData();
 	const search = workspaceRoute.useSearch();
 	const { user } = app.useRouteContext();
-	const router = useRouter();
-	const [addingSubIssue, setAddingSubIssue] = useState(false);
 	const canWrite =
 		workspace.state === "active" && workspace.myRole !== "viewer";
 	// the command menu acts on the Issue the overlay shows
@@ -98,7 +82,6 @@ function IssuePage() {
 				workspace={workspace}
 				detail={detail}
 				members={members}
-				issues={issues}
 				comments={comments}
 				issueOrder={issueOrder}
 				currentUserId={user.id}
@@ -106,30 +89,6 @@ function IssuePage() {
 				statuses={statuses}
 				types={types}
 				typeFields={typeFields}
-				onAddSubIssue={() => setAddingSubIssue(true)}
-			/>
-			<NewIssueDialog
-				open={canWrite && addingSubIssue}
-				onOpenChange={setAddingSubIssue}
-				workspaceId={workspace.id}
-				types={types}
-				statuses={statuses}
-				typeFields={typeFields}
-				members={members}
-				issues={issues}
-				currentUserId={user.id}
-				templates={templates}
-				initialParent={{
-					id: detail.issue.id,
-					number: detail.issue.number,
-					title: detail.issue.title,
-					typeId: detail.issue.typeId,
-					priority: detail.issue.priority,
-				}}
-				stayOpenOnCreate
-				onCreated={() => {
-					void router.invalidate();
-				}}
 			/>
 		</div>
 	);

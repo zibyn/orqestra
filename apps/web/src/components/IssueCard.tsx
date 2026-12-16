@@ -1,10 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import {
-	BotIcon,
-	LinkIcon,
-	ListTreeIcon,
-	MoreHorizontalIcon,
-} from "lucide-react";
+import { BotIcon, LinkIcon, MoreHorizontalIcon } from "lucide-react";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -29,28 +24,6 @@ import { cn } from "#/lib/utils";
 import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-/** A compact sub-issue progress badge: a tree icon and `done/total`. */
-export function SubIssueProgressBadge({
-	done,
-	total,
-}: {
-	done: number;
-	total: number;
-}) {
-	if (total <= 0) return null;
-	return (
-		<Badge
-			variant="outline"
-			title={m.issue_sub_issues_progress({ done, total })}
-		>
-			<ListTreeIcon />
-			<span className="tabular-nums">
-				{done}/{total}
-			</span>
-		</Badge>
-	);
-}
 
 /** The marker a Type shows on a card: its icon, or its first letter in its color. */
 export function TypeMark({ type }: { type: IssueListSummary["type"] }) {
@@ -118,10 +91,6 @@ export function IssueCard({
 					</span>
 				</div>
 				<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-					<SubIssueProgressBadge
-						done={issue.subIssueDone}
-						total={issue.subIssueTotal}
-					/>
 					{has("status") && (
 						<Badge variant="outline">{issue.status.name}</Badge>
 					)}

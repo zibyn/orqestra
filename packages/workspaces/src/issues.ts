@@ -34,13 +34,7 @@ import {
 import { recordAssignedAttentionIn } from "./attention.ts";
 import { resolveFieldValues } from "./fields.ts";
 import { requireMember, requireWriter, WorkspaceError } from "./index.ts";
-import {
-	issueRefColumns,
-	issueReference,
-	recordIssueEvent,
-	type Tx,
-} from "./issue-refs.ts";
-import { relationViewsForIssue } from "./relations.ts";
+import { recordIssueEvent, type Tx } from "./issue-refs.ts";
 import { defaultStatusId } from "./statuses.ts";
 
 /** An Issue as stored. */
@@ -56,7 +50,6 @@ export type CreateIssueInput = {
 	typeId?: string;
 	title: string;
 	body?: string;
-	parentId?: string;
 	statusId?: string;
 	participantIds?: IssueParticipantInput[];
 	leadUserId?: string | null;
@@ -69,7 +62,6 @@ export type UpdateIssueInput = {
 	typeId?: string;
 	title?: string;
 	body?: string;
-	parentId?: string | null;
 	leadUserId?: string | null;
 	priority?: IssuePriority;
 	dueAt?: Date | null;
@@ -118,8 +110,6 @@ export type IssueWithTypeAndStatus = WorkspaceIssue & {
 	lead: IssueLeadView | null;
 	participants: IssueParticipantView[];
 	linkCount: number;
-	subIssueTotal: number;
-	subIssueDone: number;
 };
 
 /** The optional human Lead of an Issue, as list and detail responses carry it. */
@@ -186,8 +176,6 @@ const MAX_TITLE = 200;
 const MAX_BODY = 20_000;
 const DEFAULT_MAX_ISSUES_PER_WORKSPACE = 500;
 const MAX_LIMIT = 100;
-const MAX_ISSUE_DEPTH = 8;
-const MAX_DIRECT_SUB_ISSUES = 100;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AT = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?$/;
@@ -389,97 +377,6 @@ async function requireParticipantMember(
 /** A query runner: the database, or a transaction. */
 type Executor = Pick<Tx, "select">;
 
-/** The parent Issue: missing is `not_found`, and another Workspace's is `invalid_parent`. */
-async function resolveParent(
-	tx: Executor,
-	workspaceId: string,
-	parentId: string,
-): Promise<WorkspaceIssue> {
-	const [row] = await tx.select().from(issue).where(eq(issue.id, parentId));
-	if (!row)
-		throw new WorkspaceError("Parent Issue not found", "parentId", "not_found");
-	if (row.workspaceId !== workspaceId)
-		throw new WorkspaceError(
-			"The parent Issue does not belong to this Workspace",
-			"parentId",
-			"invalid_parent",
-		);
-	return row;
-}
-
-/** Serializes hierarchy changes in one Workspace so concurrent moves and creates cannot race past the rules. */
-async function lockWorkspace(tx: Tx, workspaceId: string): Promise<void> {
-	await tx
-		.select({ id: workspace.id })
-		.from(workspace)
-		.where(eq(workspace.id, workspaceId))
-		.for("update");
-}
-
-/** Refuses a parent that is the Issue itself or a descendant, or a move past the depth limit. */
-async function validateParent(
-	tx: Tx,
-	workspaceId: string,
-	parentId: string,
-	movingIssueId?: string,
-): Promise<WorkspaceIssue> {
-	const parent = await resolveParent(tx, workspaceId, parentId);
-	const { rows: ancestors } = await tx.execute<{ id: string }>(sql`
-		with recursive up as (
-			select id, parent_id
-			from issue
-			where id = ${parent.id} and workspace_id = ${workspaceId}
-			union
-			select i.id, i.parent_id
-			from issue i
-			join up on i.id = up.parent_id
-		)
-		select id from up
-	`);
-	if (movingIssueId && ancestors.some((row) => row.id === movingIssueId))
-		throw new WorkspaceError(
-			"An Issue cannot become a sub-issue of itself or its descendant",
-			"parentId",
-			"parent_cycle",
-		);
-	let height = 1;
-	if (movingIssueId) {
-		const { rows } = await tx.execute<{ height: number }>(sql`
-			with recursive down as (
-				select id, 1::int as depth
-				from issue
-				where id = ${movingIssueId} and workspace_id = ${workspaceId}
-				union
-				select i.id, down.depth + 1
-				from issue i
-				join down on i.parent_id = down.id
-				where down.depth < ${MAX_ISSUE_DEPTH}
-			)
-			select coalesce(max(depth), 0)::int as height from down
-		`);
-		height = Number(rows[0]?.height ?? 1);
-	}
-	if (ancestors.length + height > MAX_ISSUE_DEPTH)
-		throw new WorkspaceError(
-			`Sub-issues can nest at most ${MAX_ISSUE_DEPTH} levels deep`,
-			"parentId",
-			"parent_depth",
-		);
-	const [{ count }] = await tx
-		.select({ count: sql<number>`count(*)::int` })
-		.from(issue)
-		.where(
-			and(eq(issue.workspaceId, workspaceId), eq(issue.parentId, parent.id)),
-		);
-	if (count >= MAX_DIRECT_SUB_ISSUES)
-		throw new WorkspaceError(
-			`An Issue can have at most ${MAX_DIRECT_SUB_ISSUES} direct sub-issues`,
-			"parentId",
-			"parent_limit",
-		);
-	return parent;
-}
-
 /** The Issue, refusing a missing or other-Workspace one as not found. */
 async function requireIssue(
 	tx: Executor,
@@ -597,20 +494,9 @@ export async function createIssueIn(
 	await requireWriter(actorKind, actorId, workspaceId);
 	const title = issueTitle(input.title);
 	const body = issueBody(input.body ?? "");
-	let parent: WorkspaceIssue | undefined;
-	if (input.parentId !== undefined) {
-		await lockWorkspace(tx, workspaceId);
-		parent = await validateParent(tx, workspaceId, input.parentId);
-	}
-	const priority = issuePriority(
-		input.priority ?? parent?.priority ?? "normal",
-	);
+	const priority = issuePriority(input.priority ?? "normal");
 	const dueAt = issueDueAt(input.dueAt);
-	const type = await resolveType(
-		tx,
-		workspaceId,
-		input.typeId ?? parent?.typeId,
-	);
+	const type = await resolveType(tx, workspaceId, input.typeId);
 	const statusId = await resolveStatus(tx, workspaceId, input.statusId);
 	const resolvedFields = await resolveFieldValues(type.id, input.fields ?? {});
 	const leadUserId = input.leadUserId ?? null;
@@ -659,7 +545,6 @@ export async function createIssueIn(
 		.values({
 			workspaceId,
 			number: counter.number,
-			parentId: parent?.id ?? null,
 			typeId: type.id,
 			title,
 			body,
@@ -682,7 +567,6 @@ export async function createIssueIn(
 			title,
 			typeId: type.id,
 			statusId,
-			...(parent ? { parentId: parent.id } : {}),
 		},
 	);
 	if (leadUserId !== null) {
@@ -829,21 +713,6 @@ export async function getIssue(
 			),
 		)
 		.orderBy(desc(link.createdAt), desc(link.id));
-	const subIssues = await db
-		.select(issueRefColumns)
-		.from(issue)
-		.innerJoin(issueType, eq(issueType.id, issue.typeId))
-		.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
-		.where(
-			and(
-				eq(issue.workspaceId, workspaceId),
-				eq(issue.parentId, issueRecordId),
-			),
-		)
-		.orderBy(asc(issue.number));
-	const parent = found.parentId
-		? await issueReference(db, workspaceId, found.parentId)
-		: null;
 	const [leadUser] = found.leadUserId
 		? await db
 				.select({ id: user.id, name: user.name, email: user.email })
@@ -857,7 +726,6 @@ export async function getIssue(
 				email: leadUser?.email ?? null,
 			}
 		: null;
-	const relations = await relationViewsForIssue(workspaceId, issueRecordId);
 	const [conv] = await db
 		.select({
 			id: conversation.id,
@@ -887,14 +755,6 @@ export async function getIssue(
 	return {
 		issue: found,
 		lead,
-		parent,
-		subIssues,
-		relations,
-		progress: {
-			total: subIssues.length,
-			done: subIssues.filter((subIssue) => subIssue.status.type === "done")
-				.length,
-		},
 		agentSummary,
 		type,
 		status,
@@ -938,7 +798,6 @@ export async function listIssues(
 			id: issue.id,
 			workspaceId: issue.workspaceId,
 			number: issue.number,
-			parentId: issue.parentId,
 			leadUserId: issue.leadUserId,
 			typeId: issue.typeId,
 			title: issue.title,
@@ -981,10 +840,6 @@ export async function listIssues(
 	const ids = page.map((row) => row.id);
 	const participantsByIssue = new Map<string, IssueParticipantView[]>();
 	const linkCountByIssue = new Map<string, number>();
-	const subIssueCountsByParent = new Map<
-		string,
-		{ total: number; done: number }
-	>();
 	if (ids.length) {
 		for (const { issueId, ...participant } of await participantsOf(db, ids)) {
 			const list = participantsByIssue.get(issueId);
@@ -1004,39 +859,20 @@ export async function listIssues(
 			.groupBy(link.subjectId);
 		for (const { issueId, count } of linkCounts)
 			linkCountByIssue.set(issueId, count);
-		const subIssueCounts = await db
-			.select({
-				parentId: issue.parentId,
-				total: sql<number>`count(*)::int`,
-				done: sql<number>`(count(*) filter (where ${issueStatus.type} = 'done'))::int`,
-			})
-			.from(issue)
-			.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
-			.where(
-				and(eq(issue.workspaceId, workspaceId), inArray(issue.parentId, ids)),
-			)
-			.groupBy(issue.parentId);
-		for (const { parentId, total, done } of subIssueCounts)
-			if (parentId) subIssueCountsByParent.set(parentId, { total, done });
 	}
 	const issues: IssueWithTypeAndStatus[] = page.map(
-		({ cursorAt: _cursorAt, leadName, leadEmail, ...row }) => {
-			const subIssueCounts = subIssueCountsByParent.get(row.id);
-			return {
-				...row,
-				lead: row.leadUserId
-					? {
-							id: row.leadUserId,
-							name: leadName ?? null,
-							email: leadEmail ?? null,
-						}
-					: null,
-				participants: participantsByIssue.get(row.id) ?? [],
-				linkCount: linkCountByIssue.get(row.id) ?? 0,
-				subIssueTotal: subIssueCounts?.total ?? 0,
-				subIssueDone: subIssueCounts?.done ?? 0,
-			};
-		},
+		({ cursorAt: _cursorAt, leadName, leadEmail, ...row }) => ({
+			...row,
+			lead: row.leadUserId
+				? {
+						id: row.leadUserId,
+						name: leadName ?? null,
+						email: leadEmail ?? null,
+					}
+				: null,
+			participants: participantsByIssue.get(row.id) ?? [],
+			linkCount: linkCountByIssue.get(row.id) ?? 0,
+		}),
 	);
 	return {
 		issues,
@@ -1060,15 +896,13 @@ export async function updateIssue(
 ): Promise<WorkspaceIssue> {
 	await requireWriter(actorKind, actorId, workspaceId);
 	return db.transaction(async (tx) => {
-		let current = await requireIssue(tx, workspaceId, issueId);
+		const current = await requireIssue(tx, workspaceId, issueId);
 		const changes: Partial<typeof issue.$inferInsert> = {};
 		if (input.title !== undefined) changes.title = issueTitle(input.title);
 		if (input.body !== undefined) changes.body = issueBody(input.body);
 		if (input.priority !== undefined)
 			changes.priority = issuePriority(input.priority);
 		if (input.dueAt !== undefined) changes.dueAt = issueDueAt(input.dueAt);
-		let parentChanged = false;
-		let nextParentId: string | null = null;
 		let leadChanged = false;
 		let nextLeadUserId: string | null = null;
 		if (input.leadUserId !== undefined) {
@@ -1079,37 +913,6 @@ export async function updateIssue(
 				changes.leadUserId = requested;
 				nextLeadUserId = requested;
 				leadChanged = true;
-			}
-		}
-		if (input.parentId !== undefined) {
-			const requested = input.parentId;
-			const requestedChange =
-				requested === null
-					? current.parentId !== null
-					: requested.toLowerCase() !== current.parentId;
-			if (requestedChange) {
-				await lockWorkspace(tx, workspaceId);
-				// another transaction may have moved the Issue while this one waited for the Workspace
-				current = await requireIssue(tx, workspaceId, current.id);
-				if (requested === null) {
-					if (current.parentId !== null) {
-						changes.parentId = null;
-						nextParentId = null;
-						parentChanged = true;
-					}
-				} else if (requested.toLowerCase() !== current.parentId) {
-					const parent = await validateParent(
-						tx,
-						workspaceId,
-						requested,
-						current.id,
-					);
-					if (parent.id !== current.parentId) {
-						changes.parentId = parent.id;
-						nextParentId = parent.id;
-						parentChanged = true;
-					}
-				}
 			}
 		}
 		const type =
@@ -1197,16 +1000,6 @@ export async function updateIssue(
 				"status_changed",
 				current.id,
 				{ from: current.statusId, to: changes.statusId },
-			);
-		if (parentChanged)
-			await recordIssueEvent(
-				tx,
-				workspaceId,
-				actorKind,
-				actorId,
-				"issue_parent_changed",
-				current.id,
-				{ from: current.parentId, to: nextParentId },
 			);
 		if (leadChanged) {
 			await recordIssueEvent(

@@ -87,10 +87,6 @@ export {
 	listLinks,
 	removeLink,
 } from "./links.ts";
-export {
-	addIssueRelation,
-	removeIssueRelation,
-} from "./relations.ts";
 export type {
 	SearchIssue,
 	SearchWorkspace,

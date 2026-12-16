@@ -91,12 +91,6 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 		issueId = await issue(1, "First");
 		relatedIssueId = await issue(2, "Second");
 		await client.query(
-			`insert into issue_relation
-			 (project_id, issue_id, related_issue_id, kind, created_by_kind, created_by_id)
-			 values ($1, $2, $3, 'blocks', 'user', 'owner-1')`,
-			[workspaceId, issueId, relatedIssueId],
-		);
-		await client.query(
 			`insert into field_definition (project_id, key, name, type)
 			 values ($1, 'owner', 'Owner', 'text')`,
 			[workspaceId],
@@ -225,7 +219,6 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 			"conversation",
 			"field_definition",
 			"issue",
-			"issue_relation",
 			"issue_status",
 			"issue_template",
 			"issue_type",
@@ -294,18 +287,16 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 		]);
 		const issueRows = await client.query(
 			`select i.number, i.title, i.workspace_id,
-			        r.related_issue_id, c.workspace_id as conversation_workspace_id
+			        c.workspace_id as conversation_workspace_id
 			 from issue i
-			 join issue_relation r on r.issue_id = i.id
 			 join conversation c on c.workspace_id = i.workspace_id
-			 order by i.number`,
+			 where i.number = 1`,
 		);
 		expect(issueRows.rows).toEqual([
 			{
 				number: 1,
 				title: "First",
 				workspace_id: workspaceId,
-				related_issue_id: relatedIssueId,
 				conversation_workspace_id: workspaceId,
 			},
 		]);

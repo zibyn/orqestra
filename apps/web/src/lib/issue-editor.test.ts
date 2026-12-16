@@ -30,7 +30,6 @@ const saved: IssueDraft = {
 	priority: "normal",
 	typeId: "type-bug",
 	due: "2026-01-01",
-	parentId: null,
 	fields: { notes: "a", points: 1, done: false },
 };
 
@@ -172,53 +171,6 @@ describe("issueSavePlan", () => {
 		).toEqual({ kind: "save", patch: { typeId: "type-task" } });
 	});
 
-	it("sends a parent set on an Issue without one", () => {
-		expect(
-			issueSavePlan(saved, { ...saved, parentId: "issue-parent" }, []),
-		).toEqual({ kind: "save", patch: { parentId: "issue-parent" } });
-	});
-
-	it("sends a changed parent", () => {
-		expect(
-			issueSavePlan(
-				{ ...saved, parentId: "issue-parent" },
-				{ ...saved, parentId: "issue-other" },
-				[],
-			),
-		).toEqual({ kind: "save", patch: { parentId: "issue-other" } });
-	});
-
-	it("sends a removed parent as null", () => {
-		expect(
-			issueSavePlan({ ...saved, parentId: "issue-parent" }, saved, []),
-		).toEqual({ kind: "save", patch: { parentId: null } });
-	});
-
-	it("does nothing when the parent is unchanged or still absent", () => {
-		expect(issueSavePlan(saved, { ...saved, parentId: null }, [])).toEqual({
-			kind: "noop",
-		});
-		expect(
-			issueSavePlan(
-				{ ...saved, parentId: "issue-parent" },
-				{ ...saved, parentId: "issue-parent" },
-				[],
-			),
-		).toEqual({ kind: "noop" });
-	});
-
-	it("does nothing after a parent change is reverted to the saved baseline", () => {
-		const baseline = { ...saved, parentId: "issue-parent" };
-		const changed = { ...baseline, parentId: "issue-other" };
-		expect(issueSavePlan(baseline, changed, [])).toEqual({
-			kind: "save",
-			patch: { parentId: "issue-other" },
-		});
-		expect(
-			issueSavePlan(baseline, { ...changed, parentId: baseline.parentId }, []),
-		).toEqual({ kind: "noop" });
-	});
-
 	it("does nothing when the draft matches the saved Issue", () => {
 		expect(
 			issueSavePlan(saved, { ...saved }, [
@@ -273,22 +225,6 @@ describe("editorDraft", () => {
 			due: "2026-01-01",
 			fields: { owner: "user:ada" },
 		});
-	});
-
-	it("reads the Issue's parent into the editor's draft", () => {
-		const detail = {
-			issue: {
-				title: "Ship it",
-				body: "First",
-				statusId: "status-todo",
-				priority: "normal",
-				dueAt: null,
-				parentId: "issue-parent",
-			},
-			type: { id: "type-bug" },
-			fields: [],
-		} as unknown as IssueDetail;
-		expect(editorDraft(detail, "UTC").parentId).toBe("issue-parent");
 	});
 
 	it("draws the due date on the clocks of the time zone given", () => {

@@ -42,7 +42,6 @@ const work = (id: string, roles: MyWorkTab[]): MyWorkItem => ({
 	workspaceId: "p1",
 	workspaceName: "Workspace",
 	number: 1,
-	parentId: null,
 	typeId: "t1",
 	title: `Issue ${id}`,
 	body: "",
@@ -66,8 +65,6 @@ const work = (id: string, roles: MyWorkTab[]): MyWorkItem => ({
 	lead: { id: "u1", name: "User", email: null },
 	participants: [],
 	linkCount: 0,
-	subIssueTotal: 0,
-	subIssueDone: 0,
 	roles,
 });
 
