@@ -374,15 +374,24 @@ describe("bash in a shared Integration Session", () => {
 		expect(o.calls).toContain(`deleteSecret ${secret}`);
 	});
 
-	it("cleans the shared Secret even after the Run's signal is aborted, with a signal of its own", async () => {
+	it("cleans the shared Secret even after the Run's signal is aborted, with a signal of its own that ends the cleanup", async () => {
 		const { o, as, stdout, serverId, server, connections } = await gitHost();
 		let deletedWith: AbortSignal | undefined;
+		let abortedAtCall: boolean | undefined;
 		const client: SandboxClient = {
 			...o.client,
-			deleteSecret: async (name, opts) => {
-				deletedWith = opts?.signal;
-				opts?.signal?.throwIfAborted();
-				return o.client.deleteSecret(name, opts);
+			deleteSecret: (_name, opts) => {
+				const signal = opts?.signal;
+				deletedWith = signal;
+				abortedAtCall = signal?.aborted;
+				if (!signal)
+					return Promise.reject(new Error("deleteSecret got no signal"));
+				// does not settle until its own signal gives up: never on its own
+				return new Promise<void>((_resolve, reject) => {
+					const abort = () => reject(signal.reason ?? new Error("aborted"));
+					if (signal.aborted) abort();
+					else signal.addEventListener("abort", abort, { once: true });
+				});
 			},
 		};
 		const m = memoryRun({
@@ -409,18 +418,21 @@ describe("bash in a shared Integration Session", () => {
 		}).find((t) => t.name === "bash") as AgentTool;
 		await stdout(bash, "true");
 		m.stop();
+		expect(m.run.signal.aborted).toBe(true);
 
-		const timeout = spyOn(AbortSignal, "timeout");
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		const started = Date.now();
 		try {
 			for (const cleanup of cleanups) await cleanup();
-			expect(timeout).toHaveBeenCalledWith(5_000);
 		} finally {
-			timeout.mockRestore();
+			errors.mockRestore();
 		}
+		expect(Date.now() - started).toBeLessThan(8_000);
 		expect(deletedWith).toBeInstanceOf(AbortSignal);
-		expect(deletedWith?.aborted).toBe(false);
-		expect(o.secrets.size).toBe(0);
-	});
+		expect(deletedWith).not.toBe(m.run.signal);
+		expect(abortedAtCall).toBe(false);
+		expect(deletedWith?.aborted).toBe(true);
+	}, 15_000);
 
 	it("logs and swallows a failed shared Secret cleanup", async () => {
 		const { o, as, stdout, serverId, server, connections } = await gitHost();
@@ -453,6 +465,88 @@ describe("bash in a shared Integration Session", () => {
 			for (const cleanup of cleanups)
 				await expect(cleanup()).resolves.toBeUndefined();
 			expect(errors).toHaveBeenCalled();
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
+	it("registers the shared Secret cleanup before the PUT, so a failed PUT is still cleaned up", async () => {
+		const { o, as, serverId, server, connections } = await gitHost();
+		const client: SandboxClient = {
+			...o.client,
+			putSecret: async () => {
+				const error = new Error("The operation was aborted.");
+				error.name = "AbortError";
+				throw error;
+			},
+		};
+		const run = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: client,
+			connections,
+			integration: {
+				kind: "github",
+				sessionId: "acme/web#16",
+				shared: true,
+			},
+		}).run;
+		const cleanups: (() => Promise<void>)[] = [];
+		const bash = sandboxTools(run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit: async () => ({
+				git,
+				token: "ghs_put_failed",
+				expiresAt: Date.now() + 3_600_000,
+			}),
+			onCleanup: (cleanup) => cleanups.push(cleanup),
+		}).find((t) => t.name === "bash") as AgentTool;
+		await expect(bash.execute("1", { command: "true" })).rejects.toThrow();
+		expect(cleanups).toHaveLength(1);
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			for (const cleanup of cleanups)
+				await expect(cleanup()).resolves.toBeUndefined();
+			// Orrery never got the PUT, so the delete answers 404, which is success
+			expect(errors).not.toHaveBeenCalled();
+		} finally {
+			errors.mockRestore();
+		}
+		expect(o.calls.some((c) => c.startsWith("deleteSecret "))).toBe(true);
+	});
+
+	it("treats a shared Secret that is already gone at cleanup as cleaned", async () => {
+		const { o, as, stdout, serverId, server, connections } = await gitHost();
+		const cleanups: (() => Promise<void>)[] = [];
+		const run = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: o.client,
+			connections,
+			integration: {
+				kind: "github",
+				sessionId: "acme/web#15",
+				shared: true,
+			},
+		}).run;
+		const bash = sandboxTools(run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit: async () => ({
+				git,
+				token: "ghs_already_gone",
+				expiresAt: Date.now() + 3_600_000,
+			}),
+			onCleanup: (cleanup) => cleanups.push(cleanup),
+		}).find((t) => t.name === "bash") as AgentTool;
+		await stdout(bash, "true");
+		o.secrets.clear();
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			for (const cleanup of cleanups)
+				await expect(cleanup()).resolves.toBeUndefined();
+			expect(errors).not.toHaveBeenCalled();
 		} finally {
 			errors.mockRestore();
 		}

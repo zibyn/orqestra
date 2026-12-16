@@ -197,6 +197,8 @@ async function deleteSecretBestEffort(client: SandboxClient, name: string) {
 			signal: AbortSignal.timeout(SECRET_CLEANUP_TIMEOUT_MS),
 		});
 	} catch (error) {
+		// already gone, such as a PUT that never reached Orrery
+		if (error instanceof OrreryError && error.status === 404) return;
 		console.error(`Deleting the Orrery Secret ${name} failed`, error);
 	}
 }
@@ -235,11 +237,11 @@ async function sharedGitCredentials(
 	}
 	const { git, token } = state.credential;
 	const secret = state.secret as string;
-	await putSecretOnce(client, secret, token, signal, state.written);
 	if (!state.cleanupRegistered && onCleanup) {
 		state.cleanupRegistered = true;
 		onCleanup(() => deleteSecretBestEffort(client, secret));
 	}
+	await putSecretOnce(client, secret, token, signal, state.written);
 	return gitSignIn([{ ...git, secret }]);
 }
 
