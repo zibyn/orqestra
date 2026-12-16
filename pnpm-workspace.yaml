@@ -13,3 +13,4 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@zibyn/polaris@0.1.3'
+  - '@zibyn/polaris@0.1.8'
