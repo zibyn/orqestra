@@ -80,13 +80,27 @@ async function rest(
 	return response.status === 204 ? null : response.json();
 }
 
+/** A PEM key with its lines as OpenSSL takes them: one pasted through a one-line field has its line breaks turned into spaces. */
+function pem(key: string) {
+	const begin = /-----BEGIN ([A-Z0-9 ]+)-----/.exec(key);
+	if (!begin) return key;
+	const header = begin[0];
+	const end = `-----END ${begin[1]}-----`;
+	const bodyStart = begin.index + header.length;
+	const endAt = key.indexOf(end, bodyStart);
+	if (endAt < 0) return key;
+	const body = key.slice(bodyStart, endAt).replace(/\s+/g, "");
+	const lines = body.match(/.{1,64}/g) ?? [];
+	return [header, ...lines, end].join("\n");
+}
+
 /** The app's own JWT (RS256), which GitHub takes for 10 minutes at most: issued a minute back and ended a minute early, for clock drift. */
 function appJwt({ appId, privateKey }: Credentials, now = Date.now()) {
 	const s = Math.floor(now / 1000);
 	const part = (o: object) =>
 		Buffer.from(JSON.stringify(o)).toString("base64url");
 	const unsigned = `${part({ alg: "RS256", typ: "JWT" })}.${part({ iat: s - 60, exp: s + 540, iss: appId })}`;
-	return `${unsigned}.${createSign("RSA-SHA256").update(unsigned).sign(privateKey, "base64url")}`;
+	return `${unsigned}.${createSign("RSA-SHA256").update(unsigned).sign(pem(privateKey), "base64url")}`;
 }
 
 const installation = ({ installationId }: Credentials) =>
@@ -144,6 +158,7 @@ export const github: WorkSource = {
 				label: "Private key",
 				hint: "The whole .pem file you generated.",
 				secret: true,
+				multiline: true,
 			},
 			{ name: "webhookSecret", label: "Webhook secret", secret: true },
 			{ name: "clientId", label: "Client ID", secret: false },

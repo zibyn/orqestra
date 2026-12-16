@@ -246,6 +246,8 @@ export type CredentialsInstall = {
 		hint?: string;
 		secret: boolean;
 		optional?: boolean;
+		/** A text area rather than a one-line field, for a value that spans lines such as a PEM key. */
+		multiline?: boolean;
 	}[];
 	/** The fields that are the app's OAuth client, which people authorize as themselves through; omitted: `clientId` and `clientSecret`. */
 	oauthClient?: { id: string; secret: string };

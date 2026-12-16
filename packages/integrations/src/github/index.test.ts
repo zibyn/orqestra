@@ -77,7 +77,20 @@ describe("github install", () => {
 		).rejects.toThrow(/401/);
 	});
 
-	it("registers the installation from GitHub's Setup URL, not from a field the Admin enters", () => {
+	it("takes the private key when pasted with its line breaks turned into spaces", async () => {
+		const gh = fakeGitHub();
+		const credentials = {
+			...gh.credentials,
+			privateKey: gh.credentials.privateKey.replace(/\n/g, " "),
+		};
+		const { accessToken } = await installToken(credentials, gh.fetch);
+		expect(gh.installationTokens.has(accessToken)).toBe(true);
+	});
+
+	it("gives the private key a text area, and keeps the installation off the Admin's form", () => {
+		expect(install.fields.find((f) => f.name === "privateKey")?.multiline).toBe(
+			true,
+		);
 		expect(install.fields.map((f) => f.name)).not.toContain("installationId");
 		expect(install.installationField).toBe("installationId");
 		const query = (params: Record<string, string>) =>

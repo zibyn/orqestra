@@ -314,15 +314,18 @@ export async function credentialsStatus(source: WorkSource) {
 	});
 	const stored = opened<Credentials>(row?.credentials);
 	return {
-		fields: fields.map(({ name, label, hint, secret, optional = false }) => ({
-			name,
-			label,
-			hint,
-			secret,
-			optional,
-			value: (!secret && stored?.[name]) || "",
-			readable: !!stored?.[name],
-		})),
+		fields: fields.map(
+			({ name, label, hint, secret, optional = false, multiline = false }) => ({
+				name,
+				label,
+				hint,
+				secret,
+				optional,
+				multiline,
+				value: (!secret && stored?.[name]) || "",
+				readable: !!stored?.[name],
+			}),
+		),
 		installation: row ? { workspace: stored ? row.workspace : null } : null,
 	};
 }
