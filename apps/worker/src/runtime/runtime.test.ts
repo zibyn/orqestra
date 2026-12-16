@@ -163,6 +163,32 @@ describe("runAgent", () => {
 		expect(m.titles).toEqual(["A greeting"]);
 	});
 
+	it("tells an Integration session's Agent that its final answer is posted as the app, not replied with tools", async () => {
+		let seen: Context | undefined;
+		script([
+			(context) => {
+				seen = context;
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("hi")),
+			turn: turn(),
+			integration: "github",
+		});
+		await runAgent(m.run, deps());
+		await titlesSettled();
+		const prompt =
+			(seen?.messages[0] as unknown as { content: string } | undefined)
+				?.content ?? "";
+		expect(prompt).toContain(
+			"Orqestra posts your final answer back into the Integration's thread as the app itself",
+		);
+		expect(prompt).toContain(
+			"Do not post comments, replies or messages there yourself",
+		);
+	});
+
 	it("titles a later Turn of a Conversation still without a title, and not one titled or renamed", async () => {
 		script([fauxAssistantMessage("again")]);
 		const later = memoryRun({

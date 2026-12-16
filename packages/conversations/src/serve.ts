@@ -6,7 +6,9 @@ import {
 	compaction,
 	conversation,
 	firing,
+	type IntegrationKind,
 	inbox,
+	integrationSession,
 	message,
 	projectMember,
 	subagent,
@@ -185,6 +187,8 @@ export type RunHandle = {
 		links: Awaited<ReturnType<typeof getIssue>>["links"];
 		activity: Awaited<ReturnType<typeof getIssue>>["activity"];
 	};
+	/** The Integration whose session the top-level Conversation is (GitHub, Linear, a chat, a mail thread); none for a personal Conversation. */
+	integration?: IntegrationKind;
 	/** The Scheduled Task whose Firing started the top-level Conversation, and that Firing; none otherwise. */
 	scheduledTaskId?: string;
 	firingId?: number;
@@ -605,6 +609,10 @@ async function open(
 		where: eq(compaction.conversationId, conversationId),
 		orderBy: desc(compaction.id),
 	});
+	const session = await db.query.integrationSession.findFirst({
+		where: eq(integrationSession.conversationId, conv.rootId),
+		columns: { kind: true },
+	});
 	const saved = () => emit({ type: "saved" });
 	const { incognito, unattended, projectId } = root;
 	const isThread = !!projectId;
@@ -726,6 +734,7 @@ async function open(
 					activity: issueView.activity,
 				}
 			: undefined,
+		integration: session?.kind,
 		scheduledTaskId: root.scheduledTaskId ?? undefined,
 		firingId: root.firingId,
 		previousReport:

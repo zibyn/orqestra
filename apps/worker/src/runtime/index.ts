@@ -421,6 +421,10 @@ async function reply(
 		const quiet = run.unattended && !sub ? quietTool() : undefined;
 		// an Issue's own Agent is told its Conversation and, when linked, its Issue
 		const threadBlock = await projectThreadPrompt(run);
+		// an Integration posts the Agent's final answer as the app itself: the Agent must not post replies under the User's identity
+		const integrationBlock = run.integration
+			? "\n\nThis Conversation is an Integration session: Orqestra posts your final answer back into the Integration's thread as the app itself, so write your reply as your final answer. Do not post comments, replies or messages there yourself with gh, the GitHub API or any other tool; use git and gh for repository work such as cloning, pushing and opening pull requests only."
+			: "";
 		// its Issue Tools go only to that top-level Agent, and only as far as its Member role allows
 		const context =
 			run.project && run.agentMember && !run.isSubagent
@@ -451,7 +455,8 @@ async function reply(
 								runMode: run.project.runMode,
 							})
 						: "") +
-					threadBlock,
+					threadBlock +
+					integrationBlock,
 				model: turn.model,
 				thinkingLevel: turn.thinking,
 				// every Tool call is a child of the Run's span
