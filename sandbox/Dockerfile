@@ -1,6 +1,5 @@
-# Orqestra's Sandbox: an Ubuntu 24.04 platform Snapshot plus git, gh and the Python packages Skills use.
-# `base` is that platform Snapshot; scripts/sandbox-snapshot.sh names it. It may be a bare ubuntu:24.04 without curl or git.
-FROM base
+# Orqestra's Sandbox: an Ubuntu 24.04 platform Template plus git, gh and the Python packages Skills use.
+# The platform builds this with `FROM base`, where `base` is the platform Template sent in the request by scripts/sandbox-template.sh. It may be a bare ubuntu:24.04 without curl or git.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git \
  && mkdir -p -m 755 /etc/apt/keyrings \
