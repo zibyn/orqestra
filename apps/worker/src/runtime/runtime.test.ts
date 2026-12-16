@@ -184,9 +184,16 @@ describe("runAgent", () => {
 		expect(prompt).toContain(
 			"Orqestra posts your final answer back into the Integration's thread as the app itself",
 		);
+		expect(prompt).toContain("so write your reply as your final answer");
 		expect(prompt).toContain(
-			"Do not post comments, replies or messages there yourself",
+			"Do not post replies or messages into that thread yourself with any tool",
 		);
+		expect(prompt).toContain(
+			"use tools for the work itself, such as repository or pull request operations",
+		);
+		// the guidance is for every Integration, not only GitHub
+		expect(prompt).not.toContain("GitHub");
+		expect(prompt).not.toMatch(/\bgh\b/i);
 	});
 
 	it("titles a later Turn of a Conversation still without a title, and not one titled or renamed", async () => {

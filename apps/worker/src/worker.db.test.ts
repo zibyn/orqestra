@@ -29,6 +29,7 @@ import {
 	commentEvent,
 	fakeComments,
 	fakeFeishu,
+	fakeGitHub,
 	fakeLinear,
 	memoryOrrery,
 } from "@orqestra/integrations/testing";
@@ -37,6 +38,7 @@ import {
 	fakeMcpServer,
 	memoryConnections,
 } from "@orqestra/mcp/testing";
+import { testMemoryService } from "@orqestra/memory/testing";
 import { zip } from "@orqestra/skills/test-zip";
 import { createPostgresBackend, Worker } from "bullmq";
 import { openToolbox } from "./runtime/toolbox.ts";
@@ -93,6 +95,7 @@ const {
 	MAX_QUOTED_BYTES,
 	MAX_SUBAGENTS_PER_USER_MESSAGE,
 } = await import("@orqestra/conversations");
+const { github: githubSource } = await import("@orqestra/integrations/github");
 const { linear: linearSource } = await import("@orqestra/integrations/linear");
 const { feishu: feishuSource, commentSessionEvent } = await import(
 	"@orqestra/integrations/feishu"
@@ -116,6 +119,10 @@ const telemetry = otelTelemetry(
 
 /** The Users' Connections to per-User OAuth MCP Servers, as the worker reads them. */
 const connections = memoryConnections();
+/** Where each User's Memories are kept; only the Integration Session authority tests turn it on. */
+let memoryService:
+	| Awaited<ReturnType<typeof testMemoryService>>["service"]
+	| undefined;
 const conversations = createConversations({
 	store,
 	capabilities: {
@@ -203,12 +210,16 @@ let slow = newSlow();
 /** Search answers with no results; the MCP Server `slow` is the fake one. */
 /** When set, `slow` is behind this authorization server, which answers at as.example.com. */
 let as: ReturnType<typeof fakeAuthorizationServer> | undefined;
+/** GitHub, which its app's installation, reactions and comments go to. */
+let gh = fakeGitHub();
 /** Linear, which the app posts its Agent Sessions' activities to. */
 let linear = fakeLinear();
 let feishu = fakeFeishu();
 let comments = fakeComments();
 const fetchFake = (async (input: string | URL, init?: RequestInit) => {
 	const host = new URL(String(input)).hostname;
+	if (host === "api.github.com" || host === "github.com")
+		return gh.fetch(input, init);
 	if (host === "api.linear.app") return linear.fetch(input, init);
 	if (host === "open.feishu.cn")
 		return String(input).includes("/drive/")
@@ -431,6 +442,7 @@ describe.skipIf(!url)(
 					},
 					fetch: fetchFake,
 					connections,
+					memoryService,
 					telemetry,
 					orqestraUrl: "https://orqestra.example/ignored-base-path",
 				},
@@ -1869,6 +1881,206 @@ describe.skipIf(!url)(
 					},
 				]);
 				expect(await conversations.list(userId)).toEqual([]);
+			});
+		});
+
+		describe("Integration Session execution authority", () => {
+			let memories: Awaited<ReturnType<typeof testMemoryService>> | undefined;
+			let defaultAgent: AgentDefinition | undefined;
+			let slowShared:
+				| Awaited<ReturnType<typeof config.current>>["mcpServers"][string]
+				| undefined;
+
+			beforeEach(async () => {
+				memories = await testMemoryService();
+				await memories.service.forUser(userId).update("prefs/language", {
+					description: "Replies in English",
+					body: "en",
+				});
+				memoryService = memories.service;
+				await stopWorker();
+				await start();
+				const loaded = await current();
+				defaultAgent = loaded.defaultAgent;
+				loaded.defaultAgent = mcpAgent;
+				slowShared = loaded.mcpServers.slow;
+				loaded.mcpServers.slow = { ...slowShared, auth: "oauth" };
+				as = fakeAuthorizationServer({ resource: slowShared.url });
+				as.accessTokens.add("u1-token");
+				as.refreshTokens.set("u1-refresh", "orqestra");
+				connections.connections.clear();
+				await connections.saveConnection(userId, "slow", {
+					tokens: {
+						access_token: "u1-token",
+						token_type: "Bearer",
+						refresh_token: "u1-refresh",
+						client_id: "orqestra",
+					},
+					issuer: "https://as.example.com",
+				});
+				gh = fakeGitHub();
+				feishu = fakeFeishu();
+				await db
+					.insert(user)
+					.values({ id: userId, name: "Uma", lastActiveAt: new Date() });
+			});
+
+			afterEach(async () => {
+				as = undefined;
+				connections.connections.clear();
+				if (defaultAgent) (await current()).defaultAgent = defaultAgent;
+				if (slowShared) (await current()).mcpServers.slow = slowShared;
+				memoryService = undefined;
+				await memories?.cleanup();
+			});
+
+			it("gives a shared Integration Session no per-User MCP Tool or personal Memory, and posts one App reply", async () => {
+				if (githubSource.install.mode !== "credentials") throw new Error();
+				const token = await githubSource.install.token?.(
+					gh.credentials,
+					gh.fetch,
+				);
+				if (!token) throw new Error("GitHub install has no token");
+				await db.insert(integrationInstallation).values({
+					kind: "github",
+					credentials: encryptSecret(JSON.stringify(gh.credentials)),
+					tokens: encryptSecret(JSON.stringify(token)),
+					workspace: "acme",
+				});
+				await db.insert(integrationAccount).values({
+					kind: "github",
+					externalId: "4242",
+					userId,
+					name: "octocat",
+				});
+				let seen: Context | undefined;
+				script({
+					parent: [
+						(context) => {
+							seen = context;
+							return fauxAssistantMessage("Fixed the login button.");
+						},
+					],
+				});
+				const slowBefore = slow.requests.length;
+				await queueEvent(githubSource, {
+					id: `${crypto.randomUUID()}/issues/comments/55`,
+					sessionId: "acme/web#7",
+					action: "prompted",
+					from: { id: "4242", name: "octocat" },
+					issue: {
+						identifier: "acme/web#7",
+						title: "Fix the login button",
+						description: "It does nothing on Safari.",
+						url: "https://github.com/acme/web/issues/7",
+					},
+					scope: "acme/web",
+					shared: true,
+					text: "fix it",
+					stop: false,
+				});
+				await waitFor(
+					async () => gh.comments,
+					(comments) => comments.length >= 1,
+				);
+				await new Promise((r) => setTimeout(r, 300));
+				// the worker is the single writer: one comment as the App
+				expect(gh.comments).toEqual([
+					{
+						repo: "acme/web",
+						number: 7,
+						body: "Fixed the login button.",
+					},
+				]);
+				const offered = (
+					seen?.messages[0] as
+						| { toolsAdded?: { name: string }[]; content?: string }
+						| undefined
+				)?.toolsAdded?.map((t) => t.name);
+				const prompt = String(
+					(seen?.messages[0] as { content?: unknown } | undefined)?.content ??
+						"",
+				);
+				expect(offered).toContain("search");
+				expect(offered ?? []).not.toContain("slow__crunch");
+				expect(offered ?? []).not.toContain("memory_read");
+				expect(offered ?? []).not.toContain("recall");
+				expect(prompt).not.toContain("memory_instructions");
+				expect(JSON.stringify(seen?.messages ?? [])).not.toContain(
+					"prefs/language",
+				);
+				expect(
+					slow.requests
+						.slice(slowBefore)
+						.some((r) => r.headers.get("authorization") === "Bearer u1-token"),
+				).toBe(false);
+			});
+
+			it("keeps the User's per-User MCP Tool and personal Memory for a private Feishu 1:1 Integration Session, posting as the app", async () => {
+				await db.insert(integrationInstallation).values({
+					kind: "feishu",
+					credentials: encryptSecret(
+						JSON.stringify({
+							appId: feishu.appId,
+							appSecret: feishu.appSecret,
+						}),
+					),
+					workspace: "Test tenant",
+				});
+				await db.insert(integrationAccount).values({
+					kind: "feishu",
+					externalId: "ou_uma",
+					userId,
+					name: "Uma",
+				});
+				let seen: Context | undefined;
+				script({
+					parent: [
+						(context) => {
+							seen = context;
+							return fauxAssistantMessage("Private reply");
+						},
+					],
+				});
+				await queueEvent(feishuSource, {
+					id: crypto.randomUUID(),
+					sessionId: "chat:oc_chat",
+					action: "prompted",
+					from: { id: "ou_uma", name: "Uma" },
+					issue: null,
+					scope: "oc_chat",
+					shared: false,
+					text: "hello",
+					stop: false,
+				});
+				await waitFor(
+					async () => feishu.messages,
+					(messages) => messages.length >= 1,
+				);
+				await new Promise((r) => setTimeout(r, 300));
+				expect(feishu.messages).toHaveLength(1);
+				expect(feishu.messages[0]).toMatchObject({
+					receiveIdType: "chat_id",
+					receiveId: "oc_chat",
+					msgType: "post",
+				});
+				expect(feishu.messages[0].content).toContain("Private reply");
+				const offered = (
+					seen?.messages[0] as
+						| { toolsAdded?: { name: string }[]; content?: string }
+						| undefined
+				)?.toolsAdded?.map((t) => t.name);
+				const prompt = String(
+					(seen?.messages[0] as { content?: unknown } | undefined)?.content ??
+						"",
+				);
+				expect(offered).toContain("slow__crunch");
+				expect(offered).toContain("memory_read");
+				expect(offered).toContain("recall");
+				expect(prompt).toContain("memory_instructions");
+				expect(JSON.stringify(seen?.messages ?? [])).toContain(
+					"prefs/language",
+				);
 			});
 		});
 
