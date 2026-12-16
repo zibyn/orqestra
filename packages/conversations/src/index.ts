@@ -186,7 +186,6 @@ export {
 	type WorkspaceDirectoryResult,
 	type WorkspaceFileEntry,
 	type WorkspaceTextFileResult,
-	workspaceSandbox,
 } from "./sandbox.ts";
 export type { SearchConversation } from "./search.ts";
 export { searchConversations } from "./search.ts";

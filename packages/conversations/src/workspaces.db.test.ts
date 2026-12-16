@@ -613,6 +613,42 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		);
 	});
 
+	it("claims the Workspace Sandbox once under its row lock when two Issue Conversations ask at once", async () => {
+		const o = memoryOrrery();
+		const provider = config.sandboxProvider as NonNullable<
+			typeof config.sandboxProvider
+		>;
+		let creates = 0;
+		const client: typeof o.client = {
+			...o.client,
+			createSandbox: async (request, options) => {
+				creates++;
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				return o.client.createSandbox(request, options);
+			},
+		};
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const first = await workspaceConversation("owner", workspaceId);
+		const second = await workspaceConversation("owner", workspaceId);
+		const { ensureSandbox } = await import("./index.ts");
+
+		const [a, b] = await Promise.all([
+			ensureSandbox(first, client, provider),
+			ensureSandbox(second, client, provider),
+		]);
+		expect(a.id).toBe(b.id);
+		expect(creates).toBe(1);
+		const [saved] = await db
+			.select({ sandboxId: schema.workspace.sandboxId })
+			.from(schema.workspace)
+			.where(eq(schema.workspace.id, workspaceId));
+		expect(saved.sandboxId).toBe(a.id);
+	});
+
 	it("deletes an Issue Conversation without deleting the Workspace Sandbox, keeps it on archive and deletes it on purge", async () => {
 		const o = memoryOrrery();
 		const provider = config.sandboxProvider as NonNullable<
@@ -789,9 +825,11 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			attachments: ["a.txt"],
 		});
 
-		expect(new TextDecoder().decode(o.files("sb1").get("uploads/a.txt"))).toBe(
-			"hello",
-		);
+		expect(
+			new TextDecoder().decode(
+				o.files("sb1").get(`uploads/${conversationId}/a.txt`),
+			),
+		).toBe("hello");
 		const [saved] = await db
 			.select({ sandboxId: schema.workspace.sandboxId })
 			.from(schema.workspace)
@@ -804,26 +842,105 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		expect(conv.sandboxId).toBeNull();
 	});
 
-	it("resolves an existing Workspace Sandbox without creating one", async () => {
+	it("keeps same-named attachments of two Issue Conversations apart in the shared Workspace Sandbox", async () => {
 		const o = memoryOrrery();
-		const provider = config.sandboxProvider as NonNullable<
-			typeof config.sandboxProvider
-		>;
+		const sandboxed = createConversations({
+			capabilities: {
+				...noMcpServerDeletes,
+				current: async () => config,
+				skillFiles: async () => [],
+			},
+			store: memoryStore().store,
+			orrery: () => o.client,
+		});
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		await addAgentMember("owner", workspaceId, {
 			agentId: "plain",
 			role: "editor",
 		});
-		const { ensureSandbox, workspaceSandbox } = await import("./index.ts");
-		expect(await workspaceSandbox(workspaceId, o.client)).toBeNull();
-		expect(o.calls).toEqual([]);
+		const issueOf = async (title: string) => {
+			const issue = await createIssue("user", "owner", workspaceId, { title });
+			const { conversationId } = await sandboxed.setIssueAgent(
+				"user",
+				"owner",
+				workspaceId,
+				issue.id,
+				{ agentId: "plain" },
+			);
+			return { issue, conversationId };
+		};
+		const first = await issueOf("First");
+		const second = await issueOf("Second");
+		const stream = (body: string) =>
+			new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode(body));
+					controller.close();
+				},
+			});
+		await sandboxed.upload(
+			"owner",
+			first.conversationId,
+			"report.pdf",
+			stream("one"),
+		);
+		await sandboxed.upload(
+			"owner",
+			second.conversationId,
+			"report.pdf",
+			stream("two"),
+		);
+		await sandboxed.sendIssueComment(
+			"user",
+			"owner",
+			workspaceId,
+			first.issue.id,
+			{
+				text: "first",
+				attachments: ["report.pdf"],
+			},
+		);
+		await sandboxed.sendIssueComment(
+			"user",
+			"owner",
+			workspaceId,
+			second.issue.id,
+			{ text: "second", attachments: ["report.pdf"] },
+		);
 
-		const id = await workspaceConversation("owner", workspaceId);
-		await ensureSandbox(id, o.client, provider);
-		expect(await workspaceSandbox(workspaceId, o.client)).toMatchObject({
-			id: "sb1",
-			state: "ready",
-		});
+		const commentOf = async (issueId: string) => {
+			const page = await sandboxed.listIssueComments(
+				"user",
+				"owner",
+				workspaceId,
+				issueId,
+			);
+			const comment = page.comments.at(-1);
+			if (!comment) throw new Error("missing comment");
+			return comment;
+		};
+		const one = await commentOf(first.issue.id);
+		const two = await commentOf(second.issue.id);
+		const [pathOne, pathTwo] = [
+			one.attachments[0].path,
+			two.attachments[0].path,
+		];
+		expect(pathOne).not.toBe(pathTwo);
+		const files = o.files("sb1");
+		const body = (path: string) =>
+			new TextDecoder().decode(files.get(path.slice("/workspace/".length)));
+		expect(body(pathOne)).toBe("one");
+		expect(body(pathTwo)).toBe("two");
+		const prompt = (comment: typeof one) =>
+			(
+				comment.message as {
+					content?: { type: string; text?: string }[];
+				}
+			).content?.find(
+				(part) => part.type === "text" && part.text?.includes("Attached files"),
+			)?.text;
+		expect(prompt(one)).toContain(pathOne);
+		expect(prompt(two)).toContain(pathTwo);
 	});
 });
 

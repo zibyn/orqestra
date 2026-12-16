@@ -15,9 +15,10 @@ const encoder = new TextEncoder();
 /** A Workspace whose Sandbox is ready and holds the files, by path relative to /workspace. */
 async function sandboxed(
 	files: Record<string, string | Uint8Array<ArrayBuffer>> = {},
+	exec?: NonNullable<Parameters<typeof memoryOrrery>[0]>["exec"],
 ) {
 	const workspaceId = await createWorkspace("owner", { name: "Paper" });
-	const o = memoryOrrery();
+	const o = memoryOrrery(exec ? { exec } : {});
 	const { id } = await o.client.createSandbox({ cpu: 1, memory: 1 });
 	await o.client.getSandbox(id, { waitFor: "ready" });
 	for (const [path, body] of Object.entries(files))
@@ -163,6 +164,39 @@ describe.skipIf(!url)("Workspace files (Postgres, Orrery fake)", () => {
 				name: "ConversationError",
 				code: "invalid_path",
 			});
+	});
+
+	it("refuses symlinks leading out of /workspace before listing or opening", async () => {
+		const links: Record<string, string> = {
+			"/workspace/leak": "/etc/passwd",
+			"/workspace/d": "/etc",
+		};
+		const { workspaceId, o } = await sandboxed(
+			{ leak: "secret", "d/secret.txt": "secret" },
+			(command) => {
+				const resolved =
+					links[command.match(/realpath -e -- '([^']*)'/)?.[1] ?? ""];
+				return resolved ? { stdout: resolved } : { exit_code: 1 };
+			},
+		);
+
+		await expect(
+			readWorkspaceFile(workspaceId, o.client, "/workspace/leak"),
+		).rejects.toMatchObject({
+			name: "ConversationError",
+			code: "invalid_path",
+		});
+		await expect(
+			listWorkspaceFiles(workspaceId, o.client, "/workspace/d"),
+		).rejects.toMatchObject({
+			name: "ConversationError",
+			code: "invalid_path",
+		});
+		expect(
+			o.calls.filter(
+				(call) => call.startsWith("openFile") || call.startsWith("listFiles"),
+			),
+		).toEqual([]);
 	});
 
 	it("caps previews at 100,000 bytes and marks them truncated", async () => {
