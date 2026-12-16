@@ -315,13 +315,13 @@ export async function credentialsStatus(source: WorkSource) {
 	const stored = opened<Credentials>(row?.credentials);
 	return {
 		fields: fields.map(
-			({ name, label, hint, secret, optional = false, multiline = false }) => ({
+			({ name, label, hint, secret, optional = false, multiline }) => ({
 				name,
 				label,
 				hint,
 				secret,
 				optional,
-				multiline,
+				...(multiline && { multiline }),
 				value: (!secret && stored?.[name]) || "",
 				readable: !!stored?.[name],
 			}),
