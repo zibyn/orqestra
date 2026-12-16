@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { frameEnd, OrreryError, orrery, testSandboxProvider } from "./index.ts";
+import { memoryOrrery } from "./testing.ts";
 
 type Sent = {
 	method: string;
@@ -50,7 +51,7 @@ describe("orrery client", () => {
 		const created = await client.createSandbox({
 			cpu: 2,
 			memory: 2 * 1024 ** 3,
-			snapshot: "skills",
+			template: "skills",
 		});
 		expect(created).toEqual(sandbox);
 		expect(fake.sent).toEqual([
@@ -58,9 +59,20 @@ describe("orrery client", () => {
 				method: "POST",
 				url: "http://orrery.internal/api/v1/sandboxes",
 				auth: "Bearer orr_1_s",
-				body: { cpu: 2, memory: 2147483648, snapshot: "skills" },
+				body: { cpu: 2, memory: 2147483648, template: "skills" },
 			},
 		]);
+	});
+
+	it("creates a Sandbox without a template when none is configured", async () => {
+		const fake = fakeOrrery(() => Response.json(sandbox, { status: 201 }));
+		const client = orrery({
+			url: "http://orrery.internal",
+			token: "orr_1_s",
+			fetch: fake.fetch,
+		});
+		await client.createSandbox({ cpu: 1, memory: 1024 });
+		expect(fake.sent.map((s) => s.body)).toEqual([{ cpu: 1, memory: 1024 }]);
 	});
 
 	it("starts, waits for and deletes a Sandbox", async () => {
@@ -155,6 +167,36 @@ describe("orrery client", () => {
 				},
 			},
 		]);
+	});
+
+	it("deletes a Secret, accepting 202 and surfacing a missing one as OrreryError", async () => {
+		const fake = fakeOrrery(() => new Response(null, { status: 202 }));
+		const client = orrery({ url: "http://o", token: "t", fetch: fake.fetch });
+		await expect(
+			client.deleteSecret("orq-git-github-abc"),
+		).resolves.toBeUndefined();
+		expect(fake.sent).toEqual([
+			{
+				method: "DELETE",
+				url: "http://o/api/v1/secrets/orq-git-github-abc",
+				auth: "Bearer t",
+				body: undefined,
+			},
+		]);
+		const missing = fakeOrrery(() =>
+			problem(404, "not_found", "no such secret"),
+		);
+		const missingClient = orrery({
+			url: "http://o",
+			token: "t",
+			fetch: missing.fetch,
+		});
+		await expect(
+			missingClient.deleteSecret("orq-git-github-abc"),
+		).rejects.toBeInstanceOf(OrreryError);
+		await expect(
+			missingClient.deleteSecret("orq-git-github-abc"),
+		).rejects.toMatchObject({ status: 404, code: "not_found" });
 	});
 
 	it("writes and reads Workspace files, and uploads a tar", async () => {
@@ -317,6 +359,20 @@ describe("orrery client", () => {
 		await expect(client.getSandbox("sb1")).rejects.toMatchObject({
 			name: "TimeoutError",
 		});
+	});
+});
+
+describe("memory orrery", () => {
+	it("records and deletes a Secret, and refuses a missing one as not_found", async () => {
+		const o = memoryOrrery();
+		await o.client.putSecret("s1", "v");
+		await o.client.deleteSecret("s1");
+		expect(o.secrets.has("s1")).toBe(false);
+		expect(o.calls).toEqual(["putSecret s1", "deleteSecret s1"]);
+		const error = await o.client.deleteSecret("s1").catch((e) => e);
+		expect(error).toBeInstanceOf(OrreryError);
+		expect(error).toMatchObject({ status: 404, code: "not_found" });
+		expect(o.calls.at(-1)).toBe("deleteSecret s1");
 	});
 });
 

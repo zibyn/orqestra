@@ -1698,8 +1698,8 @@ export const sandboxProvider = pgTable("sandbox_provider", {
 	url: text("url").notNull(),
 	// orrery API Token, encrypted with ORQESTRA_ENCRYPTION_KEY; never sent to the browser
 	token: text("token").notNull(),
-	// Snapshot name or SnapshotVersion id; null: orrery's default Platform Snapshot
-	snapshot: text("snapshot"),
+	// Template name or TemplateVersion id; null: orrery's default Platform Template
+	template: text("template"),
 	cpu: doublePrecision("cpu").notNull(),
 	// bytes
 	memory: bigint("memory", { mode: "number" }).notNull(),

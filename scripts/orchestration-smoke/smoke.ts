@@ -69,7 +69,7 @@ function devSandboxProvider() {
 	const { secret, url } = devSecret("select token from sandbox_provider", "Sandbox Provider token");
 	const out = Bun.spawnSync([
 		"docker", "exec", "orqestra-pg", "psql", url, "-tAc",
-		"select json_build_object('url', url, 'snapshot', coalesce(snapshot, ''), 'cpu', cpu, 'memory', memory) from sandbox_provider",
+		"select json_build_object('url', url, 'template', coalesce(template, ''), 'cpu', cpu, 'memory', memory) from sandbox_provider",
 	]);
 	return { ...JSON.parse(out.stdout.toString().trim()), token: secret };
 }

@@ -94,7 +94,7 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 		const orrery = {
 			url: "http://127.0.0.1:9",
 			token: "orr_1_s",
-			snapshot: "",
+			template: "",
 			cpu: 2,
 			memory: 2147483648,
 		};
@@ -115,20 +115,20 @@ describe.skipIf(!url)("@orqestra/tools writes (Postgres)", () => {
 			await tools.sandboxProvider.save({
 				...orrery,
 				token: "",
-				snapshot: "skills",
+				template: "skills",
 				cpu: 4,
 			});
 			expect(await tools.sandboxProvider.get()).toEqual({
 				url: "http://127.0.0.1:9",
 				tokenReadable: true,
-				snapshot: "skills",
+				template: "skills",
 				cpu: 4,
 				memory: 2147483648,
 			});
 			expect((await tools.current()).sandboxProvider).toEqual({
 				url: "http://127.0.0.1:9",
 				token: "orr_1_s",
-				snapshot: "skills",
+				template: "skills",
 				cpu: 4,
 				memory: 2147483648,
 			});

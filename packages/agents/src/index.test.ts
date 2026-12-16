@@ -157,7 +157,7 @@ describe("loadConfig", () => {
 		const orrery = {
 			url: "http://orrery.internal",
 			token: "orr_1_s",
-			snapshot: null,
+			template: null,
 			cpu: 2,
 			memory: 2147483648,
 		};

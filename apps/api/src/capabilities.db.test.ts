@@ -192,7 +192,7 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			await config.tools.sandboxProvider.save({
 				url: "http://127.0.0.1:9",
 				token: "orr_1_s",
-				snapshot: "",
+				template: "",
 				cpu: 2,
 				memory: 2147483648,
 			});
@@ -307,7 +307,7 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 		await config.tools.sandboxProvider.save({
 			url: "http://127.0.0.1:9",
 			token: "orr_1_s",
-			snapshot: "",
+			template: "",
 			cpu: 2,
 			memory: 2147483648,
 		});

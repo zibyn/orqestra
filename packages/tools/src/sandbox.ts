@@ -11,8 +11,8 @@ import {
 export interface SandboxProvider {
 	url: string;
 	token: string;
-	/** A Snapshot name or SnapshotVersion id; undefined uses orrery's default Platform Snapshot. */
-	snapshot?: string;
+	/** A Template name or TemplateVersion id; undefined uses orrery's default Platform Template. */
+	template?: string;
 	cpu: number;
 	/** Bytes. */
 	memory: number;
@@ -52,7 +52,7 @@ export async function readySandbox(
 			{
 				cpu: provider.cpu,
 				memory: provider.memory,
-				...(provider.snapshot && { snapshot: provider.snapshot }),
+				...(provider.template && { template: provider.template }),
 			},
 			{ signal },
 		);

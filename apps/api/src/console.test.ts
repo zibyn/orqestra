@@ -68,7 +68,7 @@ const endpoints: [string, string, unknown?][] = [
 	[
 		"POST",
 		"/api/sandbox-provider",
-		{ url: "https://x.test", snapshot: "", cpu: 1, memory: 1024 },
+		{ url: "https://x.test", template: "", cpu: 1, memory: 1024 },
 	],
 	["DELETE", "/api/sandbox-provider"],
 	["GET", "/api/document-parser"],

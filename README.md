@@ -143,7 +143,7 @@ Agent 可以调用 Search（搜索网页）和 Scrape（读取一个网页，返
 
 ### 配置 Sandbox Provider（orrery）
 
-Skill 的脚本在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行。Admin 在 `/console/sandbox` 填写 orrery 的 API 地址（不带 `/api/v1`）、API Token（加密保存、只写不读）、Snapshot（可选，留空用 orrery 默认的 Platform Snapshot），以及每个 Sandbox 的 CPU 和内存（默认 2 CPU、2 GiB）。最多配置一个；没有配置时所有 Skill 都不可用。保存时会用该 Token 请求一次 orrery 的 `GET /api/v1/users/me`，失败时显示原因（无法连接、Token 无效等），配置照常保存。所有 User 的 Sandbox 都在这个 Token 所属的 orrery User 下运行。
+Skill 的脚本在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行。Admin 在 `/console/sandbox` 填写 orrery 的 API 地址（不带 `/api/v1`）、API Token（加密保存、只写不读）、Template（可选，留空用 orrery 默认的 Platform Template），以及每个 Sandbox 的 CPU 和内存（默认 2 CPU、2 GiB）。最多配置一个；没有配置时所有 Skill 都不可用。保存时会用该 Token 请求一次 orrery 的 `GET /api/v1/users/me`，失败时显示原因（无法连接、Token 无效等），配置照常保存。所有 User 的 Sandbox 都在这个 Token 所属的 orrery User 下运行。
 
 **签发 API Token**：用一个专门给 Orqestra 用的 orrery User 登录 CLI，再签发一枚 `user` scope 的 Token（`read_only` 不能创建 Sandbox）。明文只显示这一次，形如 `orr_<id>_<secret>`：
 
@@ -152,13 +152,13 @@ orrery --api-url https://orrery.example.com login --username orqestra
 orrery token create --name orqestra --scope user
 ```
 
-**构建 Orqestra 的 Snapshot**：Orqestra 自己维护 Sandbox 的工具链，即 [`sandbox/Dockerfile`](sandbox/Dockerfile)：在 orrery 的一个 Ubuntu 24.04 平台 Snapshot 上装 git、GitHub CLI `gh` 和 Skill 常用的 Python 包（pypdf、openpyxl、python-docx、pandas）。平台 Snapshot 可以是 orrery 自带的 `ubuntu-24.04`（另有 Node 等），也可以是裸的 `ubuntu:24.04`。Skill 需要的其他工具也加在这里。用同一个 orrery User 的 Token 构建，脚本最后打印 Snapshot 名（默认 `orqestra`），把它填进 Snapshot：
+**构建 Orqestra 的 Template**：Orqestra 自己维护 Sandbox 的工具链，即 [`sandbox/Dockerfile`](sandbox/Dockerfile)：在 orrery 的一个 Ubuntu 24.04 平台 Template 上装 git、GitHub CLI `gh` 和 Skill 常用的 Python 包（pypdf、openpyxl、python-docx、pandas）。平台 Template 可以是 orrery 自带的 `ubuntu-24.04`（另有 Node 等），也可以是裸的 `ubuntu:24.04`。Skill 需要的其他工具也加在这里。Dockerfile 不含 `FROM` 行，脚本在构建请求里发送 `base`，由 orrery 拼成 `FROM base`。用同一个 orrery User 的 Token 构建，脚本最后打印 Template 名（默认 `orqestra`），把它填进 Template：
 
 ```bash
-ORRERY_URL=https://orrery.example.com ORRERY_TOKEN=orr_... scripts/sandbox-snapshot.sh
+ORRERY_URL=https://orrery.example.com ORRERY_TOKEN=orr_... scripts/sandbox-template.sh
 ```
 
-脚本需要 `curl` 和 `jq`。`SNAPSHOT` 改 Snapshot 名。`BASE` 是所基于的平台 Snapshot，默认 `ubuntu-24.04`（orrery `install.sh` 配的名字）；部署里的平台 Snapshot 叫别的名字时改它，`GET /api/v1/snapshots` 里 `owner_id` 为 null 的就是平台 Snapshot。再次运行即生成新版本，orrery 构建成功后自动把 current 指向它；新建的 Sandbox 使用 current 版本。
+脚本需要 `curl` 和 `jq`。`TEMPLATE` 改 Template 名。`BASE` 是所基于的平台 Template，默认 `ubuntu-24.04`（orrery `install.sh` 配的名字）；部署里的平台 Template 叫别的名字时改它，`GET /api/v1/templates` 里 `owner_id` 为 null 的就是平台 Template。再次运行即生成新版本，orrery 构建成功后自动把 current 指向它；新建的 Sandbox 使用 current 版本。
 
 ### 配置 Document Parser（MinerU）
 

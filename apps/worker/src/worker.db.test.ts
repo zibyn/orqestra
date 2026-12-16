@@ -1965,86 +1965,103 @@ describe.skipIf(!url)(
 						},
 					],
 				});
-				const slowBefore = slow.requests.length;
-				const execsBefore = orrery.execs.length;
-				await queueEvent(githubSource, {
-					id: `${crypto.randomUUID()}/issues/comments/55`,
-					sessionId: "acme/web#7",
-					action: "prompted",
-					from: { id: "4242", name: "octocat" },
-					issue: {
-						identifier: "acme/web#7",
-						title: "Fix the login button",
-						description: "It does nothing on Safari.",
-						url: "https://github.com/acme/web/issues/7",
-					},
-					scope: "acme/web",
-					shared: true,
-					text: "fix it",
-					stop: false,
-				});
-				await waitFor(
-					async () => gh.comments,
-					(comments) => comments.length >= 1,
-				);
-				await new Promise((r) => setTimeout(r, 300));
-				// the worker is the single writer: one comment as the App
-				expect(gh.comments).toEqual([
-					{
-						repo: "acme/web",
-						number: 7,
-						body: "Fixed the login button.",
-					},
-				]);
-				// the production resolver minted a repo-scoped App token and the Sandbox bash got it through an Orrery Secret
-				expect(gh.scopedTokenRequests).toEqual([
-					{
-						repositories: ["web"],
-						permissions: {
-							contents: "write",
-							pull_requests: "write",
-							issues: "read",
+				const putSecret = orrery.client.putSecret;
+				const written = new Map<string, string>();
+				orrery.client.putSecret = async (name, value, opts) => {
+					await putSecret(name, value, opts);
+					written.set(name, value);
+				};
+				try {
+					const slowBefore = slow.requests.length;
+					const execsBefore = orrery.execs.length;
+					await queueEvent(githubSource, {
+						id: `${crypto.randomUUID()}/issues/comments/55`,
+						sessionId: "acme/web#7",
+						action: "prompted",
+						from: { id: "4242", name: "octocat" },
+						issue: {
+							identifier: "acme/web#7",
+							title: "Fix the login button",
+							description: "It does nothing on Safari.",
+							url: "https://github.com/acme/web/issues/7",
 						},
-					},
-				]);
-				const bashExec = orrery.execs
-					.slice(execsBefore)
-					.find((e) => e.argv.at(-1)?.includes("printenv GH_TOKEN"));
-				expect(bashExec).toBeDefined();
-				const secret = bashExec?.secrets?.GH_TOKEN ?? "";
-				expect(secret).toMatch(/^orq-git-github-[0-9a-f]{16}$/);
-				const appToken = orrery.secrets.get(secret) ?? "";
-				expect(appToken).toStartWith("ghs_");
-				expect(appToken).not.toBe(token.accessToken);
-				expect(gh.installationTokens.has(appToken)).toBe(true);
-				expect(JSON.stringify(bashExec)).not.toContain(appToken);
-				expect(bashExec?.env).toEqual({
-					GIT_CONFIG_COUNT: "1",
-					GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
-					GIT_CONFIG_VALUE_0: `!f(){ printf '%s\\n' username=x-access-token "password=$GH_TOKEN"; }; f`,
-				});
-				const offered = (
-					seen?.messages[0] as
-						| { toolsAdded?: { name: string }[]; content?: string }
-						| undefined
-				)?.toolsAdded?.map((t) => t.name);
-				const prompt = String(
-					(seen?.messages[0] as { content?: unknown } | undefined)?.content ??
-						"",
-				);
-				expect(offered).toContain("search");
-				expect(offered ?? []).not.toContain("slow__crunch");
-				expect(offered ?? []).not.toContain("memory_read");
-				expect(offered ?? []).not.toContain("recall");
-				expect(prompt).not.toContain("memory_instructions");
-				expect(JSON.stringify(seen?.messages ?? [])).not.toContain(
-					"prefs/language",
-				);
-				expect(
-					slow.requests
-						.slice(slowBefore)
-						.some((r) => r.headers.get("authorization") === "Bearer u1-token"),
-				).toBe(false);
+						scope: "acme/web",
+						shared: true,
+						text: "fix it",
+						stop: false,
+					});
+					await waitFor(
+						async () => gh.comments,
+						(comments) => comments.length >= 1,
+					);
+					await new Promise((r) => setTimeout(r, 300));
+					// the worker is the single writer: one comment as the App
+					expect(gh.comments).toEqual([
+						{
+							repo: "acme/web",
+							number: 7,
+							body: "Fixed the login button.",
+						},
+					]);
+					// the production resolver minted a repo-scoped App token and the Sandbox bash got it through an Orrery Secret
+					expect(gh.scopedTokenRequests).toEqual([
+						{
+							repositories: ["web"],
+							permissions: {
+								contents: "write",
+								pull_requests: "write",
+								issues: "read",
+							},
+						},
+					]);
+					const bashExec = orrery.execs
+						.slice(execsBefore)
+						.find((e) => e.argv.at(-1)?.includes("printenv GH_TOKEN"));
+					expect(bashExec).toBeDefined();
+					const secret = bashExec?.secrets?.GH_TOKEN ?? "";
+					expect(secret).toMatch(/^orq-git-github-[0-9a-f]{16}$/);
+					const appToken = written.get(secret) ?? "";
+					expect(appToken).toStartWith("ghs_");
+					expect(appToken).not.toBe(token.accessToken);
+					expect(gh.installationTokens.has(appToken)).toBe(true);
+					expect(JSON.stringify(bashExec)).not.toContain(appToken);
+					await waitFor(
+						async () => orrery.secrets.has(secret),
+						(has) => !has,
+					);
+					expect(orrery.secrets.has(secret)).toBe(false);
+					expect(bashExec?.env).toEqual({
+						GIT_CONFIG_COUNT: "1",
+						GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
+						GIT_CONFIG_VALUE_0: `!f(){ printf '%s\\n' username=x-access-token "password=$GH_TOKEN"; }; f`,
+					});
+					const offered = (
+						seen?.messages[0] as
+							| { toolsAdded?: { name: string }[]; content?: string }
+							| undefined
+					)?.toolsAdded?.map((t) => t.name);
+					const prompt = String(
+						(seen?.messages[0] as { content?: unknown } | undefined)?.content ??
+							"",
+					);
+					expect(offered).toContain("search");
+					expect(offered ?? []).not.toContain("slow__crunch");
+					expect(offered ?? []).not.toContain("memory_read");
+					expect(offered ?? []).not.toContain("recall");
+					expect(prompt).not.toContain("memory_instructions");
+					expect(JSON.stringify(seen?.messages ?? [])).not.toContain(
+						"prefs/language",
+					);
+					expect(
+						slow.requests
+							.slice(slowBefore)
+							.some(
+								(r) => r.headers.get("authorization") === "Bearer u1-token",
+							),
+					).toBe(false);
+				} finally {
+					orrery.client.putSecret = putSecret;
+				}
 			});
 
 			it("keeps the User's per-User MCP Tool and personal Memory for a private Feishu 1:1 Integration Session, posting as the app", async () => {

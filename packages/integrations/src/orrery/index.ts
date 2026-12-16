@@ -124,6 +124,9 @@ export function orrery({
 		putSecret: async (name: string, value: string, o: Opts = {}) => {
 			await send("PUT", `/secrets/${id(name)}`, { json: { value }, ...o });
 		},
+		deleteSecret: async (name: string, o: Opts = {}) => {
+			await send("DELETE", `/secrets/${id(name)}`, o);
+		},
 
 		createSandbox: (request: CreateSandbox, o: Opts = {}) =>
 			json<Sandbox>("POST", "/sandboxes", { json: request, ...o }),

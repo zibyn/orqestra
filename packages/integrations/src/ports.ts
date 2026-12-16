@@ -57,7 +57,8 @@ export interface Sandbox {
 export interface CreateSandbox {
 	name?: string;
 	labels?: Record<string, string>;
-	snapshot?: string;
+	/** A Template name or TemplateVersion id; omitted: orrery's default Platform Template. */
+	template?: string;
 	cpu: number;
 	memory: number;
 	/** Seconds idle before orrery stops it; 0 never. orrery's default is 900. */
@@ -102,6 +103,8 @@ export interface SandboxClient {
 	me(o?: Opts): Promise<{ id: string; name: string }>;
 	/** Creates or overwrites a Secret of the API Token's User; orrery never gives its value back. */
 	putSecret(name: string, value: string, o?: Opts): Promise<void>;
+	/** Deletes a Secret of the API Token's User; `not_found` when it does not exist. */
+	deleteSecret(name: string, o?: Opts): Promise<void>;
 
 	/** Returns it `pending`; with no `workspace` orrery makes a temporary one, deleted with it. */
 	createSandbox(request: CreateSandbox, o?: Opts): Promise<Sandbox>;
