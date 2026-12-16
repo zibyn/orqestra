@@ -218,8 +218,6 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 			"conversation",
 			"field_definition",
 			"issue",
-			"issue_status",
-			"issue_template",
 			"issue_type",
 			"library_file",
 			"link",

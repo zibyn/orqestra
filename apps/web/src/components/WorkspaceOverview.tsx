@@ -26,7 +26,7 @@ import {
 } from "#/components/WorkspaceActivity";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import type { AgentRunStatus } from "#/lib/agents";
-import { memberLabel, statusTypeLabels } from "#/lib/issues";
+import { memberLabel, statusLabels } from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
 import {
 	type ActivityEvent,
@@ -41,7 +41,7 @@ import { getLocale } from "#/paraglide/runtime";
 export type WorkspaceIssueStats = {
 	total: number;
 	todo: number;
-	active: number;
+	doing: number;
 	done: number;
 	canceled: number;
 };
@@ -183,14 +183,14 @@ export function WorkspaceOverview({
 								{(
 									[
 										["todo", issueStats.todo],
-										["active", issueStats.active],
+										["doing", issueStats.doing],
 										["done", issueStats.done],
 										["canceled", issueStats.canceled],
 									] as const
 								).map(([type, count]) => (
 									<div key={type} className="rounded-lg border px-3 py-2">
 										<dt className="text-xs text-muted-foreground">
-											{statusTypeLabels[type]()}
+											{statusLabels[type]()}
 										</dt>
 										<dd className="text-lg font-semibold tabular-nums">
 											{count}

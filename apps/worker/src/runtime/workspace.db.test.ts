@@ -223,6 +223,30 @@ describeDb("Workspace Runs (Postgres)", () => {
 		);
 	});
 
+	it("exposes fixed Statuses on Issue tool schemas without Status ids, Lead, priority or due dates", async () => {
+		const context = await workspace();
+		const tools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "editor",
+			},
+			{} as IssueAssignments,
+			undefined,
+		);
+		const create = tools.find((tool) => tool.name === "issue_create");
+		const update = tools.find((tool) => tool.name === "issue_update");
+		if (!create || !update)
+			throw new Error("The Issue write Tools are missing");
+		for (const tool of [create, update]) {
+			const parameters = JSON.stringify(tool.parameters);
+			for (const status of ["todo", "doing", "done", "canceled"])
+				expect(parameters).toContain(`"${status}"`);
+			for (const key of ["statusId", "leadUserId", "lead", "priority", "dueAt"])
+				expect(parameters).not.toContain(key);
+		}
+	});
+
 	it("records assigned Attention for User Participants added by the Issue Tools", async () => {
 		const context = await workspace();
 		const tools = issueTools(

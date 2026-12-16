@@ -32,7 +32,6 @@ import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 const emptyHints: Record<MyWorkTab, () => string> = {
-	leading: m.my_work_empty_leading,
 	participating: m.my_work_empty_participating,
 	created: m.my_work_empty_created,
 	sponsored: m.my_work_empty_sponsored,
@@ -40,12 +39,11 @@ const emptyHints: Record<MyWorkTab, () => string> = {
 
 const myWorkDisplay: IssueDisplayProperty[] = [
 	"status",
-	"priority",
 	"participants",
 	"updated",
 ];
 
-/** The Issues the User leads, takes part in, created or a sponsored Agent works on, newest activity first. */
+/** The Issues the User takes part in, created or a sponsored Agent works on, newest activity first. */
 export function MyWorkView({
 	items,
 	counts,

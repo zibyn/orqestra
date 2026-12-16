@@ -27,7 +27,6 @@ import { Button } from "#/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
-import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import {
 	type CommentPage,
@@ -42,7 +41,6 @@ import {
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
-	dueDateParam,
 	type IssueDetail,
 	type IssueType,
 	issueAgentStatus,
@@ -50,7 +48,6 @@ import {
 	type TypeField,
 	type TypeFields,
 	type WorkspaceMember,
-	type WorkspaceStatus,
 } from "#/lib/issues";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
@@ -85,7 +82,6 @@ export function IssueDetailView({
 	issueOrder,
 	currentUserId,
 	canWrite,
-	statuses,
 	types,
 	typeFields,
 }: {
@@ -97,13 +93,11 @@ export function IssueDetailView({
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
-	statuses: WorkspaceStatus[];
 	types: IssueType[];
 	typeFields: TypeFields;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
-	const timeZone = useTimeZone();
 	const issue = detail.issue;
 	const overlayRef = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -112,14 +106,12 @@ export function IssueDetailView({
 	const [copied, setCopied] = useState(false);
 
 	const [draft, setDraftState] = useState<IssueDraft>(() =>
-		editorDraft(detail, timeZone),
+		editorDraft(detail),
 	);
 	const [saveState, setSaveState] = useState<SaveState>("idle");
 	const [saveError, setSaveError] = useState("");
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
 	const [missingFields, setMissingFields] = useState<TypeField[]>([]);
-	const [leadBusy, setLeadBusy] = useState(false);
-	const [leadError, setLeadError] = useState("");
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
 	const [agentBusy, setAgentBusy] = useState(false);
@@ -164,22 +156,14 @@ export function IssueDetailView({
 		(patch: IssuePatch, baseline: IssueDraft, keepType = false) => {
 			const current = draftRef.current;
 			const revert: Partial<IssueDraft> = {};
-			if (patch.statusId !== undefined && current.statusId === patch.statusId)
-				revert.statusId = baseline.statusId;
-			if (patch.priority !== undefined && current.priority === patch.priority)
-				revert.priority = baseline.priority;
+			if (patch.status !== undefined && current.status === patch.status)
+				revert.status = baseline.status;
 			if (
 				!keepType &&
 				patch.typeId !== undefined &&
 				current.typeId === patch.typeId
 			)
 				revert.typeId = baseline.typeId;
-			if (
-				patch.dueAt !== undefined &&
-				(dueDateParam(current.due)?.getTime() ?? null) ===
-					(patch.dueAt?.getTime() ?? null)
-			)
-				revert.due = baseline.due;
 			if (Object.keys(revert).length) updateDraft({ ...current, ...revert });
 		},
 		[updateDraft],
@@ -284,11 +268,11 @@ export function IssueDetailView({
 			typeFields[draftRef.current.typeId] ?? [],
 		);
 		if (plan.kind !== "noop") return;
-		const next = editorDraft(detail, timeZone);
+		const next = editorDraft(detail);
 		savedRef.current = next;
 		draftRef.current = next;
 		setDraftState(next);
-	}, [detail, typeFields, timeZone]);
+	}, [detail, typeFields]);
 
 	useEffect(
 		() => () => {
@@ -422,25 +406,6 @@ export function IssueDetailView({
 		} catch (e) {
 			setError(issueErrorText(e));
 			setBusy(false);
-		}
-	}
-
-	async function changeLead(leadUserId: string | null) {
-		if ((issue.leadUserId ?? null) === leadUserId) return;
-		setLeadBusy(true);
-		setLeadError("");
-		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspace.id })
-					.issues({ issueId: issue.id })
-					.patch({ leadUserId }),
-			);
-			await router.invalidate();
-		} catch (e) {
-			setLeadError(issueErrorText(e));
-		} finally {
-			setLeadBusy(false);
 		}
 	}
 
@@ -769,7 +734,6 @@ export function IssueDetailView({
 						detail={detail}
 						members={members}
 						agent={comments.agent}
-						statuses={statuses}
 						types={types}
 						fields={fields}
 						canWrite={canWrite}
@@ -789,9 +753,6 @@ export function IssueDetailView({
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
 						fieldsError={saveErrorTarget === "fields" ? saveError : ""}
 						missingFields={missingFields}
-						leadBusy={leadBusy}
-						leadError={leadError}
-						onLeadChange={(leadUserId) => void changeLead(leadUserId)}
 						agentStatus={agentStatus}
 						agentBusy={agentBusy}
 						agentError={agentError}

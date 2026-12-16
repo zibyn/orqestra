@@ -567,22 +567,11 @@ describe.skipIf(!url)(
 					field.id,
 					{ required: true },
 				);
-				const review = await workspaces.createStatus(
-					"user",
-					userId,
-					workspaceId,
-					{
-						name: "Review",
-						type: "active",
-					},
-				);
 				await workspaces.updateIssue("user", userId, workspaceId, issueId, {
 					typeId: type.id,
 					title: "Write the intro",
 					body: "Cover the background.",
-					statusId: review.id,
-					priority: "high",
-					dueAt: new Date("2026-02-01T00:00:00Z"),
+					status: "doing",
 					fields: { source: "arXiv" },
 				});
 				let prompt = "";
@@ -601,9 +590,9 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("Write the intro");
 				expect(prompt).toContain("Cover the background.");
 				expect(prompt).toContain("Research");
-				expect(prompt).toContain("Review");
-				expect(prompt).toContain("high");
-				expect(prompt).toContain("2026-02-01");
+				expect(prompt).toContain("Status: doing");
+				expect(prompt).not.toContain("Priority:");
+				expect(prompt).not.toContain("Due:");
 				expect(prompt).toContain("Source");
 				expect(prompt).toContain("arXiv");
 				expect(prompt).toContain("Faux");
@@ -699,7 +688,7 @@ describe.skipIf(!url)(
 					.map((content) => (content.type === "text" ? content.text : ""))
 					.join("");
 
-			it("creates and updates an Issue through a custom Type, its Fields and a Review Status, which a User may also move directly", async () => {
+			it("creates and updates an Issue through a custom Type, its Fields and the fixed Statuses", async () => {
 				const { workspaceId, threadId } = await fixture();
 				const type = await workspaces.createIssueType(
 					"user",
@@ -727,19 +716,6 @@ describe.skipIf(!url)(
 					field.id,
 					{ required: true },
 				);
-				const review = await workspaces.createStatus(
-					"user",
-					userId,
-					workspaceId,
-					{
-						name: "Review",
-						type: "active",
-					},
-				);
-				const done = (
-					await workspaces.listStatuses("user", userId, workspaceId)
-				).find((status) => status.name === "Done");
-				if (!done) throw new Error("no Done Status");
 
 				const created = await useTools(threadId, [
 					[
@@ -748,6 +724,7 @@ describe.skipIf(!url)(
 							typeId: type.id,
 							title: "Summarize the paper",
 							body: "One page.",
+							status: "doing",
 							fields: { source: "arXiv" },
 						},
 					],
@@ -761,16 +738,19 @@ describe.skipIf(!url)(
 					| undefined;
 				if (!details) throw new Error("The created Issue has no id");
 				const issueId = details.issueId;
-				await useTools(threadId, [
+				const updated = await useTools(threadId, [
 					[
 						"issue_update",
 						{
 							issueId,
 							fields: { source: "bioRxiv" },
-							statusId: review.id,
+							status: "done",
 						},
 					],
 				]);
+				expect(toolText(updated[0] as ToolResultMessage)).toContain(
+					"Status is now done",
+				);
 
 				const view = await workspaces.getIssue(
 					"user",
@@ -780,26 +760,37 @@ describe.skipIf(!url)(
 				);
 				expect(view.type.id).toBe(type.id);
 				expect(view.issue.title).toBe("Summarize the paper");
-				expect(view.status.name).toBe("Review");
+				expect(view.issue.status).toBe("done");
 				expect(view.fields.find((f) => f.key === "source")?.value).toBe(
 					"bioRxiv",
 				);
 
-				// Review is a normal Status: a User moves straight to Done, with no sign-off gate
 				await workspaces.changeStatus(
 					"user",
 					userId,
 					workspaceId,
 					issueId,
-					done.id,
+					"canceled",
 				);
 				expect(
 					(await workspaces.getIssue("user", userId, workspaceId, issueId))
-						.status.name,
-				).toBe("Done");
+						.issue.status,
+				).toBe("canceled");
+
+				// the tools refuse a Status outside the four fixed values
+				const invalid = await useTools(threadId, [
+					["issue_create", { title: "Bad status", status: "review" }],
+					["issue_update", { issueId, status: "review" }],
+				]);
+				expect(invalid[0]?.isError).toBe(true);
+				expect(invalid[1]?.isError).toBe(true);
+				expect(
+					(await workspaces.getIssue("user", userId, workspaceId, issueId))
+						.issue.status,
+				).toBe("canceled");
 			});
 
-			it("shows the Types, Fields, required flags, options and Statuses the form accepts", async () => {
+			it("shows the Types and Fields the form accepts, without custom Statuses", async () => {
 				const { workspaceId, threadId } = await fixture();
 				const type = await workspaces.createIssueType(
 					"user",
@@ -835,7 +826,8 @@ describe.skipIf(!url)(
 				expect(schema).toContain('"outcome"');
 				expect(schema).toContain('"required": true');
 				expect(schema).toContain('"accepted"');
-				expect(schema).toContain('"Todo"');
+				expect(schema).not.toContain('"statuses"');
+				expect(schema).not.toContain('"Review"');
 			});
 
 			it("adds and removes Issue Participants, and assigns the Issue to an Agent", async () => {
@@ -991,7 +983,7 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.status.name).toBe("Todo");
+				expect(view.issue.status).toBe("todo");
 			});
 
 			it("writes run_ended failed for a failed Run, and moves no Status", async () => {
@@ -1019,7 +1011,7 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.status.name).toBe("Todo");
+				expect(view.issue.status).toBe("todo");
 				expect(
 					view.activity.some((event) => event.kind === "status_changed"),
 				).toBe(false);
@@ -1049,7 +1041,7 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.status.name).toBe("Todo");
+				expect(view.issue.status).toBe("todo");
 				expect(
 					view.activity.some((event) => event.kind === "status_changed"),
 				).toBe(false);

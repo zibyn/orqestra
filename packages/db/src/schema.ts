@@ -137,11 +137,8 @@ export const workspaceMember = pgTable(
 	],
 );
 
-/** A Status's semantics: it starts the work, keeps it moving, finishes it, or drops it. */
-export type IssueStatusType = "todo" | "active" | "done" | "canceled";
-
-/** An Issue's priority. */
-export type IssuePriority = "low" | "normal" | "high" | "urgent";
+/** An Issue's fixed status: it starts the work, keeps it moving, finishes it, or drops it. */
+export type IssueStatus = "todo" | "doing" | "done" | "canceled";
 
 /** The controlled types a Workspace-defined Field may have. */
 export type FieldType =
@@ -156,35 +153,6 @@ export type FieldType =
 
 /** A select / multi_select Field's choice. */
 export type FieldOption = { id: string; label: string; color?: string };
-
-// A Workspace's Issue Statuses, managed by the Workspace itself
-export const issueStatus = pgTable(
-	"issue_status",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		workspaceId: uuid("workspace_id")
-			.notNull()
-			.references(() => workspace.id, { onDelete: "cascade" }),
-		name: text("name").notNull(),
-		type: text("type").$type<IssueStatusType>().notNull(),
-		position: integer("position").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		unique().on(table.workspaceId, table.name),
-		check(
-			"issue_status_type",
-			sql`${table.type} in ('todo', 'active', 'done', 'canceled')`,
-		),
-		check(
-			"issue_status_name_length",
-			sql`char_length(${table.name}) between 1 and 50`,
-		),
-		index("issue_status_workspace_idx").on(table.workspaceId, table.position),
-	],
-);
 
 // A Workspace's Issue Types; its default decides the Type of a new Issue
 export const issueType = pgTable(
@@ -275,27 +243,17 @@ export const issue = pgTable(
 			.references(() => workspace.id, { onDelete: "cascade" }),
 		// immutable, unique within its Workspace, shown as #N; never reused after deletion
 		number: integer("number").notNull(),
-		// the optional human Lead: a User Member of the Workspace, not a permission; null when none
-		leadUserId: text("lead_user_id"),
 		// no cascade: a Type in use cannot be deleted
 		typeId: uuid("type_id")
 			.notNull()
 			.references(() => issueType.id),
 		title: text("title").notNull(),
 		body: text("body").default("").notNull(),
-		// no cascade: a Status in use cannot be deleted
-		statusId: uuid("status_id")
-			.notNull()
-			.references(() => issueStatus.id),
+		status: text("status").$type<IssueStatus>().default("todo").notNull(),
 		createdByKind: text("created_by_kind")
 			.$type<WorkspaceMemberKind>()
 			.notNull(),
 		createdById: text("created_by_id").notNull(),
-		priority: text("priority")
-			.$type<IssuePriority>()
-			.default("normal")
-			.notNull(),
-		dueAt: timestamp("due_at", { withTimezone: true }),
 		createdAt: timestamp("created_at", { withTimezone: true })
 			.defaultNow()
 			.notNull(),
@@ -310,18 +268,17 @@ export const issue = pgTable(
 			sql`${table.createdByKind} in ('user', 'agent')`,
 		),
 		check(
-			"issue_priority",
-			sql`${table.priority} in ('low', 'normal', 'high', 'urgent')`,
+			"issue_status",
+			sql`${table.status} in ('todo', 'doing', 'done', 'canceled')`,
 		),
 		check(
 			"issue_title_length",
 			sql`char_length(${table.title}) between 1 and 200`,
 		),
 		check("issue_body_length", sql`char_length(${table.body}) <= 20000`),
-		index("issue_lead_idx").on(table.workspaceId, table.leadUserId),
 		index("issue_workspace_idx").on(
 			table.workspaceId,
-			table.statusId,
+			table.status,
 			table.updatedAt.desc(),
 			table.id.desc(),
 		),
@@ -399,7 +356,6 @@ export type WorkspaceEventKind =
 	| "issue_created"
 	| "issue_deleted"
 	| "status_changed"
-	| "issue_lead_changed"
 	| "issue_participant_added"
 	| "issue_participant_removed"
 	| "link_added"
@@ -805,7 +761,7 @@ export const workspaceEvent = pgTable(
 		check(
 			"workspace_event_kind",
 			sql`${table.kind} in (
-				'issue_created', 'issue_deleted', 'status_changed', 'issue_lead_changed',
+				'issue_created', 'issue_deleted', 'status_changed',
 				'issue_participant_added', 'issue_participant_removed',
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
@@ -863,70 +819,6 @@ export const workspaceAgentConfig = pgTable(
 		check(
 			"workspace_agent_config_allowed_skill_ids",
 			sql`${table.allowedSkillIds} is null or jsonb_typeof(${table.allowedSkillIds}) = 'array'`,
-		),
-	],
-);
-
-// A Workspace-defined prefill for new Issues: default Type, Status, priority, Field values and body
-export const issueTemplate = pgTable(
-	"issue_template",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		workspaceId: uuid("workspace_id")
-			.notNull()
-			.references(() => workspace.id, { onDelete: "cascade" }),
-		name: text("name").notNull(),
-		// a deleted Type or Status clears the template's reference rather than deleting the template
-		typeId: uuid("type_id").references(() => issueType.id, {
-			onDelete: "set null",
-		}),
-		statusId: uuid("status_id").references(() => issueStatus.id, {
-			onDelete: "set null",
-		}),
-		priority: text("priority").$type<IssuePriority>(),
-		// Field defaults keyed by Field key; keys of deleted Fields are ignored on apply
-		fieldValues: jsonb("field_values")
-			.$type<Record<string, unknown>>()
-			.default({})
-			.notNull(),
-		body: text("body").default("").notNull(),
-		position: integer("position").default(0).notNull(),
-		createdByKind: text("created_by_kind")
-			.$type<WorkspaceMemberKind>()
-			.notNull(),
-		createdById: text("created_by_id").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-		updatedAt: timestamp("updated_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		check(
-			"issue_template_name_length",
-			sql`char_length(${table.name}) between 1 and 60`,
-		),
-		check(
-			"issue_template_priority",
-			sql`${table.priority} is null or ${table.priority} in ('low', 'normal', 'high', 'urgent')`,
-		),
-		check(
-			"issue_template_body_length",
-			sql`char_length(${table.body}) <= 20000`,
-		),
-		check(
-			"issue_template_field_values_object",
-			sql`jsonb_typeof(${table.fieldValues}) = 'object'`,
-		),
-		check(
-			"issue_template_created_by_kind",
-			sql`${table.createdByKind} in ('user', 'agent')`,
-		),
-		index("issue_template_workspace_idx").on(
-			table.workspaceId,
-			table.position,
-			table.createdAt,
 		),
 	],
 );

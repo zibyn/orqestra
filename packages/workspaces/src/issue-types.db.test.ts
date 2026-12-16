@@ -6,9 +6,7 @@ if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { sql } = await import("drizzle-orm");
-const { addUserMember, createWorkspace, listStatuses } = await import(
-	"./index.ts"
-);
+const { addUserMember, createWorkspace } = await import("./index.ts");
 const { createIssueType, deleteIssueType, listIssueTypes, updateIssueType } =
 	await import("./issue-types.ts");
 
@@ -120,13 +118,11 @@ describe.skipIf(!url)("Workspace Issue Types (Postgres)", () => {
 			deleteIssueType("user", "owner", workspaceId, task.id),
 		).rejects.toMatchObject({ field: "typeId", code: "invalid_issue_type" });
 
-		const [, todo] = await listStatuses("user", "owner", workspaceId);
 		await db.insert(schema.issue).values({
 			workspaceId,
 			number: 1,
 			typeId: bug.id,
 			title: "Uses Bug",
-			statusId: todo.id,
 			createdByKind: "user",
 			createdById: "owner",
 		});

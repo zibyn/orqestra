@@ -5,7 +5,6 @@ import {
 	DEFAULT_MAX_COLLABORATORS_PER_WORKSPACE,
 	DEFAULT_MAX_WORKSPACES_PER_USER,
 	issue,
-	issueStatus,
 	issueType,
 	limits,
 	user,
@@ -27,8 +26,9 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { recordIssueEvent, type Tx } from "./issue-refs.ts";
+import type { Tx } from "./issue-refs.ts";
 
+export type { IssueStatus } from "@orqestra/db/schema";
 export type {
 	UpdateWorkspaceAgentConfigInput,
 	WorkspaceAgentConfig,
@@ -91,23 +91,6 @@ export type {
 	WorkspaceSearchResults,
 } from "./search.ts";
 export { searchWorkspace } from "./search.ts";
-export {
-	createStatus,
-	deleteStatus,
-	listStatuses,
-	updateStatus,
-} from "./statuses.ts";
-export type {
-	CreateIssueTemplateInput,
-	IssueTemplate,
-	UpdateIssueTemplateInput,
-} from "./templates.ts";
-export {
-	createIssueTemplate,
-	deleteIssueTemplate,
-	listIssueTemplates,
-	updateIssueTemplate,
-} from "./templates.ts";
 export type { WorkspaceMemberKind, WorkspaceRole };
 
 /** A request about a Workspace that may not be made as it stands; `field` and `code` say why, for the api's error body. */
@@ -282,26 +265,6 @@ export async function createWorkspace(
 			role: "owner",
 		});
 		const chinese = input.locale === "zh";
-		await tx.insert(issueStatus).values([
-			{
-				workspaceId: id,
-				name: chinese ? "待办" : "Todo",
-				type: "todo",
-				position: 0,
-			},
-			{
-				workspaceId: id,
-				name: chinese ? "进行中" : "Doing",
-				type: "active",
-				position: 1,
-			},
-			{
-				workspaceId: id,
-				name: chinese ? "已完成" : "Done",
-				type: "done",
-				position: 2,
-			},
-		]);
 		await tx.insert(issueType).values([
 			{
 				workspaceId: id,
@@ -340,11 +303,10 @@ export async function listWorkspaces(userId: string) {
 				issueCount: sql<number>`(
 					select count(*) from issue i where i.workspace_id = ${workspace.id}
 				)::int`,
-				/** Issues whose Status type is todo or active. */
+				/** Issues whose fixed Status is todo or doing. */
 				openIssueCount: sql<number>`(
 					select count(*) from issue i
-					join issue_status s on s.id = i.status_id
-					where i.workspace_id = ${workspace.id} and s.type in ('todo', 'active')
+					where i.workspace_id = ${workspace.id} and i.status in ('todo', 'doing')
 				)::int`,
 			})
 			.from(workspace)
@@ -374,7 +336,7 @@ type AdminWorkspace = {
 	conversationCount: number;
 	/** Every Issue, done and canceled included. */
 	issueCount: number;
-	/** Issues whose Status type is todo or active. */
+	/** Issues whose fixed Status is todo or doing. */
 	openIssueCount: number;
 	state: (typeof workspace.$inferSelect)["state"];
 	createdAt: Date;
@@ -412,8 +374,7 @@ export async function listWorkspacesForAdmin(): Promise<AdminWorkspace[]> {
 			)::int`,
 			openIssueCount: sql<number>`(
 				select count(*) from issue i
-				join issue_status s on s.id = i.status_id
-				where i.workspace_id = ${workspace.id} and s.type in ('todo', 'active')
+				where i.workspace_id = ${workspace.id} and i.status in ('todo', 'doing')
 			)::int`,
 		})
 		.from(workspace)
@@ -875,27 +836,6 @@ export async function removeMember(
 						eq(attention.userId, input.actorId),
 					),
 				);
-			// this User can no longer be the Lead of any Issue in the Workspace
-			const cleared = await tx
-				.update(issue)
-				.set({ leadUserId: null, updatedAt: new Date() })
-				.where(
-					and(
-						eq(issue.workspaceId, workspaceId),
-						eq(issue.leadUserId, input.actorId),
-					),
-				)
-				.returning({ id: issue.id });
-			for (const row of cleared)
-				await recordIssueEvent(
-					tx,
-					workspaceId,
-					"user",
-					ownerId,
-					"issue_lead_changed",
-					row.id,
-					{ previous: input.actorId, next: null },
-				);
 		}
 		await recordMemberEvent(
 			tx,
@@ -1345,16 +1285,16 @@ export const writableWorkspace = (
 		and pm.role in ('owner', 'editor') and p.state = 'active'
 )`;
 
-/** Exact Issue counts by Status type for the Overview. */
+/** Exact Issue counts by fixed Status for the Overview. */
 export type WorkspaceIssueStats = {
 	total: number;
 	todo: number;
-	active: number;
+	doing: number;
 	done: number;
 	canceled: number;
 };
 
-/** Counts a Workspace's Issues by Status type for any Member; a non-Member reads as not found. */
+/** Counts a Workspace's Issues by fixed Status for any Member; a non-Member reads as not found. */
 export async function getWorkspaceIssueStats(
 	userId: string,
 	workspaceId: string,
@@ -1362,22 +1302,21 @@ export async function getWorkspaceIssueStats(
 	await requireMember("user", userId, workspaceId);
 	const rows = await db
 		.select({
-			type: issueStatus.type,
+			status: issue.status,
 			count: sql<number>`count(*)::int`,
 		})
 		.from(issue)
-		.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
 		.where(eq(issue.workspaceId, workspaceId))
-		.groupBy(issueStatus.type);
+		.groupBy(issue.status);
 	const stats: WorkspaceIssueStats = {
 		total: 0,
 		todo: 0,
-		active: 0,
+		doing: 0,
 		done: 0,
 		canceled: 0,
 	};
 	for (const row of rows) {
-		stats[row.type] = row.count;
+		stats[row.status] = row.count;
 		stats.total += row.count;
 	}
 	return stats;

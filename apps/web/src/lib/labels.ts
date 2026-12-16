@@ -9,7 +9,6 @@ export const roleLabels: Record<"owner" | "editor" | "viewer", () => string> = {
 
 export const issuePropertyLabels: Record<IssueDisplayProperty, () => string> = {
 	status: m.issue_status,
-	priority: m.issue_priority,
 	participants: m.issue_participants,
 	links: m.board_links,
 	updated: m.board_updated,

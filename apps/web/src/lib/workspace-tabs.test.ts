@@ -82,10 +82,7 @@ describe("parseWorkspaceTab", () => {
 			tab: "settings",
 			section: "members",
 		});
-		expect(parseWorkspaceTab({ tab: "statuses" })).toEqual({
-			tab: "settings",
-			section: "statuses",
-		});
+		expect(parseWorkspaceTab({ tab: "statuses" })).toEqual({});
 		expect(parseWorkspaceTab({ tab: "settings", section: "brief" })).toEqual({
 			tab: "context",
 			context: "brief",

@@ -14,7 +14,6 @@ const EVENT_KINDS = new Set<WorkspaceEventKind>([
 	"issue_created",
 	"issue_deleted",
 	"status_changed",
-	"issue_lead_changed",
 	"issue_participant_added",
 	"issue_participant_removed",
 	"link_added",

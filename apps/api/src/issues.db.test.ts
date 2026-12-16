@@ -120,21 +120,16 @@ function app(user: User | null) {
 	};
 }
 
-/** A Workspace with Ada as Owner and a default Status and Type, with its ids. */
+/** A Workspace with Ada as Owner and its default Issue Types. */
 async function workspace(call: ReturnType<typeof app>) {
 	const workspaceId = (await call("POST", "/api/workspaces", { name: "Paper" }))
 		.body.id as string;
-	const statuses = (
-		await call("GET", `/api/workspaces/${workspaceId}/statuses`)
-	).body as { id: string; name: string; type: string }[];
 	const types = (
 		await call("GET", `/api/workspaces/${workspaceId}/issue-types`)
 	).body as { id: string; name: string; isDefault: boolean }[];
 	return {
 		workspaceId,
-		statuses,
 		types,
-		todo: statuses.find((s) => s.type === "todo") as { id: string },
 		task: types.find((t) => t.isDefault) as { id: string },
 		bug: types.find((t) => t.name === "Bug") as { id: string },
 	};
@@ -153,120 +148,126 @@ describe.skipIf(!url)("Issues through the api", () => {
 		await seedGeneralAgent(db);
 	});
 
-	it("manages Statuses and moves an Issue through a custom Review Status", async () => {
+	it("uses fixed Issue Statuses and has no Status or Template endpoints", async () => {
 		await addUser(ada);
-		await addUser(bob);
 		const call = app(ada);
-		const { workspaceId, todo } = await workspace(call);
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "viewer",
-		});
-
-		const review = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/statuses`,
-			{
-				name: "Review",
-				type: "active",
-				position: 3,
-			},
-		);
-		expect(review.status).toBe(200);
-		const reviewId = review.body.id as string;
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/statuses`)).body,
-		).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					id: reviewId,
-					name: "Review",
-					type: "active",
-				}),
-			]),
-		);
+		const { workspaceId } = await workspace(call);
 
 		const issueId = (
 			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Review me",
+				priority: "urgent",
+				leadUserId: "ada",
+				dueAt: "2026-02-01T00:00:00Z",
+				statusId: "00000000-0000-0000-0000-000000000000",
 			})
 		).body.issue.id as string;
+		const created = await call(
+			"GET",
+			`/api/workspaces/${workspaceId}/issues/${issueId}`,
+		);
+		expect(created.body.issue).toMatchObject({
+			id: issueId,
+			status: "todo",
+			title: "Review me",
+		});
+		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
+			expect(created.body.issue).not.toHaveProperty(key);
+		expect(created.body).not.toHaveProperty("status");
+		expect(created.body).not.toHaveProperty("lead");
+
 		const moved = await call(
 			"PATCH",
 			`/api/workspaces/${workspaceId}/issues/${issueId}`,
-			{ statusId: reviewId },
+			{ status: "doing" },
 		);
 		expect(moved).toMatchObject({
 			status: 200,
 			body: {
-				status: { id: reviewId, name: "Review" },
+				issue: { status: "doing" },
 				activity: expect.arrayContaining([
-					expect.objectContaining({ kind: "status_changed" }),
+					expect.objectContaining({
+						kind: "status_changed",
+						payload: { from: "todo", to: "doing" },
+					}),
 				]),
 			},
 		});
-		// a Status still used by an Issue cannot be deleted
-		expect(
-			await call(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/statuses/${reviewId}`,
-			),
-		).toEqual({
-			status: 409,
-			body: { errors: { statusId: { code: "status_in_use" } } },
-		});
-		// one from another Workspace is not a Status of this one
-		const other = await workspace(call);
+		for (const status of ["todo", "doing", "done", "canceled"]) {
+			const response = await call(
+				"PATCH",
+				`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				{ status },
+			);
+			expect(response.status).toBe(200);
+			expect(response.body.issue.status).toBe(status);
+		}
 		expect(
 			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
-				statusId: other.todo.id,
+				status: "active",
 			}),
 		).toEqual({
 			status: 422,
-			body: { errors: { statusId: { code: "invalid_status" } } },
+			body: { errors: { status: { code: "invalid_status" } } },
 		});
-		const unused = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/statuses`,
-			{
-				name: "Won't do",
-				type: "canceled",
-			},
-		);
 		expect(
-			(
-				await call(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/statuses/${unused.body.id}`,
-				)
-			).status,
-		).toBe(200);
-		// a Viewer cannot manage Statuses, a non-Member reads the Workspace as missing
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Bad status",
+				status: "active",
+			}),
+		).toEqual({
+			status: 422,
+			body: { errors: { status: { code: "invalid_status" } } },
+		});
 		expect(
-			(
-				await app(bob)("POST", `/api/workspaces/${workspaceId}/statuses`, {
-					name: "Nope",
-					type: "todo",
-				})
-			).status,
-		).toBe(403);
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=done`))
+				.body.issues,
+		).toEqual([]);
 		expect(
-			(await app(cara)("GET", `/api/workspaces/${workspaceId}/statuses`))
-				.status,
-		).toBe(404);
-		// archived Workspaces are read-only
-		await call("POST", `/api/workspaces/${workspaceId}/archive`);
-		expect(
-			(
-				await call("POST", `/api/workspaces/${workspaceId}/statuses`, {
-					name: "Late",
-					type: "todo",
-				})
-			).status,
-		).toBe(409);
-		// the default Status is still there
-		expect(typeof todo.id).toBe("string");
+			await call("GET", `/api/workspaces/${workspaceId}/issues?status=active`),
+		).toEqual({
+			status: 422,
+			body: { errors: { status: { code: "invalid_status" } } },
+		});
+
+		// the custom Status and Template routes are gone
+		for (const [method, path, body] of [
+			["GET", `/api/workspaces/${workspaceId}/statuses`, undefined],
+			[
+				"POST",
+				`/api/workspaces/${workspaceId}/statuses`,
+				{ name: "Review", type: "active" },
+			],
+			[
+				"PATCH",
+				`/api/workspaces/${workspaceId}/statuses/00000000-0000-0000-0000-000000000000`,
+				{ name: "Nope" },
+			],
+			[
+				"DELETE",
+				`/api/workspaces/${workspaceId}/statuses/00000000-0000-0000-0000-000000000000`,
+				undefined,
+			],
+			["GET", `/api/workspaces/${workspaceId}/issue-templates`, undefined],
+			[
+				"POST",
+				`/api/workspaces/${workspaceId}/issue-templates`,
+				{ name: "Crash" },
+			],
+			[
+				"PATCH",
+				`/api/workspaces/${workspaceId}/issue-templates/00000000-0000-0000-0000-000000000000`,
+				{ name: "Nope" },
+			],
+			[
+				"DELETE",
+				`/api/workspaces/${workspaceId}/issue-templates/00000000-0000-0000-0000-000000000000`,
+				undefined,
+			],
+		] as const)
+			expect(await call(method, path, body), `${method} ${path}`).toMatchObject(
+				{ status: 404 },
+			);
 	});
 
 	it("manages Issue Types and Fields, refusing to strand stored values", async () => {
@@ -573,185 +574,10 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toMatchObject({ issues: [expect.objectContaining({ number: 1 })] });
 	});
 
-	it("sets, clears and returns an Issue's Lead through the api", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		await addUser(cara);
-		await addUser({
-			id: "dave",
-			name: "Dave",
-			email: "dave@x.io",
-			admin: false,
-		});
-		await addAgentRow("faux", "Faux");
-		const call = app(ada);
-		const { workspaceId } = await workspace(call);
-		for (const [email, role] of [
-			["bob@x.io", "editor"],
-			["cara@x.io", "viewer"],
-		] as const)
-			expect(
-				(
-					await call("POST", `/api/workspaces/${workspaceId}/members`, {
-						kind: "user",
-						email,
-						role,
-					})
-				).status,
-			).toBe(200);
-		expect(
-			(
-				await call("POST", `/api/workspaces/${workspaceId}/members`, {
-					kind: "agent",
-					agentId: "faux",
-					role: "editor",
-				})
-			).status,
-		).toBe(200);
-
-		const created = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues`,
-			{
-				title: "Led from the start",
-				leadUserId: "bob",
-			},
-		);
-		expect(created).toMatchObject({
-			status: 200,
-			body: {
-				issue: { leadUserId: "bob" },
-				lead: { id: "bob", name: "Bob", email: "bob@x.io" },
-			},
-		});
-		const issueId = created.body.issue.id as string;
-		expect(created.body.activity).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					kind: "issue_lead_changed",
-					subjectKind: "issue",
-					subjectId: issueId,
-					payload: { previous: null, next: "bob" },
-				}),
-			]),
-		);
-		expect((await app(bob)("GET", "/api/inbox")).body.items).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					reason: "assigned",
-					subjectKind: "issue",
-					subjectId: issueId,
-				}),
-			]),
-		);
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues`)).body.issues,
-		).toEqual([
-			expect.objectContaining({
-				id: issueId,
-				leadUserId: "bob",
-				lead: { id: "bob", name: "Bob", email: "bob@x.io" },
-			}),
-		]);
-
-		const cleared = await call(
-			"PATCH",
-			`/api/workspaces/${workspaceId}/issues/${issueId}`,
-			{ leadUserId: null },
-		);
-		expect(cleared).toMatchObject({
-			status: 200,
-			body: {
-				issue: { leadUserId: null },
-				lead: null,
-			},
-		});
-		expect(
-			cleared.body.activity
-				.filter(
-					(event: { kind: string }) => event.kind === "issue_lead_changed",
-				)
-				.map((event: { payload: unknown }) => event.payload),
-		).toEqual([
-			{ previous: null, next: "bob" },
-			{ previous: "bob", next: null },
-		]);
-
-		// only User Members may be the Lead
-		for (const leadUserId of ["faux", "dave"]) {
-			const refused = await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues`,
-				{
-					title: "Bad lead",
-					leadUserId,
-				},
-			);
-			expect(refused).toEqual({
-				status: 422,
-				body: { errors: { leadUserId: { code: "lead_invalid" } } },
-			});
-			expect(
-				await call(
-					"PATCH",
-					`/api/workspaces/${workspaceId}/issues/${issueId}`,
-					{
-						leadUserId,
-					},
-				),
-			).toEqual({
-				status: 422,
-				body: { errors: { leadUserId: { code: "lead_invalid" } } },
-			});
-		}
-
-		// a Viewer writes no Lead; an archived Workspace is read-only
-		const viewer = app(cara);
-		expect(
-			await viewer("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "No",
-				leadUserId: "bob",
-			}),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		expect(
-			await viewer(
-				"PATCH",
-				`/api/workspaces/${workspaceId}/issues/${issueId}`,
-				{
-					leadUserId: "bob",
-				},
-			),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		await call("POST", `/api/workspaces/${workspaceId}/archive`);
-		expect(
-			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
-				leadUserId: "bob",
-			}),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Late",
-				leadUserId: "bob",
-			}),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-	});
-
 	it("creates an Issue with its Type, Status and custom Fields, and reads it back", async () => {
 		await addUser(ada);
 		const call = app(ada);
-		const { workspaceId, todo, task } = await workspace(call);
+		const { workspaceId, task } = await workspace(call);
 		const field = await call("POST", `/api/workspaces/${workspaceId}/fields`, {
 			key: "severity",
 			name: "Severity",
@@ -789,12 +615,11 @@ describe.skipIf(!url)("Issues through the api", () => {
 				title: "Fix the paper",
 				body: "A body",
 				typeId: task.id,
-				statusId: todo.id,
+				status: "todo",
 				createdByKind: "user",
 				createdById: "ada",
 			},
 			type: { id: task.id, name: "Task" },
-			status: { id: todo.id, name: "Todo", type: "todo" },
 			participants: [
 				expect.objectContaining({
 					actorKind: "user",
@@ -817,7 +642,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 				expect.objectContaining({ kind: "issue_participant_added" }),
 			],
 		});
-		// the list shows the Issue with its Type and Status
+		// the list shows the Issue with its Type and fixed Status
 		expect(await call("GET", `/api/workspaces/${workspaceId}/issues`)).toEqual({
 			status: 200,
 			body: {
@@ -826,11 +651,23 @@ describe.skipIf(!url)("Issues through the api", () => {
 						id: issueId,
 						title: "Fix the paper",
 						type: expect.objectContaining({ id: task.id, name: "Task" }),
-						status: expect.objectContaining({ id: todo.id, name: "Todo" }),
+						status: "todo",
 					}),
 				],
 			},
 		});
+		// filtering by Status matches the fixed value
+		await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
+			status: "done",
+		});
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=done`))
+				.body.issues,
+		).toEqual([expect.objectContaining({ id: issueId, status: "done" })]);
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=todo`))
+				.body.issues,
+		).toEqual([]);
 		// filtering by another Type leaves it out
 		expect(
 			(
@@ -1135,319 +972,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 	}, 15_000);
 
-	it("creates and lists Issue Templates through the api", async () => {
-		await addUser(ada);
-		await addUser(cara);
-		const call = app(ada);
-		const { workspaceId, todo, task } = await workspace(call);
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "user",
-			email: "cara@x.io",
-			role: "viewer",
-		});
-
-		const created = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issue-templates`,
-			{
-				name: "  Bug report  ",
-				typeId: task.id,
-				statusId: todo.id,
-				priority: "high",
-				fieldValues: {},
-				body: "## Steps",
-			},
-		);
-		expect(created).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				workspaceId,
-				name: "Bug report",
-				typeId: task.id,
-				statusId: todo.id,
-				priority: "high",
-				body: "## Steps",
-				position: 0,
-				createdByKind: "user",
-				createdById: "ada",
-			}),
-		});
-		expect(
-			await app(cara)("GET", `/api/workspaces/${workspaceId}/issue-templates`),
-		).toEqual({ status: 200, body: [created.body] });
-	});
-
-	it("updates, deletes and validates Issue Templates with roles and archive", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		await addUser(cara);
-		const owner = app(ada);
-		const editor = app(bob);
-		const viewer = app(cara);
-		const eve = app({
-			id: "eve",
-			name: "Eve",
-			email: "eve@x.io",
-			admin: false,
-		});
-		const { workspaceId, todo, task } = await workspace(owner);
-		await owner("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "editor",
-		});
-		await owner("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "user",
-			email: "cara@x.io",
-			role: "viewer",
-		});
-		const field = await owner("POST", `/api/workspaces/${workspaceId}/fields`, {
-			key: "impact",
-			name: "Impact",
-			type: "text",
-		});
-		expect(field.status).toBe(200);
-
-		const created = await owner(
-			"POST",
-			`/api/workspaces/${workspaceId}/issue-templates`,
-			{
-				name: "Crash",
-				typeId: task.id,
-				statusId: todo.id,
-				priority: "high",
-				fieldValues: { impact: "Data loss" },
-				body: "## Steps",
-			},
-		);
-		const templateId = created.body.id as string;
-		expect(
-			await editor(
-				"PATCH",
-				`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
-				{
-					name: "Crash report",
-					priority: "urgent",
-					fieldValues: { impact: "Crash" },
-					body: "New body",
-					position: 2,
-				},
-			),
-		).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				id: templateId,
-				name: "Crash report",
-				priority: "urgent",
-				fieldValues: { impact: "Crash" },
-				body: "New body",
-				position: 2,
-			}),
-		});
-		expect(
-			await editor(
-				"PATCH",
-				`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
-				{ typeId: null, statusId: null, priority: null },
-			),
-		).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				typeId: null,
-				statusId: null,
-				priority: null,
-			}),
-		});
-
-		for (const call of [
-			() =>
-				viewer("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
-					name: "Nope",
-				}),
-			() =>
-				viewer(
-					"PATCH",
-					`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
-					{ name: "Nope" },
-				),
-			() =>
-				viewer(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
-				),
-		]) {
-			expect(await call()).toEqual({
-				status: 403,
-				body: { errors: { workspace: { code: "forbidden" } } },
-			});
-		}
-		expect(
-			await eve("GET", `/api/workspaces/${workspaceId}/issue-templates`),
-		).toEqual({
-			status: 404,
-			body: { errors: { workspace: { code: "not_found" } } },
-		});
-		expect(
-			await eve("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
-				name: "Eve",
-			}),
-		).toEqual({
-			status: 404,
-			body: { errors: { workspace: { code: "not_found" } } },
-		});
-
-		const badBodies = [
-			["name", { name: "" }],
-			["name", { name: "x".repeat(61) }],
-			["priority", { name: "Bad", priority: "highest" }],
-			["body", { name: "Bad", body: "b".repeat(20_001) }],
-			["fieldValues", { name: "Bad", fieldValues: [] }],
-			["position", { name: "Bad", position: -1 }],
-		] as const;
-		for (const [field, body] of badBodies) {
-			const response = await owner(
-				"POST",
-				`/api/workspaces/${workspaceId}/issue-templates`,
-				body,
-			);
-			expect(response.status).toBe(422);
-			expect(response.body.errors[field]).toBeDefined();
-		}
-		const other = await workspace(owner);
-		expect(
-			await owner("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
-				name: "Bad",
-				typeId: other.task.id,
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { typeId: { code: "invalid_issue_type" } } },
-		});
-		expect(
-			await owner("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
-				name: "Bad",
-				statusId: other.todo.id,
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { statusId: { code: "invalid_status" } } },
-		});
-		expect(
-			await owner("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
-				name: "Bad",
-				fieldValues: { missing: "x" },
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { fieldValues: { code: "invalid_field_values" } } },
-		});
-
-		// deleting a referenced Type, Status or Field clears or keeps the template's stored values
-		const tempType = await owner(
-			"POST",
-			`/api/workspaces/${workspaceId}/issue-types`,
-			{ name: "Temporary type" },
-		);
-		const tempStatus = await owner(
-			"POST",
-			`/api/workspaces/${workspaceId}/statuses`,
-			{ name: "Temporary status", type: "active" },
-		);
-		const stale = await owner(
-			"POST",
-			`/api/workspaces/${workspaceId}/issue-templates`,
-			{
-				name: "Stale",
-				typeId: tempType.body.id,
-				statusId: tempStatus.body.id,
-				fieldValues: { impact: "Kept" },
-			},
-		);
-		expect(
-			(
-				await owner(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/fields/${field.body.id}`,
-				)
-			).status,
-		).toBe(200);
-		await owner(
-			"DELETE",
-			`/api/workspaces/${workspaceId}/issue-types/${tempType.body.id}`,
-		);
-		await owner(
-			"DELETE",
-			`/api/workspaces/${workspaceId}/statuses/${tempStatus.body.id}`,
-		);
-		expect(
-			(
-				await owner("GET", `/api/workspaces/${workspaceId}/issue-templates`)
-			).body.find((item: { id: string }) => item.id === stale.body.id),
-		).toEqual(
-			expect.objectContaining({
-				typeId: null,
-				statusId: null,
-				fieldValues: { impact: "Kept" },
-			}),
-		);
-
-		expect(
-			(
-				await editor(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
-				)
-			).status,
-		).toBe(200);
-		expect(
-			await editor(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
-			),
-		).toEqual({
-			status: 404,
-			body: { errors: { templateId: { code: "not_found" } } },
-		});
-		expect(
-			(
-				await owner("GET", `/api/workspaces/${workspaceId}/issue-templates`)
-			).body.map((item: { name: string }) => item.name),
-		).toEqual(["Stale"]);
-
-		await owner("POST", `/api/workspaces/${workspaceId}/archive`);
-		expect(
-			(await viewer("GET", `/api/workspaces/${workspaceId}/issue-templates`))
-				.status,
-		).toBe(200);
-		expect(
-			await owner("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
-				name: "Too late",
-			}),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-		expect(
-			await owner(
-				"PATCH",
-				`/api/workspaces/${workspaceId}/issue-templates/${stale.body.id}`,
-				{ name: "Too late" },
-			),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-		expect(
-			await owner(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/issue-templates/${stale.body.id}`,
-			),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-	});
-
 	it("keeps Issue payloads flat and ignores removed parent inputs", async () => {
 		await addUser(ada);
 		const call = app(ada);
@@ -1455,7 +979,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		const parent = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 			title: "Parent",
 			typeId: bug.id,
-			priority: "urgent",
+			status: "done",
 		});
 		const parentId = parent.body.issue.id as string;
 		const child = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
@@ -1465,7 +989,9 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(child.status).toBe(200);
 		expect(child.body.issue).not.toHaveProperty("parentId");
 		expect(child.body.issue.typeId).toBe(task.id);
-		expect(child.body.issue.priority).toBe("normal");
+		expect(child.body.issue.status).toBe("todo");
+		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
+			expect(child.body.issue).not.toHaveProperty(key);
 		for (const key of ["parent", "subIssues", "progress", "relations"])
 			expect(child.body).not.toHaveProperty(key);
 		const childId = child.body.issue.id as string;

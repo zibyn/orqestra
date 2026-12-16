@@ -1,25 +1,21 @@
 /** The editor's working copy of an Issue and the partial PATCH its draft produces. */
 
 import {
-	dueDateParam,
 	fieldInputValue,
 	fieldMissing,
 	fieldParam,
 	type IssueDetail,
 	type IssueFieldValue,
-	type IssuePriority,
+	type IssueStatus,
 	type TypeField,
 } from "./issues";
-import { dateInZone } from "./next-firing";
 
-/** The editor's working copy: the built-in properties, the due date input and custom Field inputs by key. */
+/** The editor's working copy: the built-in properties and custom Field inputs by key. */
 export type IssueDraft = {
 	title: string;
 	body: string;
-	statusId: string;
-	priority: IssuePriority;
+	status: IssueStatus;
 	typeId: string;
-	due: string;
 	fields: Record<string, unknown>;
 };
 
@@ -28,9 +24,7 @@ export type IssuePatch = {
 	typeId?: string;
 	title?: string;
 	body?: string;
-	statusId?: string;
-	priority?: IssuePriority;
-	dueAt?: Date | null;
+	status?: IssueStatus;
 	fields?: Record<string, unknown>;
 };
 
@@ -50,20 +44,13 @@ export function editorFieldValues(fields: IssueFieldValue[]) {
 	);
 }
 
-/** A due date as the date input shows it in `timeZone`, so entering it again keeps the day. */
-function dueInputValue(dueAt: Date | string | null, timeZone: string) {
-	return dueAt ? dateInZone(new Date(dueAt), timeZone) : "";
-}
-
-/** The editor's draft of an Issue as the api returned it, its due date drawn in `timeZone`. */
-export function editorDraft(detail: IssueDetail, timeZone: string): IssueDraft {
+/** The editor's draft of an Issue as the api returned it. */
+export function editorDraft(detail: IssueDetail): IssueDraft {
 	return {
 		title: detail.issue.title,
 		body: detail.issue.body,
-		statusId: detail.issue.statusId,
-		priority: detail.issue.priority,
+		status: detail.issue.status,
 		typeId: detail.type.id,
-		due: dueInputValue(detail.issue.dueAt, timeZone),
 		fields: editorFieldValues(detail.fields),
 	};
 }
@@ -82,10 +69,8 @@ export function issueSavePlan(
 		patch.title = title;
 	}
 	if (draft.body !== saved.body) patch.body = draft.body;
-	if (draft.statusId !== saved.statusId) patch.statusId = draft.statusId;
-	if (draft.priority !== saved.priority) patch.priority = draft.priority;
+	if (draft.status !== saved.status) patch.status = draft.status;
 	if (draft.typeId !== saved.typeId) patch.typeId = draft.typeId;
-	if (draft.due !== saved.due) patch.dueAt = dueDateParam(draft.due);
 	const fieldPatch: Record<string, unknown> = {};
 	const missingFields: TypeField[] = [];
 	for (const field of fields) {

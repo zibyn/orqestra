@@ -24,7 +24,6 @@ import {
 	FieldLegend,
 	FieldSet,
 } from "#/components/ui/field";
-import { Input } from "#/components/ui/input";
 import {
 	Select,
 	SelectContent,
@@ -40,15 +39,14 @@ import {
 	type IssueAgentStatus,
 	type IssueDetail,
 	type IssueFieldValue,
-	type IssuePriority,
+	type IssueStatus,
 	type IssueType,
+	issueStatuses,
 	memberLabel,
-	NO_LEAD,
-	priorityLabels,
+	statusLabels,
 	type TypeField,
 	typeLabel,
 	type WorkspaceMember,
-	type WorkspaceStatus,
 } from "#/lib/issues";
 import { type ActorKind, memberName, threadTime } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
@@ -93,18 +91,6 @@ function people(
 			participant.actorKind === "agent" && agent?.id === participant.actorId,
 	}));
 }
-
-const dueText = (
-	value: Date | string | null,
-	locale: string,
-	timeZone: string,
-) =>
-	value
-		? new Date(value).toLocaleDateString(locale, {
-				dateStyle: "medium",
-				timeZone,
-			})
-		: m.issue_due_none();
 
 /** A custom Field's stored value as the reader sees it, with select and person values shown by name. */
 function fieldText(
@@ -157,7 +143,6 @@ export function IssueProperties({
 	detail,
 	members,
 	agent,
-	statuses,
 	types,
 	fields,
 	canWrite,
@@ -167,9 +152,6 @@ export function IssueProperties({
 	fieldError,
 	fieldsError,
 	missingFields,
-	leadBusy,
-	leadError,
-	onLeadChange,
 	agentStatus,
 	agentBusy,
 	agentError,
@@ -182,7 +164,6 @@ export function IssueProperties({
 	detail: IssueDetail;
 	members: WorkspaceMember[];
 	agent: AgentSummary;
-	statuses: WorkspaceStatus[];
 	types: IssueType[];
 	fields: TypeField[];
 	canWrite: boolean;
@@ -192,9 +173,6 @@ export function IssueProperties({
 	fieldError: string;
 	fieldsError: string;
 	missingFields: TypeField[];
-	leadBusy: boolean;
-	leadError: string;
-	onLeadChange: (leadUserId: string | null) => void;
 	agentStatus: IssueAgentStatus;
 	agentBusy: boolean;
 	agentError: string;
@@ -213,12 +191,6 @@ export function IssueProperties({
 		(member) => !personKeys.has(`${member.actorKind}:${member.actorId}`),
 	);
 	const agentMembers = members.filter((member) => member.actorKind === "agent");
-	const userMembers = members.filter((member) => member.actorKind === "user");
-	const leadName = issue.leadUserId
-		? (detail.lead?.name ??
-			detail.lead?.email ??
-			memberName(members, "user", issue.leadUserId))
-		: null;
 	const assignedAgentId = detail.agentSummary?.agentId ?? agent?.id ?? null;
 	const assignedAgentMember = assignedAgentId
 		? (agentMembers.find((member) => member.actorId === assignedAgentId) ??
@@ -266,12 +238,14 @@ export function IssueProperties({
 					</FieldLabel>
 					{canWrite ? (
 						<Select
-							items={statuses.map((status) => ({
-								value: status.id,
-								label: status.name,
+							items={issueStatuses.map((status) => ({
+								value: status,
+								label: statusLabels[status](),
 							}))}
-							value={draft.statusId || null}
-							onValueChange={(value) => value && onChange({ statusId: value })}
+							value={draft.status}
+							onValueChange={(value) =>
+								value && onChange({ status: value as IssueStatus })
+							}
 						>
 							<SelectTrigger
 								id="issue-property-status"
@@ -282,56 +256,16 @@ export function IssueProperties({
 							</SelectTrigger>
 							<SelectContent>
 								<SelectGroup>
-									{statuses.map((status) => (
-										<SelectItem key={status.id} value={status.id}>
-											{status.name}
+									{issueStatuses.map((status) => (
+										<SelectItem key={status} value={status}>
+											{statusLabels[status]()}
 										</SelectItem>
 									))}
 								</SelectGroup>
 							</SelectContent>
 						</Select>
 					) : (
-						<Badge variant="outline">{detail.status.name}</Badge>
-					)}
-				</Field>
-				<Field orientation="horizontal" className="gap-2">
-					<FieldLabel
-						htmlFor={canWrite ? "issue-property-priority" : undefined}
-						className="w-16 shrink-0 flex-none! text-muted-foreground"
-					>
-						{m.issue_priority()}
-					</FieldLabel>
-					{canWrite ? (
-						<Select
-							items={(Object.keys(priorityLabels) as IssuePriority[]).map(
-								(value) => ({ value, label: priorityLabels[value]() }),
-							)}
-							value={draft.priority}
-							onValueChange={(value) =>
-								value && onChange({ priority: value as IssuePriority })
-							}
-						>
-							<SelectTrigger
-								id="issue-property-priority"
-								size="sm"
-								className="min-w-0 flex-1"
-							>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectGroup>
-									{(Object.keys(priorityLabels) as IssuePriority[]).map(
-										(value) => (
-											<SelectItem key={value} value={value}>
-												{priorityLabels[value]()}
-											</SelectItem>
-										),
-									)}
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-					) : (
-						priorityLabels[issue.priority]()
+						<Badge variant="outline">{statusLabels[issue.status]()}</Badge>
 					)}
 				</Field>
 				<Field orientation="horizontal" className="gap-2">
@@ -369,72 +303,6 @@ export function IssueProperties({
 						</Select>
 					) : (
 						typeLabel(detail.type)
-					)}
-				</Field>
-				<Field orientation="horizontal" className="gap-2">
-					<FieldLabel
-						htmlFor={canWrite ? "issue-property-due" : undefined}
-						className="w-16 shrink-0 flex-none! text-muted-foreground"
-					>
-						{m.issue_due()}
-					</FieldLabel>
-					{canWrite ? (
-						<Input
-							id="issue-property-due"
-							type="date"
-							className="h-8 min-w-0 flex-1"
-							value={draft.due}
-							onChange={(event) => onChange({ due: event.currentTarget.value })}
-						/>
-					) : (
-						dueText(issue.dueAt, locale, timeZone)
-					)}
-				</Field>
-				<Field orientation="horizontal" className="gap-2">
-					<FieldLabel
-						htmlFor={canWrite ? "issue-property-lead" : undefined}
-						className="w-16 shrink-0 flex-none! text-muted-foreground"
-					>
-						{m.issue_lead()}
-					</FieldLabel>
-					{canWrite ? (
-						<Select
-							items={[
-								{ value: NO_LEAD, label: m.issue_lead_none() },
-								...userMembers.map((member) => ({
-									value: member.actorId,
-									label: memberLabel(member),
-								})),
-							]}
-							value={issue.leadUserId ?? NO_LEAD}
-							onValueChange={(value) => {
-								if (!value) return;
-								onLeadChange(value === NO_LEAD ? null : value);
-							}}
-						>
-							<SelectTrigger
-								id="issue-property-lead"
-								size="sm"
-								disabled={leadBusy}
-								className="min-w-0 flex-1"
-							>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectGroup>
-									<SelectItem value={NO_LEAD}>{m.issue_lead_none()}</SelectItem>
-									{userMembers.map((member) => (
-										<SelectItem key={member.actorId} value={member.actorId}>
-											{memberLabel(member)}
-										</SelectItem>
-									))}
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-					) : (
-						<span className="min-w-0 flex-1 truncate text-sm">
-							{leadName ?? m.issue_lead_none()}
-						</span>
 					)}
 				</Field>
 				<Field orientation="horizontal" className="gap-2">
@@ -518,11 +386,6 @@ export function IssueProperties({
 			{fieldError && (
 				<Alert variant="destructive">
 					<AlertDescription>{fieldError}</AlertDescription>
-				</Alert>
-			)}
-			{leadError && (
-				<Alert variant="destructive">
-					<AlertDescription>{leadError}</AlertDescription>
 				</Alert>
 			)}
 			<Separator />

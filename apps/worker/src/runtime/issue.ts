@@ -4,7 +4,6 @@ import {
 	bool,
 	lit,
 	map,
-	nullable,
 	obj,
 	opt,
 	type Schema,
@@ -21,7 +20,6 @@ import {
 	deleteIssue,
 	getIssue,
 	listIssueTypes,
-	listStatuses,
 	listTypeFields,
 	recordAssignedAttention,
 	removeLink,
@@ -48,7 +46,10 @@ const actor = obj({
 	actorId: str({ description: "The User's id or the Agent's id" }),
 });
 
-const priority = union([lit("low"), lit("normal"), lit("high"), lit("urgent")]);
+const issueStatus = union(
+	[lit("todo"), lit("doing"), lit("done"), lit("canceled")],
+	{ description: "The Issue Status: todo, doing, done or canceled" },
+);
 
 /** The Issue's own fields, as the form accepts them. */
 const issueFields = () => ({
@@ -57,13 +58,7 @@ const issueFields = () => ({
 	),
 	title: opt(str({ minLength: 1, maxLength: 200 })),
 	body: opt(str({ maxLength: 20_000 })),
-	statusId: opt(
-		str({ description: "The Status's id; any Status of this Workspace" }),
-	),
-	priority: opt(priority),
-	dueAt: opt(
-		nullable(str({ description: "An ISO date and time, or null to clear it" })),
-	),
+	status: opt(issueStatus),
 	fields: opt(
 		map(unknown(), {
 			description: "Custom Field values keyed by Field key; null clears one",
@@ -71,16 +66,9 @@ const issueFields = () => ({
 	),
 });
 
-const due = (dueAt: string | null | undefined): Date | null | undefined => {
-	if (dueAt === undefined || dueAt === null) return dueAt;
-	const date = new Date(dueAt);
-	// the domain raises the same refusal for an unreadable Date
-	return Number.isNaN(date.getTime()) ? new Date(Number.NaN) : date;
-};
-
 const readOnly = (role: WorkspaceRole) => role === "viewer";
 
-/** The Workspace's Issue Types, their Fields and its Statuses, read as the given Actor: what the form accepts. */
+/** The Workspace's Issue Types and their Fields, read as the given Actor: what the form accepts. */
 function issueSchemaTool(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
@@ -90,7 +78,7 @@ function issueSchemaTool(
 		name: "issue_schema",
 		label: "Issue schema",
 		description:
-			"The Workspace's Issue Types with the custom Fields each shows, whether they are required and their options, and its Statuses: what the form for creating or updating an Issue accepts.",
+			"The Workspace's Issue Types with the custom Fields each shows, whether they are required and their options: what the form for creating or updating an Issue accepts. An Issue Status is one of todo, doing, done or canceled.",
 		parameters: obj({}),
 		execute: async () => {
 			const types = await listIssueTypes(actorKind, actorId, workspaceId);
@@ -99,7 +87,6 @@ function issueSchemaTool(
 					listTypeFields(actorKind, actorId, workspaceId, type.id),
 				),
 			);
-			const statuses = await listStatuses(actorKind, actorId, workspaceId);
 			return {
 				content: text(
 					JSON.stringify(
@@ -117,11 +104,6 @@ function issueSchemaTool(
 									required: field.required,
 									options: field.options,
 								})),
-							})),
-							statuses: statuses.map((status) => ({
-								id: status.id,
-								name: status.name,
-								type: status.type,
 							})),
 						},
 						null,
@@ -175,7 +157,7 @@ export function issueTools(
 		name: "issue_create",
 		label: "Create an Issue",
 		description:
-			"Create an Issue in this Workspace. Read `issue_schema` first for the Types, Fields and Statuses the form accepts. The creator becomes a Participant.",
+			"Create an Issue in this Workspace. Read `issue_schema` first for the Types and Fields the form accepts. `status` is todo, doing, done or canceled. The creator becomes a Participant.",
 		parameters: obj({
 			...issueFields(),
 			title: str({ minLength: 1, maxLength: 200 }),
@@ -188,10 +170,8 @@ export function issueTools(
 				typeId: input.typeId,
 				title: input.title,
 				body: input.body,
-				statusId: input.statusId,
+				status: input.status,
 				participantIds: input.participantIds,
-				priority: input.priority,
-				dueAt: due(input.dueAt),
 				fields: input.fields,
 			});
 			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
@@ -203,7 +183,7 @@ export function issueTools(
 				);
 			return {
 				content: text(
-					`Created the Issue "${created.title}" (${created.id}) with Type ${created.typeId} and Status ${created.statusId}.`,
+					`Created the Issue "${created.title}" (${created.id}) with Type ${created.typeId} and Status ${created.status}.`,
 				),
 				details: { issueId: created.id },
 			};
@@ -213,7 +193,7 @@ export function issueTools(
 		name: "issue_update",
 		label: "Update an Issue",
 		description:
-			"Change an Issue's Title, Body, Type, Status, priority, due date or custom Fields. `fields` merges: only the keys you pass change, and null clears an optional one. Any Status of this Workspace is allowed, Review included: there is no transition matrix.",
+			"Change an Issue's Title, Body, Type, Status or custom Fields. `status` is todo, doing, done or canceled. `fields` merges: only the keys you pass change, and null clears an optional one.",
 		parameters: obj({
 			...issueFields(),
 			issueId: opt(
@@ -229,14 +209,12 @@ export function issueTools(
 				typeId: input.typeId,
 				title: input.title,
 				body: input.body,
-				statusId: input.statusId,
-				priority: input.priority,
-				dueAt: due(input.dueAt),
+				status: input.status,
 				fields: input.fields,
 			});
 			return {
 				content: text(
-					`Updated the Issue "${saved.title}" (${saved.id}); its Status is now ${saved.statusId}.`,
+					`Updated the Issue "${saved.title}" (${saved.id}); its Status is now ${saved.status}.`,
 				),
 				details: undefined,
 			};

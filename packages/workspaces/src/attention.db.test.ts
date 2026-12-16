@@ -20,7 +20,6 @@ const {
 	recordMentionAttention,
 	recordReplyAttention,
 	removeMember,
-	updateIssue,
 } = await import("./index.ts");
 
 /** A row the test knows was inserted, rather than a deduplicated `undefined`. */
@@ -252,8 +251,12 @@ describe.skipIf(!url)("Workspace Attention (Postgres)", () => {
 		});
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Review it",
-			leadUserId: "ada",
 		});
+		await recordAssignedAttention(
+			{ actorKind: "user", actorId: "ada" },
+			{ workspaceId, issueId: issue.id },
+			{ actorKind: "user", actorId: "owner" },
+		);
 
 		const [row] = (await listAttention("ada")).items;
 		expect(row).toEqual(
@@ -511,14 +514,24 @@ describe.skipIf(!url)("Workspace Attention (Postgres)", () => {
 				email: "ada@x.io",
 				role: "editor",
 			});
-		await createIssue("user", "owner", workspaceId, {
+		const hereIssue = await createIssue("user", "owner", workspaceId, {
 			title: "Assigned here",
-			leadUserId: "ada",
 		});
 		const otherIssue = await createIssue("user", "owner", otherWorkspaceId, {
 			title: "Assigned elsewhere",
-			leadUserId: "ada",
 		});
+		for (const [subjectWorkspaceId, subjectId] of [
+			[workspaceId, hereIssue.id],
+			[otherWorkspaceId, otherIssue.id],
+		])
+			await recordAttention("ada", {
+				workspaceId: subjectWorkspaceId,
+				reason: "assigned",
+				subjectKind: "issue",
+				subjectId,
+				actorKind: "user",
+				actorId: "owner",
+			});
 
 		expect(
 			(await listAttention("ada")).items.map((row) => row.workspaceId).sort(),
@@ -536,29 +549,6 @@ describe.skipIf(!url)("Workspace Attention (Postgres)", () => {
 				subjectId: row.subjectId,
 			})),
 		).toEqual([{ workspaceId: otherWorkspaceId, subjectId: otherIssue.id }]);
-	});
-
-	it("does not notify a User who makes themselves Lead", async () => {
-		await addUser("owner", "owner@x.io");
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-
-		await createIssue("user", "owner", workspaceId, {
-			title: "Mine",
-			leadUserId: "owner",
-		});
-		expect(
-			(await listAttention("owner", { reason: "assigned" })).items,
-		).toEqual([]);
-
-		const issue = await createIssue("user", "owner", workspaceId, {
-			title: "Later mine",
-		});
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			leadUserId: "owner",
-		});
-		expect(
-			(await listAttention("owner", { reason: "assigned" })).items,
-		).toEqual([]);
 	});
 
 	it("notifies a mentioned User about the message, once while unread", async () => {

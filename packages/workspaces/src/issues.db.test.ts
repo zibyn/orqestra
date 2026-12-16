@@ -9,18 +9,13 @@ const { eq, sql } = await import("drizzle-orm");
 const {
 	archiveWorkspace,
 	createWorkspace,
-	createStatus,
 	addAgentMember,
 	addUserMember,
 	attachField,
 	createField,
 	listActivity,
-	listAttention,
 	listIssueTypes,
 	listIssues,
-	listStatuses,
-	recordAssignedAttention,
-	removeMember,
 	removeParticipant,
 	addParticipant,
 	updateIssue,
@@ -65,7 +60,56 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		await db.execute(sql`truncate workspace, limits, agent, "user" cascade`);
 	});
 
-	it("creates an Issue with the default Type and Status and makes the creator a Participant", async () => {
+	it("uses a fixed Status and moves through the four fixed values", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Fixed",
+		});
+		expect(issue.status).toBe("todo");
+		expect(issue).not.toHaveProperty("statusId");
+		expect(issue).not.toHaveProperty("priority");
+		expect(issue).not.toHaveProperty("dueAt");
+		expect(issue).not.toHaveProperty("leadUserId");
+		await expect(
+			createIssue("user", "owner", workspaceId, {
+				title: "Bad",
+				status: "active" as never,
+			}),
+		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+
+		expect(
+			(await changeStatus("user", "owner", workspaceId, issue.id, "doing"))
+				.status,
+		).toBe("doing");
+		await expect(
+			changeStatus("user", "owner", workspaceId, issue.id, "bogus" as never),
+		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+		await changeStatus("user", "owner", workspaceId, issue.id, "done");
+		const canceled = await changeStatus(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			"canceled",
+		);
+		expect(canceled.status).toBe("canceled");
+
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
+		expect(detail.issue.status).toBe("canceled");
+		expect(detail).not.toHaveProperty("status");
+		expect(detail).not.toHaveProperty("lead");
+		expect(
+			detail.activity
+				.filter((event) => event.kind === "status_changed")
+				.map((event) => event.payload),
+		).toEqual([
+			{ from: "todo", to: "doing" },
+			{ from: "doing", to: "done" },
+			{ from: "done", to: "canceled" },
+		]);
+	});
+
+	it("creates an Issue with the default Type and fixed todo Status and makes the creator a Participant", async () => {
 		await addUser("owner", "owner@x.io");
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 
@@ -78,18 +122,16 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				workspaceId,
 				title: "Ship it",
 				body: "",
+				status: "todo",
 				createdByKind: "user",
 				createdById: "owner",
-				priority: "normal",
 			}),
 		);
 		const detail = await getIssue("user", "owner", workspaceId, issue.id);
 		expect(detail.type).toEqual(
 			expect.objectContaining({ name: "Task", isDefault: true }),
 		);
-		expect(detail.status).toEqual(
-			expect.objectContaining({ name: "Todo", type: "todo" }),
-		);
+		expect(detail.issue.status).toBe("todo");
 		expect(detail.participants).toEqual([
 			expect.objectContaining({
 				actorKind: "user",
@@ -155,266 +197,6 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		await deleteIssue("user", "owner", paper, second.id);
 		const third = await createIssue("user", "owner", paper, { title: "Third" });
 		expect(third.number).toBe(3);
-	});
-
-	it("sets and clears an Issue's Lead, validating that it is a User Member and recording Activity", async () => {
-		await addUser("owner", "owner@x.io");
-		await addUser("ada", "ada@x.io");
-		await addUser("eve", "eve@x.io");
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		await addUserMember("owner", workspaceId, {
-			email: "ada@x.io",
-			role: "editor",
-		});
-		await addAgent("helper", "Helper");
-		await addAgentMember("owner", workspaceId, {
-			agentId: "helper",
-			role: "editor",
-		});
-		const issue = await createIssue("user", "owner", workspaceId, {
-			title: "Lead me",
-		});
-
-		const saved = await updateIssue("user", "owner", workspaceId, issue.id, {
-			leadUserId: "ada",
-		});
-		expect(saved.leadUserId).toBe("ada");
-		const detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.issue.leadUserId).toBe("ada");
-		expect(detail.lead).toEqual({
-			id: "ada",
-			name: "ada",
-			email: "ada@x.io",
-		});
-		expect(
-			(await listIssues("user", "owner", workspaceId)).issues.find(
-				(row) => row.id === issue.id,
-			),
-		).toEqual(
-			expect.objectContaining({
-				leadUserId: "ada",
-				lead: { id: "ada", name: "ada", email: "ada@x.io" },
-			}),
-		);
-		expect(
-			detail.activity.filter((event) => event.kind === "issue_lead_changed"),
-		).toEqual([
-			expect.objectContaining({
-				subjectKind: "issue",
-				subjectId: issue.id,
-				payload: { previous: null, next: "ada" },
-			}),
-		]);
-
-		// an Agent or a non-Member cannot be the Lead
-		await expect(
-			updateIssue("user", "owner", workspaceId, issue.id, {
-				leadUserId: "helper",
-			}),
-		).rejects.toMatchObject({ field: "leadUserId", code: "lead_invalid" });
-		await expect(
-			updateIssue("user", "owner", workspaceId, issue.id, {
-				leadUserId: "eve",
-			}),
-		).rejects.toMatchObject({ field: "leadUserId", code: "lead_invalid" });
-
-		// the same Lead again is not a change
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			leadUserId: "ada",
-		});
-		expect(
-			(await getIssue("user", "owner", workspaceId, issue.id)).activity.filter(
-				(event) => event.kind === "issue_lead_changed",
-			),
-		).toHaveLength(1);
-
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			leadUserId: null,
-		});
-		const cleared = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(cleared.issue.leadUserId).toBeNull();
-		expect(cleared.lead).toBeNull();
-		expect(
-			cleared.activity
-				.filter((event) => event.kind === "issue_lead_changed")
-				.map((event) => event.payload),
-		).toEqual([
-			{ previous: null, next: "ada" },
-			{ previous: "ada", next: null },
-		]);
-	});
-
-	it("sets a Lead when creating an Issue, with Activity and assigned Attention", async () => {
-		await addUser("owner", "owner@x.io");
-		await addUser("ada", "ada@x.io");
-		await addUser("eve", "eve@x.io");
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		await addUserMember("owner", workspaceId, {
-			email: "ada@x.io",
-			role: "editor",
-		});
-		await addAgent("helper", "Helper");
-		await addAgentMember("owner", workspaceId, {
-			agentId: "helper",
-			role: "editor",
-		});
-
-		const issue = await createIssue("user", "owner", workspaceId, {
-			title: "Lead from the start",
-			leadUserId: "ada",
-		});
-		expect(issue.leadUserId).toBe("ada");
-		const ownerView = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(ownerView.lead).toEqual({
-			id: "ada",
-			name: "ada",
-			email: "ada@x.io",
-		});
-		expect(
-			ownerView.activity.find((event) => event.kind === "issue_lead_changed")
-				?.payload,
-		).toEqual({ previous: null, next: "ada" });
-		expect(
-			(await listAttention("ada")).items.map((row) => ({
-				reason: row.reason,
-				subjectId: row.subjectId,
-			})),
-		).toEqual([{ reason: "assigned", subjectId: issue.id }]);
-
-		await expect(
-			createIssue("user", "owner", workspaceId, {
-				title: "Bad lead",
-				leadUserId: "helper",
-			}),
-		).rejects.toMatchObject({ field: "leadUserId", code: "lead_invalid" });
-		await expect(
-			createIssue("user", "owner", workspaceId, {
-				title: "Bad lead",
-				leadUserId: "eve",
-			}),
-		).rejects.toMatchObject({ field: "leadUserId", code: "lead_invalid" });
-	});
-
-	it("clears a removed User Member's Lead on the Workspace's Issues and records Activity", async () => {
-		await addUser("owner", "owner@x.io");
-		await addUser("ada", "ada@x.io");
-		await addUser("bob", "bob@x.io");
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const otherWorkspaceId = await createWorkspace("owner", { name: "Other" });
-		await addUserMember("owner", workspaceId, {
-			email: "ada@x.io",
-			role: "editor",
-		});
-		await addUserMember("owner", workspaceId, {
-			email: "bob@x.io",
-			role: "editor",
-		});
-		await addUserMember("owner", otherWorkspaceId, {
-			email: "ada@x.io",
-			role: "editor",
-		});
-		const ledByAda = await createIssue("user", "owner", workspaceId, {
-			title: "Ada leads",
-			leadUserId: "ada",
-		});
-		const ledByBob = await createIssue("user", "owner", workspaceId, {
-			title: "Bob leads",
-			leadUserId: "bob",
-		});
-		const elsewhere = await createIssue("user", "owner", otherWorkspaceId, {
-			title: "Elsewhere",
-			leadUserId: "ada",
-		});
-
-		await removeMember("owner", workspaceId, {
-			actorKind: "user",
-			actorId: "ada",
-		});
-
-		const cleared = await getIssue("user", "owner", workspaceId, ledByAda.id);
-		expect(cleared.issue.leadUserId).toBeNull();
-		expect(cleared.lead).toBeNull();
-		expect(
-			cleared.activity
-				.filter((event) => event.kind === "issue_lead_changed")
-				.map((event) => ({
-					actorKind: event.actorKind,
-					actorId: event.actorId,
-					payload: event.payload,
-				})),
-		).toEqual([
-			{
-				actorKind: "user",
-				actorId: "owner",
-				payload: { previous: null, next: "ada" },
-			},
-			{
-				actorKind: "user",
-				actorId: "owner",
-				payload: { previous: "ada", next: null },
-			},
-		]);
-		expect(
-			(await getIssue("user", "owner", workspaceId, ledByBob.id)).issue
-				.leadUserId,
-		).toBe("bob");
-		expect(
-			(await getIssue("user", "owner", otherWorkspaceId, elsewhere.id)).issue
-				.leadUserId,
-		).toBe("ada");
-	});
-
-	it("writes the Lead an assigned Attention, reusing an unread one already on the Issue", async () => {
-		await addUser("owner", "owner@x.io");
-		await addUser("ada", "ada@x.io");
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		await addUserMember("owner", workspaceId, {
-			email: "ada@x.io",
-			role: "editor",
-		});
-		const issue = await createIssue("user", "owner", workspaceId, {
-			title: "Lead me",
-		});
-
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			leadUserId: "ada",
-		});
-		expect((await listAttention("ada")).items).toEqual([
-			expect.objectContaining({
-				reason: "assigned",
-				subjectKind: "issue",
-				subjectId: issue.id,
-				actorKind: "user",
-				actorId: "owner",
-			}),
-		]);
-
-		// clearing and setting it again while the assigned Attention is unread keeps the one row
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			leadUserId: null,
-		});
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			leadUserId: "ada",
-		});
-		expect((await listAttention("ada")).items).toHaveLength(1);
-		// a Participant's own assigned Attention uses the same existing semantics
-		const second = await createIssue("user", "owner", workspaceId, {
-			title: "Already a participant",
-			participantIds: [{ actorKind: "user", actorId: "ada" }],
-		});
-		await recordAssignedAttention(
-			{ actorKind: "user", actorId: "ada" },
-			{ workspaceId, issueId: second.id },
-			{ actorKind: "user", actorId: "owner" },
-		);
-		await updateIssue("user", "owner", workspaceId, second.id, {
-			leadUserId: "ada",
-		});
-		expect(
-			(await listAttention("ada")).items.filter(
-				(row) => row.subjectId === second.id,
-			),
-		).toHaveLength(1);
 	});
 
 	it("keeps the number immutable when an Issue is updated", async () => {
@@ -511,7 +293,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).rejects.toMatchObject({ field: "workspace", code: "archived" });
 	});
 
-	it("takes the Workspace's default Type and Status, refusing another Workspace's", async () => {
+	it("takes the Workspace's default Type, refusing another Workspace's", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		const other = await createWorkspace("owner", { name: "Other" });
 		const [otherType] = await db
@@ -525,12 +307,6 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				typeId: otherType.id,
 			}),
 		).rejects.toMatchObject({ field: "typeId", code: "invalid_issue_type" });
-		await expect(
-			createIssue("user", "owner", workspaceId, {
-				title: "Nope",
-				statusId: (await listStatuses("user", "owner", other))[0].id,
-			}),
-		).rejects.toMatchObject({ field: "statusId", code: "invalid_status" });
 	});
 
 	it("adds the requested Participants, each a Workspace Member", async () => {
@@ -585,17 +361,16 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).rejects.toMatchObject({ field: "workspace", code: "limit" });
 	});
 
-	it("lists for any Member, newest updated first, with Type and Status on every row", async () => {
+	it("lists for any Member, newest updated first, with Type and fixed Status on every row", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		const [, bug] = await listIssueTypes("user", "owner", workspaceId);
-		const statuses = await listStatuses("user", "owner", workspaceId);
 		const older = await createIssue("user", "owner", workspaceId, {
 			title: "Older",
 		});
 		const newer = await createIssue("user", "owner", workspaceId, {
 			title: "Newer",
 			typeId: bug.id,
-			statusId: statuses[2].id,
+			status: "done",
 		});
 		await db
 			.update(schema.issue)
@@ -611,9 +386,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		expect(page.issues[0].type).toEqual(
 			expect.objectContaining({ name: "Bug" }),
 		);
-		expect(page.issues[0].status).toEqual(
-			expect.objectContaining({ name: "Done", type: "done" }),
-		);
+		expect(page.issues[0].status).toBe("done");
 		expect(page.next).toBeUndefined();
 
 		await expect(listIssues("user", "eve", workspaceId)).rejects.toMatchObject({
@@ -706,7 +479,6 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			role: "viewer",
 		});
 		const types = await listIssueTypes("user", "owner", workspaceId);
-		const statuses = await listStatuses("user", "owner", workspaceId);
 		const bug = await createIssue("user", "owner", workspaceId, {
 			title: "A Bug",
 			typeId: types[1].id,
@@ -719,7 +491,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		await createIssue("user", "owner", workspaceId, {
 			title: "Other",
 			body: "nothing here",
-			statusId: statuses[1].id,
+			status: "doing",
 		});
 
 		const byType = await listIssues("user", "owner", workspaceId, {
@@ -727,9 +499,12 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		});
 		expect(byType.issues.map((row) => row.id)).toEqual([bug.id]);
 		const byStatus = await listIssues("user", "owner", workspaceId, {
-			statusId: statuses[1].id,
+			status: "doing",
 		});
 		expect(byStatus.issues.map((row) => row.title)).toEqual(["Other"]);
+		await expect(
+			listIssues("user", "owner", workspaceId, { status: "active" as never }),
+		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
 		const byParticipant = await listIssues("user", "owner", workspaceId, {
 			participantKind: "user",
 			participantId: "ada",
@@ -784,24 +559,26 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			.update(schema.issue)
 			.set({ updatedAt: before })
 			.where(eq(schema.issue.id, issue.id));
-		const due = new Date("2026-03-01T00:00:00Z");
 
 		const updated = await updateIssue("user", "owner", workspaceId, issue.id, {
 			title: " After ",
 			body: "Body",
-			priority: "urgent",
-			dueAt: due,
+			status: "doing",
 		});
 
 		expect(updated).toEqual(
 			expect.objectContaining({
 				title: "After",
 				body: "Body",
-				priority: "urgent",
-				dueAt: due,
+				status: "doing",
 			}),
 		);
 		expect(updated.updatedAt.getTime()).toBeGreaterThan(before.getTime());
+		await expect(
+			updateIssue("user", "owner", workspaceId, issue.id, {
+				status: "active" as never,
+			}),
+		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
 
 		await expect(
 			updateIssue("user", "eve", workspaceId, issue.id, { title: "Nope" }),
@@ -821,25 +598,24 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 
 	it("writes status_changed only when the Status actually moves", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const statuses = await listStatuses("user", "owner", workspaceId);
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Moving",
 		});
 
 		await updateIssue("user", "owner", workspaceId, issue.id, {
-			statusId: statuses[1].id,
+			status: "doing",
 		});
 		const detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.status.name).toBe("Doing");
+		expect(detail.issue.status).toBe("doing");
 		expect(
 			detail.activity.filter((event) => event.kind === "status_changed"),
 		).toHaveLength(1);
 		expect(
 			detail.activity.find((event) => event.kind === "status_changed")?.payload,
-		).toEqual({ from: statuses[0].id, to: statuses[1].id });
+		).toEqual({ from: "todo", to: "doing" });
 
 		await updateIssue("user", "owner", workspaceId, issue.id, {
-			statusId: statuses[1].id,
+			status: "doing",
 		});
 		expect(
 			(await getIssue("user", "owner", workspaceId, issue.id)).activity.filter(
@@ -848,16 +624,12 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).toHaveLength(1);
 	});
 
-	it("moves to a custom Review Status like any other, for a User or Agent Editor", async () => {
+	it("moves an Issue with changeStatus for a User or Agent Editor", async () => {
 		await addAgent("helper", "Helper");
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		await addAgentMember("owner", workspaceId, {
 			agentId: "helper",
 			role: "editor",
-		});
-		const review = await createStatus("user", "owner", workspaceId, {
-			name: "Review",
-			type: "active",
 		});
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Needs sign-off",
@@ -868,9 +640,9 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			"helper",
 			workspaceId,
 			issue.id,
-			review.id,
+			"doing",
 		);
-		expect(moved.statusId).toBe(review.id);
+		expect(moved.status).toBe("doing");
 		expect(
 			(await getIssue("agent", "helper", workspaceId, issue.id)).activity.map(
 				(event) => event.kind,
@@ -1209,7 +981,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 
 		const statusBefore = (
 			await getIssue("user", "owner", workspaceId, issue.id)
-		).status.id;
+		).issue.status;
 		await removeParticipant("user", "owner", workspaceId, issue.id, {
 			actorKind: "user",
 			actorId: "ada",
@@ -1219,7 +991,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			actorId: "ada",
 		});
 		const detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.status.id).toBe(statusBefore);
+		expect(detail.issue.status).toBe(statusBefore);
 		expect(detail.participants.map((p) => [p.actorKind, p.actorId])).toEqual([
 			["user", "owner"],
 		]);
@@ -1425,7 +1197,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		const other = await createIssue("user", "owner", workspaceId, {
 			title: "Other",
 			typeId: bug.id,
-			priority: "urgent",
+			status: "done",
 		});
 
 		const child = await createIssue("user", "owner", workspaceId, {
@@ -1434,7 +1206,9 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		} as never);
 		expect(child).not.toHaveProperty("parentId");
 		expect(child.typeId).toBe(task.id);
-		expect(child.priority).toBe("normal");
+		expect(child.status).toBe("todo");
+		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
+			expect(child).not.toHaveProperty(key);
 
 		const detail = await getIssue("user", "owner", workspaceId, child.id);
 		expect(detail).not.toHaveProperty("parent");

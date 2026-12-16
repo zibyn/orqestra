@@ -4,11 +4,10 @@ import {
 	attention,
 	conversation,
 	fieldDefinition,
-	type IssuePriority,
+	type IssueStatus,
 	issue,
 	issueFieldValue,
 	issueParticipant,
-	issueStatus,
 	issueType,
 	issueTypeField,
 	limits,
@@ -31,11 +30,9 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { recordAssignedAttentionIn } from "./attention.ts";
 import { resolveFieldValues } from "./fields.ts";
 import { requireMember, requireWriter, WorkspaceError } from "./index.ts";
 import { recordIssueEvent, type Tx } from "./issue-refs.ts";
-import { defaultStatusId } from "./statuses.ts";
 
 /** An Issue as stored. */
 export type WorkspaceIssue = typeof issue.$inferSelect;
@@ -50,11 +47,8 @@ export type CreateIssueInput = {
 	typeId?: string;
 	title: string;
 	body?: string;
-	statusId?: string;
+	status?: IssueStatus;
 	participantIds?: IssueParticipantInput[];
-	leadUserId?: string | null;
-	priority?: IssuePriority;
-	dueAt?: Date | null;
 	fields?: Record<string, unknown>;
 };
 
@@ -62,16 +56,13 @@ export type UpdateIssueInput = {
 	typeId?: string;
 	title?: string;
 	body?: string;
-	leadUserId?: string | null;
-	priority?: IssuePriority;
-	dueAt?: Date | null;
-	statusId?: string;
+	status?: IssueStatus;
 	fields?: Record<string, unknown>;
 };
 
 export type ListIssuesQuery = {
 	typeId?: string;
-	statusId?: string;
+	status?: IssueStatus;
 	participantKind?: WorkspaceMemberKind;
 	participantId?: string;
 	q?: string;
@@ -91,7 +82,7 @@ export type IssueParticipantView = {
 	description: string | null;
 };
 
-export type IssueWithTypeAndStatus = WorkspaceIssue & {
+export type IssueWithType = WorkspaceIssue & {
 	type: {
 		id: string;
 		name: string;
@@ -100,23 +91,8 @@ export type IssueWithTypeAndStatus = WorkspaceIssue & {
 		position: number;
 		isDefault: boolean;
 	};
-	status: {
-		id: string;
-		name: string;
-		type: (typeof issueStatus.$inferSelect)["type"];
-		position: number;
-	};
-	/** The Lead as the Issue shows it: a User Member or null. */
-	lead: IssueLeadView | null;
 	participants: IssueParticipantView[];
 	linkCount: number;
-};
-
-/** The optional human Lead of an Issue, as list and detail responses carry it. */
-export type IssueLeadView = {
-	id: string;
-	name: string | null;
-	email: string | null;
 };
 
 /** A Question an Issue's Agent is waiting to have answered, with its suggested answers. */
@@ -166,11 +142,16 @@ function askedQuestion(value: unknown): IssueAgentQuestion | null {
 }
 
 export type IssuePage = {
-	issues: IssueWithTypeAndStatus[];
+	issues: IssueWithType[];
 	next?: string;
 };
 
-const PRIORITIES = new Set<IssuePriority>(["low", "normal", "high", "urgent"]);
+const ISSUE_STATUSES = new Set<IssueStatus>([
+	"todo",
+	"doing",
+	"done",
+	"canceled",
+]);
 
 const MAX_TITLE = 200;
 const MAX_BODY = 20_000;
@@ -243,23 +224,12 @@ function issueBody(raw: string): string {
 	return raw;
 }
 
-function issuePriority(raw: IssuePriority): IssuePriority {
-	if (!PRIORITIES.has(raw))
+function issueStatus(raw: IssueStatus): IssueStatus {
+	if (!ISSUE_STATUSES.has(raw))
 		throw new WorkspaceError(
-			"The priority must be low, normal, high or urgent",
-			"priority",
-			"invalid_priority",
-		);
-	return raw;
-}
-
-function issueDueAt(raw: Date | null | undefined): Date | null | undefined {
-	if (raw === undefined || raw === null) return raw;
-	if (!(raw instanceof Date) || Number.isNaN(raw.getTime()))
-		throw new WorkspaceError(
-			"The due date must be a valid date",
-			"dueAt",
-			"invalid_due_at",
+			"The status must be todo, doing, done or canceled",
+			"status",
+			"invalid_status",
 		);
 	return raw;
 }
@@ -290,64 +260,6 @@ async function resolveType(
 			"invalid_issue_type",
 		);
 	return row;
-}
-
-/** A Status the Issue may take: the requested one, or the Workspace's default. */
-async function resolveStatus(
-	tx: Tx,
-	workspaceId: string,
-	statusId: string | undefined,
-): Promise<string> {
-	if (statusId) {
-		const [row] = await tx
-			.select({ id: issueStatus.id })
-			.from(issueStatus)
-			.where(
-				and(
-					eq(issueStatus.id, statusId),
-					eq(issueStatus.workspaceId, workspaceId),
-				),
-			);
-		if (!row)
-			throw new WorkspaceError(
-				"The Status does not belong to this Workspace",
-				"statusId",
-				"invalid_status",
-			);
-		return row.id;
-	}
-	const id = await defaultStatusId(workspaceId);
-	if (!id)
-		throw new WorkspaceError(
-			"This Workspace has no Status",
-			"statusId",
-			"invalid_status",
-		);
-	return id;
-}
-
-/** Refuses a Lead who is not a User Member of the Workspace; an Agent may never be the Lead. */
-async function requireLeadUser(
-	tx: Executor,
-	workspaceId: string,
-	leadUserId: string,
-): Promise<void> {
-	const [row] = await tx
-		.select({ actorId: workspaceMember.actorId })
-		.from(workspaceMember)
-		.where(
-			and(
-				eq(workspaceMember.workspaceId, workspaceId),
-				eq(workspaceMember.actorKind, "user"),
-				eq(workspaceMember.actorId, leadUserId),
-			),
-		);
-	if (!row)
-		throw new WorkspaceError(
-			"The Lead must be a User Member of this Workspace",
-			"leadUserId",
-			"lead_invalid",
-		);
 }
 
 /** Refuses a Participant who is not a Member of the Workspace. */
@@ -494,13 +406,9 @@ export async function createIssueIn(
 	await requireWriter(actorKind, actorId, workspaceId);
 	const title = issueTitle(input.title);
 	const body = issueBody(input.body ?? "");
-	const priority = issuePriority(input.priority ?? "normal");
-	const dueAt = issueDueAt(input.dueAt);
+	const status = issueStatus(input.status ?? "todo");
 	const type = await resolveType(tx, workspaceId, input.typeId);
-	const statusId = await resolveStatus(tx, workspaceId, input.statusId);
 	const resolvedFields = await resolveFieldValues(type.id, input.fields ?? {});
-	const leadUserId = input.leadUserId ?? null;
-	if (leadUserId !== null) await requireLeadUser(tx, workspaceId, leadUserId);
 
 	const [stored] = await tx
 		.select({ max: limits.maxIssuesPerWorkspace })
@@ -548,12 +456,9 @@ export async function createIssueIn(
 			typeId: type.id,
 			title,
 			body,
-			statusId,
+			status,
 			createdByKind: actorKind,
 			createdById: actorId,
-			leadUserId,
-			priority,
-			dueAt: dueAt ?? null,
 		})
 		.returning();
 	await recordIssueEvent(
@@ -566,26 +471,9 @@ export async function createIssueIn(
 		{
 			title,
 			typeId: type.id,
-			statusId,
+			status,
 		},
 	);
-	if (leadUserId !== null) {
-		await recordIssueEvent(
-			tx,
-			workspaceId,
-			actorKind,
-			actorId,
-			"issue_lead_changed",
-			created.id,
-			{ previous: null, next: leadUserId },
-		);
-		await recordAssignedAttentionIn(
-			tx,
-			{ actorKind: "user", actorId: leadUserId },
-			{ workspaceId, issueId: created.id },
-			{ actorKind, actorId },
-		);
-	}
 	for (const participant of participants)
 		await addParticipantIn(
 			tx,
@@ -648,7 +536,7 @@ async function lastAskedQuestion(conversationId: string) {
 	return last ? askedQuestion(last.message) : null;
 }
 
-/** The Issue with its Type, Status, Participants, Fields, Activity and Links. */
+/** The Issue with its Type, Participants, Fields, Activity and Links. */
 export async function getIssue(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
@@ -661,10 +549,6 @@ export async function getIssue(
 		.select()
 		.from(issueType)
 		.where(eq(issueType.id, found.typeId));
-	const [status] = await db
-		.select()
-		.from(issueStatus)
-		.where(eq(issueStatus.id, found.statusId));
 	const issueRecordId = found.id;
 	const participants = (await participantsOf(db, [issueRecordId])).map(
 		({ issueId: _issueId, ...participant }) => participant,
@@ -713,19 +597,6 @@ export async function getIssue(
 			),
 		)
 		.orderBy(desc(link.createdAt), desc(link.id));
-	const [leadUser] = found.leadUserId
-		? await db
-				.select({ id: user.id, name: user.name, email: user.email })
-				.from(user)
-				.where(eq(user.id, found.leadUserId))
-		: [];
-	const lead: IssueLeadView | null = found.leadUserId
-		? {
-				id: found.leadUserId,
-				name: leadUser?.name ?? null,
-				email: leadUser?.email ?? null,
-			}
-		: null;
 	const [conv] = await db
 		.select({
 			id: conversation.id,
@@ -754,10 +625,8 @@ export async function getIssue(
 		: null;
 	return {
 		issue: found,
-		lead,
 		agentSummary,
 		type,
-		status,
 		participants,
 		fields,
 		activity,
@@ -777,7 +646,7 @@ export async function listIssues(
 	const conditions: (SQL | undefined)[] = [
 		eq(issue.workspaceId, workspaceId),
 		query.typeId ? eq(issue.typeId, query.typeId) : undefined,
-		query.statusId ? eq(issue.statusId, query.statusId) : undefined,
+		query.status ? eq(issue.status, issueStatus(query.status)) : undefined,
 		query.participantKind && query.participantId
 			? sql`exists (
 				select 1 from issue_participant ip
@@ -798,15 +667,12 @@ export async function listIssues(
 			id: issue.id,
 			workspaceId: issue.workspaceId,
 			number: issue.number,
-			leadUserId: issue.leadUserId,
 			typeId: issue.typeId,
 			title: issue.title,
 			body: issue.body,
-			statusId: issue.statusId,
+			status: issue.status,
 			createdByKind: issue.createdByKind,
 			createdById: issue.createdById,
-			priority: issue.priority,
-			dueAt: issue.dueAt,
 			createdAt: issue.createdAt,
 			updatedAt: issue.updatedAt,
 			type: {
@@ -817,20 +683,10 @@ export async function listIssues(
 				position: issueType.position,
 				isDefault: issueType.isDefault,
 			},
-			status: {
-				id: issueStatus.id,
-				name: issueStatus.name,
-				type: issueStatus.type,
-				position: issueStatus.position,
-			},
-			leadName: user.name,
-			leadEmail: user.email,
 			cursorAt: sql<string>`to_char(${issue.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 		})
 		.from(issue)
 		.innerJoin(issueType, eq(issueType.id, issue.typeId))
-		.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
-		.leftJoin(user, eq(user.id, issue.leadUserId))
 		.where(and(...conditions))
 		.orderBy(desc(issue.updatedAt), desc(issue.id))
 		.limit(limit + 1);
@@ -860,16 +716,9 @@ export async function listIssues(
 		for (const { issueId, count } of linkCounts)
 			linkCountByIssue.set(issueId, count);
 	}
-	const issues: IssueWithTypeAndStatus[] = page.map(
-		({ cursorAt: _cursorAt, leadName, leadEmail, ...row }) => ({
+	const issues: IssueWithType[] = page.map(
+		({ cursorAt: _cursorAt, ...row }) => ({
 			...row,
-			lead: row.leadUserId
-				? {
-						id: row.leadUserId,
-						name: leadName ?? null,
-						email: leadEmail ?? null,
-					}
-				: null,
 			participants: participantsByIssue.get(row.id) ?? [],
 			linkCount: linkCountByIssue.get(row.id) ?? 0,
 		}),
@@ -900,29 +749,12 @@ export async function updateIssue(
 		const changes: Partial<typeof issue.$inferInsert> = {};
 		if (input.title !== undefined) changes.title = issueTitle(input.title);
 		if (input.body !== undefined) changes.body = issueBody(input.body);
-		if (input.priority !== undefined)
-			changes.priority = issuePriority(input.priority);
-		if (input.dueAt !== undefined) changes.dueAt = issueDueAt(input.dueAt);
-		let leadChanged = false;
-		let nextLeadUserId: string | null = null;
-		if (input.leadUserId !== undefined) {
-			const requested = input.leadUserId;
-			if (requested !== current.leadUserId) {
-				if (requested !== null)
-					await requireLeadUser(tx, workspaceId, requested);
-				changes.leadUserId = requested;
-				nextLeadUserId = requested;
-				leadChanged = true;
-			}
-		}
 		const type =
 			input.typeId !== undefined
 				? await resolveType(tx, workspaceId, input.typeId)
 				: { id: current.typeId };
 		if (input.typeId !== undefined) changes.typeId = type.id;
-		if (input.statusId !== undefined) {
-			changes.statusId = await resolveStatus(tx, workspaceId, input.statusId);
-		}
+		if (input.status !== undefined) changes.status = issueStatus(input.status);
 
 		const validatesFields =
 			input.fields !== undefined || type.id !== current.typeId;
@@ -991,7 +823,7 @@ export async function updateIssue(
 					set: { value: field.value },
 				});
 		}
-		if (changes.statusId !== undefined && changes.statusId !== current.statusId)
+		if (changes.status !== undefined && changes.status !== current.status)
 			await recordIssueEvent(
 				tx,
 				workspaceId,
@@ -999,46 +831,28 @@ export async function updateIssue(
 				actorId,
 				"status_changed",
 				current.id,
-				{ from: current.statusId, to: changes.statusId },
+				{ from: current.status, to: changes.status },
 			);
-		if (leadChanged) {
-			await recordIssueEvent(
-				tx,
-				workspaceId,
-				actorKind,
-				actorId,
-				"issue_lead_changed",
-				current.id,
-				{ previous: current.leadUserId, next: nextLeadUserId },
-			);
-			if (nextLeadUserId !== null)
-				await recordAssignedAttentionIn(
-					tx,
-					{ actorKind: "user", actorId: nextLeadUserId },
-					{ workspaceId, issueId: current.id },
-					{ actorKind, actorId },
-				);
-		}
 		return saved;
 	});
 }
 
-/** Moves an Issue to another Status of its Workspace; no transition table, and no Event when it stays put. */
+/** Moves an Issue to one of the four fixed Statuses; no Event when it stays put. */
 export async function changeStatus(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
 	workspaceId: string,
 	issueId: string,
-	statusId: string,
+	status: IssueStatus,
 ): Promise<WorkspaceIssue> {
 	await requireWriter(actorKind, actorId, workspaceId);
 	return db.transaction(async (tx) => {
 		const current = await requireIssue(tx, workspaceId, issueId);
-		const status = await resolveStatus(tx, workspaceId, statusId);
-		if (status === current.statusId) return current;
+		const next = issueStatus(status);
+		if (next === current.status) return current;
 		const [saved] = await tx
 			.update(issue)
-			.set({ statusId: status, updatedAt: new Date() })
+			.set({ status: next, updatedAt: new Date() })
 			.where(eq(issue.id, issueId))
 			.returning();
 		await recordIssueEvent(
@@ -1048,7 +862,7 @@ export async function changeStatus(
 			actorId,
 			"status_changed",
 			current.id,
-			{ from: current.statusId, to: status },
+			{ from: current.status, to: next },
 		);
 		return saved;
 	});

@@ -1,18 +1,9 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
-import {
-	ChevronDownIcon,
-	ChevronUpIcon,
-	MoreHorizontalIcon,
-	PencilIcon,
-	PlusIcon,
-	Trash2Icon,
-} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import { FieldsSettings } from "#/components/FieldsSettings";
-import { IssueFieldInputs } from "#/components/IssueForm";
 import { IssueTypesSettings } from "#/components/IssueTypesSettings";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -30,7 +21,6 @@ import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	Card,
-	CardAction,
 	CardContent,
 	CardDescription,
 	CardHeader,
@@ -45,13 +35,6 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "#/components/ui/dialog";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuGroup,
-	DropdownMenuItem,
-	DropdownMenuTrigger,
-} from "#/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import {
 	Field,
@@ -85,7 +68,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { WorkspaceMembers } from "#/components/WorkspaceMembers";
-import { WorkspaceStatuses } from "#/components/WorkspaceStatuses";
 import {
 	agentRunModes,
 	type WorkspaceAgentConfig,
@@ -96,19 +78,11 @@ import { api, ok } from "#/lib/api";
 import { type FormErrors, formErrorMessage } from "#/lib/form-errors";
 import {
 	type FieldDefinition,
-	type IssuePriority,
-	type IssueTemplate,
 	type IssueType,
 	issueErrorText,
-	issueFieldParams,
 	memberLabel,
-	priorityLabels,
-	type TypeField,
 	type TypeFields,
-	templateFieldInputValues,
-	typeLabel,
 	type WorkspaceMember,
-	type WorkspaceStatus,
 } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import { type UsagePreset, usageRange } from "#/lib/usage";
@@ -121,10 +95,8 @@ export const settingsSections = [
 	"general",
 	"members",
 	"agents",
-	"statuses",
 	"types",
 	"fields",
-	"templates",
 	"usage",
 	"danger",
 ] as const;
@@ -151,10 +123,8 @@ const sectionLabels: Record<SettingsSection, () => string> = {
 	general: m.workspace_settings_general,
 	members: m.workspace_settings_members,
 	agents: m.workspace_settings_agents,
-	statuses: m.workspace_settings_statuses,
 	types: m.workspace_settings_types,
 	fields: m.workspace_settings_fields,
-	templates: m.workspace_settings_templates,
 	usage: m.workspace_settings_usage,
 	danger: m.workspace_settings_danger,
 };
@@ -167,16 +137,7 @@ const navGroups: {
 	{
 		id: "workspace",
 		label: m.settings_group_workspace,
-		sections: [
-			"general",
-			"members",
-			"agents",
-			"statuses",
-			"types",
-			"fields",
-			"templates",
-			"usage",
-		],
+		sections: ["general", "members", "agents", "types", "fields", "usage"],
 	},
 	{
 		id: "danger",
@@ -187,8 +148,8 @@ const navGroups: {
 
 /**
  * A Workspace's administration in settings: a grouped left nav beside one section pane. Sections are
- * driven by `?tab=settings&section=<section>`; General, Members, Agents, Statuses, Issue Types,
- * Fields, Templates, Usage, and the Owner-only Archive and delete page.
+ * driven by `?tab=settings&section=<section>`; General, Members, Agents, Issue Types,
+ * Fields, Usage, and the Owner-only Archive and delete page.
  */
 export function WorkspaceSettings({
 	workspace,
@@ -198,11 +159,9 @@ export function WorkspaceSettings({
 	agentConfigs,
 	currentUserId,
 	members,
-	statuses,
 	types,
 	fields,
 	typeFields,
-	templates,
 }: {
 	workspace: SettingsWorkspace;
 	section?: SettingsSection;
@@ -211,11 +170,9 @@ export function WorkspaceSettings({
 	agentConfigs: Record<string, WorkspaceAgentConfig>;
 	currentUserId: string;
 	members: WorkspaceMember[];
-	statuses: WorkspaceStatus[];
 	types: IssueType[];
 	fields: FieldDefinition[];
 	typeFields: TypeFields;
-	templates: IssueTemplate[];
 }) {
 	const navigate = useNavigate();
 	const owner = workspace.myRole === "owner";
@@ -358,21 +315,6 @@ export function WorkspaceSettings({
 						/>
 					)}
 
-					{activeSection === "statuses" && (
-						<WorkspaceStatuses
-							workspaceId={workspace.id}
-							statuses={statuses}
-							canWrite={canWrite}
-							readOnlyNotice={
-								archived
-									? m.workspace_archived_read_only()
-									: workspace.myRole === "viewer"
-										? m.status_read_only()
-										: undefined
-							}
-						/>
-					)}
-
 					{activeSection === "types" && (
 						<IssueTypesSettings
 							workspaceId={workspace.id}
@@ -400,26 +342,6 @@ export function WorkspaceSettings({
 									? m.workspace_archived_read_only()
 									: workspace.myRole === "viewer"
 										? m.field_read_only()
-										: undefined
-							}
-						/>
-					)}
-
-					{activeSection === "templates" && (
-						<WorkspaceTemplatesSettings
-							workspaceId={workspace.id}
-							templates={templates}
-							types={types}
-							statuses={statuses}
-							fields={fields}
-							typeFields={typeFields}
-							members={members}
-							canWrite={canWrite}
-							readOnlyNotice={
-								archived
-									? m.workspace_archived_read_only()
-									: workspace.myRole === "viewer"
-										? m.workspace_settings_templates_read_only()
 										: undefined
 							}
 						/>
@@ -1603,803 +1525,5 @@ function WorkspaceUsage({ workspaceId }: { workspaceId: string }) {
 				</div>
 			</CardContent>
 		</Card>
-	);
-}
-
-const NO_TEMPLATE_VALUE = "__none__";
-
-function templateDialogFields(
-	typeId: string,
-	fields: FieldDefinition[],
-	typeFields: TypeFields,
-): TypeField[] {
-	if (!typeId)
-		return fields.map((field) => ({
-			id: field.id,
-			key: field.key,
-			name: field.name,
-			type: field.type,
-			options: field.options,
-			required: false,
-			position: 0,
-		}));
-	return [...(typeFields[typeId] ?? [])]
-		.sort((a, b) => a.position - b.position)
-		.map((field) => ({ ...field, required: false }));
-}
-
-/** Settings → Templates: reusable prefill templates with create, edit, reorder and delete for writers. */
-function WorkspaceTemplatesSettings({
-	workspaceId,
-	templates,
-	types,
-	statuses,
-	fields,
-	typeFields,
-	members,
-	canWrite,
-	readOnlyNotice,
-}: {
-	workspaceId: string;
-	templates: IssueTemplate[];
-	types: IssueType[];
-	statuses: WorkspaceStatus[];
-	fields: FieldDefinition[];
-	typeFields: TypeFields;
-	members: WorkspaceMember[];
-	canWrite: boolean;
-	readOnlyNotice?: string;
-}) {
-	const router = useRouter();
-	const ordered = useMemo(
-		() => [...templates].sort((a, b) => a.position - b.position),
-		[templates],
-	);
-	const [createOpen, setCreateOpen] = useState(false);
-	const [editTarget, setEditTarget] = useState<IssueTemplate | null>(null);
-	const [deleteTarget, setDeleteTarget] = useState<IssueTemplate | null>(null);
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
-	const [deleting, setDeleting] = useState(false);
-	const [deleteError, setDeleteError] = useState("");
-
-	async function move(index: number, delta: -1 | 1) {
-		const item = ordered[index];
-		const neighbor = ordered[index + delta];
-		if (!canWrite || busy || !item || !neighbor) return;
-		setBusy(true);
-		setError("");
-		try {
-			let itemPosition = neighbor.position;
-			let neighborPosition = item.position;
-			if (itemPosition === neighborPosition) {
-				itemPosition = index + delta;
-				neighborPosition = index;
-			}
-			await ok(
-				api()
-					.api.workspaces({ id: workspaceId })
-					["issue-templates"]({ templateId: item.id })
-					.patch({ position: itemPosition }),
-			);
-			await ok(
-				api()
-					.api.workspaces({ id: workspaceId })
-					["issue-templates"]({ templateId: neighbor.id })
-					.patch({ position: neighborPosition }),
-			);
-			await router.invalidate();
-		} catch (e) {
-			setError(issueErrorText(e));
-		} finally {
-			setBusy(false);
-		}
-	}
-
-	async function confirmDelete() {
-		if (!deleteTarget || deleting) return;
-		setDeleting(true);
-		setDeleteError("");
-		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspaceId })
-					["issue-templates"]({ templateId: deleteTarget.id })
-					.delete(),
-			);
-			setDeleting(false);
-			setDeleteTarget(null);
-			await router.invalidate();
-		} catch (e) {
-			setDeleting(false);
-			setDeleteError(issueErrorText(e));
-		}
-	}
-
-	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>{m.workspace_settings_templates()}</CardTitle>
-				<CardDescription>
-					{m.workspace_settings_templates_hint()}
-				</CardDescription>
-				{canWrite && (
-					<CardAction>
-						<Button type="button" onClick={() => setCreateOpen(true)}>
-							<PlusIcon data-icon="inline-start" />
-							{m.workspace_settings_templates_new()}
-						</Button>
-					</CardAction>
-				)}
-			</CardHeader>
-			<CardContent className="flex flex-col gap-4">
-				{readOnlyNotice && (
-					<Alert>
-						<AlertDescription>{readOnlyNotice}</AlertDescription>
-					</Alert>
-				)}
-				{error && (
-					<Alert variant="destructive">
-						<AlertDescription>{error}</AlertDescription>
-					</Alert>
-				)}
-				{ordered.length === 0 ? (
-					<Empty className="border">
-						<EmptyHeader>
-							<EmptyTitle>{m.workspace_settings_templates_empty()}</EmptyTitle>
-						</EmptyHeader>
-					</Empty>
-				) : (
-					<div className="overflow-x-auto rounded-xl border">
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead>{m.workspace_template_name()}</TableHead>
-									<TableHead>{m.workspace_template_type()}</TableHead>
-									<TableHead>{m.workspace_template_status()}</TableHead>
-									<TableHead>{m.workspace_template_priority()}</TableHead>
-									<TableHead>{m.workspace_template_position()}</TableHead>
-									{canWrite && <TableHead className="w-0" />}
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{ordered.map((item, index) => {
-									const type = types.find((value) => value.id === item.typeId);
-									const status = statuses.find(
-										(value) => value.id === item.statusId,
-									);
-									return (
-										<TableRow key={item.id}>
-											<TableCell className="font-medium">{item.name}</TableCell>
-											<TableCell>{type ? typeLabel(type) : m.none()}</TableCell>
-											<TableCell>{status ? status.name : m.none()}</TableCell>
-											<TableCell>
-												{item.priority
-													? priorityLabels[item.priority]()
-													: m.none()}
-											</TableCell>
-											<TableCell className="tabular-nums">
-												{item.position}
-											</TableCell>
-											{canWrite && (
-												<TableCell className="text-right">
-													<DropdownMenu>
-														<DropdownMenuTrigger
-															render={
-																<Button
-																	type="button"
-																	variant="ghost"
-																	size="icon-sm"
-																	disabled={busy}
-																	aria-label={`${m.admin_workspaces_actions()} ${item.name}`}
-																/>
-															}
-														>
-															<MoreHorizontalIcon />
-														</DropdownMenuTrigger>
-														<DropdownMenuContent align="end">
-															<DropdownMenuGroup>
-																<DropdownMenuItem
-																	disabled={busy || index === 0}
-																	onClick={() => void move(index, -1)}
-																>
-																	<ChevronUpIcon />
-																	{m.workspace_settings_templates_move_up({
-																		name: item.name,
-																	})}
-																</DropdownMenuItem>
-																<DropdownMenuItem
-																	disabled={
-																		busy || index === ordered.length - 1
-																	}
-																	onClick={() => void move(index, 1)}
-																>
-																	<ChevronDownIcon />
-																	{m.workspace_settings_templates_move_down({
-																		name: item.name,
-																	})}
-																</DropdownMenuItem>
-																<DropdownMenuItem
-																	disabled={busy}
-																	onClick={() => setEditTarget(item)}
-																>
-																	<PencilIcon />
-																	{m.workspace_settings_templates_edit_name({
-																		name: item.name,
-																	})}
-																</DropdownMenuItem>
-																<DropdownMenuItem
-																	variant="destructive"
-																	disabled={busy}
-																	onClick={() => {
-																		setDeleteError("");
-																		setDeleteTarget(item);
-																	}}
-																>
-																	<Trash2Icon />
-																	{m.workspace_settings_templates_delete_name({
-																		name: item.name,
-																	})}
-																</DropdownMenuItem>
-															</DropdownMenuGroup>
-														</DropdownMenuContent>
-													</DropdownMenu>
-												</TableCell>
-											)}
-										</TableRow>
-									);
-								})}
-							</TableBody>
-						</Table>
-					</div>
-				)}
-			</CardContent>
-
-			{canWrite && createOpen && (
-				<TemplateDialog
-					workspaceId={workspaceId}
-					open
-					types={types}
-					statuses={statuses}
-					fields={fields}
-					typeFields={typeFields}
-					members={members}
-					onOpenChange={(open) => {
-						if (!open) setCreateOpen(false);
-					}}
-				/>
-			)}
-			{canWrite && editTarget && (
-				<TemplateDialog
-					key={editTarget.id}
-					workspaceId={workspaceId}
-					template={editTarget}
-					open
-					types={types}
-					statuses={statuses}
-					fields={fields}
-					typeFields={typeFields}
-					members={members}
-					onOpenChange={(open) => {
-						if (!open) setEditTarget(null);
-					}}
-				/>
-			)}
-
-			<AlertDialog
-				open={deleteTarget !== null}
-				onOpenChange={(open) => {
-					if (!open && !deleting) {
-						setDeleteTarget(null);
-						setDeleteError("");
-					}
-				}}
-			>
-				<AlertDialogContent>
-					<AlertDialogHeader>
-						<AlertDialogTitle>
-							{m.workspace_settings_templates_delete()}
-						</AlertDialogTitle>
-						<AlertDialogDescription>
-							{deleteTarget &&
-								m.workspace_settings_templates_delete_confirm({
-									name: deleteTarget.name,
-								})}
-						</AlertDialogDescription>
-					</AlertDialogHeader>
-					{deleteError && (
-						<Alert variant="destructive">
-							<AlertDescription>{deleteError}</AlertDescription>
-						</Alert>
-					)}
-					<AlertDialogFooter>
-						<AlertDialogCancel disabled={deleting}>
-							{m.cancel()}
-						</AlertDialogCancel>
-						<AlertDialogAction
-							type="button"
-							variant="destructive"
-							disabled={deleting}
-							onClick={() => void confirmDelete()}
-						>
-							{m.delete()}
-						</AlertDialogAction>
-					</AlertDialogFooter>
-				</AlertDialogContent>
-			</AlertDialog>
-		</Card>
-	);
-}
-
-/** The New and Edit Issue Template dialog: defaults for Type, Status, priority, Fields, body and order. */
-function TemplateDialog({
-	workspaceId,
-	template,
-	open,
-	types,
-	statuses,
-	fields,
-	typeFields,
-	members,
-	onOpenChange,
-}: {
-	workspaceId: string;
-	template?: IssueTemplate;
-	open: boolean;
-	types: IssueType[];
-	statuses: WorkspaceStatus[];
-	fields: FieldDefinition[];
-	typeFields: TypeFields;
-	members: WorkspaceMember[];
-	onOpenChange: (open: boolean) => void;
-}) {
-	const router = useRouter();
-	const initialTypeId = template?.typeId ?? "";
-	const form = useForm({
-		defaultValues: {
-			name: template?.name ?? "",
-			typeId: initialTypeId,
-			statusId: template?.statusId ?? "",
-			priority: (template?.priority ?? "") as IssuePriority | "",
-			position: template ? String(template.position) : "",
-			body: template?.body ?? "",
-			fieldValues: templateFieldInputValues(
-				template?.fieldValues ?? {},
-				templateDialogFields(initialTypeId, fields, typeFields),
-			),
-		},
-		validators: {
-			onSubmit: z.object({
-				name: z
-					.string()
-					.refine((value) => value.trim().length > 0, m.issue_error_required())
-					.refine(
-						(value) => value.trim().length <= 60,
-						m.issue_error_too_long(),
-					),
-				typeId: z.string(),
-				statusId: z.string(),
-				priority: z.union([
-					z.enum(["low", "normal", "high", "urgent"]),
-					z.literal(""),
-				]),
-				position: z
-					.string()
-					.refine(
-						(value) =>
-							value.trim() === "" ||
-							(Number.isInteger(Number(value)) && Number(value) >= 0),
-						m.workspace_template_error_invalid_position(),
-					),
-				body: z
-					.string()
-					.refine((value) => value.length <= 20_000, m.issue_error_too_long()),
-				fieldValues: z.record(z.string(), z.unknown()),
-			}),
-		},
-		onSubmit: async ({ value, formApi }) => {
-			const positionNumber =
-				value.position.trim() === "" ? undefined : Number(value.position);
-			const payload = {
-				name: value.name.trim(),
-				typeId: value.typeId || null,
-				statusId: value.statusId || null,
-				priority: value.priority || null,
-				fieldValues: issueFieldParams(
-					templateDialogFields(value.typeId, fields, typeFields),
-					value.fieldValues,
-				),
-				body: value.body,
-				...(positionNumber === undefined ? {} : { position: positionNumber }),
-			};
-			try {
-				if (template)
-					await ok(
-						api()
-							.api.workspaces({ id: workspaceId })
-							["issue-templates"]({ templateId: template.id })
-							.patch(payload),
-					);
-				else
-					await ok(
-						api()
-							.api.workspaces({ id: workspaceId })
-							["issue-templates"].post(payload),
-					);
-			} catch (e) {
-				formApi.setErrorMap({
-					onSubmit: workspaceFormErrors(e, {
-						name: "name",
-						typeId: "typeId",
-						statusId: "statusId",
-						priority: "priority",
-						position: "position",
-						body: "body",
-						fieldValues: "fieldValues",
-					}),
-				});
-				return;
-			}
-			onOpenChange(false);
-			await router.invalidate();
-		},
-	});
-	const typeId = useSelector(form.store, (state) => state.values.typeId);
-	const busy = useSelector(form.store, (state) => state.isSubmitting);
-	const formError = useSelector(form.store, (state) =>
-		formErrorMessage(state.errorMap.onSubmit),
-	);
-	const fieldsForTemplate = templateDialogFields(typeId, fields, typeFields);
-	const orderedTypes = [...types].sort((a, b) => a.position - b.position);
-	const orderedStatuses = [...statuses].sort((a, b) => a.position - b.position);
-
-	function close() {
-		if (busy) return;
-		onOpenChange(false);
-	}
-
-	return (
-		<Dialog
-			open={open}
-			onOpenChange={(next) => {
-				if (!next) close();
-			}}
-		>
-			<DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-				<DialogHeader>
-					<DialogTitle>
-						{template
-							? m.workspace_template_edit_title()
-							: m.workspace_template_new_title()}
-					</DialogTitle>
-					<DialogDescription className="sr-only">
-						{m.workspace_settings_templates_hint()}
-					</DialogDescription>
-				</DialogHeader>
-				<form
-					noValidate
-					onSubmit={(event) => {
-						event.preventDefault();
-						if (busy) return;
-						void form.handleSubmit();
-					}}
-					className="flex flex-col gap-4"
-				>
-					<FieldGroup className="gap-4">
-						<form.Field name="name">
-							{(field) => {
-								const isInvalid =
-									field.state.meta.isTouched && !field.state.meta.isValid;
-								return (
-									<Field
-										data-invalid={isInvalid || undefined}
-										data-disabled={busy || undefined}
-									>
-										<FieldLabel htmlFor="template-name">
-											{m.workspace_template_name()}
-										</FieldLabel>
-										<Input
-											id="template-name"
-											name={field.name}
-											value={field.state.value}
-											maxLength={60}
-											disabled={busy}
-											aria-invalid={isInvalid}
-											placeholder={m.workspace_template_name_placeholder()}
-											onBlur={field.handleBlur}
-											onChange={(event) =>
-												field.handleChange(event.currentTarget.value)
-											}
-										/>
-										<FieldError errors={field.state.meta.errors} />
-									</Field>
-								);
-							}}
-						</form.Field>
-						<div className="grid gap-3 sm:grid-cols-2">
-							<form.Field name="typeId">
-								{(field) => {
-									const isInvalid =
-										field.state.meta.isTouched && !field.state.meta.isValid;
-									return (
-										<Field
-											data-invalid={isInvalid || undefined}
-											data-disabled={busy || undefined}
-										>
-											<FieldLabel htmlFor="template-type">
-												{m.workspace_template_type()}
-											</FieldLabel>
-											<Select
-												items={[
-													{ value: NO_TEMPLATE_VALUE, label: m.none() },
-													...orderedTypes.map((type) => ({
-														value: type.id,
-														label: typeLabel(type),
-													})),
-												]}
-												value={field.state.value || NO_TEMPLATE_VALUE}
-												disabled={busy}
-												onValueChange={(value) =>
-													field.handleChange(
-														!value || value === NO_TEMPLATE_VALUE ? "" : value,
-													)
-												}
-											>
-												<SelectTrigger
-													id="template-type"
-													aria-invalid={isInvalid}
-												>
-													<SelectValue />
-												</SelectTrigger>
-												<SelectContent>
-													<SelectGroup>
-														<SelectItem value={NO_TEMPLATE_VALUE}>
-															{m.none()}
-														</SelectItem>
-														{orderedTypes.map((type) => (
-															<SelectItem key={type.id} value={type.id}>
-																{typeLabel(type)}
-															</SelectItem>
-														))}
-													</SelectGroup>
-												</SelectContent>
-											</Select>
-											<FieldError errors={field.state.meta.errors} />
-										</Field>
-									);
-								}}
-							</form.Field>
-							<form.Field name="statusId">
-								{(field) => {
-									const isInvalid =
-										field.state.meta.isTouched && !field.state.meta.isValid;
-									return (
-										<Field
-											data-invalid={isInvalid || undefined}
-											data-disabled={busy || undefined}
-										>
-											<FieldLabel htmlFor="template-status">
-												{m.workspace_template_status()}
-											</FieldLabel>
-											<Select
-												items={[
-													{ value: NO_TEMPLATE_VALUE, label: m.none() },
-													...orderedStatuses.map((status) => ({
-														value: status.id,
-														label: status.name,
-													})),
-												]}
-												value={field.state.value || NO_TEMPLATE_VALUE}
-												disabled={busy}
-												onValueChange={(value) =>
-													field.handleChange(
-														!value || value === NO_TEMPLATE_VALUE ? "" : value,
-													)
-												}
-											>
-												<SelectTrigger
-													id="template-status"
-													aria-invalid={isInvalid}
-												>
-													<SelectValue />
-												</SelectTrigger>
-												<SelectContent>
-													<SelectGroup>
-														<SelectItem value={NO_TEMPLATE_VALUE}>
-															{m.none()}
-														</SelectItem>
-														{orderedStatuses.map((status) => (
-															<SelectItem key={status.id} value={status.id}>
-																{status.name}
-															</SelectItem>
-														))}
-													</SelectGroup>
-												</SelectContent>
-											</Select>
-											<FieldError errors={field.state.meta.errors} />
-										</Field>
-									);
-								}}
-							</form.Field>
-							<form.Field name="priority">
-								{(field) => {
-									const isInvalid =
-										field.state.meta.isTouched && !field.state.meta.isValid;
-									return (
-										<Field
-											data-invalid={isInvalid || undefined}
-											data-disabled={busy || undefined}
-										>
-											<FieldLabel htmlFor="template-priority">
-												{m.workspace_template_priority()}
-											</FieldLabel>
-											<Select
-												items={[
-													{ value: NO_TEMPLATE_VALUE, label: m.none() },
-													...(
-														Object.keys(priorityLabels) as IssuePriority[]
-													).map((value) => ({
-														value,
-														label: priorityLabels[value](),
-													})),
-												]}
-												value={field.state.value || NO_TEMPLATE_VALUE}
-												disabled={busy}
-												onValueChange={(value) =>
-													field.handleChange(
-														!value || value === NO_TEMPLATE_VALUE
-															? ""
-															: (value as IssuePriority),
-													)
-												}
-											>
-												<SelectTrigger
-													id="template-priority"
-													aria-invalid={isInvalid}
-												>
-													<SelectValue />
-												</SelectTrigger>
-												<SelectContent>
-													<SelectGroup>
-														<SelectItem value={NO_TEMPLATE_VALUE}>
-															{m.none()}
-														</SelectItem>
-														{(
-															Object.keys(priorityLabels) as IssuePriority[]
-														).map((value) => (
-															<SelectItem key={value} value={value}>
-																{priorityLabels[value]()}
-															</SelectItem>
-														))}
-													</SelectGroup>
-												</SelectContent>
-											</Select>
-											<FieldError errors={field.state.meta.errors} />
-										</Field>
-									);
-								}}
-							</form.Field>
-							<form.Field name="position">
-								{(field) => {
-									const isInvalid =
-										field.state.meta.isTouched && !field.state.meta.isValid;
-									return (
-										<Field
-											data-invalid={isInvalid || undefined}
-											data-disabled={busy || undefined}
-										>
-											<FieldLabel htmlFor="template-position">
-												{m.workspace_template_position()}
-											</FieldLabel>
-											<Input
-												id="template-position"
-												name={field.name}
-												type="number"
-												step={1}
-												value={field.state.value}
-												disabled={busy}
-												aria-invalid={isInvalid}
-												onBlur={field.handleBlur}
-												onChange={(event) =>
-													field.handleChange(event.currentTarget.value)
-												}
-											/>
-											<FieldDescription>
-												{m.workspace_template_position_hint()}
-											</FieldDescription>
-											<FieldError errors={field.state.meta.errors} />
-										</Field>
-									);
-								}}
-							</form.Field>
-						</div>
-						<form.Field name="fieldValues">
-							{(field) => {
-								const isInvalid =
-									field.state.meta.isTouched && !field.state.meta.isValid;
-								return (
-									<Field
-										data-invalid={isInvalid || undefined}
-										data-disabled={busy || undefined}
-									>
-										<FieldLabel>{m.workspace_template_fields()}</FieldLabel>
-										<FieldDescription>
-											{m.workspace_template_fields_hint()}
-										</FieldDescription>
-										{fieldsForTemplate.length === 0 ? (
-											<p className="text-sm text-muted-foreground">
-												{m.issue_custom_fields_none()}
-											</p>
-										) : (
-											<IssueFieldInputs
-												compact
-												fields={fieldsForTemplate}
-												values={field.state.value}
-												members={members}
-												disabled={busy}
-												onChange={(key, value) =>
-													field.handleChange({
-														...field.state.value,
-														[key]: value,
-													})
-												}
-											/>
-										)}
-										<FieldError errors={field.state.meta.errors} />
-									</Field>
-								);
-							}}
-						</form.Field>
-						<form.Field name="body">
-							{(field) => {
-								const isInvalid =
-									field.state.meta.isTouched && !field.state.meta.isValid;
-								return (
-									<Field
-										data-invalid={isInvalid || undefined}
-										data-disabled={busy || undefined}
-									>
-										<FieldLabel htmlFor="template-body">
-											{m.workspace_template_body()}
-										</FieldLabel>
-										<MarkdownEditor
-											id="template-body"
-											value={field.state.value}
-											ariaLabel={m.workspace_template_body()}
-											ariaInvalid={isInvalid}
-											placeholder={m.issue_body_placeholder()}
-											maxLength={20_000}
-											rows={6}
-											disabled={busy}
-											onBlur={field.handleBlur}
-											onChange={(value) => field.handleChange(value)}
-										/>
-										<FieldError errors={field.state.meta.errors} />
-									</Field>
-								);
-							}}
-						</form.Field>
-					</FieldGroup>
-					{formError && (
-						<Alert variant="destructive">
-							<AlertDescription>{formError}</AlertDescription>
-						</Alert>
-					)}
-					<DialogFooter>
-						<Button
-							type="button"
-							variant="outline"
-							disabled={busy}
-							onClick={close}
-						>
-							{m.cancel()}
-						</Button>
-						<Button type="submit" disabled={busy}>
-							{m.save()}
-						</Button>
-					</DialogFooter>
-				</form>
-			</DialogContent>
-		</Dialog>
 	);
 }

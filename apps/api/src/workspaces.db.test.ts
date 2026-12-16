@@ -295,22 +295,13 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		expect((await call("GET", `/api/workspaces/${id}/stats`)).status).toBe(200);
 	});
 
-	it("seeds default Statuses and Issue Types by locale and refuses an unknown locale", async () => {
+	it("seeds default Issue Types by locale and refuses an unknown locale", async () => {
 		const call = app(ada);
 		const zh = await call("POST", "/api/workspaces", {
 			name: "文章",
 			locale: "zh",
 		});
 		expect(zh.status).toBe(200);
-		expect(
-			(await call("GET", `/api/workspaces/${zh.body.id}/statuses`)).body.map(
-				(status: { name: string; type: string }) => [status.name, status.type],
-			),
-		).toEqual([
-			["待办", "todo"],
-			["进行中", "active"],
-			["已完成", "done"],
-		]);
 		expect(
 			(await call("GET", `/api/workspaces/${zh.body.id}/issue-types`)).body.map(
 				(type: { name: string; isDefault: boolean }) => [
@@ -329,22 +320,10 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 			locale: "en",
 		});
 		expect(
-			(await call("GET", `/api/workspaces/${en.body.id}/statuses`)).body.map(
-				(status: { name: string }) => status.name,
-			),
-		).toEqual(["Todo", "Doing", "Done"]);
-		expect(
 			(await call("GET", `/api/workspaces/${en.body.id}/issue-types`)).body.map(
 				(type: { name: string }) => type.name,
 			),
 		).toEqual(["Task", "Bug", "Feature"]);
-
-		const plain = await call("POST", "/api/workspaces", { name: "Legacy" });
-		expect(
-			(await call("GET", `/api/workspaces/${plain.body.id}/statuses`)).body.map(
-				(status: { name: string }) => status.name,
-			),
-		).toEqual(["Todo", "Doing", "Done"]);
 
 		const invalid = await call("POST", "/api/workspaces", {
 			name: "Bad",
@@ -1091,28 +1070,18 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
 			.id as string;
 
-		const statuses = (await call("GET", `/api/workspaces/${id}/statuses`))
-			.body as { id: string; type: string }[];
-		const statusOf = (type: string) =>
-			statuses.find((status) => status.type === type)?.id;
-		const canceled = (
-			await call("POST", `/api/workspaces/${id}/statuses`, {
-				name: "Canceled",
-				type: "canceled",
-			})
-		).body as { id: string };
-		for (const [title, statusId] of [
+		for (const [title, status] of [
 			["Todo one", undefined],
 			["Todo two", undefined],
-			["Active", statusOf("active")],
-			["Done", statusOf("done")],
-			["Canceled", canceled.id],
+			["Doing", "doing"],
+			["Done", "done"],
+			["Canceled", "canceled"],
 		] as const) {
 			expect(
 				(
 					await call("POST", `/api/workspaces/${id}/issues`, {
 						title,
-						...(statusId ? { statusId } : {}),
+						...(status ? { status } : {}),
 					})
 				).status,
 			).toBe(200);
@@ -1120,7 +1089,7 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		expect(await call("GET", `/api/workspaces/${id}/stats`)).toEqual({
 			status: 200,
 			body: {
-				issues: { total: 5, todo: 2, active: 1, done: 1, canceled: 1 },
+				issues: { total: 5, todo: 2, doing: 1, done: 1, canceled: 1 },
 			},
 		});
 		expect(

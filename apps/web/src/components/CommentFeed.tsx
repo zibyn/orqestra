@@ -84,7 +84,6 @@ const eventLabels: Record<string, () => string> = {
 	issue_created: m.activity_issue_created,
 	issue_deleted: m.activity_issue_deleted,
 	status_changed: m.activity_status_changed,
-	issue_lead_changed: m.activity_issue_lead_changed,
 	issue_participant_added: m.activity_issue_participant_added,
 	issue_participant_removed: m.activity_issue_participant_removed,
 	link_added: m.activity_link_added,

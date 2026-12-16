@@ -251,19 +251,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		});
 		const issues = `/api/workspaces/${workspaceId}/issues`;
 
-		const ownLead = await call("POST", issues, {
-			title: "Self lead",
-			leadUserId: "ada",
-		});
-		expect(ownLead.status).toBe(200);
-		const ownUpdate = await call("POST", issues, { title: "Self update" });
-		expect(
-			(
-				await call("PATCH", `${issues}/${ownUpdate.body.issue.id}`, {
-					leadUserId: "ada",
-				})
-			).status,
-		).toBe(200);
 		const ownParticipant = await call("POST", issues, {
 			title: "Self participant",
 		});
@@ -285,9 +272,16 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 
 		const assigned = await call("POST", issues, {
 			title: "Review it",
-			leadUserId: "bob",
 		});
 		expect(assigned.status).toBe(200);
+		expect(
+			(
+				await call("POST", `${issues}/${assigned.body.issue.id}/participants`, {
+					actorKind: "user",
+					actorId: "bob",
+				})
+			).status,
+		).toBe(200);
 		await call("POST", `${issues}/${assigned.body.issue.id}/comments`, {
 			text: "hey @bob",
 			mentions: [{ actorKind: "user", actorId: "bob" }],
@@ -408,7 +402,7 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		).toBe(404);
 	});
 
-	it("returns Lead, Participating, Created and Sponsored agent roles in My Work", async () => {
+	it("returns Participating, Created and Sponsored agent roles in My Work without Lead, priority or due", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		await addAgentRow("faux", "Faux");
@@ -434,9 +428,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		});
 		const issues = `/api/workspaces/${workspaceId}/issues`;
 
-		const leadIssue = (
-			await call("POST", issues, { title: "Lead only", leadUserId: "bob" })
-		).body.issue.id as string;
 		const participatingIssue = (
 			await call("POST", issues, { title: "Participating" })
 		).body.issue.id as string;
@@ -480,14 +471,12 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		const items = work.body.items as {
 			id: string;
 			roles: string[];
-			leadUserId: string | null;
-			lead: { id: string } | null;
+			status: string;
 			createdByKind: string;
 			createdById: string;
 		}[];
 		expect(items.map((item) => item.id).sort()).toEqual(
 			[
-				leadIssue,
 				participatingIssue,
 				createdIssue,
 				agentParticipantIssue,
@@ -495,17 +484,20 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			].sort(),
 		);
 		const byId = new Map(items.map((item) => [item.id, item]));
-		expect(byId.get(leadIssue)).toMatchObject({
-			roles: ["leading"],
-			leadUserId: "bob",
-			lead: expect.objectContaining({ id: "bob" }),
-		});
 		expect(byId.get(participatingIssue)?.roles).toEqual(["participating"]);
 		expect(byId.get(createdIssue)).toMatchObject({
 			roles: ["created"],
 			createdByKind: "user",
 			createdById: "bob",
+			status: "todo",
 		});
+		for (const item of items) {
+			expect(item).not.toHaveProperty("lead");
+			expect(item).not.toHaveProperty("leadUserId");
+			expect(item).not.toHaveProperty("priority");
+			expect(item).not.toHaveProperty("dueAt");
+			expect(item).not.toHaveProperty("statusId");
+		}
 		expect(byId.get(agentParticipantIssue)?.roles).toEqual(["sponsored"]);
 		expect(byId.get(agentCommentIssue)?.roles).toEqual(["sponsored"]);
 	});
@@ -548,9 +540,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		);
 		expect(assigned.status).toBe(200);
 
-		const leadIssue = (
-			await call("POST", issues, { title: "Lead only", leadUserId: "bob" })
-		).body.issue.id as string;
 		const participantIssue = (
 			await call("POST", issues, { title: "Participant only" })
 		).body.issue.id as string;
@@ -583,7 +572,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		});
 
 		const expected = {
-			leading: 1,
 			participating: 2,
 			created: 1,
 			sponsored: 2,
@@ -607,7 +595,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		expect(collected.sort()).toEqual(
 			[
 				conversationAgentIssue,
-				leadIssue,
 				participantIssue,
 				createdParticipantIssue,
 				commentAgentIssue,
@@ -622,7 +609,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		);
 		expect(byId.get(conversationAgentIssue)?.roles).toEqual(["sponsored"]);
 		expect(byId.get(commentAgentIssue)?.roles).toEqual(["sponsored"]);
-		expect(byId.get(leadIssue)?.roles).toEqual(["leading"]);
 		expect(byId.get(participantIssue)?.roles).toEqual(["participating"]);
 		expect(byId.get(createdParticipantIssue)?.roles).toEqual([
 			"participating",
@@ -632,7 +618,6 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		const none = await app(cara)("GET", "/api/my-work");
 		expect(none.body.items).toEqual([]);
 		expect(none.body.counts).toEqual({
-			leading: 0,
 			participating: 0,
 			created: 0,
 			sponsored: 0,

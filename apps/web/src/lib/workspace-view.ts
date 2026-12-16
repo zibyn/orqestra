@@ -1,21 +1,14 @@
 import { m } from "#/paraglide/messages";
-import type {
-	IssueListSummary,
-	IssuePriority,
-	StatusType,
-	WorkspaceMember,
-	WorkspaceStatus,
-} from "./issues";
-import { priorityLabels } from "./issues";
+import type { IssueListSummary, IssueStatus, WorkspaceMember } from "./issues";
+import { issueStatuses, statusLabels } from "./issues";
 import { memberName } from "./threads";
 
 export type IssueViewMode = "list" | "board";
-export type IssueGrouping = "status" | "priority" | "person";
-export type IssueOrdering = "updated" | "created" | "priority";
+export type IssueGrouping = "status" | "person";
+export type IssueOrdering = "updated" | "created";
 export type IssuePersonFilter = "all" | "me" | "my-agents";
 export type IssueDisplayProperty =
 	| "status"
-	| "priority"
 	| "participants"
 	| "links"
 	| "updated";
@@ -28,9 +21,7 @@ export type IssueView = {
 	group: IssueGrouping;
 	order: IssueOrdering;
 	type: string | null;
-	status: string | null;
-	statusTypes?: StatusType[];
-	priority: IssuePriority | null;
+	statuses?: IssueStatus[];
 	person: IssuePersonFilter;
 	q: string;
 	display: IssueDisplayProperty[];
@@ -44,9 +35,7 @@ export type IssueViewSearch = {
 	group?: IssueGrouping;
 	order?: IssueOrdering;
 	type?: string;
-	status?: string;
-	statusTypes?: string;
-	priority?: IssuePriority;
+	statuses?: string;
 	person?: IssuePersonFilter;
 	q?: string;
 	display?: string;
@@ -56,21 +45,16 @@ export type IssueViewSearch = {
 /** The row properties Display options offers, in the order rows show them. */
 export const issueDisplayProperties: IssueDisplayProperty[] = [
 	"status",
-	"priority",
 	"participants",
 	"links",
 	"updated",
 ];
-
-const statusTypeOrder: StatusType[] = ["todo", "active", "done", "canceled"];
 
 const issueViewDefaults: IssueView = {
 	view: "board",
 	group: "status",
 	order: "updated",
 	type: null,
-	status: null,
-	priority: null,
 	person: "all",
 	q: "",
 	display: issueDisplayProperties,
@@ -94,7 +78,7 @@ export const builtInViews: BuiltInIssueView[] = [
 	{
 		id: "active",
 		label: m.workspace_view_active,
-		view: builtInView({ statusTypes: ["todo", "active"] }),
+		view: builtInView({ statuses: ["todo", "doing"] }),
 	},
 	{
 		id: "my-items",
@@ -141,18 +125,16 @@ function displayParam(value: unknown): IssueDisplayProperty[] | undefined {
 	return display.length ? display : undefined;
 }
 
-/** The Status types in canonical order; absent when the param is absent or has no known type. */
-function statusTypesParam(value: unknown): StatusType[] | undefined {
+/** The fixed Statuses in canonical order; absent when the param is absent or has no known value. */
+function statusesParam(value: unknown): IssueStatus[] | undefined {
 	if (typeof value !== "string") return undefined;
 	const requested = value
 		.split(",")
 		.map((item) => item.trim())
 		.filter(Boolean);
 	if (requested.length === 0) return [];
-	const statusTypes = statusTypeOrder.filter((type) =>
-		requested.includes(type),
-	);
-	return statusTypes.length ? statusTypes : undefined;
+	const statuses = issueStatuses.filter((status) => requested.includes(status));
+	return statuses.length ? statuses : undefined;
 }
 
 /** Reads the Issue view params, falling back for absent or invalid values. */
@@ -161,30 +143,26 @@ export function parseIssueView(search: Record<string, unknown>): IssueView {
 	if (preset)
 		return {
 			...preset.view,
-			...(preset.view.statusTypes === undefined
+			...(preset.view.statuses === undefined
 				? {}
-				: { statusTypes: [...preset.view.statusTypes] }),
+				: { statuses: [...preset.view.statuses] }),
 			display: [...preset.view.display],
 			preset: preset.id,
 		};
 	const rawDisplay =
 		typeof search.display === "string" ? search.display : undefined;
 	const display = displayParam(rawDisplay);
-	const statusTypes = statusTypesParam(search.statusTypes);
+	const statuses = statusesParam(search.statuses);
 	const view: IssueView = {
 		view:
 			oneOf(search.view, ["list", "board"] as const) ?? issueViewDefaults.view,
 		group:
-			oneOf(search.group, ["status", "priority", "person"] as const) ??
+			oneOf(search.group, ["status", "person"] as const) ??
 			issueViewDefaults.group,
 		order:
-			oneOf(search.order, ["updated", "created", "priority"] as const) ??
+			oneOf(search.order, ["updated", "created"] as const) ??
 			issueViewDefaults.order,
 		type: textParam(search.type) ?? null,
-		status: textParam(search.status) ?? null,
-		priority:
-			oneOf(search.priority, ["low", "normal", "high", "urgent"] as const) ??
-			null,
 		person:
 			oneOf(search.person, ["all", "me", "my-agents"] as const) ??
 			issueViewDefaults.person,
@@ -192,7 +170,7 @@ export function parseIssueView(search: Record<string, unknown>): IssueView {
 		// an explicit empty list means "show none"; an absent or unknown list falls back to all
 		display: display ?? [...issueViewDefaults.display],
 	};
-	if (statusTypes !== undefined) view.statusTypes = statusTypes;
+	if (statuses !== undefined) view.statuses = statuses;
 	return view;
 }
 
@@ -204,10 +182,7 @@ export function issueViewSearch(view: IssueView): IssueViewSearch {
 	if (view.group !== issueViewDefaults.group) search.group = view.group;
 	if (view.order !== issueViewDefaults.order) search.order = view.order;
 	if (view.type) search.type = view.type;
-	if (view.status) search.status = view.status;
-	if (view.statusTypes !== undefined)
-		search.statusTypes = view.statusTypes.join(",");
-	if (view.priority) search.priority = view.priority;
+	if (view.statuses !== undefined) search.statuses = view.statuses.join(",");
 	if (view.person !== issueViewDefaults.person) search.person = view.person;
 	if (view.q) search.q = view.q;
 	if (
@@ -230,14 +205,14 @@ export function patchIssueView(
 ): IssueView {
 	const next = { ...view, ...patch };
 	if (!("preset" in patch) || !next.preset) delete next.preset;
-	if (next.statusTypes === undefined) delete next.statusTypes;
+	if (next.statuses === undefined) delete next.statuses;
 	return next;
 }
 
-const canonicalStatusTypes = (types: StatusType[] | undefined) =>
-	types === undefined
+const canonicalStatuses = (statuses: IssueStatus[] | undefined) =>
+	statuses === undefined
 		? null
-		: statusTypeOrder.filter((type) => types.includes(type));
+		: issueStatuses.filter((status) => statuses.includes(status));
 
 const canonicalDisplay = (display: IssueDisplayProperty[] | undefined) =>
 	issueDisplayProperties.filter((property) =>
@@ -250,9 +225,7 @@ const issueViewKey = (view: IssueView) =>
 		group: view.group,
 		order: view.order,
 		type: view.type ?? null,
-		status: view.status ?? null,
-		statusTypes: canonicalStatusTypes(view.statusTypes),
-		priority: view.priority ?? null,
+		statuses: canonicalStatuses(view.statuses),
 		person: view.person,
 		q: view.q,
 		display: canonicalDisplay(view.display),
@@ -273,7 +246,7 @@ export type IssuePersonContext = {
 	myAgentIds: string[];
 };
 
-/** The loaded Issue summaries that match the view's Type, Status, Priority, person and text filters. */
+/** The loaded Issue summaries that match the view's Type, Status, person and text filters. */
 export function filterIssues(
 	issues: IssueListSummary[],
 	view: IssueView,
@@ -282,13 +255,8 @@ export function filterIssues(
 	const q = view.q.toLowerCase();
 	return issues.filter((issue) => {
 		if (view.type && issue.type.id !== view.type) return false;
-		if (view.status && issue.statusId !== view.status) return false;
-		if (
-			view.statusTypes !== undefined &&
-			!view.statusTypes.includes(issue.status.type)
-		)
+		if (view.statuses !== undefined && !view.statuses.includes(issue.status))
 			return false;
-		if (view.priority && issue.priority !== view.priority) return false;
 		if (
 			view.person === "me" &&
 			!issue.participants.some(
@@ -319,26 +287,14 @@ export function filterIssues(
 	});
 }
 
-const priorityRank: Record<IssuePriority, number> = {
-	urgent: 0,
-	high: 1,
-	normal: 2,
-	low: 3,
-};
-
 const time = (value: Date | string) => new Date(value).getTime();
 
-/** The Issues in the view's order; priority rank ties break by most recently updated. */
+/** The Issues in the view's order: most recently updated or created first. */
 export function orderIssues(
 	issues: IssueListSummary[],
 	order: IssueOrdering,
 ): IssueListSummary[] {
 	return [...issues].sort((a, b) => {
-		if (order === "priority") {
-			const rank = priorityRank[a.priority] - priorityRank[b.priority];
-			if (rank !== 0) return rank;
-			return time(b.updatedAt) - time(a.updatedAt);
-		}
 		const field = order === "created" ? "createdAt" : "updatedAt";
 		return time(b[field]) - time(a[field]);
 	});
@@ -354,11 +310,8 @@ export type IssueGroup = {
 
 /** The Workspace facts grouping names need. */
 export type IssueGroupContext = {
-	statuses: WorkspaceStatus[];
 	members: WorkspaceMember[];
 };
-
-const issuePriorityOrder: IssuePriority[] = ["urgent", "high", "normal", "low"];
 
 /**
  * Splits the ordered Issues into List sections. Person grouping uses each Issue's first Participant, since the
@@ -376,25 +329,12 @@ export function groupIssues(
 	): IssueGroup => ({ key, name, count: items.length, issues: items });
 
 	if (group === "status") {
-		return [...context.statuses]
-			.sort((a, b) => a.position - b.position)
+		return issueStatuses
 			.map((status) =>
 				named(
-					`status:${status.id}`,
-					status.name,
-					issues.filter((issue) => issue.statusId === status.id),
-				),
-			)
-			.filter((section) => section.count > 0);
-	}
-
-	if (group === "priority") {
-		return issuePriorityOrder
-			.map((priority) =>
-				named(
-					`priority:${priority}`,
-					priorityLabels[priority](),
-					issues.filter((issue) => issue.priority === priority),
+					`status:${status}`,
+					statusLabels[status](),
+					issues.filter((issue) => issue.status === status),
 				),
 			)
 			.filter((section) => section.count > 0);

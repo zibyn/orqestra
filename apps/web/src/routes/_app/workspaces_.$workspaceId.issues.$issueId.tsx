@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueDetailView } from "#/components/IssueDetail";
 import { api, ok } from "#/lib/api";
+import { issueStatuses } from "#/lib/issues";
 import {
 	filterIssues,
 	groupIssues,
@@ -39,7 +40,7 @@ const workspaceRoute = getRouteApi("/_app/workspaces_/$workspaceId");
 
 function IssuePage() {
 	const { detail, comments } = Route.useLoaderData();
-	const { workspace, issues, statuses, members, types, typeFields } =
+	const { workspace, issues, members, types, typeFields } =
 		workspaceRoute.useLoaderData();
 	const search = workspaceRoute.useSearch();
 	const { user } = app.useRouteContext();
@@ -65,15 +66,13 @@ function IssuePage() {
 	// j/k and the previous/next controls walk the order the list or board shows
 	const issueOrder =
 		issueView.view === "board"
-			? [...statuses]
-					.sort((a, b) => a.position - b.position)
-					.flatMap((status) =>
-						ordered
-							.filter((issue) => issue.statusId === status.id)
-							.map((issue) => issue.id),
-					)
-			: groupIssues(ordered, issueView.group, { statuses, members }).flatMap(
-					(group) => group.issues.map((issue) => issue.id),
+			? issueStatuses.flatMap((status) =>
+					ordered
+						.filter((issue) => issue.status === status)
+						.map((issue) => issue.id),
+				)
+			: groupIssues(ordered, issueView.group, { members }).flatMap((group) =>
+					group.issues.map((issue) => issue.id),
 				);
 	return (
 		<div className="absolute inset-0 flex flex-col bg-background">
@@ -86,7 +85,6 @@ function IssuePage() {
 				issueOrder={issueOrder}
 				currentUserId={user.id}
 				canWrite={canWrite}
-				statuses={statuses}
 				types={types}
 				typeFields={typeFields}
 			/>

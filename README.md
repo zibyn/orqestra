@@ -22,10 +22,10 @@ Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Act
 
 - **Member**：Workspace 的成员，是 User 或 Agent，角色为 Owner、Editor 或 Viewer。Owner 恰好一个且必须是 User；Agent Member 有一个 Sponsor（同 Workspace 的 Owner 或 Editor），用 Sponsor 的 Spending Limit 与 Connections 运行，但身份、消息作者和 Activity actor 都是 Agent 自己。同角色同权。
 - **评论**：Issue 的评论流，顶层评论加一层回复；所有 Member 可读，Owner / Editor 可写，Viewer 只读。`Comment` 只发评论、不唤醒 Agent；`Ask agent` / `@agent` 才唤醒。评论记录作者（User 或 Agent），删除父评论后回复留在顶层。
-- **Issue**：带 Issue Type、Status、Participants、优先级、截止时间和自定义字段的工作对象；可以从工作空间对话创建，也可以独立存在。删除 Issue 会删除它的评论对话，但保留来源对话。
+- **Issue**：带 Issue Type、固定 Status、Participants 和自定义字段的工作对象；可以从工作空间对话创建，也可以独立存在。删除 Issue 会删除它的评论对话，但保留来源对话。
 - **Issue Type**：Workspace 定义的表单类型，默认 Task / Bug / Feature，可自定义；它决定这个 Issue 显示哪些自定义字段、哪些必填。Field Definition 是 Workspace 级的受控字段（text / number / select / multi_select / date / person / url / checkbox），通过 Issue Type 挂载并设置必填与顺序；Field Value 按字段类型校验。
 - **Participant**：挂在 Issue 上的 User 或 Agent，表示参与这份契约，不是权限边界。**Assign to Agent** 只是把 Agent 加为 Issue Participant 并确保它在 Issue 的评论对话里作答，不产生新对象。
-- **Status**：Workspace 默认 Todo / Doing / Done，可增删改自定义 Status；类型只有 `todo` / `active` / `done` / `canceled`，没有固定流转，任意两个 Status 之间都可以移动。Review 是普通 Status（例如自定义一个 `Review`）加一条签核评论，不是策略或对象。
+- **Status**：Issue 只有四个固定状态：`todo` / `doing` / `done` / `canceled`，界面显示为待办 / 进行中 / 完成 / 已取消。没有 Workspace 自定义 Status，也没有 `Review` 之类的自定义状态或模板；任意状态之间都可以直接移动。
 - **共享上下文**：Workspace Brief、Files、Issue 评论和 Issue 本身。决策也不是独立对象：用一个 Workspace 自定义的 `Decision` Issue Type 建 Issue 记录（选项、结论、决定者），或把结论写在 Issue 评论里。
 - **Attention / Inbox**：每个 User 自己的注意力条目（mention、reply、assigned、question、run_failed）；My Work 汇总参与的 Issue 和 Sponsor 的 Agent 的 Issue 评论。Agent 没有 Inbox。
 - **Run 隔离**：Issue 评论对话里的 Run 不读写个人 Memory / Recall；私有工作空间对话也一样；个人 Conversation 的行为不变。
@@ -46,7 +46,7 @@ Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Act
 | `packages/skills` | Skill 的增删改、zip 与 Skill 文件 |
 | `packages/memory` | Memory 及其改动记录 |
 | `packages/agents` | Agent Definition 与 Turn 解析 |
-| `packages/workspaces` | Workspace Member、Status、Issue、Issue Type、Field、Link、Attention 与 Workspace Event |
+| `packages/workspaces` | Workspace Member、Issue、Issue Type、Field、Link、Attention 与 Workspace Event |
 | `packages/conversations` | Conversation 生命周期（Run、Inbox、Subagent、Notification、Integration Session）与 Limits，唯一写这些表的代码 |
 
 api 和 worker 共用一个 PostgreSQL；web 只渲染界面，经 api 读写数据，不连数据库、不持有密钥。领域术语见 [`GLOSSARY.md`](GLOSSARY.md)。

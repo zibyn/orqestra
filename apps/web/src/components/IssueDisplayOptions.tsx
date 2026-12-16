@@ -35,14 +35,12 @@ const views: { value: IssueViewMode; label: () => string }[] = [
 
 const groupings: { value: IssueGrouping; label: () => string }[] = [
 	{ value: "status", label: m.issue_group_status },
-	{ value: "priority", label: m.issue_group_priority },
 	{ value: "person", label: m.issue_group_person },
 ];
 
 const orderings: { value: IssueOrdering; label: () => string }[] = [
 	{ value: "updated", label: m.issue_order_updated },
 	{ value: "created", label: m.issue_order_created },
-	{ value: "priority", label: m.issue_order_priority },
 ];
 
 /** The Display options popover: layout, grouping, ordering and which row properties show. */

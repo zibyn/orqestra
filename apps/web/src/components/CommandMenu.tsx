@@ -33,13 +33,12 @@ import { useGlobalShortcuts } from "#/hooks/use-global-shortcuts";
 import { api, ok } from "#/lib/api";
 import type { IssuePatch } from "#/lib/issue-editor";
 import {
-	type IssuePriority,
 	type IssueType,
 	issueErrorText,
+	issueStatuses,
 	memberLabel,
-	priorityLabels,
+	statusLabels,
 	type WorkspaceMember,
-	type WorkspaceStatus,
 } from "#/lib/issues";
 import {
 	allWorkspaceJumps,
@@ -58,7 +57,6 @@ export type CommandWorkspaceContext = {
 		state: "active" | "archived" | "deleting";
 		myRole: "owner" | "editor" | "viewer";
 	};
-	statuses: WorkspaceStatus[];
 	members: WorkspaceMember[];
 	types: IssueType[];
 	canWrite: boolean;
@@ -124,7 +122,7 @@ export function CommandMenuProvider({
 	);
 }
 
-type Picker = "status" | "priority" | "assign";
+type Picker = "status" | "assign";
 
 type SearchResults = {
 	workspaces: { id: string; name: string }[];
@@ -163,11 +161,7 @@ type CommandGroupModel = {
 };
 
 const pickerTitle = (picker: Picker) =>
-	picker === "status"
-		? m.command_change_status()
-		: picker === "priority"
-			? m.command_set_priority()
-			: m.command_assign();
+	picker === "status" ? m.command_change_status() : m.command_assign();
 
 /** The filterable command menu: navigation, Workspace targets and the highlighted or open Issue's actions. */
 function CommandMenu({
@@ -366,11 +360,6 @@ function CommandMenu({
 									run: () => changePicker("status"),
 								},
 								{
-									id: "issue-priority",
-									label: m.command_set_priority(),
-									run: () => changePicker("priority"),
-								},
-								{
 									id: "issue-assign",
 									label: m.command_assign(),
 									run: () => changePicker("assign"),
@@ -388,21 +377,11 @@ function CommandMenu({
 	const pickerCommands: CommandOption[] = (() => {
 		if (!context || !picker) return [];
 		if (picker === "status")
-			return [...context.statuses]
-				.sort((a, b) => a.position - b.position)
-				.map((status) => ({
-					id: `status-${status.id}`,
-					label: status.name,
-					run: () => applyPatch({ statusId: status.id }),
-				}));
-		if (picker === "priority")
-			return (Object.keys(priorityLabels) as IssuePriority[]).map(
-				(priority) => ({
-					id: `priority-${priority}`,
-					label: priorityLabels[priority](),
-					run: () => applyPatch({ priority }),
-				}),
-			);
+			return issueStatuses.map((status) => ({
+				id: `status-${status}`,
+				label: statusLabels[status](),
+				run: () => applyPatch({ status }),
+			}));
 		const agents = context.members.filter(
 			(member) => member.actorKind === "agent",
 		);

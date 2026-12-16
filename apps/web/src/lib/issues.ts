@@ -1,4 +1,4 @@
-/** The Issue shapes the web reads: the api's Statuses, Types, Fields, Issues, Links and the Issue Detail view. */
+/** The Issue shapes the web reads: the api's Types, Fields, Issues, Links and the Issue Detail view. */
 
 import type {
 	ActorKind,
@@ -9,8 +9,13 @@ import { m } from "#/paraglide/messages";
 
 export type { WorkspaceMember } from "#/lib/threads";
 
-export type StatusType = "todo" | "active" | "done" | "canceled";
-export type IssuePriority = "low" | "normal" | "high" | "urgent";
+export type IssueStatus = "todo" | "doing" | "done" | "canceled";
+export const issueStatuses: IssueStatus[] = [
+	"todo",
+	"doing",
+	"done",
+	"canceled",
+];
 export type FieldType =
 	| "text"
 	| "number"
@@ -20,12 +25,6 @@ export type FieldType =
 	| "person"
 	| "url"
 	| "checkbox";
-export type WorkspaceStatus = {
-	id: string;
-	name: string;
-	type: StatusType;
-	position: number;
-};
 
 export type IssueType = {
 	id: string;
@@ -70,21 +69,11 @@ export type IssueRecord = {
 	typeId: string;
 	title: string;
 	body: string;
-	statusId: string;
+	status: IssueStatus;
 	createdByKind: ActorKind;
 	createdById: string;
-	leadUserId: string | null;
-	priority: IssuePriority;
-	dueAt: Date | string | null;
 	createdAt: Date | string;
 	updatedAt: Date | string;
-};
-
-/** The optional human Lead as list and detail responses carry it. */
-export type IssueLead = {
-	id: string;
-	name: string | null;
-	email: string | null;
 };
 
 export type IssueLink = {
@@ -135,10 +124,8 @@ export type IssueAgentSummary = {
 
 export type IssueDetail = {
 	issue: IssueRecord;
-	lead: IssueLead | null;
 	agentSummary: IssueAgentSummary | null;
 	type: IssueType;
-	status: WorkspaceStatus;
 	participants: IssueParticipant[];
 	fields: IssueFieldValue[];
 	activity: IssueEvent[];
@@ -148,8 +135,6 @@ export type IssueDetail = {
 /** One Issue as the list and board read it: the card fields, without the detail's Fields, Activity or Links. */
 export type IssueListSummary = IssueRecord & {
 	type: IssueType;
-	status: WorkspaceStatus;
-	lead: IssueLead | null;
 	participants: IssueParticipant[];
 	linkCount: number;
 };
@@ -157,33 +142,9 @@ export type IssueListSummary = IssueRecord & {
 /** The Field attachments of every Type of a Workspace, by Type id. */
 export type TypeFields = Record<string, TypeField[]>;
 
-/** A Workspace-defined prefill for new Issues, as the api returns it. */
-export type IssueTemplate = {
-	id: string;
-	workspaceId: string;
-	name: string;
-	typeId: string | null;
-	statusId: string | null;
-	priority: IssuePriority | null;
-	fieldValues: Record<string, unknown>;
-	body: string;
-	position: number;
-	createdByKind: ActorKind;
-	createdById: string;
-	createdAt: Date | string;
-	updatedAt: Date | string;
-};
-
-export const priorityLabels: Record<IssuePriority, () => string> = {
-	low: m.issue_priority_low,
-	normal: m.issue_priority_normal,
-	high: m.issue_priority_high,
-	urgent: m.issue_priority_urgent,
-};
-
-export const statusTypeLabels: Record<StatusType, () => string> = {
+export const statusLabels: Record<IssueStatus, () => string> = {
 	todo: m.status_todo,
-	active: m.status_active,
+	doing: m.status_doing,
 	done: m.status_done,
 	canceled: m.status_canceled,
 };
@@ -198,12 +159,6 @@ export const fieldTypeLabels: Record<FieldType, () => string> = {
 	url: m.field_type_url,
 	checkbox: m.field_type_checkbox,
 };
-
-/** What the sentinel Select value means for a cleared Lead. */
-export const NO_LEAD = "__none__";
-
-/** What the sentinel Select value means for "start from no Issue Template". */
-export const NO_TEMPLATE = "__none__";
 
 /** How the Issue's Agent conversation currently stands, for the Issue header's status entry. */
 export type IssueAgentStatus = "idle" | "running" | "waiting" | "failed";
@@ -237,10 +192,6 @@ export function fieldMissing(type: FieldType, value: unknown) {
 	return false;
 }
 
-/** The due date the api takes from a date input, or null. */
-export const dueDateParam = (value: string) =>
-	value ? new Date(`${value}T00:00:00`) : null;
-
 /** A value to show in a Field input: a person adds up as `kind:id`. */
 export const fieldInputValue = (type: FieldType, value: unknown) => {
 	if (type === "person" && value && typeof value === "object") {
@@ -272,90 +223,6 @@ export function fieldParam(type: FieldType, value: unknown): unknown {
 	return value === "" || value === undefined ? null : value;
 }
 
-/** Stored Field defaults converted to the Input values the Issue form edits, ignoring unknown keys. */
-export function templateFieldInputValues(
-	fieldValues: Record<string, unknown>,
-	fields: TypeField[],
-): Record<string, unknown> {
-	const values: Record<string, unknown> = {};
-	for (const field of fields) {
-		if (!Object.hasOwn(fieldValues, field.key)) continue;
-		const value = fieldValues[field.key];
-		if (value === undefined) continue;
-		values[field.key] = fieldInputValue(field.type, value);
-	}
-	return values;
-}
-
-/** The Issue form state a template prefills; deleted Type/Status refs and removed Fields are ignored. */
-export function templatePrefill(
-	template: IssueTemplate,
-	context: {
-		typeId: string;
-		types: IssueType[];
-		statuses: WorkspaceStatus[];
-		typeFields: TypeFields;
-	},
-) {
-	const templateTypeId =
-		template.typeId && context.types.some((type) => type.id === template.typeId)
-			? template.typeId
-			: null;
-	const statusId =
-		template.statusId &&
-		context.statuses.some((status) => status.id === template.statusId)
-			? template.statusId
-			: null;
-	const fields = context.typeFields[templateTypeId ?? context.typeId] ?? [];
-	return {
-		typeId: templateTypeId,
-		statusId,
-		priority: template.priority,
-		body: template.body,
-		values: templateFieldInputValues(template.fieldValues, fields),
-	};
-}
-
-/**
- * The Issue form state after choosing a template, or the form baseline when none is chosen.
- * Fields omitted by the template fall back to the baseline; its body and Field values replace what was there.
- */
-export function templateFormPrefill(
-	template: IssueTemplate | null,
-	context: {
-		defaultTypeId: string;
-		defaultStatusId: string;
-		defaultPriority: IssuePriority;
-		types: IssueType[];
-		statuses: WorkspaceStatus[];
-		typeFields: TypeFields;
-	},
-) {
-	if (!template)
-		return {
-			templateId: null,
-			typeId: context.defaultTypeId,
-			statusId: context.defaultStatusId,
-			priority: context.defaultPriority,
-			body: "",
-			values: {} as Record<string, unknown>,
-		};
-	const prefill = templatePrefill(template, {
-		typeId: context.defaultTypeId,
-		types: context.types,
-		statuses: context.statuses,
-		typeFields: context.typeFields,
-	});
-	return {
-		templateId: template.id,
-		typeId: prefill.typeId ?? context.defaultTypeId,
-		statusId: prefill.statusId ?? context.defaultStatusId,
-		priority: prefill.priority ?? context.defaultPriority,
-		body: prefill.body,
-		values: prefill.values,
-	};
-}
-
 /** The values of the shown Fields as creation takes them, omitting empty optional ones. */
 export function issueFieldParams(
 	fields: TypeField[],
@@ -381,10 +248,7 @@ const texts: Record<string, () => string> = {
 	forbidden: m.issue_error_forbidden,
 	archived: m.issue_error_archived,
 	limit: m.issue_error_limit,
-	invalid_priority: m.issue_error_invalid_priority,
-	invalid_due_at: m.issue_error_invalid_due_at,
 	participant_invalid: m.issue_error_participant_invalid,
-	lead_invalid: m.issue_error_lead_invalid,
 	invalid_status: m.issue_error_invalid_status,
 	agent_not_pickable: m.issue_error_agent_not_pickable,
 	issue_type_in_use: m.issue_type_error_in_use,
@@ -397,14 +261,9 @@ const texts: Record<string, () => string> = {
 	key_taken: m.field_error_key_taken,
 	invalid_options: m.field_error_invalid_options,
 	invalid_type: m.field_error_invalid_type,
-	status_in_use: m.status_error_in_use,
-	last_status: m.status_error_last,
 	invalid_link: m.issue_error_invalid_link,
 	invalid_run_mode: m.workspace_agents_error_run_mode,
 	invalid_skills: m.workspace_agents_error_skills,
-	invalid_position: m.workspace_template_error_invalid_position,
-	invalid_body: m.workspace_template_error_invalid_body,
-	invalid_field_values: m.workspace_template_error_invalid_field_values,
 	reply_depth: m.comment_reply_depth,
 };
 

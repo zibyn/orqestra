@@ -27,14 +27,9 @@ const filter = z.object({
 	reason: reason.optional(),
 });
 
-type MyWorkRole = "leading" | "participating" | "created" | "sponsored";
+type MyWorkRole = "participating" | "created" | "sponsored";
 
-const MY_WORK_ROLES: MyWorkRole[] = [
-	"leading",
-	"participating",
-	"created",
-	"sponsored",
-];
+const MY_WORK_ROLES: MyWorkRole[] = ["participating", "created", "sponsored"];
 
 /** One User's Attention, and the aggregate of the Issues they are in. */
 export const inboxRoutes = (
@@ -94,7 +89,6 @@ export const inboxRoutes = (
 					return {
 						items: [],
 						counts: {
-							leading: 0,
 							participating: 0,
 							created: 0,
 							sponsored: 0,
@@ -115,7 +109,6 @@ export const inboxRoutes = (
 					]),
 				]);
 				const counts = countsResult.rows[0] ?? {
-					leading: 0,
 					participating: 0,
 					created: 0,
 					sponsored: 0,
@@ -167,19 +160,10 @@ export const inboxRoutes = (
 					workspaces.map((workspace) => [workspace.id, workspace.name]),
 				);
 				const items = page.map(
-					({
-						leading,
-						participating,
-						created,
-						sponsored,
-						leadName,
-						leadEmail,
-						...row
-					}) => {
+					({ participating, created, sponsored, ...row }) => {
 						const roles = MY_WORK_ROLES.filter(
 							(role) =>
 								({
-									leading,
 									participating,
 									created,
 									sponsored,
@@ -188,13 +172,6 @@ export const inboxRoutes = (
 						return {
 							kind: "issue" as const,
 							...row,
-							lead: row.leadUserId
-								? {
-										id: row.leadUserId,
-										name: leadName ?? null,
-										email: leadEmail ?? null,
-									}
-								: null,
 							participants: participantsByIssue.get(row.id) ?? [],
 							linkCount: linkCountByIssue.get(row.id) ?? 0,
 							workspaceName: workspaceNames.get(row.workspaceId) ?? "",
@@ -205,7 +182,6 @@ export const inboxRoutes = (
 				return {
 					items,
 					counts: {
-						leading: Number(counts.leading ?? 0),
 						participating: Number(counts.participating ?? 0),
 						created: Number(counts.created ?? 0),
 						sponsored: Number(counts.sponsored ?? 0),
@@ -229,15 +205,12 @@ type MyWorkRow = {
 	id: string;
 	workspaceId: string;
 	number: number;
-	leadUserId: string | null;
 	typeId: string;
 	title: string;
 	body: string;
-	statusId: string;
+	status: string;
 	createdByKind: "user" | "agent";
 	createdById: string;
-	priority: string;
-	dueAt: Date | null;
 	createdAt: Date;
 	updatedAt: Date;
 	type: {
@@ -248,22 +221,12 @@ type MyWorkRow = {
 		position: number;
 		isDefault: boolean;
 	};
-	status: {
-		id: string;
-		name: string;
-		type: string;
-		position: number;
-	};
-	leadName: string | null;
-	leadEmail: string | null;
-	leading: boolean;
 	participating: boolean;
 	created: boolean;
 	sponsored: boolean;
 };
 
 /** My Work role predicates over `issue i`; `$1` is the signed-in User's id. */
-const leadingSql = `(i.lead_user_id = $1)`;
 const participatingSql = `exists (
 	select 1 from issue_participant ip
 	where ip.issue_id = i.id and ip.actor_kind = 'user' and ip.actor_id = $1
@@ -294,24 +257,22 @@ const sponsoredSql = `exists (
 			)
 		)
 )`;
-const matchedRoleSql = `(${leadingSql} or ${participatingSql} or ${createdSql} or ${sponsoredSql})`;
+const matchedRoleSql = `(${participatingSql} or ${createdSql} or ${sponsoredSql})`;
 
 const ROLE_COUNTS_SQL = `
 	select
-		(count(*) filter (where roles.leading))::int as leading,
 		(count(*) filter (where roles.participating))::int as participating,
 		(count(*) filter (where roles.created))::int as created,
 		(count(*) filter (where roles.sponsored))::int as sponsored
 	from (
 		select
-			${leadingSql} as leading,
 			${participatingSql} as participating,
 			${createdSql} as created,
 			${sponsoredSql} as sponsored
 		from issue i
 		where i.workspace_id = any($2::uuid[])
 	) roles
-	where roles.leading or roles.participating or roles.created or roles.sponsored
+	where roles.participating or roles.created or roles.sponsored
 `;
 
 const MY_WORK_SQL = `
@@ -319,34 +280,23 @@ const MY_WORK_SQL = `
 		i.id,
 		i.workspace_id as "workspaceId",
 		i.number,
-		i.lead_user_id as "leadUserId",
 		i.type_id as "typeId",
 		i.title,
 		i.body,
-		i.status_id as "statusId",
+		i.status,
 		i.created_by_kind as "createdByKind",
 		i.created_by_id as "createdById",
-		i.priority,
-		i.due_at as "dueAt",
 		i.created_at as "createdAt",
 		i.updated_at as "updatedAt",
 		json_build_object(
 			'id', t.id, 'name', t.name, 'icon', t.icon, 'color', t.color,
 			'position', t.position, 'isDefault', t.is_default
 		) as type,
-		json_build_object(
-			'id', s.id, 'name', s.name, 'type', s.type, 'position', s.position
-		) as status,
-		lu.name as "leadName",
-		lu.email as "leadEmail",
-		${leadingSql} as leading,
 		${participatingSql} as participating,
 		${createdSql} as created,
 		${sponsoredSql} as sponsored
 	from issue i
 	join issue_type t on t.id = i.type_id
-	join issue_status s on s.id = i.status_id
-	left join "user" lu on lu.id = i.lead_user_id
 	where i.workspace_id = any($2::uuid[])
 		and ${matchedRoleSql}
 	order by i.updated_at desc, i.id::text asc

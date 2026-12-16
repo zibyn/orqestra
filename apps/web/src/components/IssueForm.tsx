@@ -52,24 +52,19 @@ import { api, ok } from "#/lib/api";
 import { type FormError, formErrorMessage } from "#/lib/form-errors";
 import { fieldErrorKeys } from "#/lib/issue-editor";
 import {
-	dueDateParam,
 	fieldMissing,
 	fieldTypeLabels,
-	type IssuePriority,
-	type IssueTemplate,
+	type IssueStatus,
 	type IssueType,
 	issueErrorText,
 	issueFieldParams,
+	issueStatuses,
 	memberLabel,
-	NO_LEAD,
-	NO_TEMPLATE,
-	priorityLabels,
+	statusLabels,
 	type TypeField,
 	type TypeFields,
-	templateFormPrefill,
 	typeLabel,
 	type WorkspaceMember,
-	type WorkspaceStatus,
 } from "#/lib/issues";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
@@ -388,14 +383,6 @@ function FieldInput({
 	);
 }
 
-function defaultStatusId(statuses: WorkspaceStatus[]) {
-	return (
-		statuses.find((status) => status.type === "todo")?.id ??
-		statuses[0]?.id ??
-		""
-	);
-}
-
 const memberKey = (member: WorkspaceMember) =>
 	`${member.actorKind}:${member.actorId}`;
 
@@ -411,7 +398,7 @@ const pillLabelClass = "text-muted-foreground";
 const fieldSlot = (field: TypeField) => field.id;
 
 /** Stored Field values keyed by Field key, translated to internal form slots. */
-function slotFormValues(
+function _slotFormValues(
 	fields: TypeField[],
 	values: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -434,7 +421,7 @@ function keyedFieldValues(
 	return values;
 }
 
-/** The form rules: a trimmed title, a Type and Status, a date or empty due date, and required custom Fields of the picked Type. */
+/** The form rules: a trimmed title, a Type, a fixed Status and required custom Fields of the picked Type. */
 function issueSchema(typeFields: TypeFields) {
 	return z
 		.object({
@@ -445,19 +432,7 @@ function issueSchema(typeFields: TypeFields) {
 				.max(200, m.issue_error_too_long()),
 			body: z.string(),
 			typeId: z.string().min(1, m.issue_error_required()),
-			statusId: z.string().min(1, m.issue_error_required()),
-			priority: z.enum(["low", "normal", "high", "urgent"]),
-			due: z.string().refine((value) => {
-				if (!value) return true;
-				if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-				const date = new Date(`${value}T00:00:00Z`);
-				return (
-					!Number.isNaN(date.getTime()) &&
-					date.toISOString().slice(0, 10) === value
-				);
-			}, m.issue_error_invalid_due_at()),
-			leadUserId: z.string().nullable(),
-			templateId: z.string().nullable(),
+			status: z.enum(["todo", "doing", "done", "canceled"]),
 			participantKeys: z.array(z.string()),
 			values: z.record(z.string(), z.unknown()),
 		})
@@ -499,20 +474,16 @@ function fieldErrorText(errors: readonly unknown[]) {
 export function IssueForm({
 	workspaceId,
 	types,
-	statuses,
 	typeFields,
 	members,
 	currentUserId,
-	templates = [],
 	onCreated,
 }: {
 	workspaceId: string;
 	types: IssueType[];
-	statuses: WorkspaceStatus[];
 	typeFields: TypeFields;
 	members: WorkspaceMember[];
 	currentUserId: string;
-	templates?: IssueTemplate[];
 	onCreated: (issueId: string) => void;
 }) {
 	const initialType =
@@ -522,11 +493,7 @@ export function IssueForm({
 			title: "",
 			body: "",
 			typeId: initialType?.id ?? "",
-			statusId: defaultStatusId(statuses),
-			priority: "normal" as IssuePriority,
-			due: "",
-			leadUserId: null as string | null,
-			templateId: null as string | null,
+			status: "todo" as IssueStatus,
 			participantKeys: [] as string[],
 			values: {} as Record<string, unknown>,
 		},
@@ -541,9 +508,7 @@ export function IssueForm({
 							typeId: value.typeId || undefined,
 							title: value.title.trim(),
 							body: value.body || undefined,
-							statusId: value.statusId || undefined,
-							priority: value.priority,
-							dueAt: value.due ? dueDateParam(value.due) : undefined,
+							status: value.status,
 							participantIds: value.participantKeys.map((key) => {
 								const [actorKind, ...id] = key.split(":");
 								return {
@@ -551,7 +516,6 @@ export function IssueForm({
 									actorId: id.join(":"),
 								};
 							}),
-							leadUserId: value.leadUserId ?? undefined,
 							fields: typeFieldsForType.length
 								? issueFieldParams(
 										typeFieldsForType,
@@ -566,12 +530,7 @@ export function IssueForm({
 				const fieldErrors: Record<string, FormError> = {};
 				for (const key of fieldErrorKeys(e)) {
 					if (key === "title") fieldErrors.title = { message };
-					else if (key === "dueAt") fieldErrors.due = { message };
-					else if (
-						key === "typeId" ||
-						key === "statusId" ||
-						key === "leadUserId"
-					)
+					else if (key === "typeId" || key === "status")
 						fieldErrors[key] = { message };
 					else {
 						const field = typeFieldsForType.find((item) => item.key === key);
@@ -612,35 +571,6 @@ export function IssueForm({
 		(member) =>
 			!(member.actorKind === "user" && member.actorId === currentUserId),
 	);
-	const userMembers = members.filter((member) => member.actorKind === "user");
-
-	const orderedTemplates = [...templates].sort(
-		(a, b) => a.position - b.position,
-	);
-
-	function chooseTemplate(id: string) {
-		const template =
-			id === NO_TEMPLATE ? null : templates.find((item) => item.id === id);
-		if (id !== NO_TEMPLATE && !template) return;
-		const prefill = templateFormPrefill(template ?? null, {
-			defaultTypeId: initialType?.id ?? "",
-			defaultStatusId: defaultStatusId(statuses),
-			defaultPriority: "normal",
-			types,
-			statuses,
-			typeFields,
-		});
-		form.setFieldValue("templateId", prefill.templateId);
-		form.setFieldValue("typeId", prefill.typeId);
-		form.setFieldValue("statusId", prefill.statusId);
-		form.setFieldValue("priority", prefill.priority);
-		form.setFieldValue("body", prefill.body);
-		form.setFieldValue(
-			"values",
-			slotFormValues(typeFields[prefill.typeId] ?? [], prefill.values),
-		);
-		form.setErrorMap({ onSubmit: { fields: {} } });
-	}
 
 	function submitOnModifierEnter(event: React.KeyboardEvent<HTMLFormElement>) {
 		if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -690,51 +620,6 @@ export function IssueForm({
 			className="flex flex-col"
 		>
 			<FieldGroup className="gap-3">
-				{orderedTemplates.length > 0 && (
-					<form.Field name="templateId">
-						{(formField) => (
-							<div className="flex items-center gap-2">
-								<span className="text-xs text-muted-foreground">
-									{m.issue_template_start()}
-								</span>
-								<Select
-									items={[
-										{ value: NO_TEMPLATE, label: m.issue_template_none() },
-										...orderedTemplates.map((template) => ({
-											value: template.id,
-											label: template.name,
-										})),
-									]}
-									value={formField.state.value ?? NO_TEMPLATE}
-									onValueChange={(value) => {
-										if (value) chooseTemplate(value);
-									}}
-								>
-									<SelectTrigger
-										aria-label={m.issue_template_start()}
-										size="sm"
-										className="h-7 min-w-0 max-w-64 text-xs"
-									>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											<SelectItem value={NO_TEMPLATE}>
-												{m.issue_template_none()}
-											</SelectItem>
-											{orderedTemplates.map((template) => (
-												<SelectItem key={template.id} value={template.id}>
-													{template.name}
-												</SelectItem>
-											))}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-							</div>
-						)}
-					</form.Field>
-				)}
-
 				<form.Field name="title">
 					{(formField) => {
 						const isInvalid =
@@ -826,19 +711,19 @@ export function IssueForm({
 						}}
 					</form.Field>
 
-					<form.Field name="statusId">
+					<form.Field name="status">
 						{(formField) => {
 							const isInvalid =
 								formField.state.meta.isTouched && !formField.state.meta.isValid;
 							return (
 								<Select
-									items={statuses.map((status) => ({
-										value: status.id,
-										label: status.name,
+									items={issueStatuses.map((status) => ({
+										value: status,
+										label: statusLabels[status](),
 									}))}
-									value={formField.state.value || null}
+									value={formField.state.value}
 									onValueChange={(value) => {
-										if (value) formField.handleChange(value);
+										if (value) formField.handleChange(value as IssueStatus);
 									}}
 								>
 									<SelectTrigger
@@ -852,137 +737,14 @@ export function IssueForm({
 									</SelectTrigger>
 									<SelectContent>
 										<SelectGroup>
-											{statuses.map((status) => (
-												<SelectItem key={status.id} value={status.id}>
-													{status.name}
+											{issueStatuses.map((status) => (
+												<SelectItem key={status} value={status}>
+													{statusLabels[status]()}
 												</SelectItem>
 											))}
 										</SelectGroup>
 									</SelectContent>
 								</Select>
-							);
-						}}
-					</form.Field>
-
-					<form.Field name="priority">
-						{(formField) => {
-							const isInvalid =
-								formField.state.meta.isTouched && !formField.state.meta.isValid;
-							return (
-								<Select
-									items={(Object.keys(priorityLabels) as IssuePriority[]).map(
-										(value) => ({ value, label: priorityLabels[value]() }),
-									)}
-									value={formField.state.value}
-									onValueChange={(value) => {
-										if (!value) return;
-										formField.handleChange(value as IssuePriority);
-									}}
-								>
-									<SelectTrigger
-										aria-label={m.issue_priority()}
-										aria-invalid={isInvalid}
-										size="sm"
-										className={pillTriggerClass}
-									>
-										<span className={pillLabelClass}>{m.issue_priority()}</span>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											{(Object.keys(priorityLabels) as IssuePriority[]).map(
-												(value) => (
-													<SelectItem key={value} value={value}>
-														{priorityLabels[value]()}
-													</SelectItem>
-												),
-											)}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-							);
-						}}
-					</form.Field>
-
-					<form.Field name="leadUserId">
-						{(formField) => {
-							const isInvalid =
-								formField.state.meta.isTouched && !formField.state.meta.isValid;
-							return (
-								<Select
-									items={[
-										{ value: NO_LEAD, label: m.issue_lead_none() },
-										...userMembers.map((member) => ({
-											value: member.actorId,
-											label: memberLabel(member),
-										})),
-									]}
-									value={formField.state.value ?? NO_LEAD}
-									onValueChange={(value) => {
-										if (!value) return;
-										formField.handleChange(value === NO_LEAD ? null : value);
-									}}
-								>
-									<SelectTrigger
-										aria-label={m.issue_lead()}
-										aria-invalid={isInvalid}
-										size="sm"
-										className={pillTriggerClass}
-									>
-										<span className={pillLabelClass}>{m.issue_lead()}</span>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											<SelectItem value={NO_LEAD}>
-												{m.issue_lead_none()}
-											</SelectItem>
-											{userMembers.map((member) => (
-												<SelectItem key={member.actorId} value={member.actorId}>
-													{memberLabel(member)}
-												</SelectItem>
-											))}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-							);
-						}}
-					</form.Field>
-
-					<form.Field name="due">
-						{(formField) => {
-							const isInvalid =
-								formField.state.meta.isTouched && !formField.state.meta.isValid;
-							return (
-								<Field
-									orientation="horizontal"
-									data-invalid={isInvalid || undefined}
-									className="w-auto flex-wrap gap-1.5"
-								>
-									<FieldLabel
-										htmlFor="new-issue-due"
-										className="flex-none! text-xs text-muted-foreground"
-									>
-										{m.issue_due()}
-									</FieldLabel>
-									<Input
-										id="new-issue-due"
-										name={formField.name}
-										type="date"
-										aria-label={m.issue_due()}
-										aria-invalid={isInvalid}
-										value={formField.state.value}
-										onBlur={formField.handleBlur}
-										onChange={(event) =>
-											formField.handleChange(event.currentTarget.value)
-										}
-										className="h-7 w-36 px-2 text-xs"
-									/>
-									<FieldError
-										errors={formField.state.meta.errors}
-										className="basis-full text-xs"
-									/>
-								</Field>
 							);
 						}}
 					</form.Field>

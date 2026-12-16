@@ -6,20 +6,21 @@ import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { api, ok } from "#/lib/api";
 import {
 	type IssueListSummary,
+	type IssueStatus,
 	issueErrorText,
+	issueStatuses,
+	statusLabels,
 	type WorkspaceMember,
-	type WorkspaceStatus,
 } from "#/lib/issues";
 import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 /**
- * The Board: one column per Status in position order with its count. Cards move by drag, or by the card menu
+ * The Board: one column per fixed Status in order with its count. Cards move by drag, or by the card menu
  * for keyboard and touch, and scroll horizontally when the screen is narrow.
  */
 export function IssueBoard({
 	workspaceId,
-	statuses,
 	issues,
 	members,
 	display,
@@ -28,7 +29,6 @@ export function IssueBoard({
 	canWrite,
 }: {
 	workspaceId: string;
-	statuses: WorkspaceStatus[];
 	issues: IssueListSummary[];
 	members: WorkspaceMember[];
 	display: IssueDisplayProperty[];
@@ -39,9 +39,12 @@ export function IssueBoard({
 	const router = useRouter();
 	const [busy, setBusy] = useState("");
 	const [error, setError] = useState("");
-	const columns = [...statuses].sort((a, b) => a.position - b.position);
+	const columns = issueStatuses.map((status) => ({
+		status,
+		label: statusLabels[status](),
+	}));
 
-	async function move(issueId: string, statusId: string) {
+	async function move(issueId: string, status: IssueStatus) {
 		setBusy(issueId);
 		setError("");
 		try {
@@ -49,7 +52,7 @@ export function IssueBoard({
 				api()
 					.api.workspaces({ id: workspaceId })
 					.issues({ issueId })
-					.patch({ statusId }),
+					.patch({ status }),
 			);
 			await router.invalidate();
 		} catch (e) {
@@ -67,12 +70,12 @@ export function IssueBoard({
 				</Alert>
 			)}
 			<div className="flex gap-3 overflow-x-auto pb-2">
-				{columns.map((status) => {
-					const column = issues.filter((issue) => issue.statusId === status.id);
+				{columns.map(({ status, label }) => {
+					const column = issues.filter((issue) => issue.status === status);
 					return (
 						<section
-							key={status.id}
-							aria-label={status.name}
+							key={status}
+							aria-label={label}
 							className="flex w-72 shrink-0 flex-col gap-2 rounded-xl border bg-muted/30 p-2"
 							onDragOver={(event) => {
 								if (canWrite) event.preventDefault();
@@ -81,11 +84,11 @@ export function IssueBoard({
 								event.preventDefault();
 								if (!canWrite) return;
 								const issueId = event.dataTransfer.getData("text/issue-id");
-								if (issueId) void move(issueId, status.id);
+								if (issueId) void move(issueId, status);
 							}}
 						>
 							<header className="flex items-center gap-2 px-1 pt-1 text-sm font-medium">
-								<span>{status.name}</span>
+								<span>{label}</span>
 								<span className="ml-auto text-xs text-muted-foreground">
 									{column.length}
 								</span>
@@ -118,12 +121,9 @@ export function IssueBoard({
 											display={display}
 											highlighted={highlightedId === issue.id}
 											onHighlight={onHighlight}
-											statuses={columns}
 											canWrite={canWrite}
 											busy={busy === issue.id}
-											onMove={(issueId, statusId) =>
-												void move(issueId, statusId)
-											}
+											onMove={(issueId, next) => void move(issueId, next)}
 										/>
 									</div>
 								))}

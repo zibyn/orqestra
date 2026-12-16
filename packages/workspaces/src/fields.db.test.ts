@@ -6,9 +6,7 @@ if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { and, eq, sql } = await import("drizzle-orm");
-const { addUserMember, createWorkspace, listStatuses } = await import(
-	"./index.ts"
-);
+const { addUserMember, createWorkspace } = await import("./index.ts");
 const { listIssueTypes } = await import("./issue-types.ts");
 const {
 	attachField,
@@ -169,7 +167,6 @@ describe.skipIf(!url)("Workspace Fields (Postgres)", () => {
 				),
 		).toHaveLength(1);
 
-		const [, todo] = await listStatuses("user", "owner", workspaceId);
 		const [issue] = await db
 			.insert(schema.issue)
 			.values({
@@ -177,7 +174,6 @@ describe.skipIf(!url)("Workspace Fields (Postgres)", () => {
 				number: 1,
 				typeId: task.id,
 				title: "With a value",
-				statusId: todo.id,
 				createdByKind: "user",
 				createdById: "owner",
 			})
@@ -207,7 +203,6 @@ describe.skipIf(!url)("Workspace Fields (Postgres)", () => {
 			type: "text",
 		});
 		await attachField("user", "owner", workspaceId, task.id, field.id);
-		const [, todo] = await listStatuses("user", "owner", workspaceId);
 		const [issue] = await db
 			.insert(schema.issue)
 			.values({
@@ -215,7 +210,6 @@ describe.skipIf(!url)("Workspace Fields (Postgres)", () => {
 				number: 1,
 				typeId: task.id,
 				title: "With a value",
-				statusId: todo.id,
 				createdByKind: "user",
 				createdById: "owner",
 			})

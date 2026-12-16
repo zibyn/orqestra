@@ -13,7 +13,6 @@ export function workspaceErrorStatus(error: WorkspaceError): number {
 	if (
 		error.code === "archived" ||
 		error.code === "deleting" ||
-		error.code === "status_in_use" ||
 		error.code === "field_in_use" ||
 		error.code === "issue_type_in_use" ||
 		error.code === "sponsor_has_agents"

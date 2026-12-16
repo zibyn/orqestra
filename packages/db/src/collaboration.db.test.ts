@@ -13,8 +13,7 @@ import {
 import type {
 	AttentionReason,
 	FieldType,
-	IssuePriority,
-	IssueStatusType,
+	IssueStatus,
 	WorkspaceEventKind,
 	WorkspaceMemberKind,
 } from "./schema.ts";
@@ -137,18 +136,6 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 	});
 
 	it("rejects bad Issue Statuses, Types, Fields and Issues", async () => {
-		await rejects(
-			client.query(
-				`insert into issue_status (workspace_id, name, type, position)
-				 values ($1, 'Blocked', 'blocked', 0)`,
-				[workspaceId],
-			),
-		);
-		const status = await client.query<{ id: string }>(
-			`insert into issue_status (workspace_id, name, type, position)
-			 values ($1, 'Todo', 'todo', 0) returning id`,
-			[workspaceId],
-		);
 		const type = await client.query<{ id: string }>(
 			`insert into issue_type (workspace_id, name, position, is_default)
 			 values ($1, 'Task', 0, true) returning id`,
@@ -169,40 +156,27 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 				[workspaceId],
 			),
 		);
-		const issue = (title: string, priority: string, kind: string) =>
+		const issue = (
+			number: number,
+			title: string | null,
+			status: string,
+			kind: string,
+		) =>
 			client.query(
 				`insert into issue
-				 (workspace_id, number, type_id, title, status_id, created_by_kind, created_by_id, priority)
-				 values ($1, 1, $2, $3, $4, $5, 'user-1', $6)`,
-				[
-					workspaceId,
-					type.rows[0].id,
-					title,
-					status.rows[0].id,
-					kind,
-					priority,
-				],
+				 (workspace_id, number, type_id, title, status, created_by_kind, created_by_id)
+				 values ($1, $2, $3, $4, $5, $6, 'user-1')`,
+				[workspaceId, number, type.rows[0].id, title, status, kind],
 			);
-		await rejects(issue("", "normal", "user"));
-		await rejects(issue("x".repeat(201), "normal", "user"));
-		await rejects(issue("ok", "ASAP", "user"));
-		await rejects(issue("ok", "normal", "robot"));
-		await rejects(
-			client.query(
-				`insert into issue (workspace_id, number, type_id, title, status_id, created_by_kind, created_by_id)
-				 values ($1, 1, $2, null, $3, 'user', 'user-1')`,
-				[workspaceId, type.rows[0].id, status.rows[0].id],
-			),
-			"23502",
-		);
+		await rejects(issue(1, "", "todo", "user"));
+		await rejects(issue(2, "x".repeat(201), "todo", "user"));
+		await rejects(issue(3, "ok", "blocked", "user"));
+		await rejects(issue(4, "ok", "active", "user"));
+		await rejects(issue(5, "ok", "todo", "robot"));
+		await rejects(issue(6, null, "todo", "user"), "23502");
 	});
 
 	it("rejects a bad Issue Participant actor kinds", async () => {
-		const status = await client.query<{ id: string }>(
-			`insert into issue_status (workspace_id, name, type, position)
-			 values ($1, 'Todo', 'todo', 0) returning id`,
-			[workspaceId],
-		);
 		const type = await client.query<{ id: string }>(
 			`insert into issue_type (workspace_id, name, position, is_default)
 			 values ($1, 'Task', 0, true) returning id`,
@@ -210,9 +184,9 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 		);
 		const issue = await client.query<{ id: string }>(
 			`insert into issue
-			 (workspace_id, number, type_id, title, status_id, created_by_kind, created_by_id)
-			 values ($1, 1, $2, 'Issue', $3, 'user', 'user-1') returning id`,
-			[workspaceId, type.rows[0].id, status.rows[0].id],
+			 (workspace_id, number, type_id, title, created_by_kind, created_by_id)
+			 values ($1, 1, $2, 'Issue', 'user', 'user-1') returning id`,
+			[workspaceId, type.rows[0].id],
 		);
 		const id = issue.rows[0].id;
 		await rejects(
@@ -325,13 +299,7 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			expect((schema as Record<string, unknown>)[name]).toBeDefined();
 		}
 		const memberKinds: WorkspaceMemberKind[] = ["user", "agent"];
-		const statusTypes: IssueStatusType[] = [
-			"todo",
-			"active",
-			"done",
-			"canceled",
-		];
-		const priorities: IssuePriority[] = ["low", "normal", "high", "urgent"];
+		const statuses: IssueStatus[] = ["todo", "doing", "done", "canceled"];
 		const reasons: AttentionReason[] = [
 			"mention",
 			"reply",
@@ -365,12 +333,11 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 		];
 		expect([
 			memberKinds.length,
-			statusTypes.length,
-			priorities.length,
+			statuses.length,
 			reasons.length,
 			fieldTypes.length,
 			eventKinds.length,
-		]).toEqual([2, 4, 4, 5, 8, 12]);
+		]).toEqual([2, 4, 5, 8, 12]);
 	});
 
 	it("creates every collaboration table", async () => {
@@ -380,7 +347,6 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			"field_definition",
 			"issue_type_field",
 			"issue_field_value",
-			"issue_status",
 			"issue",
 			"issue_participant",
 			"message_mention",
@@ -400,14 +366,15 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			);
 			const relation = await client.query(
 				`select tablename from pg_tables
-				 where schemaname = 'public' and tablename in ('issue_relation', 'workspace_update', 'workspace_view')`,
+				 where schemaname = 'public' and tablename in ('issue_relation', 'workspace_update', 'workspace_view', 'issue_status', 'issue_template')`,
 			);
 			expect(relation.rows).toEqual([]);
-			const parent = await client.query(
+			const dropped = await client.query(
 				`select column_name from information_schema.columns
-				 where table_schema = 'public' and table_name = 'issue' and column_name = 'parent_id'`,
+				 where table_schema = 'public' and table_name = 'issue'
+				   and column_name in ('parent_id', 'status_id', 'lead_user_id', 'priority', 'due_at')`,
 			);
-			expect(parent.rows).toEqual([]);
+			expect(dropped.rows).toEqual([]);
 		} finally {
 			await client.end();
 		}
@@ -560,17 +527,11 @@ describe.skipIf(!url)("collaboration backfill (0051 to 0052)", () => {
 		expect(message.rows).toEqual([{ author_kind: null, author_id: null }]);
 	});
 
-	it("gives every Workspace the default Statuses and Issue Types", async () => {
-		const statuses = await client.query(
-			`select name, type, position from issue_status
-			 where workspace_id = $1 order by position`,
-			[workspaceId],
+	it("gives every Workspace the default Issue Types and no custom Statuses", async () => {
+		const statusTable = await client.query(
+			`select to_regclass('public.issue_status') as name`,
 		);
-		expect(statuses.rows).toEqual([
-			{ name: "Todo", type: "todo", position: 0 },
-			{ name: "Doing", type: "active", position: 1 },
-			{ name: "Done", type: "done", position: 2 },
-		]);
+		expect(statusTable.rows[0].name).toBeNull();
 		const types = await client.query(
 			`select name, position, is_default from issue_type
 			 where workspace_id = $1 order by position`,

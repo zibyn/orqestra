@@ -12,7 +12,6 @@ const {
 	archiveWorkspace,
 	archiveWorkspaceAsAdmin,
 	createIssue,
-	createStatus,
 	createWorkspace,
 	deletingWorkspaces,
 	finishPurge,
@@ -23,7 +22,6 @@ const {
 	listMembers,
 	listWorkspaces,
 	listWorkspacesForAdmin,
-	listStatuses,
 	markDeleting,
 	workspaceRole,
 	readableWorkspace,
@@ -94,14 +92,8 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		]);
 	});
 
-	it("seeds Chinese default Statuses and Issue Types when locale is zh", async () => {
+	it("seeds Chinese default Issue Types when locale is zh", async () => {
 		const id = await createWorkspace("owner", { name: "文章", locale: "zh" });
-		const statuses = await listStatuses("user", "owner", id);
-		expect(statuses.map((status) => [status.name, status.type])).toEqual([
-			["待办", "todo"],
-			["进行中", "active"],
-			["已完成", "done"],
-		]);
 		const types = await listIssueTypes("user", "owner", id);
 		expect(types.map((type) => [type.name, type.isDefault])).toEqual([
 			["任务", true],
@@ -110,18 +102,8 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		]);
 	});
 
-	it("keeps English default Statuses and Issue Types when locale is en or omitted", async () => {
+	it("keeps English default Issue Types when locale is en or omitted", async () => {
 		const en = await createWorkspace("owner", { name: "Paper", locale: "en" });
-		expect(
-			(await listStatuses("user", "owner", en)).map((status) => [
-				status.name,
-				status.type,
-			]),
-		).toEqual([
-			["Todo", "todo"],
-			["Doing", "active"],
-			["Done", "done"],
-		]);
 		expect(
 			(await listIssueTypes("user", "owner", en)).map((type) => [
 				type.name,
@@ -134,11 +116,6 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		]);
 
 		const omitted = await createWorkspace("owner", { name: "Legacy" });
-		expect(
-			(await listStatuses("user", "owner", omitted)).map(
-				(status) => status.name,
-			),
-		).toEqual(["Todo", "Doing", "Done"]);
 		expect(
 			(await listIssueTypes("user", "owner", omitted)).map((type) => type.name),
 		).toEqual(["Task", "Bug", "Feature"]);
@@ -153,30 +130,18 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
 		await addAgentMember("owner", id, { agentId: "helper", role: "viewer" });
 		await addAgentMember("owner", id, { agentId: "scout", role: "editor" });
-		await db.insert(schema.issueStatus).values({
-			workspaceId: id,
-			name: "Dropped",
-			type: "canceled",
-			position: 3,
-		});
 		const [type] = await db
 			.select({ id: schema.issueType.id })
 			.from(schema.issueType)
 			.where(eq(schema.issueType.workspaceId, id))
 			.limit(1);
-		const statuses = await db
-			.select({ id: schema.issueStatus.id, type: schema.issueStatus.type })
-			.from(schema.issueStatus)
-			.where(eq(schema.issueStatus.workspaceId, id));
-		const statusId = (statusType: string) =>
-			statuses.find((status) => status.type === statusType)?.id as string;
 		await db.insert(schema.issue).values(
-			["todo", "active", "done", "canceled"].map((statusType, index) => ({
+			(["todo", "doing", "done", "canceled"] as const).map((status, index) => ({
 				workspaceId: id,
 				number: index + 1,
 				typeId: type.id,
 				title: `Issue ${index + 1}`,
-				statusId: statusId(statusType),
+				status,
 				createdByKind: "user" as const,
 				createdById: "owner",
 			})),
@@ -242,34 +207,27 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 			expect(workspaces[name], name).toBeUndefined();
 	});
 
-	it("counts Issues accurately by Status type for the Overview", async () => {
+	it("counts Issues accurately by fixed Status for the Overview", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const canceled = await createStatus("user", "owner", workspaceId, {
-			name: "Canceled",
-			type: "canceled",
-		});
-		const statuses = await listStatuses("user", "owner", workspaceId);
-		const statusOf = (type: string) =>
-			statuses.find((status) => status.type === type)?.id;
 		await createIssue("user", "owner", workspaceId, { title: "Todo one" });
 		await createIssue("user", "owner", workspaceId, { title: "Todo two" });
 		await createIssue("user", "owner", workspaceId, {
-			title: "Active",
-			statusId: statusOf("active"),
+			title: "Doing",
+			status: "doing",
 		});
 		await createIssue("user", "owner", workspaceId, {
 			title: "Done",
-			statusId: statusOf("done"),
+			status: "done",
 		});
 		await createIssue("user", "owner", workspaceId, {
 			title: "Canceled",
-			statusId: canceled.id,
+			status: "canceled",
 		});
 
 		expect(await getWorkspaceIssueStats("owner", workspaceId)).toEqual({
 			total: 5,
 			todo: 2,
-			active: 1,
+			doing: 1,
 			done: 1,
 			canceled: 1,
 		});
@@ -917,19 +875,13 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 			.from(schema.issueType)
 			.where(eq(schema.issueType.workspaceId, id))
 			.limit(1);
-		const statuses = await db
-			.select({ id: schema.issueStatus.id, type: schema.issueStatus.type })
-			.from(schema.issueStatus)
-			.where(eq(schema.issueStatus.workspaceId, id));
-		const statusId = (type: string) =>
-			statuses.find((status) => status.type === type)?.id as string;
 		await db.insert(schema.issue).values([
 			{
 				workspaceId: id,
 				number: 1,
 				typeId: type.id,
 				title: "Open one",
-				statusId: statusId("todo"),
+				status: "todo",
 				createdByKind: "user",
 				createdById: "ada",
 			},
@@ -938,7 +890,7 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 				number: 2,
 				typeId: type.id,
 				title: "Done one",
-				statusId: statusId("done"),
+				status: "done",
 				createdByKind: "user",
 				createdById: "ada",
 			},

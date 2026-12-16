@@ -1,10 +1,5 @@
 import { db } from "@orqestra/db";
-import {
-	issue,
-	issueStatus,
-	libraryFile,
-	workspace,
-} from "@orqestra/db/schema";
+import { issue, libraryFile, workspace } from "@orqestra/db/schema";
 import { readableWorkspace } from "@orqestra/workspaces";
 import { and, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { ConversationError } from "./errors.ts";
@@ -50,7 +45,7 @@ const inside = (text: string) =>
 
 /**
  * The references a User's message brings in, validated against what they may read: the chips the web shows, and
- * the block the Agent reads, with each Issue's title, body and Status and each text File's content.
+ * the block the Agent reads, with each Issue's title, body and fixed Status and each text File's content.
  */
 export async function resolveReferences(
 	userId: string,
@@ -67,10 +62,9 @@ export async function resolveReferences(
 				id: issue.id,
 				title: issue.title,
 				body: issue.body,
-				status: issueStatus.name,
+				status: issue.status,
 			})
 			.from(issue)
-			.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
 			.where(
 				and(
 					inArray(issue.id, issueIds),

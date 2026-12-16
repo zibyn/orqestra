@@ -12,7 +12,7 @@ import {
 import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type IssueListSummary,
-	priorityLabels,
+	statusLabels,
 	type WorkspaceMember,
 } from "#/lib/issues";
 import { issuePropertyLabels } from "#/lib/labels";
@@ -91,11 +91,8 @@ export function IssueListRow({
 			)}
 			{has("status") && (
 				<TableCell>
-					<Badge variant="outline">{issue.status.name}</Badge>
+					<Badge variant="outline">{statusLabels[issue.status]()}</Badge>
 				</TableCell>
-			)}
-			{has("priority") && (
-				<TableCell>{priorityLabels[issue.priority]()}</TableCell>
 			)}
 			{has("participants") && (
 				<TableCell className="max-w-xs truncate text-muted-foreground">

@@ -33,7 +33,11 @@ import {
 } from "#/components/WorkspaceSettings";
 import type { AgentMember, AgentRunStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
-import type { IssueListSummary, TypeFields } from "#/lib/issues";
+import {
+	type IssueListSummary,
+	issueStatuses,
+	type TypeFields,
+} from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
 import {
 	contentTabs,
@@ -117,11 +121,9 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			members,
 			issuePage,
 			activity,
-			statuses,
 			types,
 			fields,
 			stats,
-			templates,
 			typeFields,
 			agentConfigs,
 			agentMembers,
@@ -129,11 +131,9 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			membersCall,
 			ok(workspaceApi.issues.get({ query: { limit: 100 } })),
 			ok(workspaceApi.activity.get({ query: { limit: 100 } })),
-			ok(workspaceApi.statuses.get()),
 			typesCall,
 			ok(workspaceApi.fields.get()),
 			ok(workspaceApi.stats.get()),
-			ok(workspaceApi["issue-templates"].get()),
 			typeFieldsCall,
 			agentConfigsCall,
 			agentMembersCall,
@@ -150,12 +150,10 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			agentStatuses,
 			issues,
 			activity: activity.events,
-			statuses,
 			types,
 			fields,
 			typeFields,
 			issueStats: stats.issues,
-			templates,
 		};
 	},
 	component: WorkspaceView,
@@ -170,12 +168,10 @@ function WorkspaceView() {
 		agentConfigs,
 		issues,
 		activity,
-		statuses,
 		types,
 		fields,
 		typeFields,
 		issueStats,
-		templates,
 		agentStatuses,
 	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
@@ -232,9 +228,7 @@ function WorkspaceView() {
 		() =>
 			setIssueView({
 				type: null,
-				status: null,
-				statusTypes: undefined,
-				priority: null,
+				statuses: undefined,
 				person: "all",
 				q: "",
 			}),
@@ -272,25 +266,21 @@ function WorkspaceView() {
 		[filteredIssues, issueView.order],
 	);
 	const issueGroups = useMemo(
-		() => groupIssues(orderedIssues, issueView.group, { statuses, members }),
-		[orderedIssues, issueView.group, statuses, members],
-	);
-	const statusColumns = useMemo(
-		() => [...statuses].sort((a, b) => a.position - b.position),
-		[statuses],
+		() => groupIssues(orderedIssues, issueView.group, { members }),
+		[orderedIssues, issueView.group, members],
 	);
 	// j/k and the arrows walk the list rows or the board columns in the order the reader sees them
 	const highlightOrder = useMemo(() => {
 		if (issueView.view === "board")
-			return statusColumns.flatMap((status) =>
+			return issueStatuses.flatMap((status) =>
 				orderedIssues
-					.filter((issue) => issue.statusId === status.id)
+					.filter((issue) => issue.status === status)
 					.map((issue) => issue.id),
 			);
 		return issueGroups.flatMap((group) =>
 			group.issues.map((issue) => issue.id),
 		);
-	}, [issueView.view, statusColumns, orderedIssues, issueGroups]);
+	}, [issueView.view, orderedIssues, issueGroups]);
 	// a highlight outside the visible order reads as no highlight
 	const activeHighlightedIssueId =
 		highlightedIssueId && highlightOrder.includes(highlightedIssueId)
@@ -301,7 +291,6 @@ function WorkspaceView() {
 	useEffect(() => {
 		setWorkspaceContext({
 			workspace,
-			statuses,
 			members,
 			types,
 			canWrite,
@@ -312,7 +301,6 @@ function WorkspaceView() {
 	}, [
 		setWorkspaceContext,
 		workspace,
-		statuses,
 		members,
 		types,
 		canWrite,
@@ -490,11 +478,9 @@ function WorkspaceView() {
 							agentConfigs={agentConfigs}
 							currentUserId={user.id}
 							members={members}
-							statuses={statuses}
 							types={types}
 							fields={fields}
 							typeFields={typeFields}
-							templates={templates}
 						/>
 					) : (
 						<Tabs value={tab} className="gap-4">
@@ -597,7 +583,6 @@ function WorkspaceView() {
 										<IssueFilters
 											view={issueView}
 											types={types}
-											statuses={statuses}
 											onChange={setIssueView}
 										/>
 										<IssueDisplayOptions
@@ -631,7 +616,6 @@ function WorkspaceView() {
 									) : issueView.view === "board" ? (
 										<IssueBoard
 											workspaceId={workspace.id}
-											statuses={statusColumns}
 											issues={orderedIssues}
 											members={members}
 											display={issueView.display}
@@ -668,11 +652,9 @@ function WorkspaceView() {
 				onOpenChange={setNewIssue}
 				workspaceId={workspace.id}
 				types={types}
-				statuses={statuses}
 				typeFields={typeFields}
 				members={members}
 				currentUserId={user.id}
-				templates={templates}
 				onCreated={(issueId) => {
 					setNewIssue(false);
 					// the overlay reads the list from this layout, so refresh it for the new Issue's position

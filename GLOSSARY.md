@@ -19,7 +19,7 @@ A User allowed to sign in to Orqestra who is not an Admin.
 _Avoid_: Normal user, regular user
 
 **Workspace**:
-A durable shared space where Members and Agents work together: it owns its Members, Issues, Status definitions, Files, a Brief, Activity, Attention and Usage. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. The Issues page's layout, grouping, filters and display options are URL parameters and local presentation, not a Workspace object. Workspace Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
+A durable shared space where Members and Agents work together: it owns its Members, Issues, Files, a Brief, Activity, Attention and Usage. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. The Issues page's layout, grouping, filters and display options are URL parameters and local presentation, not a Workspace object. Workspace Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
 _Avoid_: Space, Folder, Team, Organization
 
 **Shared Context**:
@@ -35,7 +35,7 @@ A User or an Agent in a Workspace, with one of three roles: Owner, Editor or Vie
 _Avoid_: Collaborator (the v1 term), participant (a Participant is an Issue's)
 
 **Workspace Owner**:
-The one Workspace Member with role Owner, always a User. They add and remove Members, change roles, transfer ownership, and archive or delete the Workspace. Status definitions are managed by Owners or Editors.
+The one Workspace Member with role Owner, always a User. They add and remove Members, change roles, transfer ownership, and archive or delete the Workspace.
 _Avoid_: Admin, owner (unqualified), creator
 
 **Agent Member**:
@@ -51,12 +51,8 @@ What an Agent Member is told about how to work in one Workspace, set per Workspa
 _Avoid_: Agent profile, persona, permissions (the Workspace role decides those)
 
 **Issue**:
-An optional contract in a Workspace: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, an optional Issue Lead, Participants, a priority, an optional due time, custom Field Values, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is created on its own or from a personal Conversation that references it. Any Workspace Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Workspace for life and never moves. Its creator or the Workspace Owner may delete it, which also deletes its comment conversation. Any Owner or Editor may move it to any Status; a Workspace can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
+An optional contract in a Workspace: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a fixed Status (`todo`, `doing`, `done` or `canceled`), Participants, custom Field Values, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is created on its own or from a personal Conversation that references it. Any Workspace Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Workspace for life and never moves. Its creator or the Workspace Owner may delete it, which also deletes its comment conversation. Any Owner or Editor may move it to any of the four fixed Statuses; the change is recorded in Activity.
 _Avoid_: Task (unless it is an Issue Type's name), ticket, card
-
-**Issue Lead**:
-The one optional User Member responsible for an Issue's outcome and acceptance. A Lead must be a User Member of the Issue's Workspace, never an Agent, and being Lead is not a permission: their Workspace role still decides what they may do. An Owner or Editor sets or clears it, recording `issue_lead_changed` Activity with the previous and next Lead; setting it writes the User an `assigned` Attention, reusing an unread one already on the Issue. Removing the User from the Workspace clears their Leads on its Issues. A Lead need not be a Participant, and being a Participant does not make someone the Lead.
-_Avoid_: Assignee, owner (the Workspace's), Assign to Agent
 
 **Issue Number**:
 The immutable integer a Workspace assigns to each Issue when it is created, unique within that Workspace and shown as `#N`. Numbers start at 1 per Workspace; a Workspace keeps a counter incremented in the same transaction as the Issue, so a failed or rolled-back creation consumes none, and deleting an Issue never reuses its number. Issues created before numbers existed were numbered in creation order. Routes and copied links stay UUID-based, with no workspace key prefix.
@@ -65,10 +61,6 @@ _Avoid_: Key (a prefix like `PROJ-12`), id
 **Issue Type**:
 A Workspace-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Workspace starts with Task (default), Bug and Feature, whose default names are seeded from the creator's language (`en`: Task, Bug, Feature; `zh`: 任务, 缺陷, 功能); existing Workspaces keep their names. It may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
 _Avoid_: Status, workflow, template, category
-
-**Issue Template**:
-A Workspace-defined prefill for new Issues: a name, an optional Issue Type, Status and priority, Field Values keyed by Field key, a Markdown body and a position. Any Member reads templates; an Owner or Editor creates, edits, reorders and deletes them, and an archived Workspace refuses changes. Choosing one in the new Issue form fills the matching Type, Status, priority, Fields and body, which the author may still change; applying goes through normal Issue validation, so required Fields are never skipped. Deleting a referenced Issue Type or Status clears that reference, and Field defaults for deleted Fields or Fields not on the chosen Type are ignored.
-_Avoid_: Form, preset
 
 **Field Definition**:
 One Workspace-level custom field: a stable `key`, a name, a controlled type (`text`, `number`, `select`, `multi_select`, `date`, `person`, `url` or `checkbox`) and, for the select types, its options. It is attached to Issue Types through `issue_type_field`, with required and position. Its type cannot change once values exist, and it cannot be deleted while values exist.
@@ -79,22 +71,22 @@ One Issue's value for one Field Definition, validated by the field's type: text,
 _Avoid_: metadata, custom data
 
 **Participant**:
-A Workspace Member attached to an Issue, either a User or an Agent. An Issue may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Workspace role still decides what its holder may do. Any Owner or Editor may add or remove one. An Agent Participant acts as itself and shows its Sponsor; a Participant is not the Issue's Lead, and the Lead need not be a Participant.
+A Workspace Member attached to an Issue, either a User or an Agent. An Issue may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Workspace role still decides what its holder may do. Any Owner or Editor may add or remove one. An Agent Participant acts as itself and shows its Sponsor; a Participant need not be the Issue's creator.
 
 **Assign to Agent**:
 An action on an Issue that makes an Agent Member a Participant, ensures that Agent answers in the Issue's comment conversation, and optionally wakes it. It is a composite of existing objects, not a separate domain object. Removing the Agent Member later sets the comment conversation's `agent_id` to null, so it stops running until assigned again.
 _Avoid_: Assignee (the v2 term), owner, delegate
 
 **Issue Status**:
-One Status a Workspace defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Workspace starts with Todo, Doing and Done, whose default names are seeded from the creator's language (`en`: Todo, Doing, Done; `zh`: 待办, 进行中, 已完成); existing Workspaces keep their names. It may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Workspace may define a `Review` Status; sign-off is a normal Status change plus a comment, with no Review object or policy.
-_Avoid_: State (a fixed state machine), workflow stage, column
+The fixed Status of an Issue: one of `todo`, `doing`, `done` or `canceled`, shown as To do, Doing, Done and Canceled (`zh`: 待办, 进行中, 完成, 已取消). Every Issue starts as `todo`. Statuses are not Workspace-defined: there is no per-Workspace Status table, no custom Status such as `Review`, and no `active` value. Any Owner or Editor may change an Issue's Status directly among the four values, and the change is recorded in Activity. Board columns, List grouping and Status filters use the four fixed values.
+_Avoid_: State, workflow stage, column, custom Status, Review
 
 **Issue Comment**:
 A message in an Issue's comment conversation: a linear feed of top-level comments and one-level replies, with @mentions, Attachments and the assigned Agent's replies. Every Workspace Member may read it; an Owner or Editor may write one, and a Viewer may not. Every comment records its author (User or Agent); a reply cannot be replied to, and a deleted parent leaves its replies as top-level comments. Mentioning the Agent or asking it wakes its Run; a comment that does not wake it is read by the Agent's next Run. An Issue's Run uses no personal Memory or Recall. Deleting the Issue deletes its comment conversation.
 _Avoid_: Thread, discussion, chat, message (a comment is a message in the Issue's conversation)
 
 **Activity**:
-An immutable Workspace event: an Issue created or deleted, its Status or Lead changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or an Agent Member's Workspace Agent Config changed. Comments are not Activities; they are messages in an Issue's comment conversation. The Workspace Activity feed and each object's Activity are views of the same append-only log.
+An immutable Workspace event: an Issue created or deleted, its Status changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or an Agent Member's Workspace Agent Config changed. Comments are not Activities; they are messages in an Issue's comment conversation. The Workspace Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:
@@ -102,7 +94,7 @@ A URL attached to exactly one Issue, optionally titled. It carries no version, l
 _Avoid_: Artifact, evidence store, versioned link
 
 **Attention**:
-A per-User entry in the Inbox that something in a Workspace needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue or set as its Lead by someone else, a Question or a failed Run. Setting yourself as Lead or adding yourself as a Participant records no `assigned` Attention for you. It records the Workspace, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Workspace needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue as a Participant by someone else, a Question or a failed Run. Adding yourself as a Participant records no `assigned` Attention for you. It records the Workspace, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Identity Provider**:

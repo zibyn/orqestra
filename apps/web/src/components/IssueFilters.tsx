@@ -4,6 +4,7 @@ import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	DropdownMenu,
+	DropdownMenuCheckboxItem,
 	DropdownMenuContent,
 	DropdownMenuGroup,
 	DropdownMenuItem,
@@ -18,31 +19,25 @@ import {
 	InputGroupInput,
 } from "#/components/ui/input-group";
 import {
-	type IssuePriority,
 	type IssueType,
-	priorityLabels,
-	statusTypeLabels,
+	issueStatuses,
+	statusLabels,
 	typeLabel,
-	type WorkspaceStatus,
 } from "#/lib/issues";
 import type { IssueView } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
-const priorities: IssuePriority[] = ["low", "normal", "high", "urgent"];
-
 /**
- * The List/Board toolbar's filters: a visible, debounced search plus Add filter for Type, Status, Priority and
+ * The List/Board toolbar's filters: a visible, debounced search plus Add filter for Type, fixed Status and
  * person. The active filters show as removable chips, and every change goes to the URL through `onChange`.
  */
 export function IssueFilters({
 	view,
 	types,
-	statuses,
 	onChange,
 }: {
 	view: IssueView;
 	types: IssueType[];
-	statuses: WorkspaceStatus[];
 	onChange: (patch: Partial<IssueView>) => void;
 }) {
 	const [text, setText] = useState(view.q);
@@ -68,7 +63,6 @@ export function IssueFilters({
 	}, [text, view.q, onChange]);
 
 	const typeName = types.find((type) => type.id === view.type)?.name;
-	const statusName = statuses.find((status) => status.id === view.status)?.name;
 	const personLabel =
 		view.person === "me"
 			? m.issue_filter_mine()
@@ -83,25 +77,13 @@ export function IssueFilters({
 			label: typeName ?? view.type,
 			clear: () => onChange({ type: null }),
 		});
-	if (view.status)
+	if (view.statuses !== undefined)
 		chips.push({
-			key: "status",
-			label: statusName ?? view.status,
-			clear: () => onChange({ status: null }),
-		});
-	if (view.statusTypes !== undefined)
-		chips.push({
-			key: "statusTypes",
-			label: view.statusTypes.length
-				? view.statusTypes.map((type) => statusTypeLabels[type]()).join(", ")
-				: m.issue_filter_status_types(),
-			clear: () => onChange({ statusTypes: undefined }),
-		});
-	if (view.priority)
-		chips.push({
-			key: "priority",
-			label: priorityLabels[view.priority](),
-			clear: () => onChange({ priority: null }),
+			key: "statuses",
+			label: view.statuses.length
+				? view.statuses.map((status) => statusLabels[status]()).join(", ")
+				: m.issue_filter_statuses(),
+			clear: () => onChange({ statuses: undefined }),
 		});
 	if (view.person !== "all")
 		chips.push({
@@ -157,39 +139,39 @@ export function IssueFilters({
 							</DropdownMenuSubTrigger>
 							<DropdownMenuSubContent>
 								<DropdownMenuGroup>
-									<DropdownMenuItem onClick={() => onChange({ status: null })}>
+									<DropdownMenuItem
+										onClick={() => onChange({ statuses: undefined })}
+									>
 										{m.issue_filter_all_statuses()}
 									</DropdownMenuItem>
-									{statuses.map((status) => (
-										<DropdownMenuItem
-											key={status.id}
-											onClick={() => onChange({ status: status.id })}
-										>
-											{status.name}
-										</DropdownMenuItem>
-									))}
-								</DropdownMenuGroup>
-							</DropdownMenuSubContent>
-						</DropdownMenuSub>
-						<DropdownMenuSub>
-							<DropdownMenuSubTrigger>
-								{m.issue_priority()}
-							</DropdownMenuSubTrigger>
-							<DropdownMenuSubContent>
-								<DropdownMenuGroup>
-									<DropdownMenuItem
-										onClick={() => onChange({ priority: null })}
-									>
-										{m.issue_filter_all_priorities()}
-									</DropdownMenuItem>
-									{priorities.map((priority) => (
-										<DropdownMenuItem
-											key={priority}
-											onClick={() => onChange({ priority })}
-										>
-											{priorityLabels[priority]()}
-										</DropdownMenuItem>
-									))}
+									{issueStatuses.map((status) => {
+										const picked =
+											view.statuses === undefined ||
+											view.statuses.includes(status);
+										return (
+											<DropdownMenuCheckboxItem
+												key={status}
+												checked={picked}
+												closeOnClick={false}
+												onCheckedChange={(checked) => {
+													const current = view.statuses ?? issueStatuses;
+													const next = issueStatuses.filter((item) =>
+														item === status
+															? checked === true
+															: current.includes(item),
+													);
+													onChange({
+														statuses:
+															next.length === issueStatuses.length
+																? undefined
+																: next,
+													});
+												}}
+											>
+												{statusLabels[status]()}
+											</DropdownMenuCheckboxItem>
+										);
+									})}
 								</DropdownMenuGroup>
 							</DropdownMenuSubContent>
 						</DropdownMenuSub>

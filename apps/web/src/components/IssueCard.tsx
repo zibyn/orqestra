@@ -14,10 +14,11 @@ import {
 import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type IssueListSummary,
+	type IssueStatus,
+	issueStatuses,
 	memberLabel,
-	priorityLabels,
+	statusLabels,
 	type WorkspaceMember,
-	type WorkspaceStatus,
 } from "#/lib/issues";
 import { memberName, threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
@@ -49,7 +50,6 @@ export function IssueCard({
 	display,
 	highlighted = false,
 	onHighlight,
-	statuses,
 	canWrite = false,
 	busy = false,
 	onMove,
@@ -60,10 +60,9 @@ export function IssueCard({
 	display: IssueDisplayProperty[];
 	highlighted?: boolean;
 	onHighlight?: (issueId: string) => void;
-	statuses?: WorkspaceStatus[];
 	canWrite?: boolean;
 	busy?: boolean;
-	onMove?: (issueId: string, statusId: string) => void;
+	onMove?: (issueId: string, status: IssueStatus) => void;
 }) {
 	const locale = getLocale();
 	const timeZone = useTimeZone();
@@ -92,12 +91,7 @@ export function IssueCard({
 				</div>
 				<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 					{has("status") && (
-						<Badge variant="outline">{issue.status.name}</Badge>
-					)}
-					{has("priority") && (
-						<Badge variant="ghost" title={m.issue_priority()}>
-							{priorityLabels[issue.priority]()}
-						</Badge>
+						<Badge variant="outline">{statusLabels[issue.status]()}</Badge>
 					)}
 					{has("participants") && shown.length > 0 && (
 						<span className="flex items-center gap-1">
@@ -139,7 +133,7 @@ export function IssueCard({
 					)}
 				</div>
 			</Link>
-			{canWrite && statuses && onMove && (
+			{canWrite && onMove && (
 				<DropdownMenu>
 					<DropdownMenuTrigger
 						render={
@@ -157,15 +151,15 @@ export function IssueCard({
 					<DropdownMenuContent align="end">
 						<DropdownMenuGroup>
 							<DropdownMenuLabel>{m.issue_move_status()}</DropdownMenuLabel>
-							{statuses
-								.filter((status) => status.id !== issue.statusId)
+							{issueStatuses
+								.filter((status) => status !== issue.status)
 								.map((status) => (
 									<DropdownMenuItem
-										key={status.id}
+										key={status}
 										disabled={busy}
-										onClick={() => onMove(issue.id, status.id)}
+										onClick={() => onMove(issue.id, status)}
 									>
-										{status.name}
+										{statusLabels[status]()}
 									</DropdownMenuItem>
 								))}
 						</DropdownMenuGroup>

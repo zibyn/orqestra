@@ -55,7 +55,7 @@ function MyWorkPage() {
 	const data = Route.useLoaderData();
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
-	const tab = search.tab ?? "leading";
+	const tab = search.tab ?? "participating";
 	const [more, setMore] = useState<MyWorkLoad | null>(null);
 	const active = more && more.base === data ? more : null;
 	const items = active ? [...data.items, ...active.items] : data.items;

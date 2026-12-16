@@ -175,17 +175,9 @@ describe.skipIf(!url)("Admin Workspaces through the api", () => {
 		);
 		const done = await call("POST", `/api/workspaces/${id}/issues`, {
 			title: "Done one",
+			status: "done",
 		});
-		const statuses = (await call("GET", `/api/workspaces/${id}/statuses`))
-			.body as {
-			id: string;
-			type: string;
-		}[];
-		await call(
-			"PATCH",
-			`/api/workspaces/${id}/issues/${done.body.issue.id as string}`,
-			{ statusId: statuses.find((status) => status.type === "done")?.id },
-		);
+		expect(done.status).toBe(200);
 
 		const listed = await app(root)("GET", "/api/admin/workspaces");
 		expect(listed.status).toBe(200);

@@ -526,6 +526,13 @@
       "when": 1797420181870,
       "tag": "0074_drop_workspace_updates_views",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797420805405,
+      "tag": "0075_simplify_issue_fields",
+      "breakpoints": true
     }
   ]
 }

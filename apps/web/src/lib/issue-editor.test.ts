@@ -26,10 +26,8 @@ const field = (
 const saved: IssueDraft = {
 	title: "Ship it",
 	body: "First",
-	statusId: "status-todo",
-	priority: "normal",
+	status: "todo",
 	typeId: "type-bug",
-	due: "2026-01-01",
 	fields: { notes: "a", points: 1, done: false },
 };
 
@@ -40,10 +38,11 @@ describe("issueSavePlan", () => {
 		).toEqual({ kind: "save", patch: { title: "Ship it now" } });
 	});
 
-	it("sends only the changed property", () => {
-		expect(
-			issueSavePlan(saved, { ...saved, statusId: "status-done" }, []),
-		).toEqual({ kind: "save", patch: { statusId: "status-done" } });
+	it("sends only the changed status", () => {
+		expect(issueSavePlan(saved, { ...saved, status: "done" }, [])).toEqual({
+			kind: "save",
+			patch: { status: "done" },
+		});
 	});
 
 	it("does not send an empty title", () => {
@@ -123,22 +122,6 @@ describe("issueSavePlan", () => {
 		});
 	});
 
-	it("sends a changed body and a changed due date", () => {
-		expect(
-			issueSavePlan(saved, { ...saved, body: "Second", due: "2026-02-02" }, []),
-		).toEqual({
-			kind: "save",
-			patch: { body: "Second", dueAt: new Date("2026-02-02T00:00:00") },
-		});
-	});
-
-	it("sends a cleared due date as null", () => {
-		expect(issueSavePlan(saved, { ...saved, due: "" }, [])).toEqual({
-			kind: "save",
-			patch: { dueAt: null },
-		});
-	});
-
 	it("sends the current values with a Type change", () => {
 		expect(
 			issueSavePlan(
@@ -147,7 +130,7 @@ describe("issueSavePlan", () => {
 					...saved,
 					typeId: "type-task",
 					title: "New",
-					statusId: "status-done",
+					status: "done",
 				},
 				[],
 			),
@@ -156,7 +139,7 @@ describe("issueSavePlan", () => {
 			patch: {
 				typeId: "type-task",
 				title: "New",
-				statusId: "status-done",
+				status: "done",
 			},
 		});
 	});
@@ -207,9 +190,7 @@ describe("editorDraft", () => {
 			issue: {
 				title: "Ship it",
 				body: "First",
-				statusId: "status-todo",
-				priority: "normal",
-				dueAt: "2026-01-01T00:00:00.000Z",
+				status: "doing",
 			},
 			type: { id: "type-bug" },
 			fields: [
@@ -220,26 +201,10 @@ describe("editorDraft", () => {
 				},
 			],
 		} as unknown as IssueDetail;
-		expect(editorDraft(detail, "UTC")).toEqual({
+		expect(editorDraft(detail)).toEqual({
 			...saved,
-			due: "2026-01-01",
+			status: "doing",
 			fields: { owner: "user:ada" },
 		});
-	});
-
-	it("draws the due date on the clocks of the time zone given", () => {
-		const detail = {
-			issue: {
-				title: "Ship it",
-				body: "First",
-				statusId: "status-todo",
-				priority: "normal",
-				dueAt: "2026-01-01T20:00:00.000Z",
-			},
-			type: { id: "type-bug" },
-			fields: [],
-		} as unknown as IssueDetail;
-		expect(editorDraft(detail, "UTC").due).toBe("2026-01-01");
-		expect(editorDraft(detail, "Asia/Shanghai").due).toBe("2026-01-02");
 	});
 });

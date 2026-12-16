@@ -37,7 +37,6 @@ export function parseWorkspaceTab(
 ): WorkspaceTabSearch {
 	const value = typeof search.tab === "string" ? search.tab : undefined;
 	if (value === "members") return { tab: "settings", section: "members" };
-	if (value === "statuses") return { tab: "settings", section: "statuses" };
 	if (value === "settings") {
 		if (search.section === "brief") return { tab: "context", context: "brief" };
 		return typeof search.section === "string"

@@ -76,10 +76,7 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 	const issueBlock = issue
 		? `\n\n<issue title="${attribute(issue.issue.title)}" id="${issue.issue.id}">
 Type: ${inside(issue.type.name)}
-Status: ${inside(issue.status.name)}
-Priority: ${issue.issue.priority}${
-				issue.issue.dueAt ? `\nDue: ${issue.issue.dueAt.toISOString()}` : ""
-			}
+Status: ${inside(issue.issue.status)}
 Participants: ${
 				issue.participants
 					.map((p) => nameOf(members, p.actorKind, p.actorId))
