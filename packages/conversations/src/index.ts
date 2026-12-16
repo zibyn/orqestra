@@ -173,7 +173,7 @@ export {
 	MAX_SUBAGENTS_PER_USER_MESSAGE,
 	queueInput,
 } from "./runs.ts";
-export { ensureSandbox } from "./sandbox.ts";
+export { ensureSandbox, workspaceSandbox } from "./sandbox.ts";
 export type { SearchConversation } from "./search.ts";
 export { searchConversations } from "./search.ts";
 export {

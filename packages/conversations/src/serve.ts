@@ -181,6 +181,8 @@ export type RunHandle = {
 	/** The Issue the Conversation comments on, when it has one. */
 	issue?: {
 		id: string;
+		/** The immutable Issue Number within its Workspace, shown as #N. */
+		number: number;
 		title: string;
 		status: Awaited<ReturnType<typeof getIssue>>["issue"]["status"];
 		participants: Awaited<ReturnType<typeof getIssue>>["participants"];
@@ -735,6 +737,7 @@ async function open(
 		issue: issueView
 			? {
 					id: issueView.issue.id,
+					number: issueView.issue.number,
 					title: issueView.issue.title,
 					status: issueView.issue.status,
 					participants: issueView.participants,

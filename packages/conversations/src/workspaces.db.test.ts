@@ -565,6 +565,266 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		expect((await topLevel(workspaceId)).map((c) => c.id)).toEqual([included]);
 		expect(await conversations.get("other", included)).toBeUndefined();
 	});
+
+	it("shares one persistent Sandbox across a Workspace's Issue Conversations", async () => {
+		const o = memoryOrrery();
+		const provider = config.sandboxProvider as NonNullable<
+			typeof config.sandboxProvider
+		>;
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const otherWorkspace = await createWorkspace("owner", { name: "Other" });
+		for (const id of [workspaceId, otherWorkspace])
+			await addAgentMember("owner", id, {
+				agentId: "plain",
+				role: "editor",
+			});
+		const first = await workspaceConversation("owner", workspaceId);
+		const second = await workspaceConversation("owner", workspaceId);
+		const elsewhere = await workspaceConversation("owner", otherWorkspace);
+		const { ensureSandbox } = await import("./index.ts");
+
+		const ids = [
+			(await ensureSandbox(first, o.client, provider)).id,
+			(await ensureSandbox(second, o.client, provider)).id,
+			(await ensureSandbox(elsewhere, o.client, provider)).id,
+		];
+		expect(ids).toEqual(["sb1", "sb1", "sb2"]);
+		expect(o.calls.filter((c) => c.startsWith("createSandbox"))).toHaveLength(
+			2,
+		);
+		const conversations = await db
+			.select({
+				id: schema.conversation.id,
+				sandboxId: schema.conversation.sandboxId,
+			})
+			.from(schema.conversation);
+		expect(conversations.every((c) => c.sandboxId === null)).toBe(true);
+		const workspaces = await db
+			.select({
+				id: schema.workspace.id,
+				sandboxId: schema.workspace.sandboxId,
+			})
+			.from(schema.workspace);
+		expect(workspaces.map((w) => [w.id, w.sandboxId]).sort()).toEqual(
+			[
+				[otherWorkspace, "sb2"],
+				[workspaceId, "sb1"],
+			].sort(),
+		);
+	});
+
+	it("deletes an Issue Conversation without deleting the Workspace Sandbox, keeps it on archive and deletes it on purge", async () => {
+		const o = memoryOrrery();
+		const provider = config.sandboxProvider as NonNullable<
+			typeof config.sandboxProvider
+		>;
+		const purging = createConversations({
+			capabilities: {
+				...noMcpServerDeletes,
+				current: async () => config,
+				skillFiles: async () => [],
+			},
+			store: memoryStore().store,
+			orrery: () => o.client,
+		});
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const first = await workspaceConversation("owner", workspaceId);
+		const second = await workspaceConversation("owner", workspaceId);
+		const [sub] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "owner",
+				workspaceId,
+				parentId: first,
+				agentId: "plain",
+			})
+			.returning();
+		const { ensureSandbox } = await import("./index.ts");
+		const ids = [
+			(await ensureSandbox(first, o.client, provider)).id,
+			(await ensureSandbox(second, o.client, provider)).id,
+			(await ensureSandbox(sub.id, o.client, provider)).id,
+		];
+		expect(ids).toEqual(["sb1", "sb1", "sb1"]);
+
+		expect(await purging.delete("owner", first)).toBe(true);
+		expect(o.calls).not.toContain("deleteSandbox sb1");
+		expect(o.state("sb1")).toBe("ready");
+		const [saved] = await db
+			.select({ sandboxId: schema.workspace.sandboxId })
+			.from(schema.workspace)
+			.where(eq(schema.workspace.id, workspaceId));
+		expect(saved.sandboxId).toBe("sb1");
+
+		await archiveWorkspace("owner", workspaceId);
+		expect(o.calls).not.toContain("deleteSandbox sb1");
+		expect(o.state("sb1")).toBe("ready");
+
+		await purging.purgeWorkspace(workspaceId);
+		expect(o.calls).toContain("deleteSandbox sb1");
+		expect(o.state("sb1")).toBe("deleted");
+	});
+
+	it("keeps personal and shared or private Integration Session Sandboxes on their Conversations", async () => {
+		const o = memoryOrrery();
+		const provider = config.sandboxProvider as NonNullable<
+			typeof config.sandboxProvider
+		>;
+		const purging = createConversations({
+			capabilities: {
+				...noMcpServerDeletes,
+				current: async () => config,
+				skillFiles: async () => [],
+			},
+			store: memoryStore().store,
+			orrery: () => o.client,
+		});
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const issueConv = await workspaceConversation("owner", workspaceId);
+		const personal = await conversations.start("owner", "plain");
+		const shared = await conversations.start("owner", "plain");
+		const privateSession = await conversations.start("owner", "plain");
+		await db.insert(schema.integrationSession).values([
+			{
+				kind: "github",
+				sessionId: "acme/web#1",
+				conversationId: shared,
+				shared: true,
+			},
+			{
+				kind: "email",
+				sessionId: "mail-1",
+				conversationId: privateSession,
+				shared: false,
+			},
+		]);
+		const { ensureSandbox } = await import("./index.ts");
+		const ids = [
+			(await ensureSandbox(issueConv, o.client, provider)).id,
+			(await ensureSandbox(personal, o.client, provider)).id,
+			(await ensureSandbox(shared, o.client, provider)).id,
+			(await ensureSandbox(privateSession, o.client, provider)).id,
+		];
+		expect(ids).toEqual(["sb1", "sb2", "sb3", "sb4"]);
+		const rows = await db
+			.select({
+				id: schema.conversation.id,
+				sandboxId: schema.conversation.sandboxId,
+			})
+			.from(schema.conversation);
+		const stored = new Map(rows.map((r) => [r.id, r.sandboxId]));
+		expect(stored.get(issueConv)).toBeNull();
+		expect(stored.get(personal)).toBe("sb2");
+		expect(stored.get(shared)).toBe("sb3");
+		expect(stored.get(privateSession)).toBe("sb4");
+		const [savedWorkspace] = await db
+			.select({ sandboxId: schema.workspace.sandboxId })
+			.from(schema.workspace)
+			.where(eq(schema.workspace.id, workspaceId));
+		expect(savedWorkspace.sandboxId).toBe("sb1");
+		expect(
+			await db
+				.select({
+					sessionId: schema.integrationSession.sessionId,
+					shared: schema.integrationSession.shared,
+				})
+				.from(schema.integrationSession),
+		).toEqual(
+			expect.arrayContaining([
+				{ sessionId: "acme/web#1", shared: true },
+				{ sessionId: "mail-1", shared: false },
+			]),
+		);
+
+		expect(await purging.delete("owner", personal)).toBe(true);
+		expect(o.state("sb2")).toBe("deleted");
+		for (const id of ["sb1", "sb3", "sb4"])
+			expect(o.state(id)).not.toBe("deleted");
+	});
+
+	it("copies an Issue Conversation's uploaded attachment into the Workspace Sandbox", async () => {
+		const o = memoryOrrery();
+		const sandboxed = createConversations({
+			capabilities: {
+				...noMcpServerDeletes,
+				current: async () => config,
+				skillFiles: async () => [],
+			},
+			store: memoryStore().store,
+			orrery: () => o.client,
+		});
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Read the file",
+		});
+		const { conversationId } = await sandboxed.setIssueAgent(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		const stream = () =>
+			new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode("hello"));
+					controller.close();
+				},
+			});
+		await sandboxed.upload("owner", conversationId, "a.txt", stream());
+		await sandboxed.sendIssueComment("user", "owner", workspaceId, issue.id, {
+			text: "read this",
+			attachments: ["a.txt"],
+		});
+
+		expect(new TextDecoder().decode(o.files("sb1").get("uploads/a.txt"))).toBe(
+			"hello",
+		);
+		const [saved] = await db
+			.select({ sandboxId: schema.workspace.sandboxId })
+			.from(schema.workspace)
+			.where(eq(schema.workspace.id, workspaceId));
+		expect(saved.sandboxId).toBe("sb1");
+		const [conv] = await db
+			.select({ sandboxId: schema.conversation.sandboxId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, conversationId));
+		expect(conv.sandboxId).toBeNull();
+	});
+
+	it("resolves an existing Workspace Sandbox without creating one", async () => {
+		const o = memoryOrrery();
+		const provider = config.sandboxProvider as NonNullable<
+			typeof config.sandboxProvider
+		>;
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const { ensureSandbox, workspaceSandbox } = await import("./index.ts");
+		expect(await workspaceSandbox(workspaceId, o.client)).toBeNull();
+		expect(o.calls).toEqual([]);
+
+		const id = await workspaceConversation("owner", workspaceId);
+		await ensureSandbox(id, o.client, provider);
+		expect(await workspaceSandbox(workspaceId, o.client)).toMatchObject({
+			id: "sb1",
+			state: "ready",
+		});
+	});
 });
 
 describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
@@ -578,6 +838,24 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 	afterEach(async () => {
 		await stopWorker?.();
 		stopWorker = undefined;
+	});
+
+	it("exposes the Issue's immutable number on the RunHandle", async () => {
+		let seen: RunHandle["issue"];
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			seen = run.issue;
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const id = await sendWorkspace("owner", workspaceId, "hi");
+		await waitFor(() => conversations.get("owner", id), idle(2));
+
+		expect(seen).toMatchObject({ number: 1 });
 	});
 
 	it("purges a Workspace's Conversations, Files, objects, Sandbox and row, keeps Usage, and is safe to run twice", async () => {

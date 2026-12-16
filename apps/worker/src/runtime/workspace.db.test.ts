@@ -132,7 +132,7 @@ function runOf({
 			role: "editor" as const,
 			sponsorUserId: "owner",
 		},
-		issue: { id: issue.id, title: issue.title },
+		issue: { id: issue.id, number: issue.number, title: issue.title },
 	});
 	return m;
 }

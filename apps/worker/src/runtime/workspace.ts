@@ -31,11 +31,20 @@ const runModePrompt: Record<WorkspaceAgentRunMode, string> = {
 export const workspacePrompt = (
 	name: string,
 	brief: string,
-	agent?: { guidance?: string; runMode?: WorkspaceAgentRunMode },
+	agent?: {
+		guidance?: string;
+		runMode?: WorkspaceAgentRunMode;
+		issueNumber?: number;
+	},
 ) => {
 	const guidance = agent?.guidance ?? "";
 	const runMode = agent?.runMode;
-	return `\n\n<workspace name="${inside(name)}">\nThis Run belongs to the shared Workspace "${inside(name)}".${
+	const issueNumber = agent?.issueNumber;
+	return `\n\n<workspace name="${inside(name)}">\nThis Run belongs to the shared Workspace "${inside(name)}".\n\n/workspace is the Workspace's shared persistent Sandbox, shared with other Members and Runs: files, clones and experiment outputs there persist between Runs and Conversations.${
+		issueNumber !== undefined
+			? ` Your own Issue working directory is /workspace/issues/${issueNumber}; shared repositories and data at /workspace stay reachable.`
+			: ""
+	} Commit and push important outputs, or attach them to your reply.${
 		brief ? `\n\n<workspace_brief>\n${inside(brief)}\n</workspace_brief>` : ""
 	}${
 		guidance

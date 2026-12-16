@@ -469,6 +469,7 @@ async function reply(
 						? workspacePrompt(run.workspace.name, run.workspace.brief, {
 								guidance: run.workspace.guidance,
 								runMode: run.workspace.runMode,
+								issueNumber: run.issue?.number,
 							})
 						: "") +
 					threadBlock +

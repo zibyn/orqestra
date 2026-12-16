@@ -27,6 +27,16 @@ describe("workspacePrompt", () => {
 		expect(prompt).toContain("Question");
 	});
 
+	it("tells the Agent that /workspace is the Workspace's shared persistent Sandbox and its Issue working directory", () => {
+		const prompt = workspacePrompt("Paper", "Goal.", { issueNumber: 3 });
+		expect(prompt).toContain("/workspace");
+		expect(prompt).toContain("shared persistent Sandbox");
+		expect(prompt).toContain("other Members and Runs");
+		expect(prompt).toContain("/workspace/issues/3");
+		expect(prompt).toContain("Commit and push");
+		expect(prompt).toContain("attach");
+	});
+
 	it("describes each runMode as guidance and omits an empty guidance", () => {
 		const plan = workspacePrompt("Paper", "", {
 			guidance: "",

@@ -81,6 +81,7 @@ const {
 	integrationAccount,
 	integrationInstallation,
 	integrationSession,
+	workspace,
 	workspaceEvent,
 	pushSubscription,
 	usage,
@@ -574,6 +575,85 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("Recent activity");
 				expect(prompt).toContain("issue_created");
 				expect(prompt).not.toContain("memory_instructions");
+			});
+
+			it("runs the Issue and its Subagent in the Workspace Sandbox under the Issue's directory", async () => {
+				const { workspaceId, threadId } = await fixture();
+				let prompt = "";
+				script({
+					parent: [
+						(context) => {
+							prompt = promptOf(context);
+							return fauxAssistantMessage(
+								fauxToolCall("bash", { command: "pwd" }),
+							);
+						},
+						fauxAssistantMessage(
+							fauxToolCall("subagent", {
+								title: "Dig",
+								brief: "look around",
+								template: "faux",
+							}),
+						),
+						fauxAssistantMessage("Waiting"),
+						fauxAssistantMessage("Done"),
+					],
+					sub: [
+						fauxAssistantMessage(fauxToolCall("bash", { command: "pwd" })),
+						fauxAssistantMessage("found"),
+					],
+				});
+				const callsBefore = orrery.calls.length;
+				const execsBefore = orrery.execs.length;
+
+				await ask(threadId);
+				const view = await waitFor(
+					() => conversations.get(userId, threadId),
+					(v) =>
+						v?.status === "idle" && v.subagents[0]?.outcome === "completed",
+				);
+				const subId = view?.subagents[0]?.id as string;
+
+				expect(prompt).toContain("shared persistent Sandbox");
+				expect(prompt).toContain("other Members and Runs");
+				expect(prompt).toContain("/workspace/issues/1");
+				expect(prompt).toContain("Commit and push");
+				const [saved] = await db
+					.select({ sandboxId: workspace.sandboxId })
+					.from(workspace)
+					.where(eq(workspace.id, workspaceId));
+				if (!saved.sandboxId) throw new Error("the Workspace has no Sandbox");
+				const sandboxId = saved.sandboxId;
+				const conversationsOfWorkspace = await db
+					.select({
+						id: conversation.id,
+						sandboxId: conversation.sandboxId,
+					})
+					.from(conversation)
+					.where(eq(conversation.workspaceId, workspaceId));
+				expect(
+					conversationsOfWorkspace.filter((c) => c.sandboxId !== null),
+				).toEqual([]);
+				const created = orrery.execs
+					.slice(execsBefore)
+					.map((e) => e.argv.at(-1));
+				expect(created).toEqual(
+					expect.arrayContaining([
+						"mkdir -p '/workspace/issues/1' && cd '/workspace/issues/1' || exit 1; pwd",
+						`mkdir -p '/workspace/issues/1/subagents/${subId}' && cd '/workspace/issues/1/subagents/${subId}' || exit 1; pwd`,
+					]),
+				);
+				const execCalls = orrery.calls
+					.slice(callsBefore)
+					.filter((c) => c.startsWith("createExec "));
+				expect(execCalls).toHaveLength(2);
+				for (const call of execCalls)
+					expect(call.split(" ")[1]).toBe(sandboxId);
+				expect(
+					orrery.calls
+						.slice(callsBefore)
+						.filter((c) => c.startsWith("createSandbox ")),
+				).toHaveLength(1);
 			});
 
 			const offeredTo = async (role: "editor" | "viewer") => {
