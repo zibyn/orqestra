@@ -12,12 +12,14 @@ describe("contentTabs", () => {
 		expect(contentTabs.map((tab) => tab.value)).toEqual([
 			"overview",
 			"issues",
+			"workspace",
 			"context",
 			"activity",
 		]);
 		expect(contentTabs.map((tab) => tab.label())).toEqual([
 			m.workspace_overview(),
 			m.workspace_tab_issues(),
+			m.workspace_tab_workspace(),
 			m.workspace_tab_context(),
 			m.workspace_tab_activity(),
 		]);
@@ -44,6 +46,9 @@ describe("parseWorkspaceTab", () => {
 
 	it("keeps the content tabs and parses the 资料 sub-tab, defaulting to brief", () => {
 		expect(parseWorkspaceTab({ tab: "issues" })).toEqual({ tab: "issues" });
+		expect(parseWorkspaceTab({ tab: "workspace" })).toEqual({
+			tab: "workspace",
+		});
 		expect(parseWorkspaceTab({ tab: "activity" })).toEqual({ tab: "activity" });
 		expect(parseWorkspaceTab({ tab: "context" })).toEqual({
 			tab: "context",

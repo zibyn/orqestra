@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { ViewTabs } from "#/components/ViewTabs";
 import { WorkspaceActivity } from "#/components/WorkspaceActivity";
 import { WorkspaceBriefPage } from "#/components/WorkspaceBriefPage";
+import { WorkspaceFiles } from "#/components/WorkspaceFiles";
 import { WorkspaceOverview } from "#/components/WorkspaceOverview";
 import {
 	type SettingsSection,
@@ -588,6 +589,12 @@ function WorkspaceView() {
 										/>
 									)}
 								</section>
+							</TabsContent>
+
+							<TabsContent value="workspace" className="w-full">
+								{tab === "workspace" && (
+									<WorkspaceFiles workspaceId={workspace.id} />
+								)}
 							</TabsContent>
 
 							<TabsContent value="activity" className="w-full">

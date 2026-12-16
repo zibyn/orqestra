@@ -30,6 +30,7 @@ import { searchProviders } from "./search-providers.ts";
 import { skills } from "./skills.ts";
 import { usageRoutes } from "./usage.ts";
 import { users } from "./users.ts";
+import { workspaceFileRoutes } from "./workspace-files.ts";
 import { workspaceRoutes } from "./workspaces.ts";
 
 export type { ConversationEvent } from "@orqestra/conversations";
@@ -122,6 +123,7 @@ export function createApp({
 				.use(conversationRoutes(user, conversations))
 				.use(agentRuns(user, conversations, config.agents))
 				.use(workspaceRoutes(user, conversations))
+				.use(workspaceFileRoutes(user, conversations))
 				.use(activityRoutes(user))
 				.use(issueRoutes(user, conversations))
 				.use(inboxRoutes(user, conversations))

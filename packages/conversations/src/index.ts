@@ -122,6 +122,10 @@ import {
 	stopSubagents,
 } from "./runs.ts";
 import {
+	listWorkspaceFiles as listWorkspaceFilesOf,
+	readWorkspaceFile as readWorkspaceFileOf,
+} from "./sandbox.ts";
+import {
 	type RunHandler,
 	requeue,
 	type ServeOptions,
@@ -173,7 +177,17 @@ export {
 	MAX_SUBAGENTS_PER_USER_MESSAGE,
 	queueInput,
 } from "./runs.ts";
-export { ensureSandbox, workspaceSandbox } from "./sandbox.ts";
+export {
+	ensureSandbox,
+	listWorkspaceFiles,
+	MAX_WORKSPACE_FILE_BYTES,
+	readWorkspaceFile,
+	WORKSPACE_ROOT,
+	type WorkspaceDirectoryResult,
+	type WorkspaceFileEntry,
+	type WorkspaceTextFileResult,
+	workspaceSandbox,
+} from "./sandbox.ts";
 export type { SearchConversation } from "./search.ts";
 export { searchConversations } from "./search.ts";
 export {
@@ -1404,6 +1418,32 @@ export function createConversations({
 		/** The User's Library, newest first; optionally searched by name and filtered by origin and kind. */
 		listFiles: (userId: string, query?: Parameters<typeof listFilesOf>[1]) =>
 			listFilesOf(userId, query),
+
+		/**
+		 * Lists a directory under /workspace in the Workspace's Sandbox, read-only. Answers `not_started` without a
+		 * configured Sandbox Provider or Sandbox; creates none. The caller checks Member access.
+		 */
+		async listWorkspaceFiles(workspaceId: string, path?: string) {
+			const provider = (await config()).sandboxProvider;
+			return listWorkspaceFilesOf(
+				workspaceId,
+				provider ? orrery(provider) : undefined,
+				path,
+			);
+		},
+
+		/**
+		 * Reads a UTF-8 text file under /workspace in the Workspace's Sandbox, read-only, capped and refusing binary.
+		 * Answers `not_started` without a configured Sandbox Provider or Sandbox; creates none. The caller checks Member access.
+		 */
+		async readWorkspaceFile(workspaceId: string, path: string) {
+			const provider = (await config()).sandboxProvider;
+			return readWorkspaceFileOf(
+				workspaceId,
+				provider ? orrery(provider) : undefined,
+				path,
+			);
+		},
 
 		/** A Library File of the User, streamed from object storage; undefined when it is not theirs or not `library`. */
 		openLibraryFile: (userId: string, id: string) =>

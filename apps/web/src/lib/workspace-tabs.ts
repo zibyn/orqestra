@@ -4,6 +4,7 @@ import { m } from "#/paraglide/messages";
 export const contentTabs = [
 	{ value: "overview", label: m.workspace_overview },
 	{ value: "issues", label: m.workspace_tab_issues },
+	{ value: "workspace", label: m.workspace_tab_workspace },
 	{ value: "context", label: m.workspace_tab_context },
 	{ value: "activity", label: m.workspace_tab_activity },
 ] as const;
@@ -52,7 +53,12 @@ export function parseWorkspaceTab(
 			tab: "context",
 			context: isContextTab(search.context) ? search.context : "brief",
 		};
-	if (value === "overview" || value === "issues" || value === "activity")
+	if (
+		value === "overview" ||
+		value === "issues" ||
+		value === "workspace" ||
+		value === "activity"
+	)
 		return { tab: value };
 	return {};
 }

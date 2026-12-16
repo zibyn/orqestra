@@ -171,13 +171,22 @@ export function memoryOrrery({
 		},
 		listFiles: async (id, path) => {
 			call("listFiles", id, path);
-			const prefix = `${path}/`;
-			const names = [...ready(id).files.keys()]
-				.filter((p) => p.startsWith(prefix))
-				.map((p) => p.slice(prefix.length).split("/")[0]);
-			if (!names.length)
+			// "" and "." both name the Sandbox root, as orrery's Files API does
+			const base = path === "." ? "" : path.replace(/^\/+|\/+$/g, "");
+			const prefix = base ? `${base}/` : "";
+			const entries = new Map<string, "file" | "dir">();
+			for (const p of ready(id).files.keys()) {
+				if (!p.startsWith(prefix)) continue;
+				const rest = p.slice(prefix.length);
+				if (!rest) continue;
+				const [name, ...more] = rest.split("/");
+				entries.set(name, more.length ? "dir" : (entries.get(name) ?? "file"));
+			}
+			if (!entries.size)
 				throw new OrreryError(404, "not_found", `no such directory: ${path}`);
-			return [...new Set(names)].map((name) => ({ name, type: "file" }));
+			return [...entries]
+				.sort(([a], [b]) => a.localeCompare(b))
+				.map(([name, type]) => ({ name, type }));
 		},
 		openFile: async (id, path) => {
 			call("openFile", id, path);
