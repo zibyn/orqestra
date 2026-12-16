@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Conversations } from "@orqestra/conversations";
-import { createApp, type Session } from "./app.ts";
+import { createApp, type Session, SessionUnavailable } from "./app.ts";
 import type { Capabilities } from "./capabilities.ts";
 
 const ada = { id: "s1", name: "Ada", admin: true };
@@ -60,6 +60,24 @@ describe("/api/session", () => {
 		const { handle, reads } = app(ada);
 		await handle(get("/api/session"));
 		expect(reads).toHaveLength(1);
+	});
+
+	it("is 503 unavailable when the session cannot be read now, leaving the cookie alone", async () => {
+		const session: Session = async () => {
+			throw new SessionUnavailable();
+		};
+		const api = createApp({
+			session,
+			auth: async () => new Response("auth"),
+			conversations: {} as Conversations,
+			config: {} as Capabilities,
+		});
+		const response = await api.handle(get("/api/session"));
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			errors: { session: { code: "unavailable" } },
+		});
+		expect(response.headers.getSetCookie()).toEqual([]);
 	});
 });
 
