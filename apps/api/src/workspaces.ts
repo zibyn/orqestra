@@ -8,16 +8,10 @@ import {
 	addUserMember,
 	archiveWorkspace,
 	createWorkspace,
-	createWorkspaceUpdate,
-	createWorkspaceView,
-	deleteWorkspaceUpdate,
-	deleteWorkspaceView,
 	getWorkspace,
 	getWorkspaceIssueStats,
 	listMembers,
 	listWorkspaces,
-	listWorkspaceUpdates,
-	listWorkspaceViews,
 	markDeleting,
 	removeMember,
 	transferOwner,
@@ -25,8 +19,6 @@ import {
 	updateMemberRole,
 	updateWorkspace,
 	updateWorkspaceAgentConfig,
-	updateWorkspaceUpdate,
-	updateWorkspaceView,
 	WorkspaceError,
 } from "@orqestra/workspaces";
 import { Elysia } from "elysia";
@@ -36,19 +28,6 @@ import type { SignedIn } from "./app.ts";
 import { instant } from "./usage.ts";
 
 const idParams = z.object({ id: z.uuid() });
-const viewParams = idParams.extend({ viewId: z.uuid() });
-const viewInput = z.object({
-	name: z.string(),
-	scope: z.enum(["shared", "personal"]),
-	config: z.unknown(),
-	isDefault: z.boolean().optional(),
-});
-const viewPatch = z.object({
-	name: z.string().optional(),
-	config: z.unknown().optional(),
-	position: z.number().int().min(0).optional(),
-	isDefault: z.boolean().optional(),
-});
 const memberParams = idParams.extend({
 	kind: z.enum(["user", "agent"]),
 	actorId: z.string().min(1),
@@ -62,32 +41,6 @@ const agentConfigInput = z.object({
 	allowedSkillIds: z.array(z.string()).nullable().optional(),
 });
 const role = z.enum(["editor", "viewer"]);
-
-const updateQuery = z.object({
-	limit: z.coerce.number().int().positive().max(100).optional(),
-	cursor: z.string().optional(),
-});
-
-const updateParams = idParams.extend({ updateId: z.uuid() });
-
-const updateInput = z.object({
-	health: z.enum(["on_track", "at_risk", "off_track"]),
-	body: z
-		.string()
-		.min(1)
-		.max(20_000)
-		.refine((value) => value.trim().length > 0),
-});
-
-const updatePatch = z.object({
-	health: z.enum(["on_track", "at_risk", "off_track"]).optional(),
-	body: z
-		.string()
-		.min(1)
-		.max(20_000)
-		.refine((value) => value.trim().length > 0)
-		.optional(),
-});
 
 /** A Workspace's Usage over a range: by the Member who ran each request, or by Model. */
 const workspaceUsageQuery = z.object({
@@ -198,58 +151,6 @@ export const workspaceRoutes = (
 				return status(202, { id: params.id, state: "deleting" });
 			},
 			{ params: idParams },
-		)
-		/** A Workspace's status updates, newest first, page by page; every Member may read them. */
-		.get(
-			"/workspaces/:id/updates",
-			({ user, params, query }) =>
-				listWorkspaceUpdates(user.id, params.id, query),
-			{ params: idParams, query: updateQuery },
-		)
-		/** Posts a health + Markdown update as the signed-in User; an Owner or Editor of an active Workspace only. */
-		.post(
-			"/workspaces/:id/updates",
-			({ user, params, body }) =>
-				createWorkspaceUpdate(user.id, params.id, body),
-			{ params: idParams, body: updateInput },
-		)
-		/** Edits a Workspace Update's health or body; only its creator, while they may write to an active Workspace. */
-		.patch(
-			"/workspaces/:id/updates/:updateId",
-			({ user, params, body }) =>
-				updateWorkspaceUpdate(user.id, params.id, params.updateId, body),
-			{ params: updateParams, body: updatePatch },
-		)
-		/** Deletes a Workspace Update; only its creator, while they may write to an active Workspace. */
-		.delete(
-			"/workspaces/:id/updates/:updateId",
-			({ user, params }) =>
-				deleteWorkspaceUpdate(user.id, params.id, params.updateId),
-			{ params: updateParams },
-		)
-		/** The Workspace's shared views and the caller's personal ones; any Member may read them. */
-		.get(
-			"/workspaces/:id/views",
-			({ user, params }) => listWorkspaceViews(user.id, params.id),
-			{ params: idParams },
-		)
-		/** Saves a shared view (Owner or Editor) or a personal one (any Member). */
-		.post(
-			"/workspaces/:id/views",
-			({ user, params, body }) => createWorkspaceView(user.id, params.id, body),
-			{ params: idParams, body: viewInput },
-		)
-		.patch(
-			"/workspaces/:id/views/:viewId",
-			({ user, params, body }) =>
-				updateWorkspaceView(user.id, params.id, params.viewId, body),
-			{ params: viewParams, body: viewPatch },
-		)
-		.delete(
-			"/workspaces/:id/views/:viewId",
-			({ user, params }) =>
-				deleteWorkspaceView(user.id, params.id, params.viewId),
-			{ params: viewParams },
 		)
 		/** Exact Issue counts by Status type for the Overview; any Member may read them. */
 		.get(

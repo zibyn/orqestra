@@ -163,6 +163,15 @@ async function waitFor<T>(
 	throw new Error("timed out");
 }
 
+/** A JSON body, or the raw text when the API answered with something else. */
+function parseBody(text: string) {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return text;
+	}
+}
+
 /** The app, every request signed in as user. */
 function app(user: User | null) {
 	const api = createApp({
@@ -184,7 +193,7 @@ function app(user: User | null) {
 		const text = await response.text();
 		return {
 			status: response.status,
-			body: text ? JSON.parse(text) : undefined,
+			body: text ? parseBody(text) : undefined,
 		};
 	};
 }
@@ -229,6 +238,9 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				}),
 			],
 		});
+		const listed = (await call("GET", "/api/workspaces")).body[0];
+		expect(listed).not.toHaveProperty("latestUpdateHealth");
+		expect(listed).not.toHaveProperty("latestUpdateAt");
 		expect(await call("GET", `/api/workspaces/${id}`)).toEqual({
 			status: 200,
 			body: expect.objectContaining({
@@ -239,6 +251,48 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		});
 		expect((await app(bob)("GET", "/api/workspaces")).body).toEqual([]);
 		expect((await app(bob)("GET", `/api/workspaces/${id}`)).status).toBe(404);
+	});
+
+	it("answers every removed Workspace Update and saved View route as not found", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
+			.id as string;
+		const updateId = crypto.randomUUID();
+		const viewId = crypto.randomUUID();
+		for (const [method, path, body] of [
+			["GET", `/api/workspaces/${id}/updates`],
+			[
+				"POST",
+				`/api/workspaces/${id}/updates`,
+				{ health: "on_track", body: "Update." },
+			],
+			["PATCH", `/api/workspaces/${id}/updates/${updateId}`, { body: "Edit." }],
+			["DELETE", `/api/workspaces/${id}/updates/${updateId}`],
+			["GET", `/api/workspaces/${id}/views`],
+			[
+				"POST",
+				`/api/workspaces/${id}/views`,
+				{ name: "Mine", scope: "shared", config: {} },
+			],
+			["PATCH", `/api/workspaces/${id}/views/${viewId}`, { name: "Edit" }],
+			["DELETE", `/api/workspaces/${id}/views/${viewId}`],
+		] as const) {
+			const response = await call(method, path, body);
+			expect([method, path, response.status]).toEqual([method, path, 404]);
+		}
+		expect(
+			(
+				await call(
+					"GET",
+					`/api/workspaces/${id}/activity?subjectKind=workspace_update`,
+				)
+			).status,
+		).toBe(422);
+		expect((await call("GET", `/api/workspaces/${id}/activity`)).status).toBe(
+			200,
+		);
+		expect((await call("GET", `/api/workspaces/${id}/stats`)).status).toBe(200);
 	});
 
 	it("seeds default Statuses and Issue Types by locale and refuses an unknown locale", async () => {
@@ -1031,328 +1085,11 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		});
 	});
 
-	it("posts and lists Workspace Updates through the api, recording Activity", async () => {
+	it("exposes exact Issue stats", async () => {
 		await addUser(ada);
 		const call = app(ada);
 		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
 			.id as string;
-
-		const created = await call("POST", `/api/workspaces/${id}/updates`, {
-			health: "on_track",
-			body: "**Shipped** the first draft.",
-		});
-		expect(created).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				workspaceId: id,
-				authorUserId: "ada",
-				health: "on_track",
-				body: "**Shipped** the first draft.",
-			}),
-		});
-		expect(await call("GET", `/api/workspaces/${id}/updates`)).toEqual({
-			status: 200,
-			body: { updates: [created.body] },
-		});
-		const activity = await call("GET", `/api/workspaces/${id}/activity`);
-		expect(activity).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				events: [
-					expect.objectContaining({
-						actorKind: "user",
-						actorId: "ada",
-						kind: "workspace_update_posted",
-						subjectKind: "workspace_update",
-						subjectId: created.body.id,
-					}),
-				],
-			}),
-		});
-	});
-
-	it("validates Workspace Updates and refuses Viewers, non-members and archived Workspaces", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		await addUser(cara);
-		const owner = app(ada);
-		const id = (await owner("POST", "/api/workspaces", { name: "Paper" })).body
-			.id as string;
-		await owner("POST", `/api/workspaces/${id}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "editor",
-		});
-		await owner("POST", `/api/workspaces/${id}/members`, {
-			kind: "user",
-			email: "cara@x.io",
-			role: "viewer",
-		});
-
-		for (const [body, field] of [
-			[{ health: "great", body: "Fine." }, "health"],
-			[{ health: "on_track", body: "   " }, "body"],
-			[{ health: "on_track", body: "x".repeat(20_001) }, "body"],
-		] as const) {
-			const response = await owner(
-				"POST",
-				`/api/workspaces/${id}/updates`,
-				body,
-			);
-			expect(response.status, field).toBe(422);
-			expect(response.body.errors[field].code, field).toBe("invalid");
-		}
-
-		expect(
-			await app(bob)("POST", `/api/workspaces/${id}/updates`, {
-				health: "at_risk",
-				body: "Editor post.",
-			}),
-		).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				authorUserId: "bob",
-				health: "at_risk",
-				body: "Editor post.",
-			}),
-		});
-		expect(
-			await app(cara)("POST", `/api/workspaces/${id}/updates`, {
-				health: "on_track",
-				body: "Viewer post.",
-			}),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		expect(
-			await app({
-				id: "eve",
-				name: "Eve",
-				email: "eve@x.io",
-				admin: false,
-			})("GET", `/api/workspaces/${id}/updates`),
-		).toEqual({
-			status: 404,
-			body: { errors: { workspace: { code: "not_found" } } },
-		});
-		expect(
-			(await app(cara)("GET", `/api/workspaces/${id}/updates`)).status,
-		).toBe(200);
-
-		await db.execute(
-			sql`update workspace set state = 'archived' where id = ${id}`,
-		);
-		expect(
-			await owner("POST", `/api/workspaces/${id}/updates`, {
-				health: "off_track",
-				body: "Too late.",
-			}),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-		expect(
-			(await app(cara)("GET", `/api/workspaces/${id}/updates`)).status,
-		).toBe(200);
-	});
-
-	it("edits Workspace Updates only as their creator, and deletes them as their creator or the Workspace Owner, recording Activity", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		await addUser(cara);
-		const owner = app(ada);
-		const editor = app(bob);
-		const viewer = app(cara);
-		const id = (await owner("POST", "/api/workspaces", { name: "Paper" })).body
-			.id as string;
-		await owner("POST", `/api/workspaces/${id}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "editor",
-		});
-		await owner("POST", `/api/workspaces/${id}/members`, {
-			kind: "user",
-			email: "cara@x.io",
-			role: "viewer",
-		});
-		const created = await editor("POST", `/api/workspaces/${id}/updates`, {
-			health: "on_track",
-			body: "First",
-		});
-		const updateId = created.body.id as string;
-		const patched = await editor(
-			"PATCH",
-			`/api/workspaces/${id}/updates/${updateId}`,
-			{ health: "at_risk", body: "Second" },
-		);
-		expect(patched).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				id: updateId,
-				authorUserId: "bob",
-				health: "at_risk",
-				body: "Second",
-				createdAt: created.body.createdAt,
-				updatedAt: expect.any(String),
-			}),
-		});
-		expect(patched.body.updatedAt).not.toEqual(created.body.updatedAt);
-		const badHealth = await editor(
-			"PATCH",
-			`/api/workspaces/${id}/updates/${updateId}`,
-			{ health: "great", body: "Fine." },
-		);
-		expect(badHealth.status).toBe(422);
-		expect(badHealth.body.errors.health.code).toBe("invalid");
-		const blankBody = await editor(
-			"PATCH",
-			`/api/workspaces/${id}/updates/${updateId}`,
-			{ body: "   " },
-		);
-		expect(blankBody.status).toBe(422);
-		expect(blankBody.body.errors.body.code).toBe("invalid");
-		expect(
-			await owner("PATCH", `/api/workspaces/${id}/updates/${updateId}`, {
-				body: "Nope.",
-			}),
-		).toEqual({
-			status: 403,
-			body: { errors: { updateId: { code: "forbidden" } } },
-		});
-		expect(
-			await viewer("PATCH", `/api/workspaces/${id}/updates/${updateId}`, {
-				body: "Nope.",
-			}),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		expect(
-			await app({
-				id: "eve",
-				name: "Eve",
-				email: "eve@x.io",
-				admin: false,
-			})("PATCH", `/api/workspaces/${id}/updates/${updateId}`, {
-				body: "Nope.",
-			}),
-		).toEqual({
-			status: 404,
-			body: { errors: { workspace: { code: "not_found" } } },
-		});
-		const dan: User = {
-			id: "dan",
-			name: "Dan",
-			email: "dan@x.io",
-			admin: false,
-		};
-		await addUser(dan);
-		await owner("POST", `/api/workspaces/${id}/members`, {
-			kind: "user",
-			email: "dan@x.io",
-			role: "editor",
-		});
-		expect(
-			await app(dan)("DELETE", `/api/workspaces/${id}/updates/${updateId}`),
-		).toEqual({
-			status: 403,
-			body: { errors: { updateId: { code: "forbidden" } } },
-		});
-		expect(
-			await viewer("DELETE", `/api/workspaces/${id}/updates/${updateId}`),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		// the Workspace Owner may delete another User's Update
-		expect(
-			await owner("DELETE", `/api/workspaces/${id}/updates/${updateId}`),
-		).toMatchObject({ status: 200 });
-		expect(await editor("GET", `/api/workspaces/${id}/updates`)).toEqual({
-			status: 200,
-			body: { updates: [] },
-		});
-		expect(await owner("GET", `/api/workspaces/${id}/activity`)).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				events: expect.arrayContaining([
-					expect.objectContaining({
-						kind: "workspace_update_edited",
-						subjectId: updateId,
-					}),
-					expect.objectContaining({
-						kind: "workspace_update_deleted",
-						subjectId: updateId,
-						actorId: "ada",
-					}),
-				]),
-			}),
-		});
-		// its creator may still delete their own Update
-		const own = await editor("POST", `/api/workspaces/${id}/updates`, {
-			health: "on_track",
-			body: "Own.",
-		});
-		expect(
-			await editor("DELETE", `/api/workspaces/${id}/updates/${own.body.id}`),
-		).toMatchObject({ status: 200 });
-
-		const kept = await editor("POST", `/api/workspaces/${id}/updates`, {
-			health: "on_track",
-			body: "Kept.",
-		});
-		await db.execute(
-			sql`update workspace set state = 'archived' where id = ${id}`,
-		);
-		expect(
-			await editor("PATCH", `/api/workspaces/${id}/updates/${kept.body.id}`, {
-				body: "Late.",
-			}),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-		expect(
-			await editor("DELETE", `/api/workspaces/${id}/updates/${kept.body.id}`),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-	});
-
-	it("paginates Workspace Updates and exposes exact Issue stats", async () => {
-		await addUser(ada);
-		const call = app(ada);
-		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
-			.id as string;
-
-		for (const body of ["First", "Second", "Third"]) {
-			expect(
-				(
-					await call("POST", `/api/workspaces/${id}/updates`, {
-						health: "on_track",
-						body,
-					})
-				).status,
-			).toBe(200);
-			await new Promise((resolve) => setTimeout(resolve, 5));
-		}
-		const page1 = await call("GET", `/api/workspaces/${id}/updates?limit=2`);
-		expect(page1.status).toBe(200);
-		expect(
-			page1.body.updates.map((update: { body: string }) => update.body),
-		).toEqual(["Third", "Second"]);
-		expect(page1.body.next).toEqual(expect.any(String));
-		const page2 = await call(
-			"GET",
-			`/api/workspaces/${id}/updates?limit=2&cursor=${encodeURIComponent(page1.body.next)}`,
-		);
-		expect(page2.status).toBe(200);
-		expect(
-			page2.body.updates.map((update: { body: string }) => update.body),
-		).toEqual(["First"]);
-		expect(page2.body.next).toBeUndefined();
 
 		const statuses = (await call("GET", `/api/workspaces/${id}/statuses`))
 			.body as { id: string; type: string }[];
@@ -1675,289 +1412,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		await call("POST", `/api/workspaces/${id}/archive`);
 		expect((await app(bob)("GET", path)).status).toBe(200);
 		expect(await call("PUT", path, { guidance: "Too late." })).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-	});
-
-	it("creates and lists Workspace views through the api", async () => {
-		await addUser(ada);
-		const call = app(ada);
-		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
-			.id as string;
-		const config = {
-			view: "list",
-			group: "priority",
-			order: "created",
-			typeId: null,
-			statusId: null,
-			statusTypes: ["todo", "active"],
-			priority: "high",
-			person: "me",
-			q: "crash",
-			display: ["status", "updated"],
-		};
-
-		const created = await call("POST", `/api/workspaces/${id}/views`, {
-			name: "Crash list",
-			scope: "shared",
-			config,
-		});
-		expect(created).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				workspaceId: id,
-				name: "Crash list",
-				scope: "shared",
-				ownerUserId: null,
-				config,
-				position: 0,
-				isDefault: false,
-				createdByUserId: "ada",
-			}),
-		});
-		expect(await call("GET", `/api/workspaces/${id}/views`)).toEqual({
-			status: 200,
-			body: [created.body],
-		});
-	});
-
-	it("enforces view permissions and maps view validation and archive errors", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		await addUser(cara);
-		const owner = app(ada);
-		const editor = app(bob);
-		const viewer = app(cara);
-		const id = (await owner("POST", "/api/workspaces", { name: "Paper" })).body
-			.id as string;
-		await owner("POST", `/api/workspaces/${id}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "editor",
-		});
-		await owner("POST", `/api/workspaces/${id}/members`, {
-			kind: "user",
-			email: "cara@x.io",
-			role: "viewer",
-		});
-		const config = {
-			view: "board",
-			group: "status",
-			order: "updated",
-			typeId: null,
-			statusId: null,
-			priority: null,
-			person: "all",
-			q: "",
-			display: ["status", "priority", "participants", "links", "updated"],
-		};
-		const shared = await owner("POST", `/api/workspaces/${id}/views`, {
-			name: "Shared",
-			scope: "shared",
-			config,
-		});
-		expect(shared.status).toBe(200);
-
-		expect(
-			await editor("PATCH", `/api/workspaces/${id}/views/${shared.body.id}`, {
-				name: "Edited",
-				position: 2,
-				config: { ...config, view: "list", statusTypes: ["done"] },
-			}),
-		).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				name: "Edited",
-				position: 2,
-				config: expect.objectContaining({
-					view: "list",
-					statusTypes: ["done"],
-				}),
-			}),
-		});
-		expect(
-			await viewer("PATCH", `/api/workspaces/${id}/views/${shared.body.id}`, {
-				name: "Nope",
-			}),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		expect(
-			await viewer("DELETE", `/api/workspaces/${id}/views/${shared.body.id}`),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-		expect(
-			await viewer("POST", `/api/workspaces/${id}/views`, {
-				name: "Nope",
-				scope: "shared",
-				config,
-			}),
-		).toEqual({
-			status: 403,
-			body: { errors: { workspace: { code: "forbidden" } } },
-		});
-
-		const viewerView = await viewer("POST", `/api/workspaces/${id}/views`, {
-			name: "Viewer mine",
-			scope: "personal",
-			config,
-		});
-		expect(viewerView).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				name: "Viewer mine",
-				scope: "personal",
-				ownerUserId: "cara",
-			}),
-		});
-		expect(
-			await viewer(
-				"PATCH",
-				`/api/workspaces/${id}/views/${viewerView.body.id}`,
-				{
-					name: "Viewer renamed",
-					isDefault: true,
-				},
-			),
-		).toEqual({
-			status: 200,
-			body: expect.objectContaining({
-				name: "Viewer renamed",
-				isDefault: true,
-			}),
-		});
-		expect(
-			await owner(
-				"PATCH",
-				`/api/workspaces/${id}/views/${viewerView.body.id}`,
-				{
-					name: "Taken",
-				},
-			),
-		).toEqual({
-			status: 404,
-			body: { errors: { viewId: { code: "not_found" } } },
-		});
-		expect(
-			(
-				await viewer(
-					"DELETE",
-					`/api/workspaces/${id}/views/${viewerView.body.id}`,
-				)
-			).status,
-		).toBe(200);
-
-		expect(
-			await owner("POST", `/api/workspaces/${id}/views`, {
-				name: "Bad",
-				scope: "team",
-				config,
-			}),
-		).toEqual({
-			status: 422,
-			body: {
-				errors: { scope: { code: "invalid", detail: expect.any(String) } },
-			},
-		});
-		expect(
-			await owner("POST", `/api/workspaces/${id}/views`, {
-				name: "   ",
-				scope: "shared",
-				config,
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { name: { code: "required" } } },
-		});
-		expect(
-			await owner("POST", `/api/workspaces/${id}/views`, {
-				name: "Bad",
-				scope: "shared",
-				config: { ...config, extra: true },
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { config: { code: "invalid_config" } } },
-		});
-		const other = (await owner("POST", "/api/workspaces", { name: "Other" }))
-			.body.id as string;
-		const otherType = (
-			await owner("POST", `/api/workspaces/${other}/issue-types`, {
-				name: "Other type",
-			})
-		).body.id as string;
-		const otherStatus = (
-			await owner("POST", `/api/workspaces/${other}/statuses`, {
-				name: "Other status",
-				type: "active",
-			})
-		).body.id as string;
-		for (const bad of [
-			{ ...config, typeId: otherType },
-			{ ...config, statusId: otherStatus },
-		]) {
-			expect(
-				await owner("POST", `/api/workspaces/${id}/views`, {
-					name: "Bad",
-					scope: "shared",
-					config: bad,
-				}),
-			).toEqual({
-				status: 422,
-				body: { errors: { config: { code: "invalid_reference" } } },
-			});
-		}
-
-		const eve = app({
-			id: "eve",
-			name: "Eve",
-			email: "eve@x.io",
-			admin: false,
-		});
-		expect(await eve("GET", `/api/workspaces/${id}/views`)).toEqual({
-			status: 404,
-			body: { errors: { workspace: { code: "not_found" } } },
-		});
-		expect(
-			await eve("POST", `/api/workspaces/${id}/views`, {
-				name: "Eve",
-				scope: "personal",
-				config,
-			}),
-		).toEqual({
-			status: 404,
-			body: { errors: { workspace: { code: "not_found" } } },
-		});
-
-		await owner("POST", `/api/workspaces/${id}/archive`);
-		expect((await viewer("GET", `/api/workspaces/${id}/views`)).status).toBe(
-			200,
-		);
-		expect(
-			await owner("PATCH", `/api/workspaces/${id}/views/${shared.body.id}`, {
-				name: "Too late",
-			}),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-		expect(
-			await owner("DELETE", `/api/workspaces/${id}/views/${shared.body.id}`),
-		).toEqual({
-			status: 409,
-			body: { errors: { workspace: { code: "archived" } } },
-		});
-		expect(
-			await owner("POST", `/api/workspaces/${id}/views`, {
-				name: "Too late",
-				scope: "shared",
-				config,
-			}),
-		).toEqual({
 			status: 409,
 			body: { errors: { workspace: { code: "archived" } } },
 		});

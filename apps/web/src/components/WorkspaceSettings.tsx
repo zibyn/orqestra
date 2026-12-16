@@ -7,7 +7,6 @@ import {
 	MoreHorizontalIcon,
 	PencilIcon,
 	PlusIcon,
-	StarIcon,
 	Trash2Icon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -65,13 +64,6 @@ import {
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import {
-	Item,
-	ItemActions,
-	ItemContent,
-	ItemGroup,
-	ItemTitle,
-} from "#/components/ui/item";
-import {
 	Select,
 	SelectContent,
 	SelectGroup,
@@ -122,7 +114,6 @@ import { errorText } from "#/lib/save-errors";
 import { type UsagePreset, usageRange } from "#/lib/usage";
 import { useDebouncedSave } from "#/lib/use-debounced-save";
 import { cn } from "#/lib/utils";
-import type { WorkspaceViewConfig } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -133,7 +124,6 @@ export const settingsSections = [
 	"statuses",
 	"types",
 	"fields",
-	"views",
 	"templates",
 	"usage",
 	"danger",
@@ -164,20 +154,9 @@ const sectionLabels: Record<SettingsSection, () => string> = {
 	statuses: m.workspace_settings_statuses,
 	types: m.workspace_settings_types,
 	fields: m.workspace_settings_fields,
-	views: m.workspace_settings_views,
 	templates: m.workspace_settings_templates,
 	usage: m.workspace_settings_usage,
 	danger: m.workspace_settings_danger,
-};
-
-export type WorkspaceViewRecord = {
-	id: string;
-	name: string;
-	scope: "shared" | "personal";
-	ownerUserId: string | null;
-	isDefault: boolean;
-	position: number;
-	config: WorkspaceViewConfig;
 };
 
 const navGroups: {
@@ -195,7 +174,6 @@ const navGroups: {
 			"statuses",
 			"types",
 			"fields",
-			"views",
 			"templates",
 			"usage",
 		],
@@ -210,7 +188,7 @@ const navGroups: {
 /**
  * A Workspace's administration in settings: a grouped left nav beside one section pane. Sections are
  * driven by `?tab=settings&section=<section>`; General, Members, Agents, Statuses, Issue Types,
- * Fields, Views, Templates, Usage, and the Owner-only Archive and delete page.
+ * Fields, Templates, Usage, and the Owner-only Archive and delete page.
  */
 export function WorkspaceSettings({
 	workspace,
@@ -224,7 +202,6 @@ export function WorkspaceSettings({
 	types,
 	fields,
 	typeFields,
-	views,
 	templates,
 }: {
 	workspace: SettingsWorkspace;
@@ -238,7 +215,6 @@ export function WorkspaceSettings({
 	types: IssueType[];
 	fields: FieldDefinition[];
 	typeFields: TypeFields;
-	views: WorkspaceViewRecord[];
 	templates: IssueTemplate[];
 }) {
 	const navigate = useNavigate();
@@ -424,21 +400,6 @@ export function WorkspaceSettings({
 									? m.workspace_archived_read_only()
 									: workspace.myRole === "viewer"
 										? m.field_read_only()
-										: undefined
-							}
-						/>
-					)}
-
-					{activeSection === "views" && (
-						<WorkspaceViewsSettings
-							workspaceId={workspace.id}
-							views={views}
-							canWrite={canWrite}
-							readOnlyNotice={
-								archived
-									? m.workspace_archived_read_only()
-									: workspace.myRole === "viewer"
-										? m.workspace_settings_views_read_only()
 										: undefined
 							}
 						/>
@@ -1645,405 +1606,6 @@ function WorkspaceUsage({ workspaceId }: { workspaceId: string }) {
 	);
 }
 
-/** Settings → Views: the Workspace's shared views, with rename, reorder, delete and default for writers. */
-function WorkspaceViewsSettings({
-	workspaceId,
-	views,
-	canWrite,
-	readOnlyNotice,
-}: {
-	workspaceId: string;
-	views: WorkspaceViewRecord[];
-	canWrite: boolean;
-	readOnlyNotice?: string;
-}) {
-	const router = useRouter();
-	const shared = useMemo(
-		() =>
-			views
-				.filter((view) => view.scope === "shared")
-				.sort((a, b) => a.position - b.position),
-		[views],
-	);
-	const [renameTarget, setRenameTarget] = useState<WorkspaceViewRecord | null>(
-		null,
-	);
-	const [deleteTarget, setDeleteTarget] = useState<WorkspaceViewRecord | null>(
-		null,
-	);
-	const [busy, setBusy] = useState(false);
-	const [deleteError, setDeleteError] = useState("");
-	const [listError, setListError] = useState("");
-	const renameForm = useForm({
-		defaultValues: { name: "" },
-		validators: {
-			onSubmit: z.object({
-				name: z
-					.string()
-					.refine((value) => value.trim().length > 0, m.issue_error_required())
-					.refine(
-						(value) => value.trim().length <= 60,
-						m.issue_error_too_long(),
-					),
-			}),
-		},
-		onSubmit: async ({ value, formApi }) => {
-			if (!renameTarget || busy) return;
-			const viewId = renameTarget.id;
-			setBusy(true);
-			try {
-				await ok(
-					api()
-						.api.workspaces({ id: workspaceId })
-						.views({ viewId })
-						.patch({ name: value.name }),
-				);
-			} catch (e) {
-				formApi.setErrorMap({
-					onSubmit: workspaceFormErrors(e, { name: "name" }),
-				});
-				setBusy(false);
-				return;
-			}
-			setBusy(false);
-			setRenameTarget(null);
-			await router.invalidate();
-		},
-	});
-	const renameError = useSelector(renameForm.store, (state) =>
-		formErrorMessage(state.errorMap.onSubmit),
-	);
-
-	function closeRename() {
-		if (busy) return;
-		setRenameTarget(null);
-	}
-
-	function closeDelete() {
-		if (busy) return;
-		setDeleteTarget(null);
-		setDeleteError("");
-	}
-
-	async function setDefault(item: WorkspaceViewRecord) {
-		if (!canWrite || busy) return;
-		setBusy(true);
-		setListError("");
-		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspaceId })
-					.views({ viewId: item.id })
-					.patch({ isDefault: !item.isDefault }),
-			);
-			await router.invalidate();
-		} catch (e) {
-			setListError(issueErrorText(e));
-		} finally {
-			setBusy(false);
-		}
-	}
-
-	async function move(index: number, delta: -1 | 1) {
-		const item = shared[index];
-		const neighbor = shared[index + delta];
-		if (!canWrite || busy || !item || !neighbor) return;
-		setBusy(true);
-		setListError("");
-		try {
-			let itemPosition = neighbor.position;
-			let neighborPosition = item.position;
-			if (itemPosition === neighborPosition) {
-				itemPosition = index + delta;
-				neighborPosition = index;
-			}
-			await ok(
-				api()
-					.api.workspaces({ id: workspaceId })
-					.views({ viewId: item.id })
-					.patch({ position: itemPosition }),
-			);
-			await ok(
-				api()
-					.api.workspaces({ id: workspaceId })
-					.views({ viewId: neighbor.id })
-					.patch({ position: neighborPosition }),
-			);
-			await router.invalidate();
-		} catch (e) {
-			setListError(issueErrorText(e));
-		} finally {
-			setBusy(false);
-		}
-	}
-
-	async function deleteView() {
-		if (!deleteTarget || busy) return;
-		setBusy(true);
-		setDeleteError("");
-		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspaceId })
-					.views({ viewId: deleteTarget.id })
-					.delete(),
-			);
-			setBusy(false);
-			setDeleteTarget(null);
-			await router.invalidate();
-		} catch (e) {
-			setBusy(false);
-			setDeleteError(issueErrorText(e));
-		}
-	}
-
-	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>{m.workspace_settings_views()}</CardTitle>
-				<CardDescription>{m.workspace_settings_views_hint()}</CardDescription>
-			</CardHeader>
-			<CardContent className="flex flex-col gap-4">
-				{readOnlyNotice && (
-					<Alert>
-						<AlertDescription>{readOnlyNotice}</AlertDescription>
-					</Alert>
-				)}
-				{listError && (
-					<Alert variant="destructive">
-						<AlertDescription>{listError}</AlertDescription>
-					</Alert>
-				)}
-				{shared.length === 0 ? (
-					<Empty className="border">
-						<EmptyHeader>
-							<EmptyTitle>{m.workspace_settings_views_empty()}</EmptyTitle>
-						</EmptyHeader>
-					</Empty>
-				) : (
-					<ItemGroup
-						aria-label={m.workspace_settings_views()}
-						className="gap-2"
-					>
-						{shared.map((item, index) => (
-							<Item key={item.id} variant="outline" size="sm">
-								<ItemContent>
-									<ItemTitle className="max-w-full min-w-0">
-										<span className="truncate">{item.name}</span>
-										{item.isDefault && (
-											<Badge variant="secondary">
-												<StarIcon aria-hidden className="fill-current" />
-												{m.workspace_view_default_badge()}
-											</Badge>
-										)}
-									</ItemTitle>
-								</ItemContent>
-								{canWrite && (
-									<ItemActions>
-										<DropdownMenu>
-											<DropdownMenuTrigger
-												render={
-													<Button
-														type="button"
-														variant="ghost"
-														size="icon-sm"
-														disabled={busy}
-														aria-label={m.workspace_view_manage({
-															name: item.name,
-														})}
-													/>
-												}
-											>
-												<MoreHorizontalIcon />
-											</DropdownMenuTrigger>
-											<DropdownMenuContent align="end">
-												<DropdownMenuGroup>
-													<DropdownMenuItem
-														disabled={busy || index === 0}
-														onClick={() => void move(index, -1)}
-													>
-														<ChevronUpIcon />
-														{m.workspace_settings_views_move_up({
-															name: item.name,
-														})}
-													</DropdownMenuItem>
-													<DropdownMenuItem
-														disabled={busy || index === shared.length - 1}
-														onClick={() => void move(index, 1)}
-													>
-														<ChevronDownIcon />
-														{m.workspace_settings_views_move_down({
-															name: item.name,
-														})}
-													</DropdownMenuItem>
-													<DropdownMenuItem
-														disabled={busy}
-														onClick={() => void setDefault(item)}
-													>
-														<StarIcon
-															className={
-																item.isDefault ? "fill-current" : undefined
-															}
-														/>
-														{item.isDefault
-															? m.workspace_settings_views_unset_default({
-																	name: item.name,
-																})
-															: m.workspace_settings_views_set_default({
-																	name: item.name,
-																})}
-													</DropdownMenuItem>
-													<DropdownMenuItem
-														disabled={busy}
-														onClick={() => {
-															renameForm.reset({ name: item.name });
-															setRenameTarget(item);
-														}}
-													>
-														<PencilIcon />
-														{m.workspace_settings_views_rename({
-															name: item.name,
-														})}
-													</DropdownMenuItem>
-													<DropdownMenuItem
-														variant="destructive"
-														disabled={busy}
-														onClick={() => {
-															setDeleteError("");
-															setDeleteTarget(item);
-														}}
-													>
-														<Trash2Icon />
-														{m.workspace_settings_views_delete({
-															name: item.name,
-														})}
-													</DropdownMenuItem>
-												</DropdownMenuGroup>
-											</DropdownMenuContent>
-										</DropdownMenu>
-									</ItemActions>
-								)}
-							</Item>
-						))}
-					</ItemGroup>
-				)}
-			</CardContent>
-
-			<Dialog
-				open={renameTarget !== null}
-				onOpenChange={(open) => {
-					if (!open) closeRename();
-				}}
-			>
-				<DialogContent>
-					<DialogHeader>
-						<DialogTitle>{m.workspace_view_rename_title()}</DialogTitle>
-						<DialogDescription className="sr-only">
-							{renameTarget
-								? m.workspace_settings_views_rename({ name: renameTarget.name })
-								: ""}
-						</DialogDescription>
-					</DialogHeader>
-					<form
-						noValidate
-						onSubmit={(event) => {
-							event.preventDefault();
-							if (busy) return;
-							void renameForm.handleSubmit();
-						}}
-						className="flex flex-col gap-4"
-					>
-						<FieldGroup>
-							<renameForm.Field name="name">
-								{(field) => {
-									const isInvalid =
-										field.state.meta.isTouched && !field.state.meta.isValid;
-									return (
-										<Field
-											data-invalid={isInvalid || undefined}
-											data-disabled={busy || undefined}
-										>
-											<FieldLabel htmlFor="settings-view-rename">
-												{m.workspace_view_name()}
-											</FieldLabel>
-											<Input
-												id="settings-view-rename"
-												name={field.name}
-												value={field.state.value}
-												maxLength={60}
-												disabled={busy}
-												aria-invalid={isInvalid}
-												onBlur={field.handleBlur}
-												onChange={(event) =>
-													field.handleChange(event.currentTarget.value)
-												}
-											/>
-											<FieldError errors={field.state.meta.errors} />
-										</Field>
-									);
-								}}
-							</renameForm.Field>
-						</FieldGroup>
-						{renameError && (
-							<Alert variant="destructive">
-								<AlertDescription>{renameError}</AlertDescription>
-							</Alert>
-						)}
-						<DialogFooter>
-							<Button
-								type="button"
-								variant="outline"
-								disabled={busy}
-								onClick={closeRename}
-							>
-								{m.cancel()}
-							</Button>
-							<Button type="submit" disabled={busy}>
-								{m.save()}
-							</Button>
-						</DialogFooter>
-					</form>
-				</DialogContent>
-			</Dialog>
-
-			<AlertDialog
-				open={deleteTarget !== null}
-				onOpenChange={(open) => {
-					if (!open) closeDelete();
-				}}
-			>
-				<AlertDialogContent>
-					<AlertDialogHeader>
-						<AlertDialogTitle>
-							{m.workspace_view_delete_title()}
-						</AlertDialogTitle>
-						<AlertDialogDescription>
-							{deleteTarget
-								? m.workspace_view_delete_confirm({ name: deleteTarget.name })
-								: ""}
-						</AlertDialogDescription>
-					</AlertDialogHeader>
-					{deleteError && (
-						<Alert variant="destructive">
-							<AlertDescription>{deleteError}</AlertDescription>
-						</Alert>
-					)}
-					<AlertDialogFooter>
-						<AlertDialogCancel disabled={busy}>{m.cancel()}</AlertDialogCancel>
-						<AlertDialogAction
-							variant="destructive"
-							disabled={busy}
-							onClick={() => void deleteView()}
-						>
-							{m.delete()}
-						</AlertDialogAction>
-					</AlertDialogFooter>
-				</AlertDialogContent>
-			</AlertDialog>
-		</Card>
-	);
-}
-
 const NO_TEMPLATE_VALUE = "__none__";
 
 function templateDialogFields(
@@ -2427,7 +1989,7 @@ function TemplateDialog({
 						(value) =>
 							value.trim() === "" ||
 							(Number.isInteger(Number(value)) && Number(value) >= 0),
-						m.workspace_view_error_invalid_position(),
+						m.workspace_template_error_invalid_position(),
 					),
 				body: z
 					.string()

@@ -7,7 +7,7 @@ import {
 	filterIssues,
 	groupIssues,
 	orderIssues,
-	resolveIssueView,
+	parseIssueView,
 } from "#/lib/workspace-view";
 
 export const Route = createFileRoute(
@@ -39,7 +39,7 @@ const workspaceRoute = getRouteApi("/_app/workspaces_/$workspaceId");
 
 function IssuePage() {
 	const { detail, comments } = Route.useLoaderData();
-	const { workspace, issues, statuses, members, types, typeFields, views } =
+	const { workspace, issues, statuses, members, types, typeFields } =
 		workspaceRoute.useLoaderData();
 	const search = workspaceRoute.useSearch();
 	const { user } = app.useRouteContext();
@@ -51,7 +51,7 @@ function IssuePage() {
 		setOpenIssueId(detail.issue.id);
 		return () => setOpenIssueId(null);
 	}, [setOpenIssueId, detail.issue.id]);
-	const issueView = resolveIssueView(search, views, user.id);
+	const issueView = parseIssueView(search);
 	const myAgentIds = members
 		.filter(
 			(member) =>

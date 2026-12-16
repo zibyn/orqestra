@@ -13,15 +13,11 @@ import {
 	builtInViews,
 	filterIssues,
 	groupIssues,
-	issueViewFromConfig,
 	issueViewSearch,
 	moveHighlight,
 	orderIssues,
 	parseIssueView,
 	patchIssueView,
-	resolveIssueView,
-	viewConfigFromIssueView,
-	type WorkspaceViewConfig,
 } from "./workspace-view";
 
 /** A Workspace Status with only what grouping reads. */
@@ -276,63 +272,18 @@ describe("filterIssues", () => {
 	});
 });
 
-describe("saved views", () => {
-	const defaultConfig: WorkspaceViewConfig = {
-		view: "board",
-		group: "status",
-		order: "updated",
-		typeId: null,
-		statusId: null,
+describe("built-in views", () => {
+	const base = {
+		view: "board" as const,
+		group: "status" as const,
+		order: "updated" as const,
+		type: null,
+		status: null,
 		priority: null,
-		person: "all",
+		person: "all" as const,
 		q: "",
 		display: ["status", "priority", "participants", "links", "updated"],
 	};
-	const config: WorkspaceViewConfig = {
-		view: "list",
-		group: "priority",
-		order: "created",
-		typeId: "type-2",
-		statusId: "status-2",
-		statusTypes: ["active", "todo"],
-		priority: "urgent",
-		person: "my-agents",
-		q: "crash",
-		display: ["updated", "status"],
-	};
-
-	it("maps saved view configs to and from IssueView", () => {
-		const mapped = issueViewFromConfig(config);
-		expect(mapped).toEqual({
-			view: "list",
-			group: "priority",
-			order: "created",
-			type: "type-2",
-			status: "status-2",
-			statusTypes: ["todo", "active"],
-			priority: "urgent",
-			person: "my-agents",
-			q: "crash",
-			display: ["status", "updated"],
-		});
-		expect(viewConfigFromIssueView(mapped)).toEqual({
-			view: "list",
-			group: "priority",
-			order: "created",
-			typeId: "type-2",
-			statusId: "status-2",
-			statusTypes: ["todo", "active"],
-			priority: "urgent",
-			person: "my-agents",
-			q: "crash",
-			display: ["status", "updated"],
-		});
-		const withoutStatusTypes = viewConfigFromIssueView(
-			issueViewFromConfig(defaultConfig),
-		);
-		expect(withoutStatusTypes).toEqual(defaultConfig);
-		expect("statusTypes" in withoutStatusTypes).toBe(false);
-	});
 
 	it("defines the built-in All, Active, My items and My agents views", () => {
 		expect(builtInViews.map((item) => item.id)).toEqual([
@@ -341,11 +292,11 @@ describe("saved views", () => {
 			"my-items",
 			"my-agents",
 		]);
-		expect(builtInViews.map((item) => item.config)).toEqual([
-			defaultConfig,
-			{ ...defaultConfig, statusTypes: ["todo", "active"] },
-			{ ...defaultConfig, person: "me" },
-			{ ...defaultConfig, person: "my-agents" },
+		expect(builtInViews.map((item) => item.view)).toEqual([
+			base,
+			{ ...base, statusTypes: ["todo", "active"] },
+			{ ...base, person: "me" },
+			{ ...base, person: "my-agents" },
 		]);
 		expect(builtInViews.map((item) => item.label())).toEqual([
 			m.workspace_view_all(),
@@ -353,197 +304,70 @@ describe("saved views", () => {
 			m.workspace_view_my_items(),
 			m.workspace_view_my_agents(),
 		]);
-		expect(builtInViewId(issueViewFromConfig(defaultConfig))).toBe("all");
+		expect(builtInViewId(parseIssueView({}))).toBe("all");
 		expect(builtInViewId(parseIssueView({ statusTypes: "todo,active" }))).toBe(
 			"active",
 		);
-		expect(
-			builtInViewId(issueViewFromConfig({ ...defaultConfig, person: "me" })),
-		).toBe("my-items");
-		expect(
-			builtInViewId(
-				issueViewFromConfig({ ...defaultConfig, person: "my-agents" }),
-			),
-		).toBe("my-agents");
-		expect(
-			builtInViewId({
-				...issueViewFromConfig(defaultConfig),
-				savedViewId: "view-1",
-			}),
-		).toBeNull();
+		expect(builtInViewId(parseIssueView({ person: "me" }))).toBe("my-items");
+		expect(builtInViewId(parseIssueView({ person: "my-agents" }))).toBe(
+			"my-agents",
+		);
 		expect(builtInViewId(parseIssueView({ q: "crash" }))).toBeNull();
 	});
 
-	it("resolves defaults per User and saved view ids while keeping legacy URL params", () => {
-		const view = (
-			id: string,
-			scope: "shared" | "personal",
-			ownerUserId: string | null,
-			isDefault: boolean,
-			overrides: Partial<WorkspaceViewConfig> = {},
-		) => ({
-			id,
-			scope,
-			ownerUserId,
-			isDefault,
-			config: { ...defaultConfig, ...overrides } as WorkspaceViewConfig,
+	it("reads a built-in view id from the URL and writes it back", () => {
+		const active = parseIssueView({ viewId: "active" });
+		expect(active).toEqual({
+			...base,
+			statusTypes: ["todo", "active"],
+			preset: "active",
 		});
-		const views = [
-			view("shared-other", "shared", null, false, { view: "list" }),
-			view("shared-default", "shared", null, true, { order: "created" }),
-			view("owner-default", "personal", "owner", true, {
-				person: "me",
-			}),
-			view("viewer-default", "personal", "viewer", true, { q: "mine" }),
-		];
-
-		expect(resolveIssueView({}, views, "owner")).toMatchObject({
-			savedViewId: "owner-default",
-			person: "me",
-		});
-		expect(resolveIssueView({}, views, "viewer")).toMatchObject({
-			savedViewId: "viewer-default",
-			q: "mine",
-		});
-		expect(resolveIssueView({}, views, "editor")).toMatchObject({
-			savedViewId: "shared-default",
-			order: "created",
-		});
-		expect(
-			resolveIssueView({}, [views[0]], "owner").savedViewId,
-		).toBeUndefined();
-		expect(
-			resolveIssueView({ viewId: "shared-default" }, views, "owner"),
-		).toMatchObject({
-			savedViewId: "shared-default",
-			order: "created",
-		});
-		expect(
-			parseIssueView(issueViewSearch(resolveIssueView({}, views, "owner")))
-				.savedViewId,
-		).toBe("owner-default");
-		const legacy = resolveIssueView(
-			{ person: "my-agents", view: "list" },
-			views,
-			"owner",
+		expect(issueViewSearch(active)).toEqual({ viewId: "active" });
+		expect(parseIssueView({ viewId: "unknown", q: "crash" })).toEqual(
+			parseIssueView({ q: "crash" }),
 		);
-		expect(legacy).toEqual({
-			...parseIssueView({ person: "my-agents", view: "list" }),
-		});
-		expect(legacy.savedViewId).toBeUndefined();
-		expect(
-			resolveIssueView({ viewId: "viewer-default" }, views, "owner")
-				.savedViewId,
-		).toBeUndefined();
-	});
-
-	it("keeps an explicitly chosen built-in view despite a default saved view", () => {
-		const view = {
-			id: "shared-default",
-			scope: "shared" as const,
-			ownerUserId: null,
-			isDefault: true,
-			config: { ...defaultConfig, statusTypes: undefined },
-		};
-		expect(resolveIssueView({ viewId: "all" }, [view], "owner")).toEqual({
-			...issueViewFromConfig(defaultConfig),
-			savedViewId: "all",
-		});
-		expect(resolveIssueView({ viewId: "active" }, [view], "owner")).toEqual({
-			...issueViewFromConfig({
-				...defaultConfig,
-				statusTypes: ["todo", "active"],
-			}),
-			savedViewId: "active",
-		});
-		expect(
-			builtInViewId(resolveIssueView({ viewId: "my-items" }, [view], "owner")),
-		).toBe("my-items");
-		expect(
-			issueViewSearch({
-				...issueViewFromConfig(defaultConfig),
-				savedViewId: "all",
-			}),
-		).toEqual({ viewId: "all" });
 	});
 });
 
 describe("patchIssueView", () => {
-	const defaultConfig: WorkspaceViewConfig = {
-		view: "board",
-		group: "status",
-		order: "updated",
-		typeId: null,
-		statusId: null,
-		priority: null,
-		person: "all",
-		q: "",
-		display: ["status", "priority", "participants", "links", "updated"],
-	};
-	const savedView = {
-		id: "saved-1",
-		scope: "shared" as const,
-		ownerUserId: null,
-		isDefault: true,
-		config: {
-			...defaultConfig,
-			view: "list" as const,
-			priority: "high" as const,
-		},
-	};
-
-	it("leaves a built-in or saved view when a filter, search or display setting changes", () => {
-		const active = resolveIssueView({ viewId: "active" }, [], "user-1");
+	it("leaves a built-in view when a filter, search or display setting changes", () => {
+		const active = parseIssueView({ viewId: "active" });
 		const filtered = patchIssueView(active, { priority: "urgent" });
-		expect(filtered.savedViewId).toBeUndefined();
+		expect(filtered.preset).toBeUndefined();
 		expect(filtered.statusTypes).toEqual(["todo", "active"]);
 		expect(issueViewSearch(filtered)).toEqual({
 			statusTypes: "todo,active",
 			priority: "urgent",
 		});
-		expect(
-			resolveIssueView(issueViewSearch(filtered), [], "user-1"),
-		).toMatchObject({
+		expect(parseIssueView(issueViewSearch(filtered))).toMatchObject({
 			statusTypes: ["todo", "active"],
 			priority: "urgent",
 		});
 
-		const saved = resolveIssueView({}, [savedView], "user-1");
-		const searched = patchIssueView(saved, { q: "crash" });
-		expect(searched.savedViewId).toBeUndefined();
+		const searched = patchIssueView(active, { q: "crash" });
+		expect(searched.preset).toBeUndefined();
 		expect(issueViewSearch(searched)).toEqual({
-			view: "list",
-			priority: "high",
+			statusTypes: "todo,active",
 			q: "crash",
 		});
-		const displayed = patchIssueView(saved, { display: ["status"] });
-		expect(displayed.savedViewId).toBeUndefined();
+		const displayed = patchIssueView(active, { display: ["status"] });
+		expect(displayed.preset).toBeUndefined();
 		expect(issueViewSearch(displayed)).toEqual({
-			view: "list",
-			priority: "high",
+			statusTypes: "todo,active",
 			display: "status",
 		});
 	});
 
-	it("clears all filters from a saved view and serializes the reset URL", () => {
-		const saved = resolveIssueView(
-			{},
-			[
-				{
-					...savedView,
-					config: {
-						...defaultConfig,
-						typeId: "type-1",
-						statusId: "status-1",
-						statusTypes: ["todo", "active"],
-						person: "me",
-						q: "crash",
-					},
-				},
-			],
-			"user-1",
-		);
-		const cleared = patchIssueView(saved, {
+	it("clears all filters and serializes the reset URL", () => {
+		const active = parseIssueView({
+			viewId: "active",
+			type: "type-1",
+			status: "status-1",
+			priority: "high",
+			person: "me",
+			q: "crash",
+		});
+		const filtered = patchIssueView(active, {
 			type: null,
 			status: null,
 			statusTypes: undefined,
@@ -551,15 +375,13 @@ describe("patchIssueView", () => {
 			person: "all",
 			q: "",
 		});
-		expect(cleared.savedViewId).toBeUndefined();
-		expect(issueViewSearch(cleared)).toEqual({});
+		expect(filtered.preset).toBeUndefined();
+		expect(issueViewSearch(filtered)).toEqual({});
 	});
 
-	it("keeps a view id when the change explicitly selects one", () => {
-		const active = resolveIssueView({ viewId: "active" }, [], "user-1");
-		expect(patchIssueView(active, { savedViewId: "all" }).savedViewId).toBe(
-			"all",
-		);
+	it("keeps a view preset when the change explicitly selects one", () => {
+		const active = parseIssueView({ viewId: "active" });
+		expect(patchIssueView(active, { preset: "all" }).preset).toBe("all");
 	});
 });
 

@@ -35,7 +35,6 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 	let client: Client;
 	let workspaceId: string;
 	let issueId: string;
-	let relatedIssueId: string;
 	let conversationId: string;
 
 	beforeAll(async () => {
@@ -89,7 +88,7 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 				)
 			).rows[0].id;
 		issueId = await issue(1, "First");
-		relatedIssueId = await issue(2, "Second");
+		await issue(2, "Second");
 		await client.query(
 			`insert into field_definition (project_id, key, name, type)
 			 values ($1, 'owner', 'Owner', 'text')`,
@@ -133,8 +132,8 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 		await client.query(
 			`insert into project_event
 			 (project_id, actor_kind, actor_id, kind, subject_kind, subject_id)
-			 values ($1, 'user', 'owner-1', 'project_update_posted', 'project_update', $2)`,
-			[workspaceId, relatedIssueId],
+			 values ($1, 'user', 'owner-1', 'issue_created', 'issue', $2)`,
+			[workspaceId, issueId],
 		);
 		await client.query(
 			`insert into project_update (project_id, author_user_id, health, body)
@@ -189,8 +188,8 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 			workspace_member: "workspace_member",
 			workspace_agent_config: "workspace_agent_config",
 			workspace_event: "workspace_event",
-			workspace_update: "workspace_update",
-			workspace_view: "workspace_view",
+			workspace_update: null,
+			workspace_view: null,
 		});
 	});
 
@@ -228,8 +227,6 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 			"workspace_agent_config",
 			"workspace_event",
 			"workspace_member",
-			"workspace_update",
-			"workspace_view",
 		])
 			expect(found.has(`${table}.workspace_id`)).toBe(true);
 		for (const column of [
@@ -269,11 +266,10 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 			`select indexname from pg_indexes
 			 where schemaname = 'public' and indexname in (
 			   'workspace_member_one_owner', 'workspace_event_workspace_idx',
-			   'workspace_update_workspace_idx', 'workspace_view_one_default',
 			   'conversation_workspace_idx', 'usage_workspace_idx'
 			 )`,
 		);
-		expect(indexes.rows).toHaveLength(6);
+		expect(indexes.rows).toHaveLength(4);
 	});
 
 	it("keeps existing rows with the same relationships", async () => {
@@ -303,8 +299,6 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 		const counts = await client.query(
 			`select
 			   (select count(*)::int from workspace_agent_config where workspace_id = $1) as agent_config,
-			   (select count(*)::int from workspace_update where workspace_id = $1) as updates,
-			   (select count(*)::int from workspace_view where workspace_id = $1) as views,
 			   (select count(*)::int from link where workspace_id = $1) as links,
 			   (select count(*)::int from attention where workspace_id = $1) as attention,
 			   (select count(*)::int from library_file where workspace_id = $1) as files,
@@ -313,8 +307,6 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 		);
 		expect(counts.rows[0]).toEqual({
 			agent_config: 1,
-			updates: 1,
-			views: 1,
 			links: 1,
 			attention: 1,
 			files: 1,
@@ -326,8 +318,8 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 		);
 		expect(event.rows).toEqual([
 			{
-				kind: "workspace_update_posted",
-				subject_kind: "workspace_update",
+				kind: "issue_created",
+				subject_kind: "issue",
 			},
 		]);
 	});

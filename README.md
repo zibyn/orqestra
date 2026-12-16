@@ -18,7 +18,7 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 
 ## Workspace 与协作
 
-Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条隐藏的评论对话；User 还可以围绕 Workspace 开多条私有对话，聊清楚之后再从对话创建议题。
+Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条隐藏的评论对话；User 还可以围绕 Workspace 开多条私有对话，聊清楚之后再从对话创建议题。Workspace 没有状态更新对象；Issues 页的布局、分组、筛选和显示选项只是 URL 中的展示状态，不保存为命名视图。
 
 - **Member**：Workspace 的成员，是 User 或 Agent，角色为 Owner、Editor 或 Viewer。Owner 恰好一个且必须是 User；Agent Member 有一个 Sponsor（同 Workspace 的 Owner 或 Editor），用 Sponsor 的 Spending Limit 与 Connections 运行，但身份、消息作者和 Activity actor 都是 Agent 自己。同角色同权。
 - **评论**：Issue 的评论流，顶层评论加一层回复；所有 Member 可读，Owner / Editor 可写，Viewer 只读。`Comment` 只发评论、不唤醒 Agent；`Ask agent` / `@agent` 才唤醒。评论记录作者（User 或 Agent），删除父评论后回复留在顶层。

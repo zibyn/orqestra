@@ -11,7 +11,6 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { useTimeZone } from "#/hooks/use-time-zone";
-import { healthLabels, type WorkspaceUpdateHealth } from "#/lib/labels";
 import {
 	type ActivityEvent,
 	type IssueSummary,
@@ -39,16 +38,13 @@ const kindLabels: Record<string, () => string> = {
 	member_added: m.activity_member_added,
 	member_removed: m.activity_member_removed,
 	member_role_changed: m.activity_member_role_changed,
-	workspace_update_posted: m.activity_workspace_update_posted,
-	workspace_update_edited: m.activity_workspace_update_edited,
-	workspace_update_deleted: m.activity_workspace_update_deleted,
 	agent_config_changed: m.activity_agent_config_changed,
 };
 
 export const activityKindLabel = (kind: string) =>
 	(kindLabels[kind] ?? (() => kind))();
 
-/** What an Activity row is about: an Issue title, a Member, a Link, or the health of a Workspace Update. */
+/** What an Activity row is about: an Issue title, a Member or a Link. */
 export function activitySubjectTitle(
 	event: ActivityEvent,
 	members: WorkspaceMember[],
@@ -74,12 +70,6 @@ export function activitySubjectTitle(
 			) ??
 			event.subjectId
 		);
-	if (event.subjectKind === "workspace_update") {
-		const health = payload.health;
-		return typeof health === "string" && health in healthLabels
-			? healthLabels[health as WorkspaceUpdateHealth]()
-			: m.workspace_update_label();
-	}
 	return (
 		(payload.title as string | undefined) ??
 		(payload.url as string | undefined) ??
@@ -119,10 +109,6 @@ export function WorkspaceActivity({
 						{ value: "issue", label: m.activity_filter_issue() },
 						{ value: "link", label: m.activity_filter_link() },
 						{ value: "member", label: m.activity_filter_member() },
-						{
-							value: "workspace_update",
-							label: m.activity_filter_workspace_update(),
-						},
 					]}
 					value={filter}
 					onValueChange={(value) => value && setFilter(value as Filter)}
@@ -137,9 +123,6 @@ export function WorkspaceActivity({
 							<SelectItem value="link">{m.activity_filter_link()}</SelectItem>
 							<SelectItem value="member">
 								{m.activity_filter_member()}
-							</SelectItem>
-							<SelectItem value="workspace_update">
-								{m.activity_filter_workspace_update()}
 							</SelectItem>
 						</SelectGroup>
 					</SelectContent>

@@ -280,8 +280,12 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 			"issue_parent_changed",
 			"issue_relation_added",
 			"issue_relation_removed",
+			"workspace_update_posted",
+			"workspace_update_edited",
+			"workspace_update_deleted",
 		])
 			await rejects(insert(removed, "issue", "user"));
+		await rejects(insert("issue_created", "workspace_update", "user"));
 		await insert("issue_created", "issue", "agent");
 	});
 
@@ -396,7 +400,7 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			);
 			const relation = await client.query(
 				`select tablename from pg_tables
-				 where schemaname = 'public' and tablename = 'issue_relation'`,
+				 where schemaname = 'public' and tablename in ('issue_relation', 'workspace_update', 'workspace_view')`,
 			);
 			expect(relation.rows).toEqual([]);
 			const parent = await client.query(

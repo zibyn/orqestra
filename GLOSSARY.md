@@ -19,7 +19,7 @@ A User allowed to sign in to Orqestra who is not an Admin.
 _Avoid_: Normal user, regular user
 
 **Workspace**:
-A durable shared space where Members and Agents work together: it owns its Members, Issues, Status definitions, Files, a Brief, Activity, Attention and Usage. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. Workspace Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
+A durable shared space where Members and Agents work together: it owns its Members, Issues, Status definitions, Files, a Brief, Activity, Attention and Usage. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. The Issues page's layout, grouping, filters and display options are URL parameters and local presentation, not a Workspace object. Workspace Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
 _Avoid_: Space, Folder, Team, Organization
 
 **Shared Context**:
@@ -29,14 +29,6 @@ _Avoid_: Shared memory, knowledge base
 **Workspace Brief**:
 A Workspace's Markdown description of what it is: goals, scope, conventions, and where it stands. An Owner or Editor edits it, and the Agent of an Issue comment conversation may read or replace it whole with the `workspace_brief` tool; last writer wins. Every Workspace Run starts with the Brief as it stood then, in its system prompt; an edit applies from the next Run. It differs from an Agent Definition's `instructions`, which say how to work rather than what the Workspace is, and from an Issue's body, which says what one piece of work is.
 _Avoid_: system prompt, description (the Workspace's short `description` is separate)
-
-**Workspace Update**:
-A Workspace's status note: a health (`on_track`, `at_risk` or `off_track`) and a Markdown body saying how the Workspace is doing. An Owner or Editor posts one as themselves, every Member reads them newest first, and posting records `workspace_update_posted` Activity. Its creator may edit its health or body, and its creator or the Workspace Owner may delete it, while they may still write to the Workspace; editing records `workspace_update_edited` and deleting records `workspace_update_deleted` Activity, and a deleted Update's Activity stays. Deleting the Workspace deletes its Updates. It differs from an Issue Status, which says where one Issue stands and can be changed at will, and from the Workspace Brief, which says what the Workspace is rather than how it is going; the Workspace Overview shows the latest Update and its history.
-_Avoid_: Issue Status, Workspace Brief, report
-
-**Workspace View**:
-A named saved configuration of a Workspace's Issues page: the layout (list or board), grouping, ordering, filters (Type, Status, Status types, priority, person, search text and visible properties), and its position in the view list. A shared View belongs to the Workspace and every Member can pick it; an Owner or Editor creates, renames, reorders, deletes and sets its default, and at most one shared View is default per Workspace. A personal View belongs to one User and only they see and manage it; any Member, a Viewer included, may save one, and their personal default overrides the shared default for them without changing other Users. Each View list has at most one default; an archived Workspace keeps Views readable but refuses changes. The built-in All, Active, My items and My agents views are computed in the web rather than stored, and the URL keeps working with the older view parameters.
-_Avoid_: Filter, saved search, bookmark, dashboard
 
 **Workspace Member**:
 A User or an Agent in a Workspace, with one of three roles: Owner, Editor or Viewer. A Workspace has exactly one Owner, always a User and enforced by the database; Editor and Viewer may be a User or an Agent. The same role has the same permissions whether its holder is a User or an Agent: an Editor creates Issues, writes, adds Participants, changes Status and comments, and a Viewer reads without writing. The Owner adds and removes Members, changes roles and transfers ownership. Admins have no content access to a Workspace unless they are Members.
@@ -102,7 +94,7 @@ A message in an Issue's comment conversation: a linear feed of top-level comment
 _Avoid_: Thread, discussion, chat, message (a comment is a message in the Issue's conversation)
 
 **Activity**:
-An immutable Workspace event: an Issue created or deleted, its Status or Lead changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, an Agent Member's Workspace Agent Config changed, or a Workspace Update posted. Comments are not Activities; they are messages in an Issue's comment conversation. The Workspace Activity feed and each object's Activity are views of the same append-only log.
+An immutable Workspace event: an Issue created or deleted, its Status or Lead changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or an Agent Member's Workspace Agent Config changed. Comments are not Activities; they are messages in an Issue's comment conversation. The Workspace Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:

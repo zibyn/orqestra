@@ -519,6 +519,13 @@
       "when": 1797419587109,
       "tag": "0073_drop_issue_relations_subissues",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797420181870,
+      "tag": "0074_drop_workspace_updates_views",
+      "breakpoints": true
     }
   ]
 }

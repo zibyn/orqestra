@@ -409,22 +409,13 @@ export type WorkspaceEventKind =
 	| "member_added"
 	| "member_removed"
 	| "member_role_changed"
-	| "workspace_update_posted"
-	| "workspace_update_edited"
-	| "workspace_update_deleted"
 	| "agent_config_changed";
-
-/** How a Workspace Update says the Workspace is doing. */
-export type WorkspaceUpdateHealth = "on_track" | "at_risk" | "off_track";
 
 /** How a Workspace Agent Member should approach actions in Runs within this Workspace; guidance only. */
 export type WorkspaceAgentRunMode =
 	| "plan_first"
 	| "ask_sensitive"
 	| "auto_until_review";
-
-/** Who a saved Issue view is for: everyone in the Workspace, or just its owner. */
-export type WorkspaceViewScope = "shared" | "personal";
 
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
@@ -798,7 +789,7 @@ export const workspaceEvent = pgTable(
 		actorId: text("actor_id").notNull(),
 		kind: text("kind").$type<WorkspaceEventKind>().notNull(),
 		subjectKind: text("subject_kind")
-			.$type<"issue" | "link" | "member" | "workspace_update">()
+			.$type<"issue" | "link" | "member">()
 			.notNull(),
 		subjectId: text("subject_id").notNull(),
 		payload: jsonb("payload").default({}).notNull(),
@@ -819,13 +810,12 @@ export const workspaceEvent = pgTable(
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
 				'member_added', 'member_removed', 'member_role_changed',
-				'workspace_update_posted', 'workspace_update_edited', 'workspace_update_deleted',
 				'agent_config_changed'
 			)`,
 		),
 		check(
 			"workspace_event_subject_kind",
-			sql`${table.subjectKind} in ('issue', 'link', 'member', 'workspace_update')`,
+			sql`${table.subjectKind} in ('issue', 'link', 'member')`,
 		),
 		index("workspace_event_workspace_idx").on(
 			table.workspaceId,
@@ -836,41 +826,6 @@ export const workspaceEvent = pgTable(
 			table.subjectKind,
 			table.subjectId,
 			table.createdAt,
-		),
-	],
-);
-
-// A Workspace's status update: health and Markdown, editable and deletable by its creator; separate from an Issue's Status
-export const workspaceUpdate = pgTable(
-	"workspace_update",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		workspaceId: uuid("workspace_id")
-			.notNull()
-			.references(() => workspace.id, { onDelete: "cascade" }),
-		authorUserId: text("author_user_id").notNull(),
-		health: text("health").$type<WorkspaceUpdateHealth>().notNull(),
-		body: text("body").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-		updatedAt: timestamp("updated_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		check(
-			"workspace_update_health",
-			sql`${table.health} in ('on_track', 'at_risk', 'off_track')`,
-		),
-		check(
-			"workspace_update_body_length",
-			sql`char_length(${table.body}) <= 20000`,
-		),
-		index("workspace_update_workspace_idx").on(
-			table.workspaceId,
-			table.createdAt.desc(),
-			table.id.desc(),
 		),
 	],
 );
@@ -908,63 +863,6 @@ export const workspaceAgentConfig = pgTable(
 		check(
 			"workspace_agent_config_allowed_skill_ids",
 			sql`${table.allowedSkillIds} is null or jsonb_typeof(${table.allowedSkillIds}) = 'array'`,
-		),
-	],
-);
-
-// A named saved view of a Workspace's Issues: shared with every Member or personal to its owner
-export const workspaceView = pgTable(
-	"workspace_view",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		workspaceId: uuid("workspace_id")
-			.notNull()
-			.references(() => workspace.id, { onDelete: "cascade" }),
-		name: text("name").notNull(),
-		scope: text("scope").$type<WorkspaceViewScope>().notNull(),
-		// the owner of a personal view; null for a shared one
-		ownerUserId: text("owner_user_id"),
-		config: jsonb("config").$type<Record<string, unknown>>().notNull(),
-		position: integer("position").default(0).notNull(),
-		isDefault: boolean("is_default").default(false).notNull(),
-		createdByUserId: text("created_by_user_id").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-		updatedAt: timestamp("updated_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		check(
-			"workspace_view_name_length",
-			sql`char_length(${table.name}) between 1 and 60`,
-		),
-		check(
-			"workspace_view_scope",
-			sql`${table.scope} in ('shared', 'personal')`,
-		),
-		check(
-			"workspace_view_owner",
-			sql`(${table.scope} = 'personal' and ${table.ownerUserId} is not null) or (${table.scope} = 'shared' and ${table.ownerUserId} is null)`,
-		),
-		check(
-			"workspace_view_config_object",
-			sql`jsonb_typeof(${table.config}) = 'object'`,
-		),
-		// at most one default per Workspace for shared views, and one per User for personal ones
-		uniqueIndex("workspace_view_one_default")
-			.on(
-				table.workspaceId,
-				table.scope,
-				sql`coalesce(${table.ownerUserId}, '')`,
-			)
-			.where(sql`${table.isDefault}`),
-		index("workspace_view_workspace_idx").on(
-			table.workspaceId,
-			table.scope,
-			table.ownerUserId,
-			table.position,
 		),
 	],
 );

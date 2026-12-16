@@ -50,7 +50,6 @@ import {
 	orderIssues,
 	parseIssueView,
 	patchIssueView,
-	resolveIssueView,
 } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
@@ -121,9 +120,7 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			statuses,
 			types,
 			fields,
-			updatePage,
 			stats,
-			views,
 			templates,
 			typeFields,
 			agentConfigs,
@@ -135,9 +132,7 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			ok(workspaceApi.statuses.get()),
 			typesCall,
 			ok(workspaceApi.fields.get()),
-			ok(workspaceApi.updates.get({ query: { limit: 50 } })),
 			ok(workspaceApi.stats.get()),
-			ok(workspaceApi.views.get()),
 			ok(workspaceApi["issue-templates"].get()),
 			typeFieldsCall,
 			agentConfigsCall,
@@ -159,10 +154,7 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			types,
 			fields,
 			typeFields,
-			updates: updatePage.updates,
-			updatesNext: updatePage.next,
 			issueStats: stats.issues,
-			views,
 			templates,
 		};
 	},
@@ -182,10 +174,7 @@ function WorkspaceView() {
 		types,
 		fields,
 		typeFields,
-		updates,
-		updatesNext,
 		issueStats,
-		views,
 		templates,
 		agentStatuses,
 	} = Route.useLoaderData();
@@ -201,7 +190,7 @@ function WorkspaceView() {
 	const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(
 		null,
 	);
-	const issueView = resolveIssueView(search, views, user.id);
+	const issueView = parseIssueView(search);
 	// the Issue overlay covers the list and owns j/k and Esc while it is open
 	const overlayOpen = useRouterState({
 		select: (state) =>
@@ -224,19 +213,16 @@ function WorkspaceView() {
 		},
 		[routeNavigate, issueView],
 	);
-	// selecting a built-in or saved view replaces the whole view rather than patching it
+	// selecting a built-in view replaces the whole view rather than patching it
 	const selectIssueView = useCallback(
 		(next: IssueView) => {
 			setHighlightedIssueId(null);
-			const target = { ...next };
-			if (!target.savedViewId) delete target.savedViewId;
-			if (target.statusTypes === undefined) delete target.statusTypes;
 			void routeNavigate({
 				search: (prev) => ({
 					tab: prev.tab,
 					context: prev.context,
 					section: prev.section,
-					...issueViewSearch(target),
+					...issueViewSearch(next),
 				}),
 			});
 		},
@@ -508,7 +494,6 @@ function WorkspaceView() {
 							types={types}
 							fields={fields}
 							typeFields={typeFields}
-							views={views}
 							templates={templates}
 						/>
 					) : (
@@ -547,14 +532,10 @@ function WorkspaceView() {
 							<TabsContent value="overview" className="w-full">
 								<WorkspaceOverview
 									workspace={workspace}
-									updates={updates}
-									updatesNext={updatesNext}
 									issueStats={issueStats}
 									members={members}
 									activity={activity}
 									issues={issues}
-									canWrite={canWrite}
-									currentUserId={user.id}
 									agentStatuses={agentStatuses}
 								/>
 							</TabsContent>
@@ -611,15 +592,7 @@ function WorkspaceView() {
 
 							<TabsContent value="issues" className="w-full">
 								<section className="flex flex-col gap-4">
-									<ViewTabs
-										workspaceId={workspace.id}
-										views={views}
-										view={issueView}
-										canWriteShared={canWrite}
-										canManagePersonal={workspace.state === "active"}
-										currentUserId={user.id}
-										onSelectView={selectIssueView}
-									/>
+									<ViewTabs view={issueView} onSelectView={selectIssueView} />
 									<div className="flex flex-wrap items-start gap-2">
 										<IssueFilters
 											view={issueView}

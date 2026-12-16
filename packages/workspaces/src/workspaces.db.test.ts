@@ -11,10 +11,13 @@ const {
 	addUserMember,
 	archiveWorkspace,
 	archiveWorkspaceAsAdmin,
+	createIssue,
+	createStatus,
 	createWorkspace,
 	deletingWorkspaces,
 	finishPurge,
 	getWorkspace,
+	getWorkspaceIssueStats,
 	listActivity,
 	listIssueTypes,
 	listMembers,
@@ -207,52 +210,75 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		);
 	});
 
-	it("lists the health and time of each Workspace's latest Update, or nulls when it has none", async () => {
-		const withUpdates = await createWorkspace("owner", { name: "Paper" });
-		const withoutUpdates = await createWorkspace("owner", { name: "Fresh" });
-		const older = new Date("2026-01-01T10:00:00.000Z");
-		const newer = new Date("2026-02-01T10:00:00.000Z");
-		await db.insert(schema.workspaceUpdate).values([
-			{
-				workspaceId: withUpdates,
-				authorUserId: "owner",
-				health: "on_track",
-				body: "Started.",
-				createdAt: older,
-				updatedAt: older,
-			},
-			{
-				workspaceId: withUpdates,
-				authorUserId: "owner",
-				health: "at_risk",
-				body: "Waiting on data.",
-				createdAt: newer,
-				updatedAt: newer,
-			},
-		]);
-
-		const rows = await listWorkspaces("owner");
-		expect(rows.find((row) => row.id === withUpdates)).toEqual({
-			id: withUpdates,
-			name: "Paper",
-			description: "",
-			state: "active",
-			role: "owner",
-			createdAt: expect.any(Date),
-			updatedAt: expect.any(Date),
-			memberCount: 1,
-			agentMemberCount: 0,
-			issueCount: 0,
-			openIssueCount: 0,
-			latestUpdateHealth: "at_risk",
-			latestUpdateAt: newer,
-		});
-		expect(rows.find((row) => row.id === withoutUpdates)).toEqual(
+	it("lists Workspaces without update or view fields", async () => {
+		const id = await createWorkspace("owner", { name: "Paper" });
+		const row = (await listWorkspaces("owner")).find((item) => item.id === id);
+		expect(row).toEqual(
 			expect.objectContaining({
-				latestUpdateHealth: null,
-				latestUpdateAt: null,
+				id,
+				name: "Paper",
+				memberCount: 1,
+				agentMemberCount: 0,
+				issueCount: 0,
+				openIssueCount: 0,
 			}),
 		);
+		expect(row).not.toHaveProperty("latestUpdateHealth");
+		expect(row).not.toHaveProperty("latestUpdateAt");
+	});
+
+	it("does not export Workspace Update or saved View operations", async () => {
+		const workspaces = (await import("./index.ts")) as Record<string, unknown>;
+		for (const name of [
+			"createWorkspaceUpdate",
+			"updateWorkspaceUpdate",
+			"deleteWorkspaceUpdate",
+			"listWorkspaceUpdates",
+			"createWorkspaceView",
+			"updateWorkspaceView",
+			"deleteWorkspaceView",
+			"listWorkspaceViews",
+		])
+			expect(workspaces[name], name).toBeUndefined();
+	});
+
+	it("counts Issues accurately by Status type for the Overview", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const canceled = await createStatus("user", "owner", workspaceId, {
+			name: "Canceled",
+			type: "canceled",
+		});
+		const statuses = await listStatuses("user", "owner", workspaceId);
+		const statusOf = (type: string) =>
+			statuses.find((status) => status.type === type)?.id;
+		await createIssue("user", "owner", workspaceId, { title: "Todo one" });
+		await createIssue("user", "owner", workspaceId, { title: "Todo two" });
+		await createIssue("user", "owner", workspaceId, {
+			title: "Active",
+			statusId: statusOf("active"),
+		});
+		await createIssue("user", "owner", workspaceId, {
+			title: "Done",
+			statusId: statusOf("done"),
+		});
+		await createIssue("user", "owner", workspaceId, {
+			title: "Canceled",
+			statusId: canceled.id,
+		});
+
+		expect(await getWorkspaceIssueStats("owner", workspaceId)).toEqual({
+			total: 5,
+			todo: 2,
+			active: 1,
+			done: 1,
+			canceled: 1,
+		});
+		await expect(
+			getWorkspaceIssueStats("eve", workspaceId),
+		).rejects.toMatchObject({
+			field: "workspace",
+			code: "not_found",
+		});
 	});
 
 	it("keeps the list newest first, keeps archived Workspaces and hides deleting ones", async () => {
@@ -1088,6 +1114,29 @@ describe.skipIf(!url)("Workspace Events (Postgres)", () => {
 				actorId: "owner",
 				kind: "issue_created",
 				subjectKind: "made_up" as never,
+				subjectId: crypto.randomUUID(),
+			}),
+		).rejects.toMatchObject({ field: "subjectKind", code: "invalid" });
+		for (const kind of [
+			"workspace_update_posted",
+			"workspace_update_edited",
+			"workspace_update_deleted",
+		])
+			await expect(
+				recordEvent(id, {
+					actorKind: "user",
+					actorId: "owner",
+					kind: kind as never,
+					subjectKind: "issue",
+					subjectId: crypto.randomUUID(),
+				}),
+			).rejects.toMatchObject({ field: "kind", code: "invalid" });
+		await expect(
+			recordEvent(id, {
+				actorKind: "user",
+				actorId: "owner",
+				kind: "issue_created",
+				subjectKind: "workspace_update" as never,
 				subjectId: crypto.randomUUID(),
 			}),
 		).rejects.toMatchObject({ field: "subjectKind", code: "invalid" });

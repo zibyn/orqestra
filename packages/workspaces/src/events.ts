@@ -24,23 +24,15 @@ const EVENT_KINDS = new Set<WorkspaceEventKind>([
 	"member_added",
 	"member_removed",
 	"member_role_changed",
-	"workspace_update_posted",
-	"workspace_update_edited",
-	"workspace_update_deleted",
 	"agent_config_changed",
 ]);
 
-export type WorkspaceEventSubjectKind =
-	| "issue"
-	| "link"
-	| "member"
-	| "workspace_update";
+export type WorkspaceEventSubjectKind = "issue" | "link" | "member";
 
 const SUBJECT_KINDS = new Set<WorkspaceEventSubjectKind>([
 	"issue",
 	"link",
 	"member",
-	"workspace_update",
 ]);
 
 export type RecordEventInput = {

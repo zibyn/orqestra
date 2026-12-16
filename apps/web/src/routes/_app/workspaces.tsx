@@ -47,12 +47,7 @@ import { Textarea } from "#/components/ui/textarea";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
-import {
-	healthClasses,
-	healthLabels,
-	roleLabels,
-	type WorkspaceUpdateHealth,
-} from "#/lib/labels";
+import { roleLabels } from "#/lib/labels";
 import { errorText } from "#/lib/save-errors";
 import { threadTime } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
@@ -75,37 +70,7 @@ type ListedWorkspace = {
 	agentMemberCount: number;
 	issueCount: number;
 	openIssueCount: number;
-	latestUpdateHealth: WorkspaceUpdateHealth | null;
-	latestUpdateAt: Date | string | null;
 };
-
-function HealthBadge({
-	health,
-	at,
-	locale,
-	timeZone,
-}: {
-	health: WorkspaceUpdateHealth | null;
-	at: Date | string | null;
-	locale: string;
-	timeZone: string;
-}) {
-	if (!health)
-		return (
-			<Badge variant="outline" className="border-dashed text-muted-foreground">
-				{m.workspace_update_empty()}
-			</Badge>
-		);
-	return (
-		<Badge
-			variant={health === "off_track" ? "destructive" : "outline"}
-			className={healthClasses[health]}
-			title={at ? threadTime(at, locale, timeZone) : undefined}
-		>
-			{healthLabels[health]()}
-		</Badge>
-	);
-}
 
 function WorkspaceCard({
 	workspace,
@@ -136,12 +101,6 @@ function WorkspaceCard({
 						</span>
 						<Badge variant="outline">{roleLabels[workspace.role]()}</Badge>
 					</div>
-					<HealthBadge
-						health={workspace.latestUpdateHealth}
-						at={workspace.latestUpdateAt}
-						locale={locale}
-						timeZone={timeZone}
-					/>
 				</div>
 				{workspace.description.trim() && (
 					<p className="line-clamp-2 text-muted-foreground">

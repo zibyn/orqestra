@@ -11,12 +11,10 @@ import {
 	user,
 	type WorkspaceMemberKind,
 	type WorkspaceRole,
-	type WorkspaceUpdateHealth,
 	workspace,
 	workspaceAgentConfig,
 	workspaceEvent,
 	workspaceMember,
-	workspaceUpdate,
 } from "@orqestra/db/schema";
 import {
 	type AnyColumn,
@@ -110,38 +108,6 @@ export {
 	listIssueTemplates,
 	updateIssueTemplate,
 } from "./templates.ts";
-export type {
-	UpdateWorkspaceUpdateInput,
-	WorkspaceIssueStats,
-	WorkspaceUpdate,
-	WorkspaceUpdateHealth,
-	WorkspaceUpdatePage,
-} from "./updates.ts";
-export {
-	createWorkspaceUpdate,
-	deleteWorkspaceUpdate,
-	getWorkspaceIssueStats,
-	listWorkspaceUpdates,
-	updateWorkspaceUpdate,
-} from "./updates.ts";
-export type {
-	CreateWorkspaceViewInput,
-	IssueDisplayProperty,
-	IssueGrouping,
-	IssueOrdering,
-	IssuePersonFilter,
-	IssueViewMode,
-	UpdateWorkspaceViewInput,
-	WorkspaceView,
-	WorkspaceViewConfig,
-	WorkspaceViewScope,
-} from "./views.ts";
-export {
-	createWorkspaceView,
-	deleteWorkspaceView,
-	listWorkspaceViews,
-	updateWorkspaceView,
-} from "./views.ts";
 export type { WorkspaceMemberKind, WorkspaceRole };
 
 /** A request about a Workspace that may not be made as it stands; `field` and `code` say why, for the api's error body. */
@@ -380,18 +346,6 @@ export async function listWorkspaces(userId: string) {
 					join issue_status s on s.id = i.status_id
 					where i.workspace_id = ${workspace.id} and s.type in ('todo', 'active')
 				)::int`,
-				latestUpdateHealth: sql<WorkspaceUpdateHealth | null>`(
-					select u.health from workspace_update u
-					where u.workspace_id = ${workspace.id}
-					order by u.created_at desc, u.id desc
-					limit 1
-				)`,
-				latestUpdateAt: sql<Date | null>`(
-					select u.created_at from workspace_update u
-					where u.workspace_id = ${workspace.id}
-					order by u.created_at desc, u.id desc
-					limit 1
-				)`.mapWith(workspaceUpdate.createdAt),
 			})
 			.from(workspace)
 			.innerJoin(
@@ -1390,3 +1344,41 @@ export const writableWorkspace = (
 	where pm.workspace_id = ${workspaceId} and pm.actor_kind = ${actorKind} and pm.actor_id = ${actorId}
 		and pm.role in ('owner', 'editor') and p.state = 'active'
 )`;
+
+/** Exact Issue counts by Status type for the Overview. */
+export type WorkspaceIssueStats = {
+	total: number;
+	todo: number;
+	active: number;
+	done: number;
+	canceled: number;
+};
+
+/** Counts a Workspace's Issues by Status type for any Member; a non-Member reads as not found. */
+export async function getWorkspaceIssueStats(
+	userId: string,
+	workspaceId: string,
+): Promise<WorkspaceIssueStats> {
+	await requireMember("user", userId, workspaceId);
+	const rows = await db
+		.select({
+			type: issueStatus.type,
+			count: sql<number>`count(*)::int`,
+		})
+		.from(issue)
+		.innerJoin(issueStatus, eq(issueStatus.id, issue.statusId))
+		.where(eq(issue.workspaceId, workspaceId))
+		.groupBy(issueStatus.type);
+	const stats: WorkspaceIssueStats = {
+		total: 0,
+		todo: 0,
+		active: 0,
+		done: 0,
+		canceled: 0,
+	};
+	for (const row of rows) {
+		stats[row.type] = row.count;
+		stats.total += row.count;
+	}
+	return stats;
+}
