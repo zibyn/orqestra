@@ -683,6 +683,157 @@ describe("runAgent", () => {
 			"Bearer ada-token",
 		);
 	});
+
+	it("gives a shared Integration Session only shared-auth MCP Tools, for the Run and its Subagents", async () => {
+		const gh = fakeMcpServer({
+			tools: [{ name: "echo", inputSchema: { type: "object" } }],
+		});
+		const wiki = fakeMcpServer({
+			tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+		});
+		const fakes = { gh, wiki };
+		const fetch = (input: string | URL, init?: RequestInit) =>
+			fakes[
+				new URL(String(input)).hostname.split(".")[0] as keyof typeof fakes
+			].fetch(input, init);
+		const sharedConfig = {
+			...config,
+			agents: [agent({ id: "mcp", tools: ["mcp:gh", "mcp:wiki"] })],
+			mcpServers: {
+				gh: {
+					name: "GH",
+					url: "https://gh.example.com/mcp",
+					auth: "oauth" as const,
+					headers: {},
+				},
+				wiki: {
+					name: "Wiki",
+					url: "https://wiki.example.com/mcp",
+					headers: {},
+				},
+			},
+		};
+		const connections = memoryConnections();
+		const offeredTools = async (isSubagent: boolean) => {
+			const m = memoryRun({
+				transcript: transcript(user("use them")),
+				turn: resolveTurn(sharedConfig, "mcp") as Turn,
+				integration: {
+					kind: "github",
+					sessionId: "session-shared",
+					shared: true,
+				},
+				isSubagent,
+				titled: true,
+				connections,
+			});
+			await connections.saveConnection(m.run.userId, "gh", {
+				tokens: { access_token: "ada-token", token_type: "Bearer" },
+				issuer: "https://as.example.com",
+			});
+			let offered: string[] = [];
+			script([
+				(context) => {
+					offered = context.messages
+						.flatMap(
+							(msg) =>
+								(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+									(t) => t.name,
+								) ?? [],
+						)
+						.filter((n) => n.startsWith("gh__") || n.startsWith("wiki__"));
+					return fauxAssistantMessage("Done");
+				},
+			]);
+			await runAgent(m.run, {
+				config: sharedConfig,
+				openToolbox: ((services, allowed, options) =>
+					openToolbox(services, allowed, {
+						...options,
+						fetch,
+					})) as typeof openToolbox,
+			});
+			return offered;
+		};
+		expect(await offeredTools(false)).toEqual(["wiki__lookup"]);
+		expect(await offeredTools(true)).toEqual(["wiki__lookup"]);
+		expect(gh.requests).toEqual([]);
+	});
+
+	it("gives a private Integration Session the per-User OAuth MCP Tools with its User's token", async () => {
+		const gh = fakeMcpServer({
+			tools: [{ name: "echo", inputSchema: { type: "object" } }],
+		});
+		const wiki = fakeMcpServer({
+			tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+		});
+		const fakes = { gh, wiki };
+		const fetch = (input: string | URL, init?: RequestInit) =>
+			fakes[
+				new URL(String(input)).hostname.split(".")[0] as keyof typeof fakes
+			].fetch(input, init);
+		const privateConfig = {
+			...config,
+			agents: [agent({ id: "mcp", tools: ["mcp:gh", "mcp:wiki"] })],
+			mcpServers: {
+				gh: {
+					name: "GH",
+					url: "https://gh.example.com/mcp",
+					auth: "oauth" as const,
+					headers: {},
+				},
+				wiki: {
+					name: "Wiki",
+					url: "https://wiki.example.com/mcp",
+					headers: {},
+				},
+			},
+		};
+		const connections = memoryConnections();
+		const m = memoryRun({
+			transcript: transcript(user("use them")),
+			turn: resolveTurn(privateConfig, "mcp") as Turn,
+			integration: {
+				kind: "github",
+				sessionId: "session-private",
+				shared: false,
+			},
+			titled: true,
+			connections,
+		});
+		await connections.saveConnection(m.run.userId, "gh", {
+			tokens: { access_token: "ada-token", token_type: "Bearer" },
+			issuer: "https://as.example.com",
+		});
+		let offered: string[] = [];
+		script([
+			(context) => {
+				offered = context.messages
+					.flatMap(
+						(msg) =>
+							(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+								(t) => t.name,
+							) ?? [],
+					)
+					.filter((n) => n.startsWith("gh__") || n.startsWith("wiki__"))
+					.sort();
+				return fauxAssistantMessage("Done");
+			},
+		]);
+		await runAgent(m.run, {
+			config: privateConfig,
+			openToolbox: ((services, allowed, options) =>
+				openToolbox(services, allowed, {
+					...options,
+					fetch,
+				})) as typeof openToolbox,
+		});
+
+		expect(offered).toEqual(["gh__echo", "wiki__lookup"]);
+		expect(gh.requests[0].headers.get("authorization")).toBe(
+			"Bearer ada-token",
+		);
+	});
 });
 
 describe("runAgent with Skills", () => {

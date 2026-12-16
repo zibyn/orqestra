@@ -455,6 +455,73 @@ describe.skipIf(!url)(
 			});
 		});
 
+		it("gives a shared Integration Session's Run no Memory or Recall, for its Subagents too, while a private one keeps both", async () => {
+			const [past] = await db
+				.insert(schema.conversation)
+				.values({ userId, agentId: "faux" })
+				.returning();
+			await db.insert(schema.message).values({
+				conversationId: past.id,
+				message: { role: "user", content: "kiwi", timestamp: 0 },
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			});
+			const observe = async (shared: boolean) => {
+				let parent: { memory: boolean; recall: number } | undefined;
+				let child: { memory: boolean; recall: number } | undefined;
+				let parentDone = false;
+				const check = async (run: RunHandle) => {
+					const seen = {
+						memory: !!run.memory,
+						recall: (await run.recall.search("kiwi")).length,
+					};
+					if (run.memory) await run.memory.close();
+					return seen;
+				};
+				script({
+					parent: [
+						async ({ run }) => {
+							parent = await check(run);
+							return [start("look")];
+						},
+						say("started"),
+						() => {
+							parentDone = true;
+							return "done";
+						},
+					],
+					sub: [
+						async ({ run }) => {
+							child = await check(run);
+							return "done";
+						},
+					],
+				});
+				const id = await conversations.send(userId, {
+					agentId: "faux",
+					text: "go",
+					session: {
+						kind: "linear",
+						id: shared ? "memory-shared" : "memory-private",
+						shared,
+					},
+				});
+				await waitFor(
+					() => get(id),
+					(v) => v?.status === "idle" && !!parent && !!child && parentDone,
+				);
+				return { parent, child };
+			};
+			expect(await observe(true)).toEqual({
+				parent: { memory: false, recall: 0 },
+				child: { memory: false, recall: 0 },
+			});
+			expect(await observe(false)).toEqual({
+				parent: { memory: true, recall: 1 },
+				child: { memory: true, recall: 1 },
+			});
+		});
+
 		it("stops a run that is still queued", async () => {
 			const { gate: busy, release } = gate();
 			let replying = false;

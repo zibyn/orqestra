@@ -312,12 +312,13 @@ async function reply(
 	const carriers = new Map<string, TraceCarrier>();
 	// MCP Servers are connected for this Run only, so changes on the server side show up in the next one
 	const background = run.backgroundCalls;
+	// a shared Integration Session acts as the app: no per-User OAuth MCP Servers, only shared-auth ones and built-ins
+	const shared = run.integration?.shared === true;
 	const toolbox = await openToolbox(config, turn.agent.tools, {
 		signal,
 		governor,
 		// a Subagent's and a Firing's Conversation are their top-level Conversation's User's
-		userId: run.userId,
-		connections: run.connections,
+		...(shared ? {} : { userId: run.userId, connections: run.connections }),
 		backgroundCall:
 			background &&
 			(async (call) =>
