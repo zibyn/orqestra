@@ -498,6 +498,13 @@
       "when": 1797401726858,
       "tag": "0070_integration_session_shared",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797410432563,
+      "tag": "0071_sandbox_provider_template",
+      "breakpoints": true
     }
   ]
 }

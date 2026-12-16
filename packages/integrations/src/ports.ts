@@ -57,7 +57,8 @@ export interface Sandbox {
 export interface CreateSandbox {
 	name?: string;
 	labels?: Record<string, string>;
-	snapshot?: string;
+	/** A Template name or TemplateVersion id; omitted: orrery's default Platform Template. */
+	template?: string;
 	cpu: number;
 	memory: number;
 	/** Seconds idle before orrery stops it; 0 never. orrery's default is 900. */

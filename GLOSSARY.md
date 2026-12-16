@@ -216,7 +216,7 @@ The isolated machine where an Agent reads its Skills, runs their scripts and wor
 _Avoid_: Container, VM, workspace, code interpreter
 
 **Sandbox Provider**:
-The external service that serves Sandboxes, configured by an Admin with its address, credentials and environment template; Orrery is the only one supported, and at most one is configured. All Users' Sandboxes run under its one credential.
+The external service that serves Sandboxes, configured by an Admin with its address, credentials and Template; Orrery is the only one supported, and at most one is configured. All Users' Sandboxes run under its one credential.
 _Avoid_: Runtime, execution backend
 
 **Integration**:

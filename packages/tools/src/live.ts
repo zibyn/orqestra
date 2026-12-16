@@ -77,8 +77,8 @@ export const sandboxProviderInput = z.object({
 	url: httpUrl,
 	// blank keeps the stored token
 	token: z.string().trim().optional(),
-	// blank: orrery's default Platform Snapshot
-	snapshot: z.string().trim(),
+	// blank: orrery's default Platform Template
+	template: z.string().trim().optional(),
 	cpu: z.number().positive(),
 	/** Bytes. */
 	memory: z.number().int().positive(),
@@ -110,11 +110,11 @@ export interface ToolSettings {
 		requestsPerMinute?: number | null;
 		burst?: number | null;
 	};
-	/** Omitted when none is configured; `token` is undefined when it cannot be decrypted, `snapshot` null means orrery's default. */
+	/** Omitted when none is configured; `token` is undefined when it cannot be decrypted, `template` null means orrery's default. */
 	sandboxProvider?: {
 		url: string;
 		token: string | undefined;
-		snapshot: string | null;
+		template?: string | null;
 		cpu: number;
 		memory: number;
 	};
@@ -160,7 +160,7 @@ export function loadTools(settings: ToolSettings): ToolConfig {
 		};
 	const stored = settings.sandboxProvider;
 	const sandboxProvider = stored?.token
-		? { ...stored, token: stored.token, snapshot: stored.snapshot ?? undefined }
+		? { ...stored, token: stored.token, template: stored.template ?? undefined }
 		: undefined;
 	return { tools, sandboxProvider };
 }
@@ -194,7 +194,7 @@ async function loadSettings(db: Db): Promise<ToolSettings> {
 		sandboxProvider: sandbox && {
 			url: sandbox.url,
 			token: decryptSecret(sandbox.token, key),
-			snapshot: sandbox.snapshot,
+			template: sandbox.template,
 			cpu: sandbox.cpu,
 			memory: sandbox.memory,
 		},
@@ -323,7 +323,7 @@ export function createTools(db: Db) {
 				? {
 						url: row.url,
 						tokenReadable: secretReadable(row.token),
-						snapshot: row.snapshot,
+						template: row.template,
 						cpu: row.cpu,
 						memory: row.memory,
 					}
@@ -342,7 +342,7 @@ export function createTools(db: Db) {
 			const values = {
 				url: input.url,
 				token,
-				snapshot: input.snapshot || null,
+				template: input.template || null,
 				cpu: input.cpu,
 				memory: input.memory,
 			};

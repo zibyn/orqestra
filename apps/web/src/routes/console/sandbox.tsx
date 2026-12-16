@@ -76,7 +76,7 @@ function SandboxProvider() {
 		defaultValues: {
 			url: existing?.url ?? "",
 			token: "",
-			snapshot: existing?.snapshot ?? "",
+			template: existing?.template ?? "",
 			cpu: String(existing?.cpu ?? 2),
 			memory: String((existing?.memory ?? 2 * GiB) / GiB),
 		},
@@ -95,7 +95,7 @@ function SandboxProvider() {
 							message: m.sandbox_token_required(),
 						});
 				}),
-				snapshot: z.string(),
+				template: z.string(),
 				cpu: z.string().superRefine((value, ctx) => {
 					if (!value.trim())
 						ctx.addIssue({ code: "custom", message: m.save_required() });
@@ -117,7 +117,7 @@ function SandboxProvider() {
 				result = await saveSandboxProvider({
 					url: value.url,
 					token: value.token,
-					snapshot: value.snapshot,
+					template: value.template,
 					cpu: Number(value.cpu),
 					memory: Math.round(Number(value.memory) * GiB),
 				});
@@ -267,24 +267,24 @@ function SandboxProvider() {
 									}}
 								</form.Field>
 							</div>
-							<form.Field name="snapshot">
+							<form.Field name="template">
 								{(field) => (
 									<Field>
-										<FieldLabel htmlFor="sandbox-snapshot">
-											{m.sandbox_snapshot()}
+										<FieldLabel htmlFor="sandbox-template">
+											{m.sandbox_template()}
 										</FieldLabel>
 										<Input
-											id="sandbox-snapshot"
+											id="sandbox-template"
 											name={field.name}
 											value={field.state.value}
 											onBlur={field.handleBlur}
 											onChange={(e) =>
 												field.handleChange(e.currentTarget.value)
 											}
-											placeholder={m.sandbox_snapshot_default()}
+											placeholder={m.sandbox_template_default()}
 										/>
 										<FieldDescription>
-											{m.sandbox_snapshot_hint()}
+											{m.sandbox_template_hint()}
 										</FieldDescription>
 									</Field>
 								)}

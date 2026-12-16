@@ -50,7 +50,7 @@ describe("orrery client", () => {
 		const created = await client.createSandbox({
 			cpu: 2,
 			memory: 2 * 1024 ** 3,
-			snapshot: "skills",
+			template: "skills",
 		});
 		expect(created).toEqual(sandbox);
 		expect(fake.sent).toEqual([
@@ -58,9 +58,20 @@ describe("orrery client", () => {
 				method: "POST",
 				url: "http://orrery.internal/api/v1/sandboxes",
 				auth: "Bearer orr_1_s",
-				body: { cpu: 2, memory: 2147483648, snapshot: "skills" },
+				body: { cpu: 2, memory: 2147483648, template: "skills" },
 			},
 		]);
+	});
+
+	it("creates a Sandbox without a template when none is configured", async () => {
+		const fake = fakeOrrery(() => Response.json(sandbox, { status: 201 }));
+		const client = orrery({
+			url: "http://orrery.internal",
+			token: "orr_1_s",
+			fetch: fake.fetch,
+		});
+		await client.createSandbox({ cpu: 1, memory: 1024 });
+		expect(fake.sent.map((s) => s.body)).toEqual([{ cpu: 1, memory: 1024 }]);
 	});
 
 	it("starts, waits for and deletes a Sandbox", async () => {

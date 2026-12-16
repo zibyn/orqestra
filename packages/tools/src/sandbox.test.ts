@@ -44,14 +44,14 @@ describe("readySandbox", () => {
 		const o = memoryOrrery();
 		const { kept, claim } = stored();
 		expect(
-			await readySandbox(o.client, { ...provider, snapshot: "skills" }, claim),
+			await readySandbox(o.client, { ...provider, template: "skills" }, claim),
 		).toEqual({
 			id: "sb1",
 			woke: true,
 		});
 		expect(kept.id).toBe("sb1");
 		expect(o.calls[0]).toBe(
-			`createSandbox ${JSON.stringify({ cpu: 2, memory: 2147483648, snapshot: "skills" })}`,
+			`createSandbox ${JSON.stringify({ cpu: 2, memory: 2147483648, template: "skills" })}`,
 		);
 		expect(o.state("sb1")).toBe("ready");
 
@@ -61,6 +61,14 @@ describe("readySandbox", () => {
 		});
 		expect(o.calls.filter((c) => c.startsWith("createSandbox"))).toHaveLength(
 			1,
+		);
+	});
+
+	it("creates the Sandbox without a template when none is configured", async () => {
+		const o = memoryOrrery();
+		await readySandbox(o.client, provider, stored().claim);
+		expect(o.calls[0]).toBe(
+			`createSandbox ${JSON.stringify({ cpu: 2, memory: 2147483648 })}`,
 		);
 	});
 

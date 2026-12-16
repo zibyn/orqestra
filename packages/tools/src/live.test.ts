@@ -63,11 +63,11 @@ describe("loadTools", () => {
 		).toEqual({});
 	});
 
-	it("offers the Sandbox Provider with its token decrypted, on orrery's default Snapshot when none is set", async () => {
+	it("offers the Sandbox Provider with its token decrypted, on orrery's default Template when none is set", async () => {
 		const stored = {
 			url: "http://orrery.internal",
 			token: "orr_1_s",
-			snapshot: null,
+			template: null,
 			cpu: 2,
 			memory: 2147483648,
 		};
@@ -77,7 +77,7 @@ describe("loadTools", () => {
 		).toEqual({
 			url: "http://orrery.internal",
 			token: "orr_1_s",
-			snapshot: undefined,
+			template: undefined,
 			cpu: 2,
 			memory: 2147483648,
 		});
@@ -85,9 +85,9 @@ describe("loadTools", () => {
 			(
 				await loadTools({
 					...none,
-					sandboxProvider: { ...stored, snapshot: "skills" },
+					sandboxProvider: { ...stored, template: "skills" },
 				})
-			).sandboxProvider?.snapshot,
+			).sandboxProvider?.template,
 		).toBe("skills");
 	});
 
@@ -97,7 +97,7 @@ describe("loadTools", () => {
 			sandboxProvider: {
 				url: "http://orrery.internal",
 				token: undefined,
-				snapshot: null,
+				template: null,
 				cpu: 2,
 				memory: 2147483648,
 			},

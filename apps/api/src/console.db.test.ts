@@ -294,13 +294,17 @@ describe.skipIf(!url)("the console through the api", () => {
 		await call("POST", "/sandbox-provider", {
 			url: "http://127.0.0.1:9",
 			token: "t",
-			snapshot: "",
+			template: "skills",
 			cpu: 1,
 			memory: 1024,
 		});
 		expect(
 			(await call("GET", "/sandbox-provider")).body.provider,
-		).toMatchObject({ url: "http://127.0.0.1:9", tokenReadable: true });
+		).toMatchObject({
+			url: "http://127.0.0.1:9",
+			tokenReadable: true,
+			template: "skills",
+		});
 		await call("DELETE", "/sandbox-provider");
 		expect((await call("GET", "/sandbox-provider")).body.provider).toBeNull();
 	});
