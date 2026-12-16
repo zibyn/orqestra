@@ -7,6 +7,7 @@ import {
 } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import {
+	auth,
 	queueEvent,
 	serveEvents,
 	serveStream,
@@ -14,8 +15,9 @@ import {
 } from "@orqestra/integrations";
 import { ToolGovernor, toolPolicy } from "@orqestra/integrations/governor";
 import { PostgresPacer } from "@orqestra/integrations/postgres-pacer";
-import { sources } from "@orqestra/integrations/sources";
+import { sourceOf, sources } from "@orqestra/integrations/sources";
 import { type RuntimeDeps, runAgent, titlesSettled } from "./runtime/index.ts";
+import type { SessionGitResolver } from "./runtime/sandbox.ts";
 import { openToolbox } from "./runtime/toolbox.ts";
 
 type Deps = Parameters<typeof createConversations>[0];
@@ -37,11 +39,14 @@ export async function startAgentWorker(
 		telemetry,
 		captureContent,
 		orqestraUrl,
+		sessionGit,
 		...options
 	}: Parameters<ReturnType<typeof createConversations>["serveRuns"]>[1] &
 		Omit<Deps, "capabilities"> & {
 			/** Opens each Run's Tools; tests stand in for the services behind them. */
 			toolbox?: typeof openToolbox;
+			/** Mints a shared Integration Session's scoped App Git credential; tests inject one. */
+			sessionGit?: SessionGitResolver;
 			/** Where Run traces go; nowhere by default. */
 			telemetry?: RuntimeDeps["telemetry"];
 			/** Run traces also carry what was said. */
@@ -63,6 +68,21 @@ export async function startAgentWorker(
 		policy: toolPolicy,
 		pacer: new PostgresPacer(db),
 	});
+	// a shared Integration Session's Sandbox acts as the Integration's app, scoped to its source repository
+	const resolveSessionGit: SessionGitResolver =
+		sessionGit ??
+		(async (integration) => {
+			if (!integration.shared) return undefined;
+			const source = sourceOf(integration.kind);
+			if (!source?.sessionGit) return undefined;
+			const as = await auth(source, { fetch });
+			if (!as) return undefined;
+			return source.sessionGit(
+				as,
+				integration.sessionId,
+				fetch ?? globalThis.fetch,
+			);
+		});
 	// Linear's requests go through `fetch` too: tests route each host to its fake
 	const stopRuns = await conversations.serveRuns(
 		reportingToSessions(
@@ -72,6 +92,7 @@ export async function startAgentWorker(
 					openToolbox: toolbox,
 					threads: conversations,
 					governor,
+					sessionGit: resolveSessionGit,
 					telemetry,
 					captureContent,
 				}),

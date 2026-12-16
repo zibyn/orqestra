@@ -338,6 +338,12 @@ export type PrivateLinkProof = {
 	): Promise<void>;
 };
 
+/** A Git Host: git signs in to `host` as `username` with the token in `tokenEnv`, which `gh` and other tools read too. */
+export type GitHost = { host: string; username: string; tokenEnv: string };
+
+/** A scoped Git credential an Integration mints as itself for a shared Integration Session, and when it expires (ms since the epoch). */
+export type SessionGit = { git: GitHost; token: string; expiresAt: number };
+
 /**
  * An MCP Server of the Integration's own, which its app's OAuth client authorizes a person for: Orqestra keeps it as the `mcp_server`
  * row of id = kind, signed in to through `proof`, so the person's one Connection to it is also their Integration Account's proof.
@@ -349,7 +355,7 @@ export type SourceMcp = {
 	/** The header a person's token goes in, bare; omitted: `Authorization: Bearer`. */
 	tokenHeader?: string;
 	/** A Git Host: git signs in to `host` as `username` with the person's token, which their Sandbox commands find in `tokenEnv`. */
-	git?: { host: string; username: string; tokenEnv: string };
+	git?: GitHost;
 };
 
 /**
@@ -389,6 +395,11 @@ export interface WorkSource {
 		activity: Activity,
 		fetch: Fetch,
 	): Promise<void>;
+	/**
+	 * Mints a Git credential for a shared Integration Session as the app, scoped to the session's source repository: which Git Host it
+	 * signs in to, the token, and when it expires (ms since the epoch).
+	 */
+	sessionGit?(auth: Auth, sessionId: string, fetch: Fetch): Promise<SessionGit>;
 	/** The first message of the Conversation a session opens. */
 	firstMessage(event: SessionEvent): string;
 }

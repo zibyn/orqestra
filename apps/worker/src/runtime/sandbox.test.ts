@@ -106,7 +106,21 @@ async function gitHost() {
 		as.authorize(started.url),
 	);
 	const puts = () => o.calls.filter((c) => c.startsWith("putSecret"));
-	return { as, o, m, newRun, bashOf, output, stdout, stored, expireIn, puts };
+	return {
+		as,
+		o,
+		m,
+		newRun,
+		bashOf,
+		output,
+		stdout,
+		stored,
+		expireIn,
+		puts,
+		serverId,
+		server,
+		connections,
+	};
 }
 
 describe("bash signed in to a Git Host", () => {
@@ -254,6 +268,236 @@ describe("bash signed in to a Git Host", () => {
 			(await stored())?.tokens?.access_token,
 		);
 		expect(puts()).toHaveLength(2);
+	});
+});
+
+describe("bash in a shared Integration Session", () => {
+	const git = {
+		host: "github.com",
+		username: "x-access-token",
+		tokenEnv: "GH_TOKEN",
+	};
+
+	it("signs in as the GitHub App with the session's scoped token through an Orrery Secret, reading no User Connection", async () => {
+		const { o, as, stdout, serverId, server, connections } = await gitHost();
+		const reads: string[] = [];
+		const read = connections.connection.bind(connections);
+		connections.connection = async (userId, serverId) => {
+			reads.push(`${userId} ${serverId}`);
+			return read(userId, serverId);
+		};
+		const token = "ghs_session_scoped";
+		const seen: unknown[] = [];
+		const sessionGit = async (integration: {
+			kind: string;
+			sessionId: string;
+			shared: boolean;
+		}) => {
+			seen.push(integration);
+			return { git, token, expiresAt: Date.now() + 3_600_000 };
+		};
+		const integration = {
+			kind: "github" as const,
+			sessionId: "acme/web#7",
+			shared: true,
+		};
+		const run = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: o.client,
+			connections,
+			integration,
+		}).run;
+		const bash = sandboxTools(run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit,
+		}).find((t) => t.name === "bash") as AgentTool;
+
+		expect(await stdout(bash, "printenv GH_TOKEN")).toBe(token);
+		expect(seen).toEqual([integration]);
+		expect(reads).toEqual([]);
+		expect([...o.secrets.values()]).toEqual([token]);
+		const [request] = o.execs;
+		expect(JSON.stringify(o.execs)).not.toContain(token);
+		expect(JSON.stringify(o.execs)).not.toContain("ghu_");
+		const [secret] = o.secrets.keys();
+		expect(secret).toMatch(/^orq-git-github-[0-9a-f]{16}$/);
+		expect(request.secrets).toEqual({ GH_TOKEN: secret });
+		expect(request.env).toEqual({
+			GIT_CONFIG_COUNT: "1",
+			GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
+			GIT_CONFIG_VALUE_0: `!f(){ printf '%s\\n' username=x-access-token "password=$GH_TOKEN"; }; f`,
+		});
+		expect(bash.description).toContain("as the GitHub App for acme/web");
+		expect(bash.description).not.toContain("/connections");
+	});
+
+	it("injects no git credential for a non-GitHub shared session and reads no User Connection", async () => {
+		const { o, as, serverId, server, connections, stdout } = await gitHost();
+		const reads: string[] = [];
+		const read = connections.connection.bind(connections);
+		connections.connection = async (userId, serverId) => {
+			reads.push(`${userId} ${serverId}`);
+			return read(userId, serverId);
+		};
+		const seen: unknown[] = [];
+		const run = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: o.client,
+			connections,
+			integration: { kind: "linear", sessionId: "issue-1", shared: true },
+		}).run;
+		const bash = sandboxTools(run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit: async (integration) => {
+				seen.push(integration);
+				return undefined;
+			},
+		}).find((t) => t.name === "bash") as AgentTool;
+
+		expect(await stdout(bash, "printenv GH_TOKEN")).toBe("");
+		expect(seen).toEqual([
+			{ kind: "linear", sessionId: "issue-1", shared: true },
+		]);
+		expect(reads).toEqual([]);
+		expect(o.secrets.size).toBe(0);
+		expect(o.execs.at(-1)).toEqual({
+			argv: ["bash", "-lc", "printenv GH_TOKEN"],
+			timeout: 600,
+		});
+		expect(bash.description).not.toContain("/connections");
+	});
+
+	it("keeps the User Connection token for a private Integration Session and never calls the shared resolver", async () => {
+		const { o, as, stdout, stored, serverId, server, connections } =
+			await gitHost();
+		const run = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: o.client,
+			connections,
+			integration: {
+				kind: "github",
+				sessionId: "acme/web#7",
+				shared: false,
+			},
+		}).run;
+		let resolved = 0;
+		const bash = sandboxTools(run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit: async () => {
+				resolved++;
+				return {
+					git,
+					token: "ghs_should_not_be_used",
+					expiresAt: Date.now() + 3_600_000,
+				};
+			},
+		}).find((t) => t.name === "bash") as AgentTool;
+
+		const token = (await stored())?.tokens?.access_token ?? "";
+		expect(token).toStartWith("ghu_");
+		expect(await stdout(bash, "printenv GH_TOKEN")).toBe(token);
+		expect(resolved).toBe(0);
+		expect([...o.secrets.values()]).toEqual([token]);
+		expect(JSON.stringify(o.execs)).not.toContain("ghs_should_not_be_used");
+		expect(JSON.stringify(o.execs)).not.toContain(token);
+		expect(bash.description).toContain("/connections");
+	});
+
+	it("caches the App token for these Sandbox tools until shortly before it expires", async () => {
+		const { o, as, stdout, serverId, server, connections, puts } =
+			await gitHost();
+		const start = 1_800_000_000_000;
+		const clock = spyOn(Date, "now").mockReturnValue(start);
+		try {
+			let calls = 0;
+			const tokens = ["ghs_first", "ghs_second"];
+			const sessionGit = async () => {
+				const i = calls++;
+				return {
+					git,
+					token: tokens[i] as string,
+					expiresAt: start + (i === 0 ? 30 : 90) * 60_000,
+				};
+			};
+			const run = memoryRun({
+				transcript: { messages: [] },
+				turn: {} as Turn,
+				orrery: o.client,
+				connections,
+				integration: {
+					kind: "github",
+					sessionId: "acme/web#8",
+					shared: true,
+				},
+			}).run;
+			const bash = sandboxTools(run, [], {
+				mcpServers: { [serverId]: server },
+				fetch: as.fetch,
+				sessionGit,
+			}).find((t) => t.name === "bash") as AgentTool;
+
+			// half an hour left is still cached, though it is inside the User Connection's hour margin
+			expect(await stdout(bash, "printenv GH_TOKEN")).toBe("ghs_first");
+			expect(await stdout(bash, "printenv GH_TOKEN")).toBe("ghs_first");
+			expect(calls).toBe(1);
+			expect(puts()).toHaveLength(1);
+
+			clock.mockReturnValue(start + 30 * 60_000 - 5 * 60_000 + 1);
+			expect(await stdout(bash, "printenv GH_TOKEN")).toBe("ghs_second");
+			expect(calls).toBe(2);
+			expect(puts()).toHaveLength(2);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("runs the command unauthenticated and logs when GitHub refuses the narrowed token", async () => {
+		const { o, as, stdout, serverId, server, connections } = await gitHost();
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			let calls = 0;
+			const run = memoryRun({
+				transcript: { messages: [] },
+				turn: {} as Turn,
+				orrery: o.client,
+				connections,
+				integration: {
+					kind: "github",
+					sessionId: "acme/web#10",
+					shared: true,
+				},
+			}).run;
+			const bash = sandboxTools(run, [], {
+				mcpServers: { [serverId]: server },
+				fetch: as.fetch,
+				sessionGit: async () => {
+					calls++;
+					throw new Error(
+						"GitHub's POST /app/installations/678/access_tokens answered 422: permissions not granted",
+					);
+				},
+			}).find((t) => t.name === "bash") as AgentTool;
+
+			expect(await stdout(bash, "printenv GH_TOKEN")).toBe("");
+			expect(calls).toBe(1);
+			expect(errors).toHaveBeenCalled();
+			expect(o.secrets.size).toBe(0);
+			expect(o.execs.at(-1)).toEqual({
+				argv: ["bash", "-lc", "printenv GH_TOKEN"],
+				timeout: 600,
+			});
+			// the next command tries to mint one again
+			await stdout(bash, "true");
+			expect(calls).toBe(2);
+		} finally {
+			errors.mockRestore();
+		}
 	});
 });
 

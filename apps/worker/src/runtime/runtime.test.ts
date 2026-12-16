@@ -1020,6 +1020,59 @@ describe("runAgent with Skills", () => {
 		);
 	});
 
+	it("gives a shared GitHub session's bash the App token minted by the passed sessionGit resolver", async () => {
+		script([
+			fauxAssistantMessage(
+				fauxToolCall("bash", { command: "printenv GH_TOKEN" }),
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const o = memoryOrrery({
+			exec: (command, _files, env) =>
+				command.startsWith("printenv ")
+					? { stdout: env[command.slice(9)] ?? "" }
+					: {},
+		});
+		const cfg = skillConfig();
+		const token = "ghs_runtime_scoped";
+		const seen: unknown[] = [];
+		const m = memoryRun({
+			transcript: transcript(user("help")),
+			turn: resolveTurn(cfg, "skilled") as Turn,
+			orrery: o.client,
+			memoryOff: true,
+			integration: {
+				kind: "github",
+				sessionId: "acme/web#9",
+				shared: true,
+			},
+		});
+		await runAgent(m.run, {
+			config: cfg,
+			openToolbox,
+			sessionGit: async (integration) => {
+				seen.push(integration);
+				return {
+					git: {
+						host: "github.com",
+						username: "x-access-token",
+						tokenEnv: "GH_TOKEN",
+					},
+					token,
+					expiresAt: Date.now() + 3_600_000,
+				};
+			},
+		});
+
+		expect(seen).toEqual([
+			{ kind: "github", sessionId: "acme/web#9", shared: true },
+		]);
+		expect(resultText(toolResults(m)[0] as ToolResultMessage)).toContain(token);
+		expect([...o.secrets.values()]).toEqual([token]);
+		expect(JSON.stringify(o.execs)).not.toContain(token);
+		expect(JSON.stringify(o.execs)).not.toContain("ghu_");
+	});
+
 	it("writes the Skills again only when the Sandbox lacks them at their version, leaving other Agents' Skills", async () => {
 		const o = memoryOrrery({ exec: shell });
 		const { m, deps } = setup(o);

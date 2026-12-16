@@ -72,6 +72,8 @@ export function fakeGitHub({
 		revoked: [] as string[],
 		/** Each token request's form and `accept` header. */
 		tokenRequests: [] as { form: Record<string, string>; accept: string }[],
+		/** Each installation token request's JSON body, such as a scoped token's `repositories` and `permissions`. */
+		scopedTokenRequests: [] as unknown[],
 		authorize(url: string) {
 			const q = new URL(url).searchParams;
 			const code = `code-${codes.size + 1}`;
@@ -107,6 +109,8 @@ export function fakeGitHub({
 			const installation = `https://api.github.com/app/installations/${credentials.installationId}`;
 			if (path === `${installation}/access_tokens` && method === "POST") {
 				if (!appJwt(bearer)) return json({ message: "Bad credentials" }, 401);
+				if (init?.body !== undefined)
+					gh.scopedTokenRequests.push(JSON.parse(String(init.body)));
 				const token = `ghs_${++n}`;
 				gh.installationTokens.add(token);
 				return json(

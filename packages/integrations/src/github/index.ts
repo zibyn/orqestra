@@ -10,9 +10,22 @@
 // (GET /app/hook/deliveries) and redeliver them (POST /app/hook/deliveries/{id}/attempts). Build it once deliveries are seen lost.
 import { createHmac, createSign, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import type { Credentials, Fetch, SessionEvent, WorkSource } from "../ports.ts";
+import type {
+	Credentials,
+	Fetch,
+	GitHost,
+	SessionEvent,
+	WorkSource,
+} from "../ports.ts";
 
 const API = "https://api.github.com";
+
+/** GitHub's Git Host, which its App token and a person's MCP Connection token both sign in to. */
+const GIT: GitHost = {
+	host: "github.com",
+	username: "x-access-token",
+	tokenEnv: "GH_TOKEN",
+};
 
 /** The most GitHub takes in a comment's body. */
 const MAX_BODY = 65_536;
@@ -75,8 +88,16 @@ async function rest(
 		body: body === undefined ? undefined : JSON.stringify(body),
 		signal: AbortSignal.timeout(30_000),
 	});
-	if (!response.ok)
-		throw new Error(`GitHub's ${method} ${path} answered ${response.status}`);
+	if (!response.ok) {
+		const body = (await response.json().catch(() => undefined)) as
+			| { message?: unknown }
+			| undefined;
+		const message =
+			typeof body?.message === "string" ? `: ${body.message}` : "";
+		throw new Error(
+			`GitHub's ${method} ${path} answered ${response.status}${message}`,
+		);
+	}
 	return response.status === 204 ? null : response.json();
 }
 
@@ -357,11 +378,36 @@ export const github: WorkSource = {
 	// GitHub's own MCP Server takes the App's user token, which also signs git in to github.com in the person's Sandbox
 	mcp: {
 		url: "https://api.githubcopilot.com/mcp/",
-		git: {
-			host: "github.com",
-			username: "x-access-token",
-			tokenEnv: "GH_TOKEN",
-		},
+		git: GIT,
+	},
+
+	// a shared Integration Session's Sandbox acts as the App for the session's repository only, with just what repository work needs
+	async sessionGit({ credentials }, sessionId, fetch) {
+		const { repo } = sessionOf(sessionId);
+		const repository = repo.slice(
+			repo.includes("/") ? repo.indexOf("/") + 1 : 0,
+		);
+		const { token, expires_at } = z
+			.object({ token: z.string(), expires_at: z.string() })
+			.parse(
+				await rest(
+					fetch,
+					`Bearer ${appJwt(credentials)}`,
+					`${installation(credentials)}/access_tokens`,
+					{
+						method: "POST",
+						body: {
+							repositories: [repository],
+							permissions: {
+								contents: "write",
+								pull_requests: "write",
+								issues: "read",
+							},
+						},
+					},
+				),
+			);
+		return { git: GIT, token, expiresAt: Date.parse(expires_at) };
 	},
 
 	async post({ token }, sessionId, { type, body }, fetch) {

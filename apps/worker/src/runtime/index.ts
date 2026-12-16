@@ -37,7 +37,11 @@ import {
 	recordRunEnded,
 	recordRunStarted,
 } from "./project.ts";
-import { sandboxTools, skillsPrompt } from "./sandbox.ts";
+import {
+	type SessionGitResolver,
+	sandboxTools,
+	skillsPrompt,
+} from "./sandbox.ts";
 import { projectThreadPrompt } from "./thread.ts";
 import { generateTitle } from "./title.ts";
 import type { openToolbox } from "./toolbox.ts";
@@ -72,6 +76,8 @@ export type RuntimeDeps = {
 	threads?: IssueAssignments;
 	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
 	governor?: ToolGovernor;
+	/** Mints a shared Integration Session's scoped App Git credential; tests inject one. */
+	sessionGit?: SessionGitResolver;
 	/** Where the Run's spans go; nowhere by default. */
 	telemetry?: TelemetryContext;
 	/** The spans also carry what was said: messages, Memory, Tool arguments and results, error text. */
@@ -287,6 +293,7 @@ async function reply(
 		openToolbox,
 		threads,
 		governor,
+		sessionGit,
 		replied,
 		span,
 		attributes,
@@ -346,7 +353,7 @@ async function reply(
 	// no Sandbox or Sandbox Tools without a Sandbox Provider; no Skill list without an available Skill
 	const skills = turnSkills(config, turn.agent);
 	const sandbox = config.sandboxProvider
-		? sandboxTools(run, skills, { mcpServers: config.mcpServers })
+		? sandboxTools(run, skills, { mcpServers: config.mcpServers, sessionGit })
 		: [];
 	// a Subagent only reads; none when the User turned memory off
 	const memory = run.memory;
