@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
 import type { SessionEvent } from "@orqestra/integrations";
@@ -8,7 +10,8 @@ import {
 	fakeLinear,
 	signed,
 } from "@orqestra/integrations/testing";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { Client } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { RunHandle, Snapshots } from "./index.ts";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -520,6 +523,53 @@ describe.skipIf(!url)("a chat's sessions", () => {
 		expect(await conversationsOf("u1")).toHaveLength(2);
 	});
 
+	it("records whether the session is shared when it opens its Conversation", async () => {
+		await linkChat();
+		await send({ ...group, text: "Fix the build" });
+		await send({ sessionId: "direct-1", text: "Hi" });
+
+		const rows = await db.select().from(integrationSession);
+		expect(
+			rows
+				.map((row) => ({
+					sessionId: row.sessionId,
+					shared: (row as { shared?: boolean }).shared,
+				}))
+				.sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
+		).toEqual([
+			{ sessionId: "direct-1", shared: false },
+			{ sessionId: "group-1:chat-user-1", shared: true },
+		]);
+	});
+
+	it("keeps the existing session row when its first event is delivered again", async () => {
+		const first = await conversations.send("u1", {
+			agentId: "general",
+			text: "Fix the build",
+			session: { kind: "linear", id: "session-1", shared: true },
+		});
+		await expect(
+			conversations.send("u1", {
+				agentId: "general",
+				text: "Fix the build",
+				session: { kind: "linear", id: "session-1", shared: false },
+			}),
+		).rejects.toMatchObject({ code: "session_open" });
+
+		expect((await conversationsOf("u1")).map((c) => c.id)).toEqual([first]);
+		expect(
+			(
+				await db
+					.select({
+						kind: integrationSession.kind,
+						sessionId: integrationSession.sessionId,
+						shared: integrationSession.shared,
+					})
+					.from(integrationSession)
+			).map((row) => ({ ...row })),
+		).toEqual([{ kind: "linear", sessionId: "session-1", shared: true }]);
+	});
+
 	it("sends a sender who linked no account a link only they read, which links them for their next message", async () => {
 		await send({ text: "Fix the build" });
 		expect(await db.select().from(conversation)).toEqual([]);
@@ -679,3 +729,111 @@ describe.skipIf(!url)("a chat's sessions", () => {
 		]);
 	});
 });
+
+// The migration adding `integration_session.shared` backfills existing sessions from their kind and session id shape.
+describe.skipIf(!url)(
+	"integration session shared backfill (0069 to 0070)",
+	() => {
+		const drizzleDir = join(import.meta.dirname, "..", "..", "db", "drizzle");
+		const migrationFiles = () =>
+			readdirSync(drizzleDir)
+				.filter((name) => /^\d{4}_.+\.sql$/.test(name))
+				.sort();
+		const apply = async (client: Client, file: string) => {
+			const sql = readFileSync(join(drizzleDir, file), "utf8");
+			for (const statement of sql.split("--> statement-breakpoint"))
+				if (statement.trim()) await client.query(statement);
+		};
+		const adminUrl = new URL(url as string);
+		adminUrl.pathname = "/postgres";
+		const database = `orqestra_integration_shared_${process.pid}_${Date.now()}`;
+		const sessions = [
+			{ kind: "email", sessionId: "mail-thread-1", shared: false },
+			{ kind: "wecom", sessionId: "single:zhangsan", shared: false },
+			{ kind: "wecom", sessionId: "group:chat-1:zhangsan", shared: true },
+			{ kind: "feishu", sessionId: "chat:oc_chat", shared: false },
+			{ kind: "feishu", sessionId: "thread:om_root", shared: true },
+			{
+				kind: "feishu",
+				sessionId: 'comment:["cli_app","tenant-1","doc-test","root-1","local"]',
+				shared: true,
+			},
+			{ kind: "github", sessionId: "acme/repo#1", shared: true },
+			{ kind: "linear", sessionId: "session-1", shared: true },
+		];
+		let client: Client;
+
+		beforeAll(async () => {
+			const admin = new Client({ connectionString: adminUrl.toString() });
+			await admin.connect();
+			await admin.query(`create database "${database}"`);
+			await admin.end();
+			const target = new URL(url as string);
+			target.pathname = `/${database}`;
+			client = new Client({ connectionString: target.toString() });
+			await client.connect();
+
+			const files = migrationFiles();
+			const index = files.findIndex((name) => name.startsWith("0070_"));
+			if (index < 0)
+				throw new Error("0070 integration session shared migration is missing");
+			for (const file of files.slice(0, index)) await apply(client, file);
+
+			for (const { kind, sessionId } of sessions) {
+				const { rows } = await client.query<{ id: string }>(
+					`insert into conversation (user_id) values ('u1') returning id`,
+				);
+				await client.query(
+					`insert into integration_session (kind, session_id, conversation_id) values ($1, $2, $3)`,
+					[kind, sessionId, rows[0].id],
+				);
+			}
+			for (const file of files.slice(index)) await apply(client, file);
+		}, 60_000);
+
+		afterAll(async () => {
+			await client?.end();
+			const admin = new Client({ connectionString: adminUrl.toString() });
+			await admin.connect();
+			await admin.query(`drop database if exists "${database}" with (force)`);
+			await admin.end();
+		});
+
+		it("backfills shared from each Integration's session id shape", async () => {
+			const { rows } = await client.query<{
+				kind: string;
+				session_id: string;
+				shared: boolean;
+			}>(`select kind, session_id, shared from integration_session`);
+			expect(
+				rows
+					.map((row) => ({
+						kind: row.kind,
+						sessionId: row.session_id,
+						shared: row.shared,
+					}))
+					.sort((a, b) =>
+						`${a.kind}:${a.sessionId}`.localeCompare(
+							`${b.kind}:${b.sessionId}`,
+						),
+					),
+			).toEqual(
+				sessions
+					.map((s) => ({ ...s }))
+					.sort((a, b) =>
+						`${a.kind}:${a.sessionId}`.localeCompare(
+							`${b.kind}:${b.sessionId}`,
+						),
+					),
+			);
+		});
+
+		it("keeps shared non-null", async () => {
+			const { rows } = await client.query<{ is_nullable: string }>(
+				`select is_nullable from information_schema.columns
+				 where table_schema = 'public' and table_name = 'integration_session' and column_name = 'shared'`,
+			);
+			expect(rows).toEqual([{ is_nullable: "NO" }]);
+		});
+	},
+);

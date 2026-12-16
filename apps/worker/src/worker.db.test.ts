@@ -1898,7 +1898,11 @@ describe.skipIf(!url)(
 						? { conversationId }
 						: {
 								agentId: "faux",
-								session: { kind: "linear", id: "session-1" },
+								session: {
+									kind: "linear",
+									id: "session-1",
+									shared: true,
+								},
 							}),
 					text,
 					origin: "linear",
@@ -2306,7 +2310,11 @@ describe.skipIf(!url)(
 					try {
 						await conversations.send(userId, {
 							agentId: "mcp",
-							session: { kind: "linear", id: "session-1" },
+							session: {
+								kind: "linear",
+								id: "session-1",
+								shared: true,
+							},
 							text: "Fix the login button",
 							origin: "linear",
 						});

@@ -409,6 +409,52 @@ describe.skipIf(!url)(
 			expect(view?.messages[1].model).toBe("faux/faux-1");
 		});
 
+		it("gives a top-level Run and its Subagents the Integration session identity and whether it is shared", async () => {
+			const seen = async (shared: boolean) => {
+				let parent: RunHandle["integration"];
+				let child: RunHandle["integration"];
+				script({
+					parent: [
+						call({
+							name: "subagent",
+							run: async ({ run, toolCallId }) => {
+								parent = run.integration;
+								return String(
+									await subagents(run).start(toolCallId, [
+										{ brief: "b", title: "b" },
+									]),
+								);
+							},
+						}),
+						say("Asked"),
+						say("Done"),
+					],
+					sub: [
+						({ run }) => {
+							child = run.integration;
+							return "done";
+						},
+					],
+				});
+				const sessionId = shared ? "session-shared" : "session-private";
+				const id = await conversations.send(userId, {
+					agentId: "faux",
+					text: "go",
+					session: { kind: "linear", id: sessionId, shared },
+				});
+				await waitFor(() => get(id), idle(6));
+				return { parent, child };
+			};
+			expect(await seen(true)).toEqual({
+				parent: { kind: "linear", sessionId: "session-shared", shared: true },
+				child: { kind: "linear", sessionId: "session-shared", shared: true },
+			});
+			expect(await seen(false)).toEqual({
+				parent: { kind: "linear", sessionId: "session-private", shared: false },
+				child: { kind: "linear", sessionId: "session-private", shared: false },
+			});
+		});
+
 		it("stops a run that is still queued", async () => {
 			const { gate: busy, release } = gate();
 			let replying = false;

@@ -801,7 +801,7 @@ export function createConversations({
 		 * The Integration Session the Conversation it starts is for; refused with `session_open`, starting nothing,
 		 * when that session already has one.
 		 */
-		session?: { kind: IntegrationKind; id: string };
+		session?: { kind: IntegrationKind; id: string; shared: boolean };
 	};
 
 	/** A text File's content, up to MAX_QUOTED_BYTES; undefined when storage no longer has it. */
@@ -1760,6 +1760,7 @@ export function createConversations({
 									kind: input.session.kind,
 									sessionId: input.session.id,
 									conversationId: id,
+									shared: input.session.shared,
 								})
 								.onConflictDoNothing()
 								.returning()

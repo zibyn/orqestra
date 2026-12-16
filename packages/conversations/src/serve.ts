@@ -188,7 +188,11 @@ export type RunHandle = {
 		activity: Awaited<ReturnType<typeof getIssue>>["activity"];
 	};
 	/** The Integration whose session the top-level Conversation is (GitHub, Linear, a chat, a mail thread); none for a personal Conversation. */
-	integration?: IntegrationKind;
+	integration?: {
+		kind: IntegrationKind;
+		sessionId: string;
+		shared: boolean;
+	};
 	/** The Scheduled Task whose Firing started the top-level Conversation, and that Firing; none otherwise. */
 	scheduledTaskId?: string;
 	firingId?: number;
@@ -611,7 +615,7 @@ async function open(
 	});
 	const session = await db.query.integrationSession.findFirst({
 		where: eq(integrationSession.conversationId, conv.rootId),
-		columns: { kind: true },
+		columns: { kind: true, sessionId: true, shared: true },
 	});
 	const saved = () => emit({ type: "saved" });
 	const { incognito, unattended, projectId } = root;
@@ -734,7 +738,11 @@ async function open(
 					activity: issueView.activity,
 				}
 			: undefined,
-		integration: session?.kind,
+		integration: session && {
+			kind: session.kind,
+			sessionId: session.sessionId,
+			shared: session.shared,
+		},
 		scheduledTaskId: root.scheduledTaskId ?? undefined,
 		firingId: root.firingId,
 		previousReport:

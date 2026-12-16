@@ -262,7 +262,11 @@ export async function handleSessionEvent(
 					agentId,
 					text: source.firstMessage(event),
 					origin: source.kind,
-					session: { kind: source.kind, id: event.sessionId },
+					session: {
+						kind: source.kind,
+						id: event.sessionId,
+						shared: event.shared,
+					},
 				});
 			const picked = (await accountOf(source, sender.id))?.agentId;
 			await open(picked ?? undefined)

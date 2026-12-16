@@ -174,7 +174,7 @@ describe("runAgent", () => {
 		const m = memoryRun({
 			transcript: transcript(user("hi")),
 			turn: turn(),
-			integration: "github",
+			integration: { kind: "github", sessionId: "session-1", shared: true },
 		});
 		await runAgent(m.run, deps());
 		await titlesSettled();
