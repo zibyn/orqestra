@@ -379,8 +379,9 @@ export type CredentialsError =
 
 /**
  * Saves a credentials install's fields once the Integration accepts them, a secret left blank keeping the stored one: the token they
- * trade for, cached, and the name of the workspace they are for; and the source's own MCP Server, kept in step (keepMcpServer). Errors
- * by field, or on "" when the Integration refused them.
+ * trade for, cached, and the name of the workspace they are for; and the source's own MCP Server, kept in step (keepMcpServer). An
+ * installation the Integration registered (GitHub's Setup URL) stays unless the App changed; without one the fields are saved but the
+ * app is not installed, and its token and workspace stay empty. Errors by field, or on "" when the Integration refused them.
  */
 export async function saveCredentials(
 	source: WorkSource,
@@ -401,24 +402,39 @@ export async function saveCredentials(
 		else if (!optional)
 			errors[name] = { code: secret ? "secret_required" : "required" };
 	}
+	const { installationField } = install;
+	const appChanged =
+		!!install.appFields &&
+		install.appFields.some((name) => credentials[name] !== stored[name]);
+	if (
+		installationField &&
+		!appChanged &&
+		stored[installationField] &&
+		!(installationField in credentials)
+	)
+		credentials[installationField] = stored[installationField];
 	if (Object.keys(errors).length) return { errors };
+	// a field the Integration's setup callback fills (GitHub's installationId) leaves the fields saved before it installs
+	const installed = !installationField || !!credentials[installationField];
 	let token: TradedToken | undefined;
-	let workspace: string;
-	try {
-		token = await install.token?.(credentials, fetch);
-		workspace = await install.workspace(
-			{ token: token?.accessToken ?? "", credentials },
-			fetch,
-		);
-	} catch (error) {
-		return {
-			errors: {
-				"": {
-					code: "credentials_refused",
-					detail: error instanceof Error ? error.message : String(error),
+	let workspace: string | null = null;
+	if (installed) {
+		try {
+			token = await install.token?.(credentials, fetch);
+			workspace = await install.workspace(
+				{ token: token?.accessToken ?? "", credentials },
+				fetch,
+			);
+		} catch (error) {
+			return {
+				errors: {
+					"": {
+						code: "credentials_refused",
+						detail: error instanceof Error ? error.message : String(error),
+					},
 				},
-			},
-		};
+			};
+		}
 	}
 	const values = {
 		credentials: sealed(credentials),
@@ -439,6 +455,67 @@ export async function saveCredentials(
 	});
 	revokeEnded(source, ended, fetch);
 	return { errors: {} };
+}
+
+export type RegisterInstallationError =
+	| "invalid"
+	| "credentials_missing"
+	| "failed";
+
+/**
+ * Records the installation an Integration's setup callback reports (GitHub's Setup URL: `installation_id`) under the field its install
+ * names, then trades for its token and names its workspace as saving credentials does. "invalid" for a callback the source does not
+ * take, "credentials_missing" until the Admin has saved the fields it registers beside, "failed" when the Integration refuses them.
+ */
+export async function registerInstallation(
+	source: WorkSource,
+	query: Pick<URLSearchParams, "get">,
+	{ fetch = globalThis.fetch }: { fetch?: Fetch } = {},
+): Promise<RegisterInstallationError | undefined> {
+	if (source.install.mode !== "credentials") return "invalid";
+	const install = source.install;
+	const { installationField, registration } = install;
+	if (!installationField || !registration) return "invalid";
+	const value = registration(query);
+	if (!value) return "invalid";
+	const row = await db.query.integrationInstallation.findFirst({
+		where: ofKind(source),
+		columns: { credentials: true },
+	});
+	const stored = opened<Credentials>(row?.credentials);
+	if (!stored) return "credentials_missing";
+	const credentials = { ...stored, [installationField]: value };
+	let token: TradedToken | undefined;
+	let workspace: string;
+	try {
+		token = await install.token?.(credentials, fetch);
+		workspace = await install.workspace(
+			{ token: token?.accessToken ?? "", credentials },
+			fetch,
+		);
+	} catch (error) {
+		console.error(
+			`Registering the ${source.name} app's installation failed`,
+			error,
+		);
+		return "failed";
+	}
+	const values = {
+		credentials: sealed(credentials),
+		tokens: token ? sealed(token) : null,
+		workspace,
+		needsReinstall: false,
+		...(stored[installationField] !== value && { streamState: null }),
+	};
+	const ended = await db.transaction(async (tx) => {
+		await tx
+			.insert(installation)
+			.values({ kind: source.kind, ...values })
+			.onConflictDoUpdate({ target: installation.kind, set: values });
+		return keepMcpServer(tx, source);
+	});
+	revokeEnded(source, ended, fetch);
+	return undefined;
 }
 
 /**
@@ -635,6 +712,8 @@ export async function auth(
 			.for("update");
 		const credentials = opened<Credentials>(row?.credentials);
 		if (!credentials) return undefined;
+		if (install.installationField && !credentials[install.installationField])
+			return undefined;
 		if (!install.token) return { token: "", credentials };
 		const cached = opened<TradedToken>(row.tokens);
 		if (cached && cached.expiresAt - REFRESH_MARGIN_MS > Date.now())

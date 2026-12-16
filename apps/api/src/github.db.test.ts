@@ -76,13 +76,25 @@ describe.skipIf(!url)("GitHub's own MCP Server through the api", () => {
 	});
 	afterAll(reset);
 
+	const fields = () => {
+		const { installationId: _, ...rest } = gh.credentials;
+		return rest;
+	};
 	const setUp = async () => {
 		const saved = await call("PUT", "/github/credentials", {
-			body: gh.credentials,
+			body: fields(),
 		});
 		expect(saved.status).toBe(200);
+		expect(saved.body.errors).toEqual({});
+		const setup = await call(
+			"GET",
+			"/github/setup?installation_id=678&setup_action=install",
+		);
+		expect(setup).toMatchObject({ status: 302, location: "/console/github" });
 		await reload();
 	};
+	const installSetup = (query: string, user = "a1") =>
+		call("GET", `/github/setup?${query}`, { user });
 	const accounts = async () =>
 		(
 			await db.execute(
@@ -131,14 +143,57 @@ describe.skipIf(!url)("GitHub's own MCP Server through the api", () => {
 			status: 409,
 			body: managed,
 		});
-		// people's authorization comes back as their Connection's
-		expect(
-			(await call("GET", "/github/credentials")).body.setup,
-		).toContainEqual(
+		// people's authorization comes back as their Connection's, and the app's installation to its Setup URL
+		const setup = (await call("GET", "/github/credentials")).body.setup;
+		expect(setup).toContainEqual(
 			expect.objectContaining({
 				copy: [`${orqestraUrl}/api/connections/callback`],
 			}),
 		);
+		expect(setup).toContainEqual(
+			expect.objectContaining({
+				copy: [`${orqestraUrl}/api/github/setup`],
+			}),
+		);
+	});
+
+	it("records the Installation ID GitHub's Setup URL redirects with, and refuses one the App does not own", async () => {
+		const saved = await call("PUT", "/github/credentials", {
+			body: fields(),
+		});
+		expect(saved.body.errors).toEqual({});
+		// saved, but not installed until GitHub's Setup URL reports the installation
+		expect(
+			(await call("GET", "/github/credentials")).body.installation,
+		).toEqual({ workspace: null });
+
+		// another installation, not this App's: GitHub's API refuses it
+		expect(
+			await installSetup("installation_id=679&setup_action=install"),
+		).toMatchObject({
+			status: 302,
+			location: "/console/github?error=setup_failed",
+		});
+		// a callback without a usable id
+		expect(await installSetup("setup_action=install")).toMatchObject({
+			status: 302,
+			location: "/console/github?error=setup_invalid",
+		});
+		// an Admin installs it, not a Member or anyone signed out
+		expect(
+			await installSetup("installation_id=678&setup_action=install", "u1"),
+		).toMatchObject({ status: 403 });
+		expect((await call("GET", "/github/setup", { user: "" })).status).toBe(401);
+
+		expect(
+			await installSetup("installation_id=678&setup_action=install"),
+		).toMatchObject({
+			status: 302,
+			location: "/console/github",
+		});
+		expect(
+			(await call("GET", "/github/credentials")).body.installation,
+		).toEqual({ workspace: "acme" });
 	});
 
 	it("links the User's GitHub account by their one Connection to it, and unlinks it when they disconnect", async () => {

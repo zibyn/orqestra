@@ -76,6 +76,30 @@ describe("github install", () => {
 			install.workspace({ token: "", credentials }, gh.fetch),
 		).rejects.toThrow(/401/);
 	});
+
+	it("registers the installation from GitHub's Setup URL, not from a field the Admin enters", () => {
+		expect(install.fields.map((f) => f.name)).not.toContain("installationId");
+		expect(install.installationField).toBe("installationId");
+		const query = (params: Record<string, string>) =>
+			new URLSearchParams(params);
+		expect(
+			install.registration?.(
+				query({ setup_action: "install", installation_id: "678" }),
+			),
+		).toBe("678");
+		expect(
+			install.registration?.(
+				query({ setup_action: "update", installation_id: "678" }),
+			),
+		).toBe("678");
+		for (const params of [
+			{ setup_action: "install" },
+			{ setup_action: "install", installation_id: "678x" },
+			{ setup_action: "request", installation_id: "678" },
+			{ installation_id: "678" },
+		])
+			expect(install.registration?.(query(params))).toBeUndefined();
+	});
 });
 
 describe("github webhook", () => {
