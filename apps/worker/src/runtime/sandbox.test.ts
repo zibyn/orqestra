@@ -410,7 +410,13 @@ describe("bash in a shared Integration Session", () => {
 		await stdout(bash, "true");
 		m.stop();
 
-		for (const cleanup of cleanups) await cleanup();
+		const timeout = spyOn(AbortSignal, "timeout");
+		try {
+			for (const cleanup of cleanups) await cleanup();
+			expect(timeout).toHaveBeenCalledWith(5_000);
+		} finally {
+			timeout.mockRestore();
+		}
 		expect(deletedWith).toBeInstanceOf(AbortSignal);
 		expect(deletedWith?.aborted).toBe(false);
 		expect(o.secrets.size).toBe(0);

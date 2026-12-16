@@ -78,8 +78,9 @@ export function memoryOrrery({
 			call("putSecret", name);
 			secrets.set(name, value);
 		},
-		deleteSecret: async (name) => {
+		deleteSecret: async (name, o) => {
 			call("deleteSecret", name);
+			o?.signal?.throwIfAborted();
 			if (!secrets.delete(name))
 				throw new OrreryError(404, "not_found", `no such Secret: ${name}`);
 		},
