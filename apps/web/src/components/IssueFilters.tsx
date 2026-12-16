@@ -18,26 +18,19 @@ import {
 	InputGroupAddon,
 	InputGroupInput,
 } from "#/components/ui/input-group";
-import {
-	type IssueType,
-	issueStatuses,
-	statusLabels,
-	typeLabel,
-} from "#/lib/issues";
+import { issueStatuses, statusLabels } from "#/lib/issues";
 import type { IssueView } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 /**
- * The List/Board toolbar's filters: a visible, debounced search plus Add filter for Type, fixed Status and
- * person. The active filters show as removable chips, and every change goes to the URL through `onChange`.
+ * The List/Board toolbar's filters: a visible, debounced search plus Add filter for fixed Status and person.
+ * The active filters show as removable chips, and every change goes to the URL through `onChange`.
  */
 export function IssueFilters({
 	view,
-	types,
 	onChange,
 }: {
 	view: IssueView;
-	types: IssueType[];
 	onChange: (patch: Partial<IssueView>) => void;
 }) {
 	const [text, setText] = useState(view.q);
@@ -62,7 +55,6 @@ export function IssueFilters({
 		return () => clearTimeout(timer);
 	}, [text, view.q, onChange]);
 
-	const typeName = types.find((type) => type.id === view.type)?.name;
 	const personLabel =
 		view.person === "me"
 			? m.issue_filter_mine()
@@ -71,12 +63,6 @@ export function IssueFilters({
 				: "";
 
 	const chips: { key: string; label: string; clear: () => void }[] = [];
-	if (view.type)
-		chips.push({
-			key: "type",
-			label: typeName ?? view.type,
-			clear: () => onChange({ type: null }),
-		});
 	if (view.statuses !== undefined)
 		chips.push({
 			key: "statuses",
@@ -113,26 +99,6 @@ export function IssueFilters({
 				</DropdownMenuTrigger>
 				<DropdownMenuContent align="start">
 					<DropdownMenuGroup>
-						<DropdownMenuSub>
-							<DropdownMenuSubTrigger>
-								{m.issue_filter_type()}
-							</DropdownMenuSubTrigger>
-							<DropdownMenuSubContent>
-								<DropdownMenuGroup>
-									<DropdownMenuItem onClick={() => onChange({ type: null })}>
-										{m.issue_filter_all_types()}
-									</DropdownMenuItem>
-									{types.map((type) => (
-										<DropdownMenuItem
-											key={type.id}
-											onClick={() => onChange({ type: type.id })}
-										>
-											{typeLabel(type)}
-										</DropdownMenuItem>
-									))}
-								</DropdownMenuGroup>
-							</DropdownMenuSubContent>
-						</DropdownMenuSub>
 						<DropdownMenuSub>
 							<DropdownMenuSubTrigger>
 								{m.issue_status()}

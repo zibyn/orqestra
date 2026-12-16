@@ -3,13 +3,9 @@ import {
 	agent,
 	attention,
 	conversation,
-	fieldDefinition,
 	type IssueStatus,
 	issue,
-	issueFieldValue,
 	issueParticipant,
-	issueType,
-	issueTypeField,
 	limits,
 	link,
 	message,
@@ -30,7 +26,6 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { resolveFieldValues } from "./fields.ts";
 import { requireMember, requireWriter, WorkspaceError } from "./index.ts";
 import { recordIssueEvent, type Tx } from "./issue-refs.ts";
 
@@ -44,24 +39,19 @@ export type IssueParticipantInput = {
 };
 
 export type CreateIssueInput = {
-	typeId?: string;
 	title: string;
 	body?: string;
 	status?: IssueStatus;
 	participantIds?: IssueParticipantInput[];
-	fields?: Record<string, unknown>;
 };
 
 export type UpdateIssueInput = {
-	typeId?: string;
 	title?: string;
 	body?: string;
 	status?: IssueStatus;
-	fields?: Record<string, unknown>;
 };
 
 export type ListIssuesQuery = {
-	typeId?: string;
 	status?: IssueStatus;
 	participantKind?: WorkspaceMemberKind;
 	participantId?: string;
@@ -82,15 +72,7 @@ export type IssueParticipantView = {
 	description: string | null;
 };
 
-export type IssueWithType = WorkspaceIssue & {
-	type: {
-		id: string;
-		name: string;
-		icon: string | null;
-		color: string | null;
-		position: number;
-		isDefault: boolean;
-	};
+export type IssueSummary = WorkspaceIssue & {
 	participants: IssueParticipantView[];
 	linkCount: number;
 };
@@ -142,7 +124,7 @@ function askedQuestion(value: unknown): IssueAgentQuestion | null {
 }
 
 export type IssuePage = {
-	issues: IssueWithType[];
+	issues: IssueSummary[];
 	next?: string;
 };
 
@@ -232,34 +214,6 @@ function issueStatus(raw: IssueStatus): IssueStatus {
 			"invalid_status",
 		);
 	return raw;
-}
-
-/** The Type a new or changed Issue takes: the requested one, or the Workspace's default. */
-async function resolveType(
-	tx: Tx,
-	workspaceId: string,
-	typeId: string | undefined,
-): Promise<typeof issueType.$inferSelect> {
-	const [row] = await tx
-		.select()
-		.from(issueType)
-		.where(
-			typeId
-				? and(eq(issueType.id, typeId), eq(issueType.workspaceId, workspaceId))
-				: and(
-						eq(issueType.workspaceId, workspaceId),
-						eq(issueType.isDefault, true),
-					),
-		);
-	if (!row)
-		throw new WorkspaceError(
-			typeId
-				? "The Issue Type does not belong to this Workspace"
-				: "This Workspace has no default Issue Type",
-			"typeId",
-			"invalid_issue_type",
-		);
-	return row;
 }
 
 /** Refuses a Participant who is not a Member of the Workspace. */
@@ -393,8 +347,8 @@ export async function addParticipantIn(
 }
 
 /**
- * Creates an Issue inside the caller's transaction: the default or requested Type and Status, the creator and the
- * requested Participants, and Activity, so an Issue and its Thread link or Agent Participant commit together.
+ * Creates an Issue inside the caller's transaction: its fixed Status, the creator and the requested Participants,
+ * and Activity, so an Issue and its Thread link or Agent Participant commit together.
  */
 export async function createIssueIn(
 	tx: Tx,
@@ -407,8 +361,6 @@ export async function createIssueIn(
 	const title = issueTitle(input.title);
 	const body = issueBody(input.body ?? "");
 	const status = issueStatus(input.status ?? "todo");
-	const type = await resolveType(tx, workspaceId, input.typeId);
-	const resolvedFields = await resolveFieldValues(type.id, input.fields ?? {});
 
 	const [stored] = await tx
 		.select({ max: limits.maxIssuesPerWorkspace })
@@ -453,7 +405,6 @@ export async function createIssueIn(
 		.values({
 			workspaceId,
 			number: counter.number,
-			typeId: type.id,
 			title,
 			body,
 			status,
@@ -470,7 +421,6 @@ export async function createIssueIn(
 		created.id,
 		{
 			title,
-			typeId: type.id,
 			status,
 		},
 	);
@@ -483,14 +433,6 @@ export async function createIssueIn(
 			created.id,
 			participant,
 		);
-	const fieldValues = resolvedFields
-		.filter((field) => field.value !== null)
-		.map((field) => ({
-			issueId: created.id,
-			fieldId: field.fieldId,
-			value: field.value,
-		}));
-	if (fieldValues.length) await tx.insert(issueFieldValue).values(fieldValues);
 	return created;
 }
 
@@ -536,7 +478,7 @@ async function lastAskedQuestion(conversationId: string) {
 	return last ? askedQuestion(last.message) : null;
 }
 
-/** The Issue with its Type, Participants, Fields, Activity and Links. */
+/** The Issue with its Participants, Activity and Links. */
 export async function getIssue(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
@@ -545,10 +487,6 @@ export async function getIssue(
 ) {
 	await requireMember(actorKind, actorId, workspaceId);
 	const found = await requireIssue(db, workspaceId, issueId);
-	const [type] = await db
-		.select()
-		.from(issueType)
-		.where(eq(issueType.id, found.typeId));
 	const issueRecordId = found.id;
 	const participants = (await participantsOf(db, [issueRecordId])).map(
 		({ issueId: _issueId, ...participant }) => participant,
@@ -564,28 +502,6 @@ export async function getIssue(
 			),
 		)
 		.orderBy(asc(workspaceEvent.createdAt), asc(workspaceEvent.id));
-	const fields = await db
-		.select({
-			id: fieldDefinition.id,
-			key: fieldDefinition.key,
-			name: fieldDefinition.name,
-			type: fieldDefinition.type,
-			options: fieldDefinition.options,
-			required: issueTypeField.required,
-			position: issueTypeField.position,
-			value: issueFieldValue.value,
-		})
-		.from(issueTypeField)
-		.innerJoin(fieldDefinition, eq(fieldDefinition.id, issueTypeField.fieldId))
-		.leftJoin(
-			issueFieldValue,
-			and(
-				eq(issueFieldValue.fieldId, issueTypeField.fieldId),
-				eq(issueFieldValue.issueId, issueId),
-			),
-		)
-		.where(eq(issueTypeField.issueTypeId, found.typeId))
-		.orderBy(asc(issueTypeField.position), asc(fieldDefinition.name));
 	const links = await db
 		.select()
 		.from(link)
@@ -626,9 +542,7 @@ export async function getIssue(
 	return {
 		issue: found,
 		agentSummary,
-		type,
 		participants,
-		fields,
 		activity,
 		links,
 	};
@@ -645,7 +559,6 @@ export async function listIssues(
 	const cursor = decodeCursor(query.cursor);
 	const conditions: (SQL | undefined)[] = [
 		eq(issue.workspaceId, workspaceId),
-		query.typeId ? eq(issue.typeId, query.typeId) : undefined,
 		query.status ? eq(issue.status, issueStatus(query.status)) : undefined,
 		query.participantKind && query.participantId
 			? sql`exists (
@@ -667,7 +580,6 @@ export async function listIssues(
 			id: issue.id,
 			workspaceId: issue.workspaceId,
 			number: issue.number,
-			typeId: issue.typeId,
 			title: issue.title,
 			body: issue.body,
 			status: issue.status,
@@ -675,18 +587,9 @@ export async function listIssues(
 			createdById: issue.createdById,
 			createdAt: issue.createdAt,
 			updatedAt: issue.updatedAt,
-			type: {
-				id: issueType.id,
-				name: issueType.name,
-				icon: issueType.icon,
-				color: issueType.color,
-				position: issueType.position,
-				isDefault: issueType.isDefault,
-			},
 			cursorAt: sql<string>`to_char(${issue.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 		})
 		.from(issue)
-		.innerJoin(issueType, eq(issueType.id, issue.typeId))
 		.where(and(...conditions))
 		.orderBy(desc(issue.updatedAt), desc(issue.id))
 		.limit(limit + 1);
@@ -716,7 +619,7 @@ export async function listIssues(
 		for (const { issueId, count } of linkCounts)
 			linkCountByIssue.set(issueId, count);
 	}
-	const issues: IssueWithType[] = page.map(
+	const issues: IssueSummary[] = page.map(
 		({ cursorAt: _cursorAt, ...row }) => ({
 			...row,
 			participants: participantsByIssue.get(row.id) ?? [],
@@ -732,10 +635,7 @@ export async function listIssues(
 	};
 }
 
-/**
- * Edits an Issue: built-in fields, Type and Status, and custom Field values as a merge. Passing `null` for a Field
- * clears an optional one; a Type change re-validates the new Type's required Fields while hidden values stay.
- */
+/** Edits an Issue's title, body or Status. */
 export async function updateIssue(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
@@ -749,80 +649,15 @@ export async function updateIssue(
 		const changes: Partial<typeof issue.$inferInsert> = {};
 		if (input.title !== undefined) changes.title = issueTitle(input.title);
 		if (input.body !== undefined) changes.body = issueBody(input.body);
-		const type =
-			input.typeId !== undefined
-				? await resolveType(tx, workspaceId, input.typeId)
-				: { id: current.typeId };
-		if (input.typeId !== undefined) changes.typeId = type.id;
 		if (input.status !== undefined) changes.status = issueStatus(input.status);
-
-		const validatesFields =
-			input.fields !== undefined || type.id !== current.typeId;
-		let resolvedFields: Awaited<ReturnType<typeof resolveFieldValues>> = [];
-		if (validatesFields) {
-			const attached = await tx
-				.select({ key: fieldDefinition.key })
-				.from(issueTypeField)
-				.innerJoin(
-					fieldDefinition,
-					eq(fieldDefinition.id, issueTypeField.fieldId),
-				)
-				.where(eq(issueTypeField.issueTypeId, type.id));
-			const keys = new Set(attached.map((field) => field.key));
-			const stored = await tx
-				.select({
-					key: fieldDefinition.key,
-					value: issueFieldValue.value,
-				})
-				.from(issueFieldValue)
-				.innerJoin(
-					fieldDefinition,
-					eq(fieldDefinition.id, issueFieldValue.fieldId),
-				)
-				.where(eq(issueFieldValue.issueId, issueId));
-			const merged: Record<string, unknown> = {};
-			for (const value of stored)
-				if (keys.has(value.key)) merged[value.key] = value.value;
-			Object.assign(merged, input.fields ?? {});
-			resolvedFields = await resolveFieldValues(type.id, merged);
-		}
-
 		// nothing to change: the current Issue, rather than an update with an empty SET
-		if (!Object.keys(changes).length && input.fields === undefined)
-			return current;
+		if (!Object.keys(changes).length) return current;
 		changes.updatedAt = new Date();
 		const [saved] = await tx
 			.update(issue)
 			.set(changes)
 			.where(eq(issue.id, current.id))
 			.returning();
-		const byKey = new Map(resolvedFields.map((field) => [field.key, field]));
-		for (const [key, value] of Object.entries(input.fields ?? {})) {
-			const field = byKey.get(key);
-			if (!field) continue;
-			if (value === null) {
-				await tx
-					.delete(issueFieldValue)
-					.where(
-						and(
-							eq(issueFieldValue.issueId, current.id),
-							eq(issueFieldValue.fieldId, field.fieldId),
-						),
-					);
-				continue;
-			}
-			await tx
-				.insert(issueFieldValue)
-				.values({
-					issueId,
-					fieldId: field.fieldId,
-					value: field.value,
-				})
-				.onConflictDoUpdate({
-					target: [issueFieldValue.issueId, issueFieldValue.fieldId],
-					set: { value: field.value },
-				});
-		}
 		if (changes.status !== undefined && changes.status !== current.status)
 			await recordIssueEvent(
 				tx,
@@ -869,7 +704,7 @@ export async function changeStatus(
 }
 
 /**
- * Deletes an Issue the Actor created or owns, with its Participants, Field values and Link rows, in one transaction.
+ * Deletes an Issue the Actor created or owns, with its Participants and Link rows, in one transaction.
  * Its hidden comment Conversation and comments cascade with it; Usage is untouched and Activity keeps `issue_deleted`.
  */
 export async function deleteIssue(
@@ -902,9 +737,6 @@ export async function deleteIssue(
 		await tx
 			.delete(issueParticipant)
 			.where(eq(issueParticipant.issueId, issueId));
-		await tx
-			.delete(issueFieldValue)
-			.where(eq(issueFieldValue.issueId, issueId));
 		await tx
 			.delete(link)
 			.where(

@@ -33,7 +33,6 @@ import { useGlobalShortcuts } from "#/hooks/use-global-shortcuts";
 import { api, ok } from "#/lib/api";
 import type { IssuePatch } from "#/lib/issue-editor";
 import {
-	type IssueType,
 	issueErrorText,
 	issueStatuses,
 	memberLabel,
@@ -58,7 +57,6 @@ export type CommandWorkspaceContext = {
 		myRole: "owner" | "editor" | "viewer";
 	};
 	members: WorkspaceMember[];
-	types: IssueType[];
 	canWrite: boolean;
 	openCreateIssue: () => void;
 	/** The Issue highlighted in the list or board, if any. */

@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentQuestionCard, IssueTimeline } from "#/components/CommentFeed";
-import { TypeMark } from "#/components/IssueCard";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -35,18 +34,14 @@ import {
 } from "#/lib/comments";
 import {
 	editorDraft,
-	fieldErrorKeys,
 	type IssueDraft,
 	type IssuePatch,
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
-	type IssueType,
 	issueAgentStatus,
 	issueErrorText,
-	type TypeField,
-	type TypeFields,
 	type WorkspaceMember,
 } from "#/lib/issues";
 import { cn } from "#/lib/utils";
@@ -60,13 +55,12 @@ type WorkspaceSummary = {
 };
 
 type SaveState = "idle" | "saving" | "saved" | "failed";
-type ErrorTarget = "" | "title" | "body" | "properties" | "fields";
+type ErrorTarget = "" | "title" | "body" | "properties";
 
 /** Which control a failed PATCH belongs beside. */
 function errorTarget(patch: IssuePatch): ErrorTarget {
 	if (patch.title !== undefined) return "title";
 	if (patch.body !== undefined) return "body";
-	if (patch.fields !== undefined) return "fields";
 	return "properties";
 }
 
@@ -82,8 +76,6 @@ export function IssueDetailView({
 	issueOrder,
 	currentUserId,
 	canWrite,
-	types,
-	typeFields,
 }: {
 	workspace: WorkspaceSummary;
 	detail: IssueDetail;
@@ -93,8 +85,6 @@ export function IssueDetailView({
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
-	types: IssueType[];
-	typeFields: TypeFields;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
@@ -111,7 +101,6 @@ export function IssueDetailView({
 	const [saveState, setSaveState] = useState<SaveState>("idle");
 	const [saveError, setSaveError] = useState("");
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
-	const [missingFields, setMissingFields] = useState<TypeField[]>([]);
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
 	const [agentBusy, setAgentBusy] = useState(false);
@@ -125,8 +114,6 @@ export function IssueDetailView({
 	const timerRef = useRef<number | undefined>(undefined);
 	const saveRef = useRef<() => Promise<void>>(async () => {});
 
-	const type = types.find((item) => item.id === draft.typeId) ?? detail.type;
-	const fields = typeFields[draft.typeId] ?? [];
 	const agentSummary = detail.agentSummary;
 	const agentStatus = agentSummary
 		? issueAgentStatus(agentSummary)
@@ -153,17 +140,11 @@ export function IssueDetailView({
 	// the user changed that property again while the request was in flight (then the newer value stays
 	// queued and is sent next)
 	const revertProperties = useCallback(
-		(patch: IssuePatch, baseline: IssueDraft, keepType = false) => {
+		(patch: IssuePatch, baseline: IssueDraft) => {
 			const current = draftRef.current;
 			const revert: Partial<IssueDraft> = {};
 			if (patch.status !== undefined && current.status === patch.status)
 				revert.status = baseline.status;
-			if (
-				!keepType &&
-				patch.typeId !== undefined &&
-				current.typeId === patch.typeId
-			)
-				revert.typeId = baseline.typeId;
 			if (Object.keys(revert).length) updateDraft({ ...current, ...revert });
 		},
 		[updateDraft],
@@ -179,30 +160,19 @@ export function IssueDetailView({
 			window.clearTimeout(timerRef.current);
 			timerRef.current = undefined;
 		}
-		const plan = issueSavePlan(
-			savedRef.current,
-			draftRef.current,
-			typeFields[draftRef.current.typeId] ?? [],
-		);
+		const plan = issueSavePlan(savedRef.current, draftRef.current);
 		if (plan.kind === "noop") return;
 		if (plan.kind === "invalid") {
 			setSaveState("failed");
-			setSaveError(
-				plan.titleRequired
-					? m.issue_title_required()
-					: m.field_error_required(),
-			);
-			setSaveErrorTarget(plan.titleRequired ? "title" : "fields");
-			setMissingFields(plan.missingFields);
+			setSaveError(m.issue_title_required());
+			setSaveErrorTarget("title");
 			return;
 		}
 		const snapshot = draftRef.current;
-		const attemptedTypeId = snapshot.typeId;
 		savingRef.current = true;
 		setSaveState("saving");
 		setSaveError("");
 		setSaveErrorTarget("");
-		setMissingFields([]);
 		try {
 			await ok(
 				api()
@@ -217,18 +187,7 @@ export function IssueDetailView({
 			setSaveState("failed");
 			setSaveError(issueErrorText(e));
 			setSaveErrorTarget(errorTarget(plan.patch));
-			const keys = fieldErrorKeys(e);
-			setMissingFields(
-				(typeFields[attemptedTypeId] ?? []).filter((field) =>
-					keys.includes(field.key),
-				),
-			);
-			// a Type change refused for missing required Fields keeps the new Type so its inputs stay
-			revertProperties(
-				plan.patch,
-				savedRef.current,
-				plan.patch.typeId !== undefined && keys.length > 0,
-			);
+			revertProperties(plan.patch, savedRef.current);
 		} finally {
 			savingRef.current = false;
 			if (queuedRef.current) {
@@ -236,7 +195,7 @@ export function IssueDetailView({
 				void saveRef.current();
 			}
 		}
-	}, [canWrite, issue.id, workspace.id, revertProperties, router, typeFields]);
+	}, [canWrite, issue.id, workspace.id, revertProperties, router]);
 
 	useEffect(() => {
 		saveRef.current = save;
@@ -248,7 +207,6 @@ export function IssueDetailView({
 			updateDraft({ ...draftRef.current, ...patch });
 			setSaveError("");
 			setSaveErrorTarget("");
-			setMissingFields([]);
 			if (timerRef.current) window.clearTimeout(timerRef.current);
 			if (mode === "immediate") {
 				void saveRef.current();
@@ -262,17 +220,13 @@ export function IssueDetailView({
 	// the server's copy replaces the draft only while nothing local is unsaved
 	useEffect(() => {
 		if (savingRef.current) return;
-		const plan = issueSavePlan(
-			savedRef.current,
-			draftRef.current,
-			typeFields[draftRef.current.typeId] ?? [],
-		);
+		const plan = issueSavePlan(savedRef.current, draftRef.current);
 		if (plan.kind !== "noop") return;
 		const next = editorDraft(detail);
 		savedRef.current = next;
 		draftRef.current = next;
 		setDraftState(next);
-	}, [detail, typeFields]);
+	}, [detail]);
 
 	useEffect(
 		() => () => {
@@ -631,9 +585,6 @@ export function IssueDetailView({
 				<div className="flex flex-col-reverse gap-6 lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
 					<main className="flex min-w-0 flex-col gap-6">
 						<div className="flex items-start gap-2">
-							<span className="pt-1.5">
-								<TypeMark type={type} />
-							</span>
 							<span className="pt-1 text-3xl font-semibold tabular-nums text-muted-foreground">
 								#{issue.number}
 							</span>
@@ -734,25 +685,10 @@ export function IssueDetailView({
 						detail={detail}
 						members={members}
 						agent={comments.agent}
-						types={types}
-						fields={fields}
 						canWrite={canWrite}
 						draft={draft}
 						onChange={(patch) => commit(patch, "immediate")}
-						onFieldChange={(key, value) =>
-							commit(
-								{
-									fields: {
-										...draftRef.current.fields,
-										[key]: value,
-									},
-								},
-								"immediate",
-							)
-						}
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
-						fieldsError={saveErrorTarget === "fields" ? saveError : ""}
-						missingFields={missingFields}
 						agentStatus={agentStatus}
 						agentBusy={agentBusy}
 						agentError={agentError}

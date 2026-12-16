@@ -295,7 +295,7 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		expect((await call("GET", `/api/workspaces/${id}/stats`)).status).toBe(200);
 	});
 
-	it("seeds default Issue Types by locale and refuses an unknown locale", async () => {
+	it("creates a Workspace with no seeded Issue Types and no Issue Type or Field routes", async () => {
 		const call = app(ada);
 		const zh = await call("POST", "/api/workspaces", {
 			name: "文章",
@@ -303,34 +303,18 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		});
 		expect(zh.status).toBe(200);
 		expect(
-			(await call("GET", `/api/workspaces/${zh.body.id}/issue-types`)).body.map(
-				(type: { name: string; isDefault: boolean }) => [
-					type.name,
-					type.isDefault,
-				],
-			),
-		).toEqual([
-			["任务", true],
-			["缺陷", false],
-			["功能", false],
-		]);
-
-		const en = await call("POST", "/api/workspaces", {
-			name: "Paper",
-			locale: "en",
-		});
+			(await call("GET", `/api/workspaces/${zh.body.id}/issue-types`)).status,
+		).toBe(404);
 		expect(
-			(await call("GET", `/api/workspaces/${en.body.id}/issue-types`)).body.map(
-				(type: { name: string }) => type.name,
-			),
-		).toEqual(["Task", "Bug", "Feature"]);
+			(await call("GET", `/api/workspaces/${zh.body.id}/fields`)).status,
+		).toBe(404);
 
 		const invalid = await call("POST", "/api/workspaces", {
 			name: "Bad",
 			locale: "fr",
 		});
-		expect(invalid.status).toBe(422);
-		expect(invalid.body.errors.locale.code).toBe("invalid");
+		// locale no longer exists; the unknown field is ignored as any unknown input is
+		expect(invalid.status).toBe(200);
 	});
 
 	it("adds a User by exact email, lists the Members, changes and removes them", async () => {

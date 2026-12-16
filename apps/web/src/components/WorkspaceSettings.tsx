@@ -3,8 +3,6 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { z } from "zod";
-import { FieldsSettings } from "#/components/FieldsSettings";
-import { IssueTypesSettings } from "#/components/IssueTypesSettings";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
@@ -77,11 +75,8 @@ import {
 import { api, ok } from "#/lib/api";
 import { type FormErrors, formErrorMessage } from "#/lib/form-errors";
 import {
-	type FieldDefinition,
-	type IssueType,
 	issueErrorText,
 	memberLabel,
-	type TypeFields,
 	type WorkspaceMember,
 } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
@@ -95,8 +90,6 @@ export const settingsSections = [
 	"general",
 	"members",
 	"agents",
-	"types",
-	"fields",
 	"usage",
 	"danger",
 ] as const;
@@ -123,8 +116,6 @@ const sectionLabels: Record<SettingsSection, () => string> = {
 	general: m.workspace_settings_general,
 	members: m.workspace_settings_members,
 	agents: m.workspace_settings_agents,
-	types: m.workspace_settings_types,
-	fields: m.workspace_settings_fields,
 	usage: m.workspace_settings_usage,
 	danger: m.workspace_settings_danger,
 };
@@ -137,7 +128,7 @@ const navGroups: {
 	{
 		id: "workspace",
 		label: m.settings_group_workspace,
-		sections: ["general", "members", "agents", "types", "fields", "usage"],
+		sections: ["general", "members", "agents", "usage"],
 	},
 	{
 		id: "danger",
@@ -148,8 +139,8 @@ const navGroups: {
 
 /**
  * A Workspace's administration in settings: a grouped left nav beside one section pane. Sections are
- * driven by `?tab=settings&section=<section>`; General, Members, Agents, Issue Types,
- * Fields, Usage, and the Owner-only Archive and delete page.
+ * driven by `?tab=settings&section=<section>`; General, Members, Agents, Usage and the
+ * Owner-only Archive and delete page.
  */
 export function WorkspaceSettings({
 	workspace,
@@ -159,9 +150,6 @@ export function WorkspaceSettings({
 	agentConfigs,
 	currentUserId,
 	members,
-	types,
-	fields,
-	typeFields,
 }: {
 	workspace: SettingsWorkspace;
 	section?: SettingsSection;
@@ -170,9 +158,6 @@ export function WorkspaceSettings({
 	agentConfigs: Record<string, WorkspaceAgentConfig>;
 	currentUserId: string;
 	members: WorkspaceMember[];
-	types: IssueType[];
-	fields: FieldDefinition[];
-	typeFields: TypeFields;
 }) {
 	const navigate = useNavigate();
 	const owner = workspace.myRole === "owner";
@@ -310,38 +295,6 @@ export function WorkspaceSettings({
 									? m.workspace_archived_read_only()
 									: workspace.myRole === "viewer"
 										? m.workspace_agents_read_only()
-										: undefined
-							}
-						/>
-					)}
-
-					{activeSection === "types" && (
-						<IssueTypesSettings
-							workspaceId={workspace.id}
-							types={types}
-							fields={fields}
-							typeFields={typeFields}
-							canWrite={canWrite}
-							readOnlyNotice={
-								archived
-									? m.workspace_archived_read_only()
-									: workspace.myRole === "viewer"
-										? m.issue_type_read_only()
-										: undefined
-							}
-						/>
-					)}
-
-					{activeSection === "fields" && (
-						<FieldsSettings
-							workspaceId={workspace.id}
-							fields={fields}
-							canWrite={canWrite}
-							readOnlyNotice={
-								archived
-									? m.workspace_archived_read_only()
-									: workspace.myRole === "viewer"
-										? m.field_read_only()
 										: undefined
 							}
 						/>

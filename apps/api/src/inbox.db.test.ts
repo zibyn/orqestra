@@ -373,6 +373,10 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			]),
 		);
 		expect(work.body.items).toHaveLength(2);
+		for (const item of work.body.items as Record<string, unknown>[]) {
+			expect(item).not.toHaveProperty("type");
+			expect(item).not.toHaveProperty("typeId");
+		}
 
 		// one page at a time, the cursor keeping the order
 		const one = await app(bob)("GET", "/api/my-work?limit=1");

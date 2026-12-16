@@ -52,7 +52,6 @@ const issue = (
 	id,
 	workspaceId: "workspace-1",
 	number: 1,
-	typeId: "type-1",
 	title: `Issue ${id}`,
 	body: "",
 	status: "todo",
@@ -60,14 +59,6 @@ const issue = (
 	createdById: "user-1",
 	createdAt: "2026-01-01T00:00:00.000Z",
 	updatedAt: "2026-01-02T00:00:00.000Z",
-	type: {
-		id: "type-1",
-		name: "Bug",
-		icon: null,
-		color: null,
-		position: 0,
-		isDefault: true,
-	},
 	participants: [],
 	linkCount: 0,
 	...overrides,
@@ -78,7 +69,6 @@ const defaults = {
 	view: "board",
 	group: "status",
 	order: "updated",
-	type: null,
 	person: "all",
 	q: "",
 	display: ["status", "participants", "links", "updated"],
@@ -98,7 +88,6 @@ describe("parseIssueView", () => {
 			view: "list",
 			group: "person",
 			order: "created",
-			type: "type-2",
 			statuses: "doing,todo",
 			person: "my-agents",
 			q: "  crash  ",
@@ -108,7 +97,6 @@ describe("parseIssueView", () => {
 			view: "list",
 			group: "person",
 			order: "created",
-			type: "type-2",
 			statuses: ["todo", "doing"],
 			person: "my-agents",
 			q: "crash",
@@ -118,7 +106,6 @@ describe("parseIssueView", () => {
 			view: "list",
 			group: "person",
 			order: "created",
-			type: "type-2",
 			statuses: "todo,doing",
 			person: "my-agents",
 			q: "crash",
@@ -133,7 +120,6 @@ describe("parseIssueView", () => {
 				view: "grid",
 				group: "priority",
 				order: "priority",
-				type: "   ",
 				statuses: "bogus",
 				person: "them",
 				q: "   ",
@@ -159,15 +145,6 @@ describe("filterIssues", () => {
 			participants: [participant("user", "user-1")],
 		}),
 		issue("b", {
-			typeId: "type-2",
-			type: {
-				id: "type-2",
-				name: "Feature",
-				icon: null,
-				color: null,
-				position: 1,
-				isDefault: false,
-			},
 			title: "Add board",
 			status: "doing",
 			participants: [participant("agent", "agent-1")],
@@ -181,16 +158,13 @@ describe("filterIssues", () => {
 		);
 
 	it("matches each filter on the loaded Issue summaries", () => {
-		expect(matching({ type: "type-1" })).toEqual(["a", "c"]);
 		expect(matching({ statuses: "doing" })).toEqual(["b", "c"]);
 		expect(matching({ statuses: "todo,doing" })).toEqual(["a", "b", "c"]);
 		expect(matching({ statuses: "done" })).toEqual([]);
 		expect(matching({ person: "me" })).toEqual(["a"]);
 		expect(matching({ person: "my-agents" })).toEqual(["b"]);
 		expect(matching({ q: "CRASH" })).toEqual(["a", "c"]);
-		expect(matching({ type: "type-1", q: "save", statuses: "doing" })).toEqual([
-			"c",
-		]);
+		expect(matching({ q: "save", statuses: "doing" })).toEqual(["c"]);
 		expect(matching({ person: "all" })).toEqual(["a", "b", "c"]);
 	});
 });
@@ -200,7 +174,6 @@ describe("built-in views", () => {
 		view: "board" as const,
 		group: "status" as const,
 		order: "updated" as const,
-		type: null,
 		person: "all" as const,
 		q: "",
 		display: ["status", "participants", "links", "updated"],
@@ -277,13 +250,11 @@ describe("patchIssueView", () => {
 	it("clears all filters and serializes the reset URL", () => {
 		const active = parseIssueView({
 			viewId: "active",
-			type: "type-1",
 			statuses: "done",
 			person: "me",
 			q: "crash",
 		});
 		const filtered = patchIssueView(active, {
-			type: null,
 			statuses: undefined,
 			person: "all",
 			q: "",

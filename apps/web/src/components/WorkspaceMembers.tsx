@@ -610,7 +610,9 @@ function AddMemberDialog({
 									data-disabled={isSubmitting || undefined}
 									className="gap-2"
 								>
-									<FieldTitle id="add-member-mode">{m.field_type()}</FieldTitle>
+									<FieldTitle id="add-member-mode">
+										{m.member_type()}
+									</FieldTitle>
 									<ToggleGroup
 										aria-labelledby="add-member-mode"
 										variant="outline"

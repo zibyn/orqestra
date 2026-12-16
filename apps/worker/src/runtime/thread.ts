@@ -22,18 +22,6 @@ const nameOf = (
 		(member) => member.actorKind === actorKind && member.actorId === actorId,
 	)?.name ?? actorId;
 
-const valueText = (value: unknown): string => {
-	if (value === null || value === undefined) return "";
-	if (Array.isArray(value)) return value.map(String).join(", ");
-	if (typeof value === "object") {
-		const person = value as { actorKind?: unknown; actorId?: unknown };
-		if (typeof person.actorId === "string")
-			return `${String(person.actorKind)}:${person.actorId}`;
-		return JSON.stringify(value);
-	}
-	return String(value);
-};
-
 /**
  * The Issue comment block of a top-level Workspace Agent's system prompt: the Issue its comment conversation belongs
  * to, the recent messages and Activity, and the Agent's own place in the Workspace. Empty for a Subagent. The Brief
@@ -63,28 +51,15 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 			const text = messageText(row.message as Message);
 			return `- ${speaker}: ${inside(text).replaceAll("\n", " ")}`;
 		});
-	const fields = issue
-		? issue.fields
-				.map((field) => {
-					const value = valueText(field.value);
-					return value
-						? `- ${field.name}${field.required ? " (required)" : ""}: ${inside(value)}`
-						: undefined;
-				})
-				.filter((line): line is string => !!line)
-		: [];
 	const issueBlock = issue
 		? `\n\n<issue title="${attribute(issue.issue.title)}" id="${issue.issue.id}">
-Type: ${inside(issue.type.name)}
 Status: ${inside(issue.issue.status)}
 Participants: ${
 				issue.participants
 					.map((p) => nameOf(members, p.actorKind, p.actorId))
 					.join(", ") || "none"
 			}
-${issue.issue.body ? `\n<body>\n${inside(issue.issue.body)}\n</body>` : ""}${
-	fields.length ? `\nFields:\n${fields.join("\n")}` : ""
-}
+${issue.issue.body ? `\n<body>\n${inside(issue.issue.body)}\n</body>` : ""}
 Links: ${
 				issue.links.length
 					? issue.links.map((link) => link.url).join(", ")

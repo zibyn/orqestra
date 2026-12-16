@@ -19,7 +19,7 @@ A User allowed to sign in to Orqestra who is not an Admin.
 _Avoid_: Normal user, regular user
 
 **Workspace**:
-A durable shared space where Members and Agents work together: it owns its Members, Issues, Files, a Brief, Activity, Attention and Usage. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. The Issues page's layout, grouping, filters and display options are URL parameters and local presentation, not a Workspace object. Workspace Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
+A durable shared space where Members and Agents work together: it owns its Members, Issues, Files, a Brief, Activity, Attention and Usage. Its Issues are lightweight, with no Issue Types or custom Fields. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. The Issues page's layout, grouping, filters and display options are URL parameters and local presentation, not a Workspace object. Workspace Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
 _Avoid_: Space, Folder, Team, Organization
 
 **Shared Context**:
@@ -51,24 +51,12 @@ What an Agent Member is told about how to work in one Workspace, set per Workspa
 _Avoid_: Agent profile, persona, permissions (the Workspace role decides those)
 
 **Issue**:
-An optional contract in a Workspace: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a fixed Status (`todo`, `doing`, `done` or `canceled`), Participants, custom Field Values, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is created on its own or from a personal Conversation that references it. Any Workspace Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Workspace for life and never moves. Its creator or the Workspace Owner may delete it, which also deletes its comment conversation. Any Owner or Editor may move it to any of the four fixed Statuses; the change is recorded in Activity.
-_Avoid_: Task (unless it is an Issue Type's name), ticket, card
+An optional contract in a Workspace: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, a fixed Status (`todo`, `doing`, `done` or `canceled`), a creator, Participants, Links, Activity, and one comment conversation. It has no Issue Type, custom Fields, Template, View, Relation, Parent/Sub-issue, Lead, priority, due time or custom Status. It is created on its own or from a personal Conversation that references it. Any Workspace Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Workspace for life and never moves. Its creator or the Workspace Owner may delete it, which also deletes its comment conversation. Any Owner or Editor may move it to any of the four fixed Statuses; the change is recorded in Activity.
+_Avoid_: Task (a task is an Issue; splitting work is a convention), ticket, card
 
 **Issue Number**:
 The immutable integer a Workspace assigns to each Issue when it is created, unique within that Workspace and shown as `#N`. Numbers start at 1 per Workspace; a Workspace keeps a counter incremented in the same transaction as the Issue, so a failed or rolled-back creation consumes none, and deleting an Issue never reuses its number. Issues created before numbers existed were numbered in creation order. Routes and copied links stay UUID-based, with no workspace key prefix.
 _Avoid_: Key (a prefix like `PROJ-12`), id
-
-**Issue Type**:
-A Workspace-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Workspace starts with Task (default), Bug and Feature, whose default names are seeded from the creator's language (`en`: Task, Bug, Feature; `zh`: 任务, 缺陷, 功能); existing Workspaces keep their names. It may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
-_Avoid_: Status, workflow, template, category
-
-**Field Definition**:
-One Workspace-level custom field: a stable `key`, a name, a controlled type (`text`, `number`, `select`, `multi_select`, `date`, `person`, `url` or `checkbox`) and, for the select types, its options. It is attached to Issue Types through `issue_type_field`, with required and position. Its type cannot change once values exist, and it cannot be deleted while values exist.
-_Avoid_: Property (Notion's arbitrary property model), column, attribute
-
-**Field Value**:
-One Issue's value for one Field Definition, validated by the field's type: text, number, option id(s), ISO date, a Workspace Member for `person`, a URL, or a boolean. Required means the Issue Type requires it on create and update.
-_Avoid_: metadata, custom data
 
 **Participant**:
 A Workspace Member attached to an Issue, either a User or an Agent. An Issue may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Workspace role still decides what its holder may do. Any Owner or Editor may add or remove one. An Agent Participant acts as itself and shows its Sponsor; a Participant need not be the Issue's creator.
@@ -86,7 +74,7 @@ A message in an Issue's comment conversation: a linear feed of top-level comment
 _Avoid_: Thread, discussion, chat, message (a comment is a message in the Issue's conversation)
 
 **Activity**:
-An immutable Workspace event: an Issue created or deleted, its Status changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or an Agent Member's Workspace Agent Config changed. Comments are not Activities; they are messages in an Issue's comment conversation. The Workspace Activity feed and each object's Activity are views of the same append-only log.
+An immutable Workspace event: an Issue created or deleted, its Status changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or an Agent Member's Workspace Agent Config changed. Issue Types and custom Fields are not objects, so they record none. Comments are not Activities; they are messages in an Issue's comment conversation. The Workspace Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:
@@ -208,7 +196,7 @@ One piece of work handed to Orqestra's app in an Integration Installation's work
 _Avoid_: Linear thread, Linear task, session
 
 **Search**:
-The Tool that queries the web and returns matching pages.
+The Tool that queries the web and returns matching pages. The command menu's Workspace search separately finds a User's Workspaces and Issues by name, title or `#N` number; Issues have no Type or Field to match.
 _Avoid_: Web search, lookup
 
 **Scrape**:

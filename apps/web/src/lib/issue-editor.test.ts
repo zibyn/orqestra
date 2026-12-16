@@ -1,186 +1,41 @@
 import { describe, expect, it } from "vitest";
-import {
-	editorDraft,
-	fieldErrorKeys,
-	type IssueDraft,
-	issueSavePlan,
-} from "./issue-editor";
-import type { IssueDetail, TypeField } from "./issues";
-
-/** One Type Field with only what the editor reads. */
-const field = (
-	key: string,
-	type: TypeField["type"],
-	overrides: Partial<TypeField> = {},
-): TypeField => ({
-	id: `field-${key}`,
-	key,
-	name: key,
-	type,
-	options: [],
-	required: false,
-	position: 0,
-	...overrides,
-});
+import { editorDraft, type IssueDraft, issueSavePlan } from "./issue-editor";
+import type { IssueDetail } from "./issues";
 
 const saved: IssueDraft = {
 	title: "Ship it",
 	body: "First",
 	status: "todo",
-	typeId: "type-bug",
-	fields: { notes: "a", points: 1, done: false },
 };
 
 describe("issueSavePlan", () => {
 	it("sends only the changed title", () => {
-		expect(
-			issueSavePlan(saved, { ...saved, title: "Ship it now" }, []),
-		).toEqual({ kind: "save", patch: { title: "Ship it now" } });
+		expect(issueSavePlan(saved, { ...saved, title: "Ship it now" })).toEqual({
+			kind: "save",
+			patch: { title: "Ship it now" },
+		});
 	});
 
-	it("sends only the changed status", () => {
-		expect(issueSavePlan(saved, { ...saved, status: "done" }, [])).toEqual({
+	it("sends only the changed body or status", () => {
+		expect(issueSavePlan(saved, { ...saved, body: "Second" })).toEqual({
+			kind: "save",
+			patch: { body: "Second" },
+		});
+		expect(issueSavePlan(saved, { ...saved, status: "done" })).toEqual({
 			kind: "save",
 			patch: { status: "done" },
 		});
 	});
 
 	it("does not send an empty title", () => {
-		expect(issueSavePlan(saved, { ...saved, title: "   " }, [])).toEqual({
+		expect(issueSavePlan(saved, { ...saved, title: "   " })).toEqual({
 			kind: "invalid",
 			titleRequired: true,
-			missingFields: [],
 		});
-	});
-
-	it("sends only the changed custom Field", () => {
-		const fields = [field("notes", "text"), field("points", "number")];
-		expect(
-			issueSavePlan(
-				saved,
-				{ ...saved, fields: { ...saved.fields, notes: "b" } },
-				fields,
-			),
-		).toEqual({ kind: "save", patch: { fields: { notes: "b" } } });
-	});
-
-	it("clears an optional custom Field with null", () => {
-		const fields = [field("notes", "text")];
-		expect(
-			issueSavePlan(
-				saved,
-				{ ...saved, fields: { ...saved.fields, notes: "" } },
-				fields,
-			),
-		).toEqual({ kind: "save", patch: { fields: { notes: null } } });
-	});
-
-	it("refuses to silently clear a required custom Field", () => {
-		const fields = [field("notes", "text", { required: true })];
-		expect(
-			issueSavePlan(
-				saved,
-				{ ...saved, fields: { ...saved.fields, notes: "" } },
-				fields,
-			),
-		).toEqual({
-			kind: "invalid",
-			titleRequired: false,
-			missingFields: fields,
-		});
-	});
-
-	it("converts a number, a multi select and a person to their api values", () => {
-		const fields = [
-			field("points", "number"),
-			field("tags", "multi_select"),
-			field("owner", "person"),
-		];
-		expect(
-			issueSavePlan(
-				saved,
-				{
-					...saved,
-					fields: {
-						...saved.fields,
-						points: "2",
-						tags: ["a"],
-						owner: "user:ada",
-					},
-				},
-				fields,
-			),
-		).toEqual({
-			kind: "save",
-			patch: {
-				fields: {
-					points: 2,
-					tags: ["a"],
-					owner: { actorKind: "user", actorId: "ada" },
-				},
-			},
-		});
-	});
-
-	it("sends the current values with a Type change", () => {
-		expect(
-			issueSavePlan(
-				saved,
-				{
-					...saved,
-					typeId: "type-task",
-					title: "New",
-					status: "done",
-				},
-				[],
-			),
-		).toEqual({
-			kind: "save",
-			patch: {
-				typeId: "type-task",
-				title: "New",
-				status: "done",
-			},
-		});
-	});
-
-	it("leaves a new Type's unedited Fields to the api", () => {
-		const fields = [
-			field("notes", "text"),
-			field("severity", "select", { required: true }),
-		];
-		expect(
-			issueSavePlan(saved, { ...saved, typeId: "type-task" }, fields),
-		).toEqual({ kind: "save", patch: { typeId: "type-task" } });
 	});
 
 	it("does nothing when the draft matches the saved Issue", () => {
-		expect(
-			issueSavePlan(saved, { ...saved }, [
-				field("notes", "text"),
-				field("points", "number"),
-				field("done", "checkbox"),
-			]),
-		).toEqual({ kind: "noop" });
-	});
-});
-
-describe("fieldErrorKeys", () => {
-	it("names the Fields an api error reports", () => {
-		expect(
-			fieldErrorKeys({
-				value: {
-					errors: {
-						severity: { code: "field_required" },
-						notes: { code: "field_invalid" },
-					},
-				},
-			}),
-		).toEqual(["severity", "notes"]);
-	});
-
-	it("is empty when the error carries no Fields", () => {
-		expect(fieldErrorKeys(new Error("boom"))).toEqual([]);
+		expect(issueSavePlan(saved, { ...saved })).toEqual({ kind: "noop" });
 	});
 });
 
@@ -192,19 +47,7 @@ describe("editorDraft", () => {
 				body: "First",
 				status: "doing",
 			},
-			type: { id: "type-bug" },
-			fields: [
-				{
-					key: "owner",
-					type: "person",
-					value: { actorKind: "user", actorId: "ada" },
-				},
-			],
 		} as unknown as IssueDetail;
-		expect(editorDraft(detail)).toEqual({
-			...saved,
-			status: "doing",
-			fields: { owner: "user:ada" },
-		});
+		expect(editorDraft(detail)).toEqual({ ...saved, status: "doing" });
 	});
 });

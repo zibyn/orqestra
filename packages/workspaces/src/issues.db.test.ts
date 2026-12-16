@@ -11,10 +11,7 @@ const {
 	createWorkspace,
 	addAgentMember,
 	addUserMember,
-	attachField,
-	createField,
 	listActivity,
-	listIssueTypes,
 	listIssues,
 	removeParticipant,
 	addParticipant,
@@ -109,7 +106,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		]);
 	});
 
-	it("creates an Issue with the default Type and fixed todo Status and makes the creator a Participant", async () => {
+	it("creates an Issue with the fixed todo Status and makes the creator a Participant", async () => {
 		await addUser("owner", "owner@x.io");
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 
@@ -128,9 +125,8 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			}),
 		);
 		const detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.type).toEqual(
-			expect.objectContaining({ name: "Task", isDefault: true }),
-		);
+		expect(detail).not.toHaveProperty("type");
+		expect(detail).not.toHaveProperty("fields");
 		expect(detail.issue.status).toBe("todo");
 		expect(detail.participants).toEqual([
 			expect.objectContaining({
@@ -293,22 +289,6 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).rejects.toMatchObject({ field: "workspace", code: "archived" });
 	});
 
-	it("takes the Workspace's default Type, refusing another Workspace's", async () => {
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const other = await createWorkspace("owner", { name: "Other" });
-		const [otherType] = await db
-			.select()
-			.from(schema.issueType)
-			.where(eq(schema.issueType.workspaceId, other));
-
-		await expect(
-			createIssue("user", "owner", workspaceId, {
-				title: "Nope",
-				typeId: otherType.id,
-			}),
-		).rejects.toMatchObject({ field: "typeId", code: "invalid_issue_type" });
-	});
-
 	it("adds the requested Participants, each a Workspace Member", async () => {
 		await addUser("owner", "owner@x.io");
 		await addUser("ada", "ada@x.io");
@@ -361,15 +341,13 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).rejects.toMatchObject({ field: "workspace", code: "limit" });
 	});
 
-	it("lists for any Member, newest updated first, with Type and fixed Status on every row", async () => {
+	it("lists for any Member, newest updated first, with fixed Status on every row", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const [, bug] = await listIssueTypes("user", "owner", workspaceId);
 		const older = await createIssue("user", "owner", workspaceId, {
 			title: "Older",
 		});
 		const newer = await createIssue("user", "owner", workspaceId, {
 			title: "Newer",
-			typeId: bug.id,
 			status: "done",
 		});
 		await db
@@ -383,9 +361,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 
 		const page = await listIssues("user", "owner", workspaceId);
 		expect(page.issues.map((row) => row.title)).toEqual(["Newer", "Older"]);
-		expect(page.issues[0].type).toEqual(
-			expect.objectContaining({ name: "Bug" }),
-		);
+		expect(page.issues[0]).not.toHaveProperty("type");
 		expect(page.issues[0].status).toBe("done");
 		expect(page.next).toBeUndefined();
 
@@ -471,17 +447,12 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		expect(rows.get("Solo")?.linkCount).toBe(0);
 	});
 
-	it("filters by Type, Status, Participant and title/body search", async () => {
+	it("filters by Status, Participant and title/body search", async () => {
 		await addUser("ada", "ada@x.io");
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		await addUserMember("owner", workspaceId, {
 			email: "ada@x.io",
 			role: "viewer",
-		});
-		const types = await listIssueTypes("user", "owner", workspaceId);
-		const bug = await createIssue("user", "owner", workspaceId, {
-			title: "A Bug",
-			typeId: types[1].id,
 		});
 		const withAda = await createIssue("user", "owner", workspaceId, {
 			title: "Needs a needle",
@@ -494,10 +465,6 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			status: "doing",
 		});
 
-		const byType = await listIssues("user", "owner", workspaceId, {
-			typeId: types[1].id,
-		});
-		expect(byType.issues.map((row) => row.id)).toEqual([bug.id]);
 		const byStatus = await listIssues("user", "owner", workspaceId, {
 			status: "doing",
 		});
@@ -549,7 +516,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		expect(second.next).toBeUndefined();
 	});
 
-	it("edits the built-in fields and moves updated_at", async () => {
+	it("edits the title, body and status and moves updated_at", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Before",
@@ -650,145 +617,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).toEqual(["issue_created", "issue_participant_added", "status_changed"]);
 	});
 
-	it("validates custom Fields on create and exposes their definitions and values", async () => {
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const [task] = await listIssueTypes("user", "owner", workspaceId);
-		const estimate = await createField("user", "owner", workspaceId, {
-			key: "estimate",
-			name: "Estimate",
-			type: "number",
-		});
-		await attachField("user", "owner", workspaceId, task.id, estimate.id, {
-			required: true,
-			position: 1,
-		});
-
-		await expect(
-			createIssue("user", "owner", workspaceId, { title: "Missing" }),
-		).rejects.toMatchObject({ field: "estimate", code: "field_required" });
-		await expect(
-			createIssue("user", "owner", workspaceId, {
-				title: "Wrong",
-				fields: { estimate: "three" },
-			}),
-		).rejects.toMatchObject({ field: "estimate", code: "field_invalid" });
-		await expect(
-			createIssue("user", "owner", workspaceId, {
-				title: "Unknown",
-				fields: { estimate: 3, unknown: true },
-			}),
-		).rejects.toMatchObject({ field: "unknown", code: "field_not_on_type" });
-
-		const issue = await createIssue("user", "owner", workspaceId, {
-			title: "Measured",
-			fields: { estimate: 3 },
-		});
-		const detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.fields).toEqual([
-			expect.objectContaining({
-				key: "estimate",
-				name: "Estimate",
-				type: "number",
-				required: true,
-				position: 1,
-				value: 3,
-			}),
-		]);
-	});
-
-	it("merges custom Fields on update and clears an optional one with null", async () => {
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const [task] = await listIssueTypes("user", "owner", workspaceId);
-		const note = await createField("user", "owner", workspaceId, {
-			key: "note",
-			name: "Note",
-			type: "text",
-		});
-		const estimate = await createField("user", "owner", workspaceId, {
-			key: "estimate",
-			name: "Estimate",
-			type: "number",
-		});
-		for (const field of [note, estimate])
-			await attachField("user", "owner", workspaceId, task.id, field.id);
-
-		const issue = await createIssue("user", "owner", workspaceId, {
-			title: "Fields",
-			fields: { note: "keep me", estimate: 2 },
-		});
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			fields: { estimate: 5 },
-		});
-		let detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(
-			Object.fromEntries(
-				detail.fields.map((field) => [field.key, field.value]),
-			),
-		).toEqual({ note: "keep me", estimate: 5 });
-
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			fields: { note: null },
-		});
-		detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(
-			Object.fromEntries(
-				detail.fields.map((field) => [field.key, field.value]),
-			),
-		).toEqual({ note: null, estimate: 5 });
-
-		await expect(
-			updateIssue("user", "owner", workspaceId, issue.id, {
-				fields: { unknown: 1 },
-			}),
-		).rejects.toMatchObject({ field: "unknown", code: "field_not_on_type" });
-	});
-
-	it("validates the new Type's required Fields on a Type change, keeping old values hidden", async () => {
-		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const [task, bug] = await listIssueTypes("user", "owner", workspaceId);
-		const estimate = await createField("user", "owner", workspaceId, {
-			key: "estimate",
-			name: "Estimate",
-			type: "number",
-		});
-		await attachField("user", "owner", workspaceId, bug.id, estimate.id, {
-			required: true,
-		});
-		const issue = await createIssue("user", "owner", workspaceId, {
-			title: "Task first",
-		});
-
-		await expect(
-			updateIssue("user", "owner", workspaceId, issue.id, {
-				typeId: bug.id,
-			}),
-		).rejects.toMatchObject({ field: "estimate", code: "field_required" });
-
-		const changed = await updateIssue("user", "owner", workspaceId, issue.id, {
-			typeId: bug.id,
-			fields: { estimate: 8 },
-		});
-		expect(changed.typeId).toBe(bug.id);
-		let detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.type.name).toBe("Bug");
-		expect(detail.fields).toEqual([
-			expect.objectContaining({ key: "estimate", value: 8 }),
-		]);
-
-		await updateIssue("user", "owner", workspaceId, issue.id, {
-			typeId: task.id,
-		});
-		detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.fields).toEqual([]);
-		expect(
-			await db
-				.select()
-				.from(schema.issueFieldValue)
-				.where(eq(schema.issueFieldValue.issueId, issue.id)),
-		).toHaveLength(1);
-	});
-
-	it("deletes Participants, field values and Link rows, and its hidden comment Conversation with its comments", async () => {
+	it("deletes Participants and Link rows, and its hidden comment Conversation with its comments", async () => {
 		await addUser("owner", "owner@x.io");
 		await addUser("ada", "ada@x.io");
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
@@ -796,16 +625,8 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			email: "ada@x.io",
 			role: "editor",
 		});
-		const [task] = await listIssueTypes("user", "owner", workspaceId);
-		const note = await createField("user", "owner", workspaceId, {
-			key: "note",
-			name: "Note",
-			type: "text",
-		});
-		await attachField("user", "owner", workspaceId, task.id, note.id);
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Doomed",
-			fields: { note: "value" },
 			participantIds: [{ actorKind: "user", actorId: "ada" }],
 		});
 		// its hidden comment Conversation and the comments in it
@@ -850,12 +671,6 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				.select()
 				.from(schema.issueParticipant)
 				.where(eq(schema.issueParticipant.issueId, issue.id)),
-		).toEqual([]);
-		expect(
-			await db
-				.select()
-				.from(schema.issueFieldValue)
-				.where(eq(schema.issueFieldValue.issueId, issue.id)),
 		).toEqual([]);
 		expect(
 			await db
@@ -1187,16 +1002,29 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).toMatchObject({ agentId: "helper", status: "failed" });
 	});
 
+	it("keeps an Issue to number, title, body, status, Participants and Links, with no Type or custom Fields", async () => {
+		await addUser("owner", "owner@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Lean",
+			body: "Only the essentials",
+			status: "doing",
+		});
+		expect(issue).not.toHaveProperty("typeId");
+		expect(issue).not.toHaveProperty("fields");
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
+		expect(detail).not.toHaveProperty("type");
+		expect(detail).not.toHaveProperty("fields");
+		const page = await listIssues("user", "owner", workspaceId);
+		expect(page.issues[0]).not.toHaveProperty("type");
+		expect(page.issues[0]).not.toHaveProperty("typeId");
+	});
+
 	it("keeps Issues flat: no parent, sub-issue or relation data, and no inheritance", async () => {
 		await addUser("owner", "owner@x.io");
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
-		const types = await listIssueTypes("user", "owner", workspaceId);
-		const task = types.find((type) => type.isDefault);
-		const bug = types.find((type) => type.name === "Bug");
-		if (!task || !bug) throw new Error("Missing default Types");
 		const other = await createIssue("user", "owner", workspaceId, {
 			title: "Other",
-			typeId: bug.id,
 			status: "done",
 		});
 
@@ -1205,7 +1033,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			parentId: other.id,
 		} as never);
 		expect(child).not.toHaveProperty("parentId");
-		expect(child.typeId).toBe(task.id);
+		expect(child).not.toHaveProperty("typeId");
 		expect(child.status).toBe("todo");
 		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
 			expect(child).not.toHaveProperty(key);

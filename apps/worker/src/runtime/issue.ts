@@ -3,24 +3,20 @@ import {
 	arr,
 	bool,
 	lit,
-	map,
 	obj,
 	opt,
 	type Schema,
 	str,
 	union,
-	unknown,
 } from "@earendil-works/pi-schema";
 import type { Conversations } from "@orqestra/conversations";
-import type { WorkspaceMemberKind, WorkspaceRole } from "@orqestra/workspaces";
+import type { WorkspaceRole } from "@orqestra/workspaces";
 import {
 	addLink,
 	addParticipant,
 	createIssue,
 	deleteIssue,
 	getIssue,
-	listIssueTypes,
-	listTypeFields,
 	recordAssignedAttention,
 	removeLink,
 	removeParticipant,
@@ -51,75 +47,12 @@ const issueStatus = union(
 	{ description: "The Issue Status: todo, doing, done or canceled" },
 );
 
-/** The Issue's own fields, as the form accepts them. */
-const issueFields = () => ({
-	typeId: opt(
-		str({ description: "The Issue Type's id; the default Type otherwise" }),
-	),
-	title: opt(str({ minLength: 1, maxLength: 200 })),
-	body: opt(str({ maxLength: 20_000 })),
-	status: opt(issueStatus),
-	fields: opt(
-		map(unknown(), {
-			description: "Custom Field values keyed by Field key; null clears one",
-		}),
-	),
-});
-
 const readOnly = (role: WorkspaceRole) => role === "viewer";
-
-/** The Workspace's Issue Types and their Fields, read as the given Actor: what the form accepts. */
-function issueSchemaTool(
-	actorKind: WorkspaceMemberKind,
-	actorId: string,
-	workspaceId: string,
-): AgentTool {
-	return tool({
-		name: "issue_schema",
-		label: "Issue schema",
-		description:
-			"The Workspace's Issue Types with the custom Fields each shows, whether they are required and their options: what the form for creating or updating an Issue accepts. An Issue Status is one of todo, doing, done or canceled.",
-		parameters: obj({}),
-		execute: async () => {
-			const types = await listIssueTypes(actorKind, actorId, workspaceId);
-			const fields = await Promise.all(
-				types.map((type) =>
-					listTypeFields(actorKind, actorId, workspaceId, type.id),
-				),
-			);
-			return {
-				content: text(
-					JSON.stringify(
-						{
-							types: types.map((type, i) => ({
-								id: type.id,
-								name: type.name,
-								icon: type.icon,
-								color: type.color,
-								isDefault: type.isDefault,
-								fields: fields[i].map((field) => ({
-									key: field.key,
-									name: field.name,
-									type: field.type,
-									required: field.required,
-									options: field.options,
-								})),
-							})),
-						},
-						null,
-						2,
-					),
-				),
-				details: undefined,
-			};
-		},
-	});
-}
 
 /**
  * The Issue and Link Tools of an Issue's Agent: reads for every Member, writes for an Owner or Editor.
- * Every write goes through `@orqestra/workspaces` as the Agent Member, so the domain's own permission and field
- * checks decide, and custom Issue Types and Fields validate as a User's form would.
+ * Every write goes through `@orqestra/workspaces` as the Agent Member, so the domain's own permission and input
+ * checks decide.
  */
 export function issueTools(
 	context: AgentContext,
@@ -132,7 +65,7 @@ export function issueTools(
 		name: "issue_read",
 		label: "Read an Issue",
 		description:
-			"Read one Issue of this Workspace with its Type, Status, Participants, custom Field values, Links and Activity.",
+			"Read one Issue of this Workspace with its Status, Participants, Links and Activity.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -150,29 +83,27 @@ export function issueTools(
 			};
 		},
 	});
-	const schema = issueSchemaTool("agent", agentId, workspaceId);
-	if (readOnly(role)) return [read, schema];
+	if (readOnly(role)) return [read];
 
 	const create = tool({
 		name: "issue_create",
 		label: "Create an Issue",
 		description:
-			"Create an Issue in this Workspace. Read `issue_schema` first for the Types and Fields the form accepts. `status` is todo, doing, done or canceled. The creator becomes a Participant.",
+			"Create an Issue in this Workspace with a title, optional body and fixed Status (todo, doing, done or canceled). The creator becomes a Participant.",
 		parameters: obj({
-			...issueFields(),
 			title: str({ minLength: 1, maxLength: 200 }),
+			body: opt(str({ maxLength: 20_000 })),
+			status: opt(issueStatus),
 			participantIds: opt(
 				arr(actor, { description: "Workspace Members to add as Participants" }),
 			),
 		}),
 		execute: async (_id, input) => {
 			const created = await createIssue(...as, {
-				typeId: input.typeId,
 				title: input.title,
 				body: input.body,
 				status: input.status,
 				participantIds: input.participantIds,
-				fields: input.fields,
 			});
 			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
 			for (const participant of input.participantIds ?? [])
@@ -183,7 +114,7 @@ export function issueTools(
 				);
 			return {
 				content: text(
-					`Created the Issue "${created.title}" (${created.id}) with Type ${created.typeId} and Status ${created.status}.`,
+					`Created the Issue "${created.title}" (${created.id}) with Status ${created.status}.`,
 				),
 				details: { issueId: created.id },
 			};
@@ -193,9 +124,11 @@ export function issueTools(
 		name: "issue_update",
 		label: "Update an Issue",
 		description:
-			"Change an Issue's Title, Body, Type, Status or custom Fields. `status` is todo, doing, done or canceled. `fields` merges: only the keys you pass change, and null clears an optional one.",
+			"Change an Issue's Title, Body or fixed Status (todo, doing, done or canceled).",
 		parameters: obj({
-			...issueFields(),
+			title: opt(str({ minLength: 1, maxLength: 200 })),
+			body: opt(str({ maxLength: 20_000 })),
+			status: opt(issueStatus),
 			issueId: opt(
 				str({
 					description: "The Issue's id; this conversation's Issue otherwise",
@@ -206,11 +139,9 @@ export function issueTools(
 			const id = input.issueId || runIssueId;
 			if (!id) throw new Error("This conversation has no Issue.");
 			const saved = await updateIssue(...as, id, {
-				typeId: input.typeId,
 				title: input.title,
 				body: input.body,
 				status: input.status,
-				fields: input.fields,
 			});
 			return {
 				content: text(
@@ -363,7 +294,6 @@ export function issueTools(
 	});
 	return [
 		read,
-		schema,
 		create,
 		update,
 		participantAdd,

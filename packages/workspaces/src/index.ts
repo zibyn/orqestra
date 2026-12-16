@@ -5,7 +5,6 @@ import {
 	DEFAULT_MAX_COLLABORATORS_PER_WORKSPACE,
 	DEFAULT_MAX_WORKSPACES_PER_USER,
 	issue,
-	issueType,
 	limits,
 	user,
 	type WorkspaceMemberKind,
@@ -51,21 +50,6 @@ export {
 	recordReplyAttention,
 } from "./attention.ts";
 export { listActivity, recordEvent } from "./events.ts";
-export {
-	attachField,
-	createField,
-	deleteField,
-	detachField,
-	listFields,
-	listTypeFields,
-	updateField,
-} from "./fields.ts";
-export {
-	createIssueType,
-	deleteIssueType,
-	listIssueTypes,
-	updateIssueType,
-} from "./issue-types.ts";
 export type {
 	IssueAgentQuestion,
 	IssueAgentSummary,
@@ -212,7 +196,6 @@ const recordMemberEvent = (
 type WorkspaceInput = {
 	name: string;
 	description?: string;
-	locale?: "zh" | "en";
 };
 
 /** What an Owner or Editor may change; absent fields stay as they are, the Brief replaced whole. */
@@ -264,17 +247,6 @@ export async function createWorkspace(
 			actorId: userId,
 			role: "owner",
 		});
-		const chinese = input.locale === "zh";
-		await tx.insert(issueType).values([
-			{
-				workspaceId: id,
-				name: chinese ? "任务" : "Task",
-				position: 0,
-				isDefault: true,
-			},
-			{ workspaceId: id, name: chinese ? "缺陷" : "Bug", position: 1 },
-			{ workspaceId: id, name: chinese ? "功能" : "Feature", position: 2 },
-		]);
 		return id;
 	});
 }

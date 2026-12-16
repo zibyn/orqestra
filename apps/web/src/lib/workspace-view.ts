@@ -20,7 +20,6 @@ export type IssueView = {
 	view: IssueViewMode;
 	group: IssueGrouping;
 	order: IssueOrdering;
-	type: string | null;
 	statuses?: IssueStatus[];
 	person: IssuePersonFilter;
 	q: string;
@@ -34,7 +33,6 @@ export type IssueViewSearch = {
 	view?: IssueViewMode;
 	group?: IssueGrouping;
 	order?: IssueOrdering;
-	type?: string;
 	statuses?: string;
 	person?: IssuePersonFilter;
 	q?: string;
@@ -54,7 +52,6 @@ const issueViewDefaults: IssueView = {
 	view: "board",
 	group: "status",
 	order: "updated",
-	type: null,
 	person: "all",
 	q: "",
 	display: issueDisplayProperties,
@@ -162,7 +159,6 @@ export function parseIssueView(search: Record<string, unknown>): IssueView {
 		order:
 			oneOf(search.order, ["updated", "created"] as const) ??
 			issueViewDefaults.order,
-		type: textParam(search.type) ?? null,
 		person:
 			oneOf(search.person, ["all", "me", "my-agents"] as const) ??
 			issueViewDefaults.person,
@@ -181,7 +177,6 @@ export function issueViewSearch(view: IssueView): IssueViewSearch {
 	if (view.view !== issueViewDefaults.view) search.view = view.view;
 	if (view.group !== issueViewDefaults.group) search.group = view.group;
 	if (view.order !== issueViewDefaults.order) search.order = view.order;
-	if (view.type) search.type = view.type;
 	if (view.statuses !== undefined) search.statuses = view.statuses.join(",");
 	if (view.person !== issueViewDefaults.person) search.person = view.person;
 	if (view.q) search.q = view.q;
@@ -224,7 +219,6 @@ const issueViewKey = (view: IssueView) =>
 		view: view.view,
 		group: view.group,
 		order: view.order,
-		type: view.type ?? null,
 		statuses: canonicalStatuses(view.statuses),
 		person: view.person,
 		q: view.q,
@@ -246,7 +240,7 @@ export type IssuePersonContext = {
 	myAgentIds: string[];
 };
 
-/** The loaded Issue summaries that match the view's Type, Status, person and text filters. */
+/** The loaded Issue summaries that match the view's Status, person and text filters. */
 export function filterIssues(
 	issues: IssueListSummary[],
 	view: IssueView,
@@ -254,7 +248,6 @@ export function filterIssues(
 ): IssueListSummary[] {
 	const q = view.q.toLowerCase();
 	return issues.filter((issue) => {
-		if (view.type && issue.type.id !== view.type) return false;
 		if (view.statuses !== undefined && !view.statuses.includes(issue.status))
 			return false;
 		if (

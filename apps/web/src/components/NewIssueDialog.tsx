@@ -9,16 +9,14 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "#/components/ui/dialog";
-import type { IssueType, TypeFields, WorkspaceMember } from "#/lib/issues";
+import type { WorkspaceMember } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
-/** The compact centered Create issue modal: borderless title, Markdown description, property pills and Fields. */
+/** The compact centered Create issue modal: borderless title, Markdown description and property pills. */
 export function NewIssueDialog({
 	open,
 	onOpenChange,
 	workspaceId,
-	types,
-	typeFields,
 	members,
 	currentUserId,
 	onCreated,
@@ -26,8 +24,6 @@ export function NewIssueDialog({
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	workspaceId: string;
-	types: IssueType[];
-	typeFields: TypeFields;
 	members: WorkspaceMember[];
 	currentUserId: string;
 	onCreated: (issueId: string) => void;
@@ -61,8 +57,6 @@ export function NewIssueDialog({
 				</DialogHeader>
 				<IssueForm
 					workspaceId={workspaceId}
-					types={types}
-					typeFields={typeFields}
 					members={members}
 					currentUserId={currentUserId}
 					onCreated={onCreated}

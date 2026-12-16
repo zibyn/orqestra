@@ -140,100 +140,7 @@ export const workspaceMember = pgTable(
 /** An Issue's fixed status: it starts the work, keeps it moving, finishes it, or drops it. */
 export type IssueStatus = "todo" | "doing" | "done" | "canceled";
 
-/** The controlled types a Workspace-defined Field may have. */
-export type FieldType =
-	| "text"
-	| "number"
-	| "select"
-	| "multi_select"
-	| "date"
-	| "person"
-	| "url"
-	| "checkbox";
-
-/** A select / multi_select Field's choice. */
-export type FieldOption = { id: string; label: string; color?: string };
-
-// A Workspace's Issue Types; its default decides the Type of a new Issue
-export const issueType = pgTable(
-	"issue_type",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		workspaceId: uuid("workspace_id")
-			.notNull()
-			.references(() => workspace.id, { onDelete: "cascade" }),
-		name: text("name").notNull(),
-		icon: text("icon"),
-		color: text("color"),
-		position: integer("position").notNull(),
-		isDefault: boolean("is_default").default(false).notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		unique().on(table.workspaceId, table.name),
-		check(
-			"issue_type_name_length",
-			sql`char_length(${table.name}) between 1 and 50`,
-		),
-		uniqueIndex("issue_type_one_default")
-			.on(table.workspaceId)
-			.where(sql`${table.isDefault}`),
-	],
-);
-
-// A Workspace-level custom Field; `key` is the stable slug API and Agent calls use
-export const fieldDefinition = pgTable(
-	"field_definition",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		workspaceId: uuid("workspace_id")
-			.notNull()
-			.references(() => workspace.id, { onDelete: "cascade" }),
-		key: text("key").notNull(),
-		name: text("name").notNull(),
-		type: text("type").$type<FieldType>().notNull(),
-		options: jsonb("options").$type<FieldOption[]>().default([]).notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		unique().on(table.workspaceId, table.key),
-		check(
-			"field_definition_type",
-			sql`${table.type} in ('text', 'number', 'select', 'multi_select', 'date', 'person', 'url', 'checkbox')`,
-		),
-		check(
-			"field_definition_key_length",
-			sql`char_length(${table.key}) between 1 and 40`,
-		),
-		check(
-			"field_definition_name_length",
-			sql`char_length(${table.name}) between 1 and 80`,
-		),
-		index("field_definition_workspace_idx").on(table.workspaceId, table.name),
-	],
-);
-
-// Which Fields an Issue Type shows, which of them are required, and in what order
-export const issueTypeField = pgTable(
-	"issue_type_field",
-	{
-		issueTypeId: uuid("issue_type_id")
-			.notNull()
-			.references(() => issueType.id, { onDelete: "cascade" }),
-		fieldId: uuid("field_id")
-			.notNull()
-			.references(() => fieldDefinition.id, { onDelete: "cascade" }),
-		required: boolean("required").default(false).notNull(),
-		position: integer("position").default(0).notNull(),
-	},
-	(table) => [primaryKey({ columns: [table.issueTypeId, table.fieldId] })],
-);
-
-// A token of work in a Workspace; its Type decides which custom Fields apply
+// A token of work in a Workspace
 export const issue = pgTable(
 	"issue",
 	{
@@ -243,10 +150,6 @@ export const issue = pgTable(
 			.references(() => workspace.id, { onDelete: "cascade" }),
 		// immutable, unique within its Workspace, shown as #N; never reused after deletion
 		number: integer("number").notNull(),
-		// no cascade: a Type in use cannot be deleted
-		typeId: uuid("type_id")
-			.notNull()
-			.references(() => issueType.id),
 		title: text("title").notNull(),
 		body: text("body").default("").notNull(),
 		status: text("status").$type<IssueStatus>().default("todo").notNull(),
@@ -281,11 +184,6 @@ export const issue = pgTable(
 			table.status,
 			table.updatedAt.desc(),
 			table.id.desc(),
-		),
-		index("issue_type_idx").on(
-			table.workspaceId,
-			table.typeId,
-			table.updatedAt.desc(),
 		),
 		index("issue_creator_idx").on(
 			table.createdByKind,
@@ -326,21 +224,6 @@ export const issueParticipant = pgTable(
 			table.issueId,
 		),
 	],
-);
-
-// A custom Field's value on an Issue; the service allows only Fields its Type shows
-export const issueFieldValue = pgTable(
-	"issue_field_value",
-	{
-		issueId: uuid("issue_id")
-			.notNull()
-			.references(() => issue.id, { onDelete: "cascade" }),
-		fieldId: uuid("field_id")
-			.notNull()
-			.references(() => fieldDefinition.id, { onDelete: "cascade" }),
-		value: jsonb("value").notNull(),
-	},
-	(table) => [primaryKey({ columns: [table.issueId, table.fieldId] })],
 );
 
 /** Why a User was put in their Inbox. */

@@ -182,7 +182,7 @@ export type RunHandle = {
 	issue?: {
 		id: string;
 		title: string;
-		status: Awaited<ReturnType<typeof getIssue>>["status"];
+		status: Awaited<ReturnType<typeof getIssue>>["issue"]["status"];
 		participants: Awaited<ReturnType<typeof getIssue>>["participants"];
 		links: Awaited<ReturnType<typeof getIssue>>["links"];
 		activity: Awaited<ReturnType<typeof getIssue>>["activity"];
@@ -736,7 +736,7 @@ async function open(
 			? {
 					id: issueView.issue.id,
 					title: issueView.issue.title,
-					status: issueView.status,
+					status: issueView.issue.status,
 					participants: issueView.participants,
 					links: issueView.links,
 					activity: issueView.activity,

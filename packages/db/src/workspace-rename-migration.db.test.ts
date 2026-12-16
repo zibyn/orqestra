@@ -216,9 +216,7 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 		for (const table of [
 			"attention",
 			"conversation",
-			"field_definition",
 			"issue",
-			"issue_type",
 			"library_file",
 			"link",
 			"usage",

@@ -25,9 +25,9 @@ export function ViewTabs({
 		if (!item) return;
 		onSelectView({
 			...item.view,
-			...(item.view.statusTypes === undefined
+			...(item.view.statuses === undefined
 				? {}
-				: { statusTypes: [...item.view.statusTypes] }),
+				: { statusTypes: [...item.view.statuses] }),
 			display: [...item.view.display],
 			preset: item.id,
 		});

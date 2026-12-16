@@ -223,7 +223,7 @@ describeDb("Workspace Runs (Postgres)", () => {
 		);
 	});
 
-	it("exposes fixed Statuses on Issue tool schemas without Status ids, Lead, priority or due dates", async () => {
+	it("exposes fixed Statuses on Issue tool schemas without Types, Fields, Status ids, Lead, priority or due dates", async () => {
 		const context = await workspace();
 		const tools = issueTools(
 			{
@@ -234,17 +234,29 @@ describeDb("Workspace Runs (Postgres)", () => {
 			{} as IssueAssignments,
 			undefined,
 		);
+		expect(tools.map((tool) => tool.name)).not.toContain("issue_schema");
 		const create = tools.find((tool) => tool.name === "issue_create");
 		const update = tools.find((tool) => tool.name === "issue_update");
-		if (!create || !update)
-			throw new Error("The Issue write Tools are missing");
+		const read = tools.find((tool) => tool.name === "issue_read");
+		if (!create || !update || !read)
+			throw new Error("The Issue Tools are missing");
 		for (const tool of [create, update]) {
 			const parameters = JSON.stringify(tool.parameters);
 			for (const status of ["todo", "doing", "done", "canceled"])
 				expect(parameters).toContain(`"${status}"`);
-			for (const key of ["statusId", "leadUserId", "lead", "priority", "dueAt"])
+			for (const key of [
+				"typeId",
+				"fields",
+				"statusId",
+				"leadUserId",
+				"lead",
+				"priority",
+				"dueAt",
+			])
 				expect(parameters).not.toContain(key);
 		}
+		expect(read.description).not.toContain("Type");
+		expect(read.description).not.toContain("Field");
 	});
 
 	it("records assigned Attention for User Participants added by the Issue Tools", async () => {

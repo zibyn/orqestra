@@ -14,7 +14,7 @@ import {
 export const Route = createFileRoute(
 	"/_app/workspaces_/$workspaceId/issues/$issueId",
 )({
-	// the parent layout already loads the Workspace, Statuses, Types and Members; only the detail is ours
+	// the parent layout already loads the Workspace, Issues and Members; only the detail is ours
 	loader: async ({ params }) => {
 		const issueApi = api()
 			.api.workspaces({ id: params.workspaceId })
@@ -40,8 +40,7 @@ const workspaceRoute = getRouteApi("/_app/workspaces_/$workspaceId");
 
 function IssuePage() {
 	const { detail, comments } = Route.useLoaderData();
-	const { workspace, issues, members, types, typeFields } =
-		workspaceRoute.useLoaderData();
+	const { workspace, issues, members } = workspaceRoute.useLoaderData();
 	const search = workspaceRoute.useSearch();
 	const { user } = app.useRouteContext();
 	const canWrite =
@@ -85,8 +84,6 @@ function IssuePage() {
 				issueOrder={issueOrder}
 				currentUserId={user.id}
 				canWrite={canWrite}
-				types={types}
-				typeFields={typeFields}
 			/>
 		</div>
 	);

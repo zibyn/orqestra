@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { TypeMark } from "#/components/IssueCard";
 import { Badge } from "#/components/ui/badge";
 import {
 	Table,
@@ -25,7 +24,7 @@ import { getLocale } from "#/paraglide/runtime";
 export { issuePropertyLabels };
 
 /**
- * One Issue as a list row: its Type, number and title link, and the Display properties it shows. The Workspace
+ * One Issue as a list row: its number and title link, and the Display properties it shows. The Workspace
  * Issue list and My Work share this presentation; My Work adds its Workspace column.
  */
 export function IssueListRow({
@@ -63,12 +62,6 @@ export function IssueListRow({
 			className={cn(highlighted && "bg-accent")}
 			onMouseEnter={() => onHighlight?.(issue.id)}
 		>
-			<TableCell>
-				<span className="flex items-center gap-2">
-					<TypeMark type={issue.type} />
-					{issue.type.name}
-				</span>
-			</TableCell>
 			<TableCell className="max-w-xs">
 				<div className="flex min-w-0 items-center gap-2">
 					<Link
@@ -139,7 +132,6 @@ export function IssueList({
 						<Table>
 							<TableHeader>
 								<TableRow>
-									<TableHead>{m.issue_type()}</TableHead>
 									<TableHead>{m.issue_title()}</TableHead>
 									{display.map((property) => (
 										<TableHead

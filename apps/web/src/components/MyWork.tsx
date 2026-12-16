@@ -96,7 +96,6 @@ export function MyWorkView({
 							<Table>
 								<TableHeader>
 									<TableRow>
-										<TableHead>{m.issue_type()}</TableHead>
 										<TableHead>{m.issue_title()}</TableHead>
 										<TableHead>{m.my_work_workspace()}</TableHead>
 										{myWorkDisplay.map((property) => (

@@ -205,7 +205,6 @@ type MyWorkRow = {
 	id: string;
 	workspaceId: string;
 	number: number;
-	typeId: string;
 	title: string;
 	body: string;
 	status: string;
@@ -213,14 +212,6 @@ type MyWorkRow = {
 	createdById: string;
 	createdAt: Date;
 	updatedAt: Date;
-	type: {
-		id: string;
-		name: string;
-		icon: string | null;
-		color: string | null;
-		position: number;
-		isDefault: boolean;
-	};
 	participating: boolean;
 	created: boolean;
 	sponsored: boolean;
@@ -280,7 +271,6 @@ const MY_WORK_SQL = `
 		i.id,
 		i.workspace_id as "workspaceId",
 		i.number,
-		i.type_id as "typeId",
 		i.title,
 		i.body,
 		i.status,
@@ -288,15 +278,10 @@ const MY_WORK_SQL = `
 		i.created_by_id as "createdById",
 		i.created_at as "createdAt",
 		i.updated_at as "updatedAt",
-		json_build_object(
-			'id', t.id, 'name', t.name, 'icon', t.icon, 'color', t.color,
-			'position', t.position, 'isDefault', t.is_default
-		) as type,
 		${participatingSql} as participating,
 		${createdSql} as created,
 		${sponsoredSql} as sponsored
 	from issue i
-	join issue_type t on t.id = i.type_id
 	where i.workspace_id = any($2::uuid[])
 		and ${matchedRoleSql}
 	order by i.updated_at desc, i.id::text asc

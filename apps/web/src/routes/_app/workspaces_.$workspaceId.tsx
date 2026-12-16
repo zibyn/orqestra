@@ -33,11 +33,7 @@ import {
 } from "#/components/WorkspaceSettings";
 import type { AgentMember, AgentRunStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
-import {
-	type IssueListSummary,
-	issueStatuses,
-	type TypeFields,
-} from "#/lib/issues";
+import { type IssueListSummary, issueStatuses } from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
 import {
 	contentTabs,
@@ -85,19 +81,6 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 		}
 		if (!workspace.data) throw notFound();
 		const membersCall = ok(workspaceApi.members.get());
-		const typesCall = ok(workspaceApi["issue-types"].get());
-		const typeFieldsCall = typesCall.then((types) =>
-			Promise.all(
-				types.map((type) =>
-					ok(workspaceApi["issue-types"]({ typeId: type.id }).fields.get()),
-				),
-			).then(
-				(typeFieldLists): TypeFields =>
-					Object.fromEntries(
-						types.map((type, index) => [type.id, typeFieldLists[index]]),
-					),
-			),
-		);
 		const agentConfigsCall = membersCall.then((members) =>
 			Promise.all(
 				members
@@ -115,29 +98,16 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			(rows) => rows as unknown as AgentMember[],
 			() => [] as AgentMember[],
 		);
-		void typeFieldsCall.catch(() => {});
 		void agentConfigsCall.catch(() => {});
-		const [
-			members,
-			issuePage,
-			activity,
-			types,
-			fields,
-			stats,
-			typeFields,
-			agentConfigs,
-			agentMembers,
-		] = await Promise.all([
-			membersCall,
-			ok(workspaceApi.issues.get({ query: { limit: 100 } })),
-			ok(workspaceApi.activity.get({ query: { limit: 100 } })),
-			typesCall,
-			ok(workspaceApi.fields.get()),
-			ok(workspaceApi.stats.get()),
-			typeFieldsCall,
-			agentConfigsCall,
-			agentMembersCall,
-		]);
+		const [members, issuePage, activity, stats, agentConfigs, agentMembers] =
+			await Promise.all([
+				membersCall,
+				ok(workspaceApi.issues.get({ query: { limit: 100 } })),
+				ok(workspaceApi.activity.get({ query: { limit: 100 } })),
+				ok(workspaceApi.stats.get()),
+				agentConfigsCall,
+				agentMembersCall,
+			]);
 		const issues: IssueListSummary[] = issuePage.issues;
 		const agentStatuses: Record<string, AgentRunStatus> = {};
 		for (const member of agentMembers)
@@ -150,9 +120,6 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			agentStatuses,
 			issues,
 			activity: activity.events,
-			types,
-			fields,
-			typeFields,
 			issueStats: stats.issues,
 		};
 	},
@@ -168,9 +135,6 @@ function WorkspaceView() {
 		agentConfigs,
 		issues,
 		activity,
-		types,
-		fields,
-		typeFields,
 		issueStats,
 		agentStatuses,
 	} = Route.useLoaderData();
@@ -227,7 +191,6 @@ function WorkspaceView() {
 	const clearFilters = useCallback(
 		() =>
 			setIssueView({
-				type: null,
 				statuses: undefined,
 				person: "all",
 				q: "",
@@ -292,7 +255,6 @@ function WorkspaceView() {
 		setWorkspaceContext({
 			workspace,
 			members,
-			types,
 			canWrite,
 			openCreateIssue,
 			highlightedIssueId: activeHighlightedIssueId,
@@ -302,7 +264,6 @@ function WorkspaceView() {
 		setWorkspaceContext,
 		workspace,
 		members,
-		types,
 		canWrite,
 		openCreateIssue,
 		activeHighlightedIssueId,
@@ -478,9 +439,6 @@ function WorkspaceView() {
 							agentConfigs={agentConfigs}
 							currentUserId={user.id}
 							members={members}
-							types={types}
-							fields={fields}
-							typeFields={typeFields}
 						/>
 					) : (
 						<Tabs value={tab} className="gap-4">
@@ -580,11 +538,7 @@ function WorkspaceView() {
 								<section className="flex flex-col gap-4">
 									<ViewTabs view={issueView} onSelectView={selectIssueView} />
 									<div className="flex flex-wrap items-start gap-2">
-										<IssueFilters
-											view={issueView}
-											types={types}
-											onChange={setIssueView}
-										/>
+										<IssueFilters view={issueView} onChange={setIssueView} />
 										<IssueDisplayOptions
 											view={issueView}
 											onChange={setIssueView}
@@ -651,8 +605,6 @@ function WorkspaceView() {
 				open={canWrite && newIssue}
 				onOpenChange={setNewIssue}
 				workspaceId={workspace.id}
-				types={types}
-				typeFields={typeFields}
 				members={members}
 				currentUserId={user.id}
 				onCreated={(issueId) => {

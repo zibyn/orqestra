@@ -18,7 +18,6 @@ const {
 	getWorkspace,
 	getWorkspaceIssueStats,
 	listActivity,
-	listIssueTypes,
 	listMembers,
 	listWorkspaces,
 	listWorkspacesForAdmin,
@@ -92,33 +91,24 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		]);
 	});
 
-	it("seeds Chinese default Issue Types when locale is zh", async () => {
-		const id = await createWorkspace("owner", { name: "文章", locale: "zh" });
-		const types = await listIssueTypes("user", "owner", id);
-		expect(types.map((type) => [type.name, type.isDefault])).toEqual([
-			["任务", true],
-			["缺陷", false],
-			["功能", false],
-		]);
-	});
-
-	it("keeps English default Issue Types when locale is en or omitted", async () => {
-		const en = await createWorkspace("owner", { name: "Paper", locale: "en" });
-		expect(
-			(await listIssueTypes("user", "owner", en)).map((type) => [
-				type.name,
-				type.isDefault,
-			]),
-		).toEqual([
-			["Task", true],
-			["Bug", false],
-			["Feature", false],
-		]);
-
-		const omitted = await createWorkspace("owner", { name: "Legacy" });
-		expect(
-			(await listIssueTypes("user", "owner", omitted)).map((type) => type.name),
-		).toEqual(["Task", "Bug", "Feature"]);
+	it("does not seed Issue Types and exports no Issue Type or Field operations", async () => {
+		const id = await createWorkspace("owner", { name: "Paper" });
+		expect((await getWorkspace("owner", id))?.name).toBe("Paper");
+		const workspaces = (await import("./index.ts")) as Record<string, unknown>;
+		for (const name of [
+			"listIssueTypes",
+			"createIssueType",
+			"updateIssueType",
+			"deleteIssueType",
+			"listFields",
+			"createField",
+			"updateField",
+			"deleteField",
+			"attachField",
+			"detachField",
+			"listTypeFields",
+		])
+			expect(workspaces[name]).toBeUndefined();
 	});
 
 	it("lists each Workspace with its member, Agent and Issue counts for a Member", async () => {
@@ -130,16 +120,10 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		await addUserMember("owner", id, { email: "ada@x.io", role: "editor" });
 		await addAgentMember("owner", id, { agentId: "helper", role: "viewer" });
 		await addAgentMember("owner", id, { agentId: "scout", role: "editor" });
-		const [type] = await db
-			.select({ id: schema.issueType.id })
-			.from(schema.issueType)
-			.where(eq(schema.issueType.workspaceId, id))
-			.limit(1);
 		await db.insert(schema.issue).values(
 			(["todo", "doing", "done", "canceled"] as const).map((status, index) => ({
 				workspaceId: id,
 				number: index + 1,
-				typeId: type.id,
 				title: `Issue ${index + 1}`,
 				status,
 				createdByKind: "user" as const,
@@ -870,16 +854,10 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		await db
 			.insert(schema.conversation)
 			.values({ userId: "ada", workspaceId: id });
-		const [type] = await db
-			.select({ id: schema.issueType.id })
-			.from(schema.issueType)
-			.where(eq(schema.issueType.workspaceId, id))
-			.limit(1);
 		await db.insert(schema.issue).values([
 			{
 				workspaceId: id,
 				number: 1,
-				typeId: type.id,
 				title: "Open one",
 				status: "todo",
 				createdByKind: "user",
@@ -888,7 +866,6 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 			{
 				workspaceId: id,
 				number: 2,
-				typeId: type.id,
 				title: "Done one",
 				status: "done",
 				createdByKind: "user",

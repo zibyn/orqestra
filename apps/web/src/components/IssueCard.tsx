@@ -26,19 +26,6 @@ import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
-/** The marker a Type shows on a card: its icon, or its first letter in its color. */
-export function TypeMark({ type }: { type: IssueListSummary["type"] }) {
-	return (
-		<span
-			className="flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-medium"
-			style={type.color ? { backgroundColor: type.color } : undefined}
-			title={type.name}
-		>
-			{type.icon ?? type.name.charAt(0)}
-		</span>
-	);
-}
-
 /**
  * One Issue as a card. The fields it shows follow Display options; when the caller may write, its menu moves it
  * to another Status instead of the card carrying a second Status select.
@@ -81,7 +68,6 @@ export function IssueCard({
 				)}
 			>
 				<div className="flex items-start gap-2">
-					<TypeMark type={issue.type} />
 					<span className="min-w-0 flex-1 font-medium">
 						<span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
 							#{issue.number}

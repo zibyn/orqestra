@@ -541,38 +541,10 @@ describe.skipIf(!url)(
 
 			it("is told the Brief, the Issue's Conversation and its own place among the Members", async () => {
 				const { workspaceId, issueId, threadId } = await fixture();
-				const type = await workspaces.createIssueType(
-					"user",
-					userId,
-					workspaceId,
-					{
-						name: "Research",
-					},
-				);
-				const field = await workspaces.createField(
-					"user",
-					userId,
-					workspaceId,
-					{
-						key: "source",
-						name: "Source",
-						type: "text",
-					},
-				);
-				await workspaces.attachField(
-					"user",
-					userId,
-					workspaceId,
-					type.id,
-					field.id,
-					{ required: true },
-				);
 				await workspaces.updateIssue("user", userId, workspaceId, issueId, {
-					typeId: type.id,
 					title: "Write the intro",
 					body: "Cover the background.",
 					status: "doing",
-					fields: { source: "arXiv" },
 				});
 				let prompt = "";
 				script({
@@ -589,12 +561,11 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("Goal: reproduce the result.");
 				expect(prompt).toContain("Write the intro");
 				expect(prompt).toContain("Cover the background.");
-				expect(prompt).toContain("Research");
 				expect(prompt).toContain("Status: doing");
+				expect(prompt).not.toContain("Type:");
+				expect(prompt).not.toContain("Fields:");
 				expect(prompt).not.toContain("Priority:");
 				expect(prompt).not.toContain("Due:");
-				expect(prompt).toContain("Source");
-				expect(prompt).toContain("arXiv");
 				expect(prompt).toContain("Faux");
 				expect(prompt).toContain("editor");
 				expect(prompt).toContain("Ada");
@@ -627,7 +598,6 @@ describe.skipIf(!url)(
 				const editor = await offeredTo("editor");
 				expect(editor).toEqual(
 					expect.arrayContaining([
-						"issue_schema",
 						"issue_read",
 						"issue_create",
 						"issue_update",
@@ -640,12 +610,12 @@ describe.skipIf(!url)(
 						"workspace_brief",
 					]),
 				);
+				expect(editor).not.toContain("issue_schema");
 
 				const viewer = await offeredTo("viewer");
-				expect(viewer).toEqual(
-					expect.arrayContaining(["issue_schema", "issue_read"]),
-				);
+				expect(viewer).toEqual(expect.arrayContaining(["issue_read"]));
 				for (const write of [
+					"issue_schema",
 					"issue_create",
 					"issue_update",
 					"issue_participant_add",
@@ -688,44 +658,16 @@ describe.skipIf(!url)(
 					.map((content) => (content.type === "text" ? content.text : ""))
 					.join("");
 
-			it("creates and updates an Issue through a custom Type, its Fields and the fixed Statuses", async () => {
+			it("creates and updates an Issue with title, body and the fixed Statuses", async () => {
 				const { workspaceId, threadId } = await fixture();
-				const type = await workspaces.createIssueType(
-					"user",
-					userId,
-					workspaceId,
-					{
-						name: "Research",
-					},
-				);
-				const field = await workspaces.createField(
-					"user",
-					userId,
-					workspaceId,
-					{
-						key: "source",
-						name: "Source",
-						type: "text",
-					},
-				);
-				await workspaces.attachField(
-					"user",
-					userId,
-					workspaceId,
-					type.id,
-					field.id,
-					{ required: true },
-				);
 
 				const created = await useTools(threadId, [
 					[
 						"issue_create",
 						{
-							typeId: type.id,
 							title: "Summarize the paper",
 							body: "One page.",
 							status: "doing",
-							fields: { source: "arXiv" },
 						},
 					],
 				]);
@@ -743,7 +685,7 @@ describe.skipIf(!url)(
 						"issue_update",
 						{
 							issueId,
-							fields: { source: "bioRxiv" },
+							body: "Done page.",
 							status: "done",
 						},
 					],
@@ -758,12 +700,11 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.type.id).toBe(type.id);
+				expect(view).not.toHaveProperty("type");
+				expect(view).not.toHaveProperty("fields");
 				expect(view.issue.title).toBe("Summarize the paper");
+				expect(view.issue.body).toBe("Done page.");
 				expect(view.issue.status).toBe("done");
-				expect(view.fields.find((f) => f.key === "source")?.value).toBe(
-					"bioRxiv",
-				);
 
 				await workspaces.changeStatus(
 					"user",
@@ -788,46 +729,6 @@ describe.skipIf(!url)(
 					(await workspaces.getIssue("user", userId, workspaceId, issueId))
 						.issue.status,
 				).toBe("canceled");
-			});
-
-			it("shows the Types and Fields the form accepts, without custom Statuses", async () => {
-				const { workspaceId, threadId } = await fixture();
-				const type = await workspaces.createIssueType(
-					"user",
-					userId,
-					workspaceId,
-					{
-						name: "Decision",
-					},
-				);
-				const field = await workspaces.createField(
-					"user",
-					userId,
-					workspaceId,
-					{
-						key: "outcome",
-						name: "Outcome",
-						type: "select",
-						options: [{ id: "accepted", label: "Accepted" }],
-					},
-				);
-				await workspaces.attachField(
-					"user",
-					userId,
-					workspaceId,
-					type.id,
-					field.id,
-					{ required: true },
-				);
-
-				const results = await useTools(threadId, [["issue_schema", {}]]);
-				const schema = toolText(results[0] as ToolResultMessage);
-				expect(schema).toContain('"Decision"');
-				expect(schema).toContain('"outcome"');
-				expect(schema).toContain('"required": true');
-				expect(schema).toContain('"accepted"');
-				expect(schema).not.toContain('"statuses"');
-				expect(schema).not.toContain('"Review"');
 			});
 
 			it("adds and removes Issue Participants, and assigns the Issue to an Agent", async () => {

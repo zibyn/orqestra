@@ -120,19 +120,11 @@ function app(user: User | null) {
 	};
 }
 
-/** A Workspace with Ada as Owner and its default Issue Types. */
+/** A Workspace with Ada as Owner. */
 async function workspace(call: ReturnType<typeof app>) {
 	const workspaceId = (await call("POST", "/api/workspaces", { name: "Paper" }))
 		.body.id as string;
-	const types = (
-		await call("GET", `/api/workspaces/${workspaceId}/issue-types`)
-	).body as { id: string; name: string; isDefault: boolean }[];
-	return {
-		workspaceId,
-		types,
-		task: types.find((t) => t.isDefault) as { id: string },
-		bug: types.find((t) => t.name === "Bug") as { id: string },
-	};
+	return { workspaceId };
 }
 
 describe.skipIf(!url)("Issues through the api", () => {
@@ -146,6 +138,71 @@ describe.skipIf(!url)("Issues through the api", () => {
 			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 		);
 		await seedGeneralAgent(db);
+	});
+
+	it("has no Issue Type or Field endpoints and creates Issues without Type or Fields", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const workspaceId = (
+			await call("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
+		const typeId = "00000000-0000-0000-0000-000000000000";
+		for (const [method, path, body] of [
+			["GET", `/api/workspaces/${workspaceId}/issue-types`],
+			["POST", `/api/workspaces/${workspaceId}/issue-types`, { name: "Task" }],
+			[
+				"PATCH",
+				`/api/workspaces/${workspaceId}/issue-types/${typeId}`,
+				{ name: "Renamed" },
+			],
+			["DELETE", `/api/workspaces/${workspaceId}/issue-types/${typeId}`],
+			["GET", `/api/workspaces/${workspaceId}/issue-types/${typeId}/fields`],
+			[
+				"POST",
+				`/api/workspaces/${workspaceId}/issue-types/${typeId}/fields`,
+				{ fieldId: typeId },
+			],
+			[
+				"DELETE",
+				`/api/workspaces/${workspaceId}/issue-types/${typeId}/fields/${typeId}`,
+			],
+			["GET", `/api/workspaces/${workspaceId}/fields`],
+			[
+				"POST",
+				`/api/workspaces/${workspaceId}/fields`,
+				{ key: "notes", name: "Notes", type: "text" },
+			],
+			[
+				"PATCH",
+				`/api/workspaces/${workspaceId}/fields/${typeId}`,
+				{ name: "Renamed" },
+			],
+			["DELETE", `/api/workspaces/${workspaceId}/fields/${typeId}`],
+		] as const)
+			expect(await call(method, path, body), `${method} ${path}`).toMatchObject(
+				{ status: 404 },
+			);
+
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Lean",
+				body: "Just the essentials",
+			},
+		);
+		expect(created.status).toBe(200);
+		expect(created.body.issue).toMatchObject({
+			title: "Lean",
+			body: "Just the essentials",
+			status: "todo",
+		});
+		for (const key of ["typeId", "type", "fields"])
+			expect(created.body).not.toHaveProperty(key);
+		expect(created.body.issue).not.toHaveProperty("typeId");
+		const listed = await call("GET", `/api/workspaces/${workspaceId}/issues`);
+		expect(listed.body.issues[0]).not.toHaveProperty("type");
+		expect(listed.body.issues[0]).not.toHaveProperty("typeId");
 	});
 
 	it("uses fixed Issue Statuses and has no Status or Template endpoints", async () => {
@@ -268,127 +325,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 			expect(await call(method, path, body), `${method} ${path}`).toMatchObject(
 				{ status: 404 },
 			);
-	});
-
-	it("manages Issue Types and Fields, refusing to strand stored values", async () => {
-		await addUser(ada);
-		const call = app(ada);
-		const { workspaceId, task, bug } = await workspace(call);
-
-		const decision = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issue-types`,
-			{ name: "Decision", icon: "gavel", color: "#111111", isDefault: true },
-		);
-		expect(decision.status).toBe(200);
-		const decisionId = decision.body.id as string;
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issue-types`)).body,
-		).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ id: decisionId, isDefault: true }),
-				expect.objectContaining({ id: task.id, isDefault: false }),
-			]),
-		);
-		// the old non-default Types may go; the last one may not
-		expect(
-			(
-				await call(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/issue-types/${task.id}`,
-				)
-			).status,
-		).toBe(200);
-		expect(
-			(
-				await call(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/issue-types/${bug.id}`,
-				)
-			).status,
-		).toBe(200);
-		const feature = (
-			await call("GET", `/api/workspaces/${workspaceId}/issue-types`)
-		).body as { id: string; name: string }[];
-		const featureId = feature.find((type) => type.name === "Feature")?.id;
-		expect(
-			(
-				await call(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/issue-types/${featureId}`,
-				)
-			).status,
-		).toBe(200);
-		expect(
-			await call(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/issue-types/${decisionId}`,
-			),
-		).toEqual({
-			status: 422,
-			body: { errors: { typeId: { code: "last_issue_type" } } },
-		});
-
-		const field = await call("POST", `/api/workspaces/${workspaceId}/fields`, {
-			key: "impact",
-			name: "Impact",
-			type: "text",
-		});
-		const fieldId = field.body.id as string;
-		await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issue-types/${decisionId}/fields`,
-			{ fieldId, required: true },
-		);
-		const issueId = (
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Decide",
-				fields: { impact: "high" },
-			})
-		).body.issue.id as string;
-
-		// a Field with values keeps its type and cannot be deleted
-		expect(
-			await call("PATCH", `/api/workspaces/${workspaceId}/fields/${fieldId}`, {
-				type: "number",
-			}),
-		).toEqual({
-			status: 409,
-			body: { errors: { type: { code: "field_in_use" } } },
-		});
-		expect(
-			await call("DELETE", `/api/workspaces/${workspaceId}/fields/${fieldId}`),
-		).toEqual({
-			status: 409,
-			body: { errors: { fieldId: { code: "field_in_use" } } },
-		});
-		// detaching hides the value without deleting it
-		expect(
-			(
-				await call(
-					"DELETE",
-					`/api/workspaces/${workspaceId}/issue-types/${decisionId}/fields/${fieldId}`,
-				)
-			).status,
-		).toBe(200);
-		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
-				.body.fields,
-		).toEqual([]);
-		// a Type used by an Issue may not be deleted
-		await call("POST", `/api/workspaces/${workspaceId}/issue-types`, {
-			name: "Decision 2",
-			isDefault: true,
-		});
-		expect(
-			await call(
-				"DELETE",
-				`/api/workspaces/${workspaceId}/issue-types/${decisionId}`,
-			),
-		).toEqual({
-			status: 409,
-			body: { errors: { typeId: { code: "issue_type_in_use" } } },
-		});
 	});
 
 	it("adds Issue Participants, links URLs, and assigns an Agent with a Thread", async () => {
@@ -574,27 +510,10 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toMatchObject({ issues: [expect.objectContaining({ number: 1 })] });
 	});
 
-	it("creates an Issue with its Type, Status and custom Fields, and reads it back", async () => {
+	it("creates an Issue with title, body and Status, and reads it back", async () => {
 		await addUser(ada);
 		const call = app(ada);
-		const { workspaceId, task } = await workspace(call);
-		const field = await call("POST", `/api/workspaces/${workspaceId}/fields`, {
-			key: "severity",
-			name: "Severity",
-			type: "select",
-			options: [
-				{ id: "low", label: "Low" },
-				{ id: "high", label: "High" },
-			],
-		});
-		expect(field.status).toBe(200);
-		expect(
-			await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issue-types/${task.id}/fields`,
-				{ fieldId: field.body.id, required: true, position: 0 },
-			),
-		).toMatchObject({ status: 200, body: { required: true } });
+		const { workspaceId } = await workspace(call);
 
 		const created = await call(
 			"POST",
@@ -602,7 +521,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			{
 				title: "Fix the paper",
 				body: "A body",
-				fields: { severity: "high" },
+				status: "todo",
 			},
 		);
 		expect(created.status).toBe(200);
@@ -614,26 +533,15 @@ describe.skipIf(!url)("Issues through the api", () => {
 				workspaceId,
 				title: "Fix the paper",
 				body: "A body",
-				typeId: task.id,
 				status: "todo",
 				createdByKind: "user",
 				createdById: "ada",
 			},
-			type: { id: task.id, name: "Task" },
 			participants: [
 				expect.objectContaining({
 					actorKind: "user",
 					actorId: "ada",
 					name: "Ada",
-				}),
-			],
-			fields: [
-				expect.objectContaining({
-					key: "severity",
-					name: "Severity",
-					type: "select",
-					required: true,
-					value: "high",
 				}),
 			],
 			links: [],
@@ -642,7 +550,10 @@ describe.skipIf(!url)("Issues through the api", () => {
 				expect.objectContaining({ kind: "issue_participant_added" }),
 			],
 		});
-		// the list shows the Issue with its Type and fixed Status
+		expect(created.body.issue).not.toHaveProperty("typeId");
+		expect(created.body).not.toHaveProperty("type");
+		expect(created.body).not.toHaveProperty("fields");
+		// the list shows the Issue with its fixed Status and no Type
 		expect(await call("GET", `/api/workspaces/${workspaceId}/issues`)).toEqual({
 			status: 200,
 			body: {
@@ -650,12 +561,15 @@ describe.skipIf(!url)("Issues through the api", () => {
 					expect.objectContaining({
 						id: issueId,
 						title: "Fix the paper",
-						type: expect.objectContaining({ id: task.id, name: "Task" }),
 						status: "todo",
 					}),
 				],
 			},
 		});
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues`)).body
+				.issues[0],
+		).not.toHaveProperty("type");
 		// filtering by Status matches the fixed value
 		await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
 			status: "done",
@@ -668,62 +582,27 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=todo`))
 				.body.issues,
 		).toEqual([]);
-		// filtering by another Type leaves it out
-		expect(
-			(
-				await call(
-					"GET",
-					`/api/workspaces/${workspaceId}/issues?typeId=${(await workspace(call)).bug.id}`,
-				)
-			).body,
-		).toMatchObject({ issues: [] });
 
 		// the detail is the same read
 		expect(
 			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
 				.body,
-		).toMatchObject({ issue: { id: issueId }, fields: [{ key: "severity" }] });
+		).toMatchObject({ issue: { id: issueId } });
+		const detail = await call(
+			"GET",
+			`/api/workspaces/${workspaceId}/issues/${issueId}`,
+		);
+		expect(detail.body).not.toHaveProperty("type");
+		expect(detail.body).not.toHaveProperty("fields");
 
-		// required, unknown and invalid custom values are refused
-		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Missing field",
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { severity: { code: "field_required" } } },
-		});
-		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Unknown field",
-				fields: { priority: 1 },
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { priority: { code: "field_not_on_type" } } },
-		});
-		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Bad option",
-				fields: { severity: "nope" },
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { severity: { code: "field_invalid" } } },
-		});
-
-		// a PATCH merges Field values
 		const patched = await call(
 			"PATCH",
 			`/api/workspaces/${workspaceId}/issues/${issueId}`,
-			{ fields: { severity: "low" }, title: "Fix the paper v2" },
+			{ title: "Fix the paper v2" },
 		);
 		expect(patched).toMatchObject({
 			status: 200,
-			body: {
-				issue: { title: "Fix the paper v2" },
-				fields: [{ key: "severity", value: "low" }],
-			},
+			body: { issue: { title: "Fix the paper v2" } },
 		});
 
 		// only the creator or the Owner may delete
@@ -975,10 +854,9 @@ describe.skipIf(!url)("Issues through the api", () => {
 	it("keeps Issue payloads flat and ignores removed parent inputs", async () => {
 		await addUser(ada);
 		const call = app(ada);
-		const { workspaceId, task, bug } = await workspace(call);
+		const { workspaceId } = await workspace(call);
 		const parent = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 			title: "Parent",
-			typeId: bug.id,
 			status: "done",
 		});
 		const parentId = parent.body.issue.id as string;
@@ -988,7 +866,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 		expect(child.status).toBe(200);
 		expect(child.body.issue).not.toHaveProperty("parentId");
-		expect(child.body.issue.typeId).toBe(task.id);
+		expect(child.body.issue).not.toHaveProperty("typeId");
 		expect(child.body.issue.status).toBe("todo");
 		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
 			expect(child.body.issue).not.toHaveProperty(key);

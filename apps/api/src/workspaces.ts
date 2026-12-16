@@ -85,7 +85,6 @@ export const workspaceRoutes = (
 				body: z.object({
 					name: z.string().trim().min(1).max(100),
 					description: z.string().max(500).optional(),
-					locale: z.enum(["zh", "en"]).optional(),
 				}),
 			},
 		)

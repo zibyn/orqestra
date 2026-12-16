@@ -165,12 +165,11 @@ function CreateWorkspaceDialog({
 		onSubmit: async ({ value, formApi }) => {
 			const name = value.name.trim();
 			const description = value.description.trim();
-			const locale = getLocale() === "en" ? "en" : "zh";
 			let created: { id: string };
 			try {
 				created = await ok(
 					api().api.workspaces.post(
-						description ? { name, description, locale } : { name, locale },
+						description ? { name, description } : { name },
 					),
 				);
 			} catch (e) {

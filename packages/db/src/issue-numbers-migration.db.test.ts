@@ -36,7 +36,6 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 	let workspaceA: string;
 	let workspaceB: string;
 	let workspaceEmpty: string;
-	let typeA: string;
 
 	const aEarly = "00000000-0000-0000-0000-000000000009";
 	const aMidLow = "00000000-0000-0000-0000-000000000002";
@@ -88,7 +87,6 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 		};
 		const alpha = await statusType(workspaceA);
 		const beta = await statusType(workspaceB);
-		typeA = alpha.typeId;
 
 		const addIssue = (
 			id: string,
@@ -206,9 +204,9 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 		await expect(
 			client.query(
 				`insert into issue
-				 (workspace_id, number, type_id, title, created_by_kind, created_by_id)
-				 values ($1, 1, $2, 'Duplicate', 'user', 'user-1')`,
-				[workspaceA, typeA],
+				 (workspace_id, number, title, created_by_kind, created_by_id)
+				 values ($1, 1, 'Duplicate', 'user', 'user-1')`,
+				[workspaceA],
 			),
 		).rejects.toMatchObject({ code: "23505" });
 	});

@@ -1,9 +1,8 @@
 import { BotIcon, PlusIcon, XIcon } from "lucide-react";
-import { Fragment, useState } from "react";
+import { useState } from "react";
 import { AgentStatusBadge } from "#/components/AgentStatusBadge";
-import { IssueFieldInputs } from "#/components/IssueForm";
 import { Links } from "#/components/Links";
-import { Alert, AlertDescription, AlertTitle } from "#/components/ui/alert";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
@@ -38,17 +37,13 @@ import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueAgentStatus,
 	type IssueDetail,
-	type IssueFieldValue,
 	type IssueStatus,
-	type IssueType,
 	issueStatuses,
 	memberLabel,
 	statusLabels,
-	type TypeField,
-	typeLabel,
 	type WorkspaceMember,
 } from "#/lib/issues";
-import { type ActorKind, memberName, threadTime } from "#/lib/threads";
+import { memberName, threadTime } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -92,66 +87,15 @@ function people(
 	}));
 }
 
-/** A custom Field's stored value as the reader sees it, with select and person values shown by name. */
-function fieldText(
-	field: IssueFieldValue,
-	members: WorkspaceMember[],
-	locale: string,
-): string {
-	const value = field.value;
-	if (field.type === "checkbox")
-		return value === true ? m.issue_field_yes() : m.issue_field_no();
-	if (
-		value === null ||
-		value === undefined ||
-		value === "" ||
-		(Array.isArray(value) && value.length === 0)
-	)
-		return m.issue_field_none();
-	if (field.type === "multi_select")
-		return (Array.isArray(value) ? value : [])
-			.map(
-				(id) => field.options.find((option) => option.id === id)?.label ?? id,
-			)
-			.join(", ");
-	if (field.type === "select")
-		return (
-			field.options.find((option) => option.id === value)?.label ??
-			String(value)
-		);
-	if (field.type === "date")
-		// a date Field is a calendar day, not an instant: draw it in UTC so every zone shows that day
-		return new Date(value as string).toLocaleDateString(locale, {
-			dateStyle: "medium",
-			timeZone: "UTC",
-		});
-	if (field.type === "person") {
-		const person = value as {
-			actorKind?: ActorKind | null;
-			actorId?: string | null;
-		};
-		return (
-			memberName(members, person.actorKind ?? null, person.actorId ?? null) ||
-			m.issue_unknown()
-		);
-	}
-	return String(value);
-}
-
-/** The Properties rail: compact controls that save on change, People, custom Fields and Links. */
+/** The Properties rail: compact controls that save on change, People and Links. */
 export function IssueProperties({
 	detail,
 	members,
 	agent,
-	types,
-	fields,
 	canWrite,
 	draft,
 	onChange,
-	onFieldChange,
 	fieldError,
-	fieldsError,
-	missingFields,
 	agentStatus,
 	agentBusy,
 	agentError,
@@ -164,15 +108,10 @@ export function IssueProperties({
 	detail: IssueDetail;
 	members: WorkspaceMember[];
 	agent: AgentSummary;
-	types: IssueType[];
-	fields: TypeField[];
 	canWrite: boolean;
 	draft: IssueDraft;
 	onChange: (patch: Partial<IssueDraft>) => void;
-	onFieldChange: (key: string, value: unknown) => void;
 	fieldError: string;
-	fieldsError: string;
-	missingFields: TypeField[];
 	agentStatus: IssueAgentStatus;
 	agentBusy: boolean;
 	agentError: string;
@@ -266,43 +205,6 @@ export function IssueProperties({
 						</Select>
 					) : (
 						<Badge variant="outline">{statusLabels[issue.status]()}</Badge>
-					)}
-				</Field>
-				<Field orientation="horizontal" className="gap-2">
-					<FieldLabel
-						htmlFor={canWrite ? "issue-property-type" : undefined}
-						className="w-16 shrink-0 flex-none! text-muted-foreground"
-					>
-						{m.issue_type()}
-					</FieldLabel>
-					{canWrite ? (
-						<Select
-							items={types.map((type) => ({
-								value: type.id,
-								label: typeLabel(type),
-							}))}
-							value={draft.typeId || null}
-							onValueChange={(value) => value && onChange({ typeId: value })}
-						>
-							<SelectTrigger
-								id="issue-property-type"
-								size="sm"
-								className="min-w-0 flex-1"
-							>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectGroup>
-									{types.map((type) => (
-										<SelectItem key={type.id} value={type.id}>
-											{typeLabel(type)}
-										</SelectItem>
-									))}
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-					) : (
-						typeLabel(detail.type)
 					)}
 				</Field>
 				<Field orientation="horizontal" className="gap-2">
@@ -500,58 +402,6 @@ export function IssueProperties({
 					</ul>
 				)}
 			</FieldSet>
-			{(canWrite ? fields.length > 0 : detail.fields.length > 0) ||
-			fieldsError ||
-			missingFields.length > 0 ? (
-				<>
-					<Separator />
-					<div className="flex flex-col gap-2">
-						<h3 className="text-sm font-medium">{m.issue_fields()}</h3>
-						{canWrite ? (
-							<IssueFieldInputs
-								compact
-								fields={fields}
-								values={draft.fields}
-								members={members}
-								onChange={onFieldChange}
-							/>
-						) : (
-							<dl className="grid grid-cols-[minmax(4rem,auto)_1fr] gap-x-4 gap-y-2 text-sm">
-								{detail.fields.map((field) => (
-									<Fragment key={field.id}>
-										<dt className="text-muted-foreground">
-											{field.name}
-											{field.required && (
-												<span className="text-destructive"> *</span>
-											)}
-										</dt>
-										<dd className="min-w-0 break-words">
-											{fieldText(field, members, locale)}
-										</dd>
-									</Fragment>
-								))}
-							</dl>
-						)}
-						{fieldsError && (
-							<Alert variant="destructive">
-								<AlertDescription>{fieldsError}</AlertDescription>
-							</Alert>
-						)}
-						{missingFields.length > 0 && (
-							<Alert variant="destructive">
-								<AlertTitle>{m.issue_change_type_required()}</AlertTitle>
-								<AlertDescription>
-									<ul className="list-inside list-disc">
-										{missingFields.map((field) => (
-											<li key={field.id}>{field.name}</li>
-										))}
-									</ul>
-								</AlertDescription>
-							</Alert>
-						)}
-					</div>
-				</>
-			) : null}
 			<Links
 				workspaceId={issue.workspaceId}
 				issueId={issue.id}
