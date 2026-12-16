@@ -120,10 +120,14 @@ export const github: WorkSource = {
 			copy: ["/api/github/webhook"],
 		},
 		{
+			text: "Under Post installation, set this as its Setup URL (tick Redirect on update to record repository changes too): when the app is installed, GitHub sends its Installation ID here and Orqestra records it.",
+			copy: ["/api/github/setup"],
+		},
+		{
 			text: "Under repository permissions give Issues and Pull requests read and write, Metadata read, and Contents read (read and write lets the Agent push branches); subscribe to the events Issues, Issue comment, Pull request review and Pull request review comment.",
 		},
 		{
-			text: "Create it, generate a private key and a client secret, then install it on that account and pick the repositories.",
+			text: "Create it, generate a private key and a client secret, enter them below and save, then install it on that account and pick the repositories.",
 		},
 	],
 	install: {
@@ -140,12 +144,6 @@ export const github: WorkSource = {
 				label: "Private key",
 				hint: "The whole .pem file you generated.",
 				secret: true,
-			},
-			{
-				name: "installationId",
-				label: "Installation ID",
-				hint: "The number at the end of the installation's URL: …/settings/installations/<id>.",
-				secret: false,
 			},
 			{ name: "webhookSecret", label: "Webhook secret", secret: true },
 			{ name: "clientId", label: "Client ID", secret: false },
@@ -164,6 +162,19 @@ export const github: WorkSource = {
 				optional: true,
 			},
 		],
+		// the Admin does not enter the installation: GitHub's Setup URL sends its id here when the app is installed or updated
+		installationField: "installationId",
+		registration(query) {
+			const action = query.get("setup_action");
+			const id = query.get("installation_id");
+			return (action === "install" || action === "update") &&
+				id &&
+				/^\d+$/.test(id)
+				? id
+				: undefined;
+		},
+		// another App's id has installations of its own
+		appFields: ["appId"],
 
 		// an installation access token lasts an hour
 		async token(credentials, fetch) {

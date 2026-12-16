@@ -15,6 +15,7 @@ import {
 	linkedAccounts,
 	linkedBy,
 	queueEvent,
+	registerInstallation,
 	saveCredentials,
 	setAccountAgent,
 	setEnabled,
@@ -135,6 +136,25 @@ export const integrationRoutes = (
 					return redirect(
 						error
 							? `/console/${source.kind}?error=${error}`
+							: `/console/${source.kind}`,
+						302,
+					);
+				}),
+		)
+		.use(
+			ofKind()
+				// the Integration's own setup callback (GitHub's Setup URL): the Admin installing the app is sent back here with its
+				// Installation ID, which is recorded against the fields they saved
+				.get("/setup", async ({ source, user, request, redirect }) => {
+					if (!user?.admin) return adminOnly({ user });
+					const error = await registerInstallation(
+						source,
+						new URL(request.url).searchParams,
+						{ fetch },
+					);
+					return redirect(
+						error
+							? `/console/${source.kind}?error=setup_${error}`
 							: `/console/${source.kind}`,
 						302,
 					);

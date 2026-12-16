@@ -21,12 +21,17 @@ const { createPostgresBackend, Queue } = await import("bullmq");
 const {
 	GrantRefused,
 	accessToken,
+	auth,
 	installationStatus,
+	installedIn,
 	keepMcpServers,
+	registerInstallation,
+	saveCredentials,
 	serveTokenRefresh,
 } = await import("./installation.ts");
 const { linear: source } = await import("./linear/index.ts");
-const { fakeLinear } = await import("./testing.ts");
+const { github } = await import("./github/index.ts");
+const { fakeGitHub, fakeLinear } = await import("./testing.ts");
 
 async function waitFor<T>(read: () => T | Promise<T>, ok: (v: T) => boolean) {
 	for (let i = 0; i < 200; i++) {
@@ -280,6 +285,61 @@ describe.skipIf(!url)(
 		});
 	},
 );
+
+describe.skipIf(!url)("registering a GitHub App's installation", () => {
+	const reset = () =>
+		db.execute(sql`truncate integration_installation, mcp_server cascade`);
+	beforeEach(reset);
+	afterAll(reset);
+
+	const query = (params: Record<string, string>) => new URLSearchParams(params);
+
+	it("saves the app's fields before the installation, records the one GitHub's Setup URL reports, and forgets it when the App ID changes", async () => {
+		const gh = fakeGitHub();
+		const { installationId: _, ...fields } = gh.credentials;
+		expect(await saveCredentials(github, fields, { fetch: gh.fetch })).toEqual({
+			errors: {},
+		});
+		// not installed until GitHub sends the installation back
+		expect(await installedIn(github)).toBeNull();
+		expect(await auth(github, { fetch: gh.fetch })).toBeUndefined();
+		expect(
+			await registerInstallation(github, query({ setup_action: "install" }), {
+				fetch: gh.fetch,
+			}),
+		).toBe("invalid");
+		expect(
+			await registerInstallation(
+				github,
+				query({ setup_action: "install", installation_id: "678" }),
+				{ fetch: gh.fetch },
+			),
+		).toBeUndefined();
+		expect(await installedIn(github)).toBe("acme");
+		expect((await auth(github, { fetch: gh.fetch }))?.token).toMatch(/^ghs_/);
+
+		// saving another field keeps the installation
+		expect(
+			await saveCredentials(
+				github,
+				{ ...fields, label: "Other" },
+				{ fetch: gh.fetch },
+			),
+		).toEqual({ errors: {} });
+		expect(await installedIn(github)).toBe("acme");
+
+		// a different App's id forgets it, until that App's installation is registered
+		expect(
+			await saveCredentials(
+				github,
+				{ ...fields, appId: "54321" },
+				{ fetch: gh.fetch },
+			),
+		).toEqual({ errors: {} });
+		expect(await installedIn(github)).toBeNull();
+		expect(await auth(github, { fetch: gh.fetch })).toBeUndefined();
+	});
+});
 
 describe.skipIf(!url)(
 	"keeping the Integrations' MCP Servers at the api's start",

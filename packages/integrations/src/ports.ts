@@ -249,6 +249,16 @@ export type CredentialsInstall = {
 	}[];
 	/** The fields that are the app's OAuth client, which people authorize as themselves through; omitted: `clientId` and `clientSecret`. */
 	oauthClient?: { id: string; secret: string };
+	/**
+	 * The credentials field the app's installation is kept in (GitHub's `installationId`), which the Admin does not enter: the
+	 * Integration reports it to its setup callback (`registration`). Until it is set the other fields are saved but the app is not
+	 * installed, and saving different values for `appFields` forgets it, so the new app registers its installation in turn.
+	 */
+	installationField?: string;
+	/** What the Integration's setup callback reports for `installationField`: its value, or undefined for a callback it does not take. */
+	registration?(query: Pick<URLSearchParams, "get">): string | undefined;
+	/** Fields that identify the app (GitHub: `appId`): a save that changes one forgets the installation `registration` recorded. */
+	appFields?: readonly string[];
 	/** An access token traded for the credentials, cached until `expiresAt` (ms since the epoch); none for a source that needs no token. */
 	token?(
 		credentials: Credentials,

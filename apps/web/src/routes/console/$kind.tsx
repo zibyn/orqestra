@@ -1,6 +1,6 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 import { createFileRoute, notFound, useRouter } from "@tanstack/react-router";
-import { CheckCircle2Icon } from "lucide-react";
+import { CheckCircle2Icon, TriangleAlertIcon } from "lucide-react";
 import { z } from "zod";
 import { ConsolePage } from "#/components/ConsolePage";
 import { IntegrationSetup, translated } from "#/components/IntegrationSetup";
@@ -22,6 +22,9 @@ import { m } from "#/paraglide/messages";
 
 // An Integration whose app installs by the credentials it gave the Admin (Feishu, WeCom, GitHub, email); Linear has its own page
 export const Route = createFileRoute("/console/$kind")({
+	// where the api sends the Admin back from an Integration's setup callback (GitHub's Setup URL)
+	validateSearch: (search): { error?: string } =>
+		typeof search.error === "string" ? { error: search.error } : {},
 	loader: async ({ params }) => {
 		const { data, error } = await api()
 			.api({ kind: params.kind })
@@ -34,6 +37,12 @@ export const Route = createFileRoute("/console/$kind")({
 	component: Integration,
 });
 
+const setupErrors: Record<string, () => string> = {
+	setup_invalid: m.integration_setup_invalid,
+	setup_credentials_missing: m.integration_setup_credentials_missing,
+	setup_failed: m.integration_setup_failed,
+};
+
 /**
  * Orqestra's app in an Integration: how to set it up there, what the Admin enters, secrets write-only, the workspace they connect to,
  * and whether it is enabled.
@@ -42,6 +51,7 @@ function Integration() {
 	const { kind } = Route.useParams();
 	const { name, fields, installation, enabled, accounts, setup } =
 		Route.useLoaderData();
+	const search = Route.useSearch();
 	const router = useRouter();
 	const form = useForm({
 		defaultValues: Object.fromEntries(
@@ -96,6 +106,14 @@ function Integration() {
 						<CheckCircle2Icon />
 						<AlertDescription>
 							{m.linear_connected({ workspace })}
+						</AlertDescription>
+					</Alert>
+				)}
+				{search.error && (
+					<Alert variant="destructive">
+						<TriangleAlertIcon />
+						<AlertDescription>
+							{(setupErrors[search.error] ?? m.integration_setup_failed)()}
 						</AlertDescription>
 					</Alert>
 				)}
