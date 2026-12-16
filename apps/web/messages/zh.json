@@ -195,7 +195,7 @@
   "issue_error_archived": "这个工作空间已归档，为只读。",
   "issue_error_limit": "工作空间已达到议题上限。",
   "issue_error_participant_invalid": "参与者必须是工作空间成员。",
-  "issue_error_invalid_status": "这个状态不属于该工作空间。",
+  "issue_error_invalid_status": "状态必须是 todo、doing、done 或 canceled。",
   "issue_error_agent_not_pickable": "无法指派这个智能体。",
   "issue_error_invalid_link": "链接无效。",
   "board_board": "看板",

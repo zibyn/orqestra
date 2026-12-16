@@ -195,7 +195,7 @@
   "issue_error_archived": "This Workspace is archived and read-only.",
   "issue_error_limit": "This Workspace has reached its Issue limit.",
   "issue_error_participant_invalid": "A Participant must be a Workspace Member.",
-  "issue_error_invalid_status": "The Status does not belong to this Workspace.",
+  "issue_error_invalid_status": "Status must be todo, doing, done or canceled.",
   "issue_error_agent_not_pickable": "That Agent cannot be assigned.",
   "issue_error_invalid_link": "The Link is not valid.",
   "board_board": "Board",
