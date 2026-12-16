@@ -8,7 +8,7 @@ import type {
 	IssueReference,
 	IssueRelation,
 	IssueType,
-	ProjectStatus,
+	WorkspaceStatus,
 } from "./issues";
 
 const type: IssueType = {
@@ -20,7 +20,7 @@ const type: IssueType = {
 	isDefault: true,
 };
 
-const status: ProjectStatus = {
+const status: WorkspaceStatus = {
 	id: "status-todo",
 	name: "Todo",
 	type: "todo",

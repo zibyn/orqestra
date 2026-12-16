@@ -7,10 +7,10 @@ import { api, ok } from "#/lib/api";
 import {
 	type IssueListSummary,
 	issueErrorText,
-	type ProjectMember,
-	type ProjectStatus,
+	type WorkspaceMember,
+	type WorkspaceStatus,
 } from "#/lib/issues";
-import type { IssueDisplayProperty } from "#/lib/project-view";
+import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 /**
@@ -18,7 +18,7 @@ import { m } from "#/paraglide/messages";
  * for keyboard and touch, and scroll horizontally when the screen is narrow.
  */
 export function IssueBoard({
-	projectId,
+	workspaceId,
 	statuses,
 	issues,
 	members,
@@ -27,10 +27,10 @@ export function IssueBoard({
 	onHighlight,
 	canWrite,
 }: {
-	projectId: string;
-	statuses: ProjectStatus[];
+	workspaceId: string;
+	statuses: WorkspaceStatus[];
 	issues: IssueListSummary[];
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	display: IssueDisplayProperty[];
 	highlightedId: string | null;
 	onHighlight: (issueId: string) => void;
@@ -47,7 +47,7 @@ export function IssueBoard({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: projectId })
+					.api.workspaces({ id: workspaceId })
 					.issues({ issueId })
 					.patch({ statusId }),
 			);
@@ -112,7 +112,7 @@ export function IssueBoard({
 										}}
 									>
 										<IssueCard
-											projectId={projectId}
+											workspaceId={workspaceId}
 											issue={issue}
 											members={members}
 											display={display}

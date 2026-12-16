@@ -1,7 +1,7 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { RunHandle } from "@orqestra/conversations";
 import { messageText } from "@orqestra/conversations/shared";
-import { getIssue, listMembers } from "@orqestra/projects";
+import { getIssue, listMembers } from "@orqestra/workspaces";
 
 /** `s` unable to close a block of the Issue prompt early. */
 const inside = (s: string) =>
@@ -12,7 +12,7 @@ const inside = (s: string) =>
 
 const attribute = (s: string) => inside(s).replaceAll('"', "&quot;");
 
-/** The name of a Project actor, as the Members list shows it. */
+/** The name of a Workspace actor, as the Members list shows it. */
 const nameOf = (
 	members: Awaited<ReturnType<typeof listMembers>>,
 	actorKind: string,
@@ -35,19 +35,19 @@ const valueText = (value: unknown): string => {
 };
 
 /**
- * The Issue comment block of a top-level Project Agent's system prompt: the Issue its comment conversation belongs
- * to, the recent messages and Activity, and the Agent's own place in the Project. Empty for a Subagent. The Brief
+ * The Issue comment block of a top-level Workspace Agent's system prompt: the Issue its comment conversation belongs
+ * to, the recent messages and Activity, and the Agent's own place in the Workspace. Empty for a Subagent. The Brief
  * arrives separately, as the Run started.
  */
-export async function projectThreadPrompt(run: RunHandle): Promise<string> {
-	const { project, thread, agentMember } = run;
+export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
+	const { workspace, thread, agentMember } = run;
 	// only the comment conversation's own top-level Agent: a Subagent's transcript is its own, not the Issue's
-	if (!project || !thread || !agentMember || run.isSubagent) return "";
-	const projectId = project.id;
-	const members = await listMembers(projectId);
+	if (!workspace || !thread || !agentMember || run.isSubagent) return "";
+	const workspaceId = workspace.id;
+	const members = await listMembers(workspaceId);
 	// a link removed while the Run started leaves the Issue out, as a deleted one does
 	const issue = run.issue
-		? await getIssue("agent", agentMember.id, projectId, run.issue.id).catch(
+		? await getIssue("agent", agentMember.id, workspaceId, run.issue.id).catch(
 				() => undefined,
 			)
 		: undefined;
@@ -110,12 +110,12 @@ ${
 		nameOf(members, "user", agentMember.sponsorUserId) ??
 		agentMember.sponsorUserId;
 	return `\n\n<conversation>
-You are working in the Issue's comment conversation. Every Project Member can read it, and each message records its User or Agent author.${issueBlock}${
+You are working in the Issue's comment conversation. Every Workspace Member can read it, and each message records its User or Agent author.${issueBlock}${
 		messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""
 	}
 </conversation>
 
 <agent name="${attribute(agentMember.name)}" role="${agentMember.role}" sponsor="${attribute(sponsorName)}">
-You are a Project Member of "${inside(project.name)}", not a delegate of any User. Your role in this Project is ${agentMember.role}: it decides what you may do. Your Sponsor is ${inside(sponsorName)}, whose Connections and Spending Limit this Run uses. Do not use your Sponsor's personal Memory.
+You are a Workspace Member of "${inside(workspace.name)}", not a delegate of any User. Your role in this Workspace is ${agentMember.role}: it decides what you may do. Your Sponsor is ${inside(sponsorName)}, whose Connections and Spending Limit this Run uses. Do not use your Sponsor's personal Memory.
 </agent>`;
 }

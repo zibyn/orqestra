@@ -14,7 +14,7 @@ export type AttentionReason =
 /** One row of the User's Inbox: what happened, where, and whether it was read. */
 export type AttentionItem = {
 	id: string;
-	projectId: string | null;
+	workspaceId: string | null;
 	reason: AttentionReason;
 	subjectKind: "issue" | "message";
 	subjectId: string;
@@ -22,7 +22,7 @@ export type AttentionItem = {
 	messageId: number | null;
 	/** The Issue the Conversation comments on; null when it is not an Issue comment feed. */
 	issueId: string | null;
-	projectName: string | null;
+	workspaceName: string | null;
 	issueNumber: number | null;
 	issueTitle: string | null;
 	conversationTitle: string | null;
@@ -69,10 +69,10 @@ export const myWorkTabs = [
 export const isMyWorkTab = (value: unknown): value is MyWorkTab =>
 	typeof value === "string" && myWorkTabs.some((tab) => tab.value === value);
 
-/** A My Work Issue: the API's Issue summary plus its Project and the roles that put it there. */
+/** A My Work Issue: the API's Issue summary plus its Workspace and the roles that put it there. */
 export type MyWorkIssue = IssueListSummary & {
 	kind: "issue";
-	projectName: string;
+	workspaceName: string;
 	roles: MyWorkTab[];
 };
 

@@ -18,13 +18,13 @@ const january = {
 /** A Usage row: one request, ten input and twenty output tokens, at a cost. */
 const used = (
 	userId: string,
-	project: string | null,
+	workspace: string | null,
 	cost: number,
 	at = "2026-01-05T00:00:00Z",
 ) =>
 	db.insert(schema.usage).values({
 		userId,
-		projectId: project,
+		workspaceId: workspace,
 		agentId: null,
 		agentName: null,
 		provider: "faux",
@@ -39,8 +39,8 @@ const used = (
 		createdAt: new Date(at),
 	});
 
-const rows = (project?: string, user?: string) =>
-	summarizeUsage({ ...january, group: "user", project, user });
+const rows = (workspace?: string, user?: string) =>
+	summarizeUsage({ ...january, group: "user", workspace, user });
 
 describe.skipIf(!url)("summarizeUsage", () => {
 	beforeEach(async () => {
@@ -51,12 +51,12 @@ describe.skipIf(!url)("summarizeUsage", () => {
 		await used("bob", null, 1);
 		await used("bob", p1, 4);
 		await used("bob", p2, 8);
-		// outside the range, and in the same Project
+		// outside the range, and in the same Workspace
 		await used("ada", p1, 99, "2026-02-01T00:00:00Z");
 	});
 	afterAll(() => db.execute(sql`truncate usage cascade`));
 
-	it("returns only the Project's Usage, attributed to the User who ran it", async () => {
+	it("returns only the Workspace's Usage, attributed to the User who ran it", async () => {
 		expect(await rows(p1)).toEqual([
 			{
 				key: "bob",
@@ -93,7 +93,7 @@ describe.skipIf(!url)("summarizeUsage", () => {
 		expect(await rows(undefined, "ada")).toMatchObject([
 			{ key: "ada", requests: 3, cost: 19 },
 		]);
-		// a Project filter and a User filter combine
+		// a Workspace filter and a User filter combine
 		expect(await rows(p1, "ada")).toMatchObject([{ key: "ada", cost: 2 }]);
 	});
 });

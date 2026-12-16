@@ -37,29 +37,29 @@ import {
 	type IssueType,
 	issueErrorText,
 	memberLabel,
-	type ProjectMember,
-	type ProjectStatus,
 	priorityLabels,
+	type WorkspaceMember,
+	type WorkspaceStatus,
 } from "#/lib/issues";
 import {
-	allProjectJumps,
-	type NavigationProject,
+	allWorkspaceJumps,
+	type NavigationWorkspace,
 	navigationActions,
-	type ProjectJump,
-	projectQuickActions,
+	type WorkspaceJump,
+	workspaceQuickActions,
 } from "#/lib/navigation";
 import { m } from "#/paraglide/messages";
 
-/** The Project facts the command menu needs; the Project route supplies them. */
-export type CommandProjectContext = {
-	project: {
+/** The Workspace facts the command menu needs; the Workspace route supplies them. */
+export type CommandWorkspaceContext = {
+	workspace: {
 		id: string;
 		name: string;
 		state: "active" | "archived" | "deleting";
 		myRole: "owner" | "editor" | "viewer";
 	};
-	statuses: ProjectStatus[];
-	members: ProjectMember[];
+	statuses: WorkspaceStatus[];
+	members: WorkspaceMember[];
 	types: IssueType[];
 	canWrite: boolean;
 	openCreateIssue: () => void;
@@ -68,13 +68,13 @@ export type CommandProjectContext = {
 };
 
 type CommandMenuApi = {
-	setProjectContext: (context: CommandProjectContext | null) => void;
+	setWorkspaceContext: (context: CommandWorkspaceContext | null) => void;
 	setOpenIssueId: (issueId: string | null) => void;
 };
 
 const CommandMenuContext = createContext<CommandMenuApi | null>(null);
 
-/** The registration surface the Project route and the Issue overlay use to teach the menu their context. */
+/** The registration surface the Workspace route and the Issue overlay use to teach the menu their context. */
 export function useCommandMenu() {
 	const value = use(CommandMenuContext);
 	if (!value)
@@ -84,19 +84,18 @@ export function useCommandMenu() {
 
 /**
  * Owns the command menu and the shortcuts sheet, and registers `Cmd/Ctrl+K` and `?` for the whole app. The
- * menu reads the current Project and Issue from what the routes register, so the shell stays free of Project
+ * menu reads the current Workspace and Issue from what the routes register, so the shell stays free of Workspace
  * data.
  */
 export function CommandMenuProvider({
 	children,
-	projects,
+	workspaces,
 }: {
 	children: ReactNode;
-	projects: NavigationProject[];
+	workspaces: NavigationWorkspace[];
 }) {
-	const [project, setProjectContext] = useState<CommandProjectContext | null>(
-		null,
-	);
+	const [workspace, setWorkspaceContext] =
+		useState<CommandWorkspaceContext | null>(null);
 	const [openIssueId, setOpenIssueId] = useState<string | null>(null);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -107,7 +106,7 @@ export function CommandMenuProvider({
 		onShortcuts: openShortcuts,
 	});
 	const registration = useMemo(
-		() => ({ setProjectContext, setOpenIssueId }),
+		() => ({ setWorkspaceContext, setOpenIssueId }),
 		[],
 	);
 	return (
@@ -116,8 +115,8 @@ export function CommandMenuProvider({
 			<CommandMenu
 				open={menuOpen}
 				onOpenChange={setMenuOpen}
-				context={project}
-				projects={projects}
+				context={workspace}
+				workspaces={workspaces}
 				openIssueId={openIssueId}
 			/>
 			<ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
@@ -128,11 +127,11 @@ export function CommandMenuProvider({
 type Picker = "status" | "priority" | "assign";
 
 type SearchResults = {
-	projects: { id: string; name: string }[];
+	workspaces: { id: string; name: string }[];
 	issues: {
 		id: string;
-		projectId: string;
-		projectName: string;
+		workspaceId: string;
+		workspaceName: string;
 		number: number;
 		title: string;
 	}[];
@@ -140,7 +139,7 @@ type SearchResults = {
 };
 
 const emptySearch: SearchResults = {
-	projects: [],
+	workspaces: [],
 	issues: [],
 	conversations: [],
 };
@@ -150,7 +149,7 @@ type CommandOption = {
 	label: string;
 	/** Extra words that should match the filter, such as English aliases. */
 	keywords?: string;
-	/** Secondary text shown beside the label, such as the Project name. */
+	/** Secondary text shown beside the label, such as the Workspace name. */
 	meta?: string;
 	metaAsBadge?: boolean;
 	disabled?: boolean;
@@ -170,18 +169,18 @@ const pickerTitle = (picker: Picker) =>
 			? m.command_set_priority()
 			: m.command_assign();
 
-/** The filterable command menu: navigation, Project targets and the highlighted or open Issue's actions. */
+/** The filterable command menu: navigation, Workspace targets and the highlighted or open Issue's actions. */
 function CommandMenu({
 	open,
 	onOpenChange,
 	context,
-	projects,
+	workspaces,
 	openIssueId,
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	context: CommandProjectContext | null;
-	projects: NavigationProject[];
+	context: CommandWorkspaceContext | null;
+	workspaces: NavigationWorkspace[];
 	openIssueId: string | null;
 }) {
 	const navigate = useNavigate();
@@ -249,7 +248,7 @@ function CommandMenu({
 			try {
 				await ok(
 					api()
-						.api.projects({ id: context.project.id })
+						.api.workspaces({ id: context.workspace.id })
 						.issues({ issueId })
 						.patch(patch),
 				);
@@ -270,7 +269,7 @@ function CommandMenu({
 			try {
 				await ok(
 					api()
-						.api.projects({ id: context.project.id })
+						.api.workspaces({ id: context.workspace.id })
 						.issues({ issueId })
 						.assign.post({ agentId, wake: false }),
 				);
@@ -288,7 +287,7 @@ function CommandMenu({
 		const session = sessionRef.current;
 		setError("");
 		try {
-			const url = `${window.location.origin}/projects/${context.project.id}/issues/${issueId}`;
+			const url = `${window.location.origin}/workspaces/${context.workspace.id}/issues/${issueId}`;
 			await navigator.clipboard.writeText(url);
 			close();
 		} catch {
@@ -308,23 +307,23 @@ function CommandMenu({
 		}),
 	);
 
-	const jumpCommands = (jumps: ProjectJump[]): CommandOption[] =>
+	const jumpCommands = (jumps: WorkspaceJump[]): CommandOption[] =>
 		jumps.map((jump) => ({
-			id: `project-${jump.id}`,
+			id: `workspace-${jump.id}`,
 			label: jump.label,
 			keywords: jump.keywords,
 			run: () => {
 				close();
 				void navigate({
-					to: "/projects/$projectId",
-					params: { projectId: jump.projectId },
+					to: "/workspaces/$workspaceId",
+					params: { workspaceId: jump.workspaceId },
 					search: jump.search,
 				});
 			},
 		}));
 
-	const projectCommands: CommandOption[] = context
-		? projectQuickActions(context.project, {
+	const workspaceCommands: CommandOption[] = context
+		? workspaceQuickActions(context.workspace, {
 				canWrite: context.canWrite,
 			}).map((action) =>
 				action.id === "new-issue"
@@ -344,8 +343,8 @@ function CommandMenu({
 							run: () => {
 								close();
 								void navigate({
-									to: "/projects/$projectId",
-									params: { projectId: context.project.id },
+									to: "/workspaces/$workspaceId",
+									params: { workspaceId: context.workspace.id },
 									search: action.search ?? { tab: "settings" },
 								});
 							},
@@ -353,8 +352,8 @@ function CommandMenu({
 			)
 		: [];
 
-	const globalProjectCommands: CommandOption[] =
-		context || query.trim() ? [] : jumpCommands(allProjectJumps(projects));
+	const globalWorkspaceCommands: CommandOption[] =
+		context || query.trim() ? [] : jumpCommands(allWorkspaceJumps(workspaces));
 
 	const issueCommands: CommandOption[] =
 		context && issueId
@@ -423,16 +422,16 @@ function CommandMenu({
 		}));
 	})();
 
-	const searchProjectCommands: CommandOption[] = results.projects.map(
-		(project) => ({
-			id: `search-project-${project.id}`,
-			label: project.name,
-			keywords: `project ${project.name}`,
+	const searchWorkspaceCommands: CommandOption[] = results.workspaces.map(
+		(workspace) => ({
+			id: `search-workspace-${workspace.id}`,
+			label: workspace.name,
+			keywords: `workspace ${workspace.name}`,
 			run: () => {
 				close();
 				void navigate({
-					to: "/projects/$projectId",
-					params: { projectId: project.id },
+					to: "/workspaces/$workspaceId",
+					params: { workspaceId: workspace.id },
 					search: { tab: "overview" },
 				});
 			},
@@ -442,13 +441,13 @@ function CommandMenu({
 	const searchIssueCommands: CommandOption[] = results.issues.map((issue) => ({
 		id: `search-issue-${issue.id}`,
 		label: `#${issue.number} — ${issue.title}`,
-		keywords: `${issue.projectName} #${issue.number} ${issue.title}`,
-		meta: issue.projectName,
+		keywords: `${issue.workspaceName} #${issue.number} ${issue.title}`,
+		meta: issue.workspaceName,
 		run: () => {
 			close();
 			void navigate({
-				to: "/projects/$projectId/issues/$issueId",
-				params: { projectId: issue.projectId, issueId: issue.id },
+				to: "/workspaces/$workspaceId/issues/$issueId",
+				params: { workspaceId: issue.workspaceId, issueId: issue.id },
 			});
 		},
 	}));
@@ -508,9 +507,9 @@ function CommandMenu({
 						options: navigationCommands,
 					},
 					{
-						key: "project",
-						heading: m.command_group_project(),
-						options: projectCommands,
+						key: "workspace",
+						heading: m.command_group_workspace(),
+						options: workspaceCommands,
 					},
 					{
 						key: "issue",
@@ -518,9 +517,9 @@ function CommandMenu({
 						options: issueCommands,
 					},
 					{
-						key: "search-projects",
-						heading: m.command_group_projects(),
-						options: searchProjectCommands,
+						key: "search-workspaces",
+						heading: m.command_group_workspaces(),
+						options: searchWorkspaceCommands,
 					},
 					{
 						key: "search-issues",
@@ -533,9 +532,9 @@ function CommandMenu({
 						options: searchConversationCommands,
 					},
 					{
-						key: "projects",
-						heading: m.command_group_projects(),
-						options: globalProjectCommands,
+						key: "workspaces",
+						heading: m.command_group_workspaces(),
+						options: globalWorkspaceCommands,
 					},
 				]
 	).filter((group) => group.options.length > 0);

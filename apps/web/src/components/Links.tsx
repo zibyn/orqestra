@@ -34,12 +34,12 @@ function linkSchema() {
 
 /** An Issue's Links: a quiet list of URLs, added from one paste field and removed in place. */
 export function Links({
-	projectId,
+	workspaceId,
 	issueId,
 	links,
 	canWrite,
 }: {
-	projectId: string;
+	workspaceId: string;
 	issueId: string;
 	links: IssueLink[];
 	canWrite: boolean;
@@ -57,7 +57,7 @@ export function Links({
 			try {
 				await ok(
 					api()
-						.api.projects({ id: projectId })
+						.api.workspaces({ id: workspaceId })
 						.issues({ issueId })
 						.links.post({ url: normalized }),
 				);
@@ -88,7 +88,7 @@ export function Links({
 		form.setErrorMap({ onSubmit: { fields: {} } });
 		try {
 			await ok(
-				api().api.projects({ id: projectId }).links({ linkId }).delete(),
+				api().api.workspaces({ id: workspaceId }).links({ linkId }).delete(),
 			);
 			await router.invalidate();
 		} catch (e) {

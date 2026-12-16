@@ -20,12 +20,12 @@ import {
 import {
 	type IssuePriority,
 	type IssueType,
-	type ProjectStatus,
 	priorityLabels,
 	statusTypeLabels,
 	typeLabel,
+	type WorkspaceStatus,
 } from "#/lib/issues";
-import type { IssueView } from "#/lib/project-view";
+import type { IssueView } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 const priorities: IssuePriority[] = ["low", "normal", "high", "urgent"];
@@ -42,7 +42,7 @@ export function IssueFilters({
 }: {
 	view: IssueView;
 	types: IssueType[];
-	statuses: ProjectStatus[];
+	statuses: WorkspaceStatus[];
 	onChange: (patch: Partial<IssueView>) => void;
 }) {
 	const [text, setText] = useState(view.q);

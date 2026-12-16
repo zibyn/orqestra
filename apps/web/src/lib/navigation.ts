@@ -1,64 +1,66 @@
 import { m } from "#/paraglide/messages";
 
-/** The Project fields a navigation jump needs. */
-export type NavigationProject = {
+/** The Workspace fields a navigation jump needs. */
+export type NavigationWorkspace = {
 	id: string;
 	name: string;
 };
 
-/** One jump into a Project page, with the search that lands on it. */
-export type ProjectJump = {
+/** One jump into a Workspace page, with the search that lands on it. */
+export type WorkspaceJump = {
 	id: string;
-	projectId: string;
+	workspaceId: string;
 	label: string;
 	keywords: string;
 	search: { tab: "overview" };
 };
 
-/** The single command-menu entry for a Project: it opens the Project Overview. */
-export function projectJump(project: NavigationProject): ProjectJump {
+/** The single command-menu entry for a Workspace: it opens the Workspace Overview. */
+export function workspaceJump(workspace: NavigationWorkspace): WorkspaceJump {
 	return {
-		id: project.id,
-		projectId: project.id,
-		label: project.name,
-		keywords: `${project.name} ${project.id}`,
+		id: workspace.id,
+		workspaceId: workspace.id,
+		label: workspace.name,
+		keywords: `${workspace.name} ${workspace.id}`,
 		search: { tab: "overview" },
 	};
 }
 
-/** Every Project's single entry, for the command menu outside a Project. */
-export function allProjectJumps(projects: NavigationProject[]): ProjectJump[] {
-	return projects.map(projectJump);
+/** Every Workspace's single entry, for the command menu outside a Workspace. */
+export function allWorkspaceJumps(
+	workspaces: NavigationWorkspace[],
+): WorkspaceJump[] {
+	return workspaces.map(workspaceJump);
 }
 
-/** A context action the command menu offers inside a Project. */
-export type ProjectQuickAction = {
-	id: "new-issue" | "project-settings";
+/** A context action the command menu offers inside a Workspace. */
+export type WorkspaceQuickAction = {
+	id: "new-issue" | "workspace-settings";
 	label: string;
 	keywords: string;
-	/** The Project page the action opens; absent for an action the caller runs in place. */
+	/** The Workspace page the action opens; absent for an action the caller runs in place. */
 	search?: { tab: "settings" };
 };
 
-/** The Project's context actions: creating an Issue when the User may write, and opening Settings. */
-export function projectQuickActions(
-	project: NavigationProject,
+/** The Workspace's context actions: creating an Issue when the User may write, and opening Settings. */
+export function workspaceQuickActions(
+	workspace: NavigationWorkspace,
 	{ canWrite }: { canWrite: boolean },
-): ProjectQuickAction[] {
+): WorkspaceQuickAction[] {
 	return [
 		...(canWrite
 			? [
 					{
 						id: "new-issue" as const,
 						label: m.issue_new(),
-						keywords: `${project.name} new issue`,
+						keywords: `${workspace.name} new issue`,
 					},
 				]
 			: []),
 		{
-			id: "project-settings",
-			label: m.command_project_settings(),
-			keywords: `${project.name} settings project`,
+			id: "workspace-settings",
+			label: m.command_workspace_settings(),
+			keywords: `${workspace.name} settings workspace`,
 			search: { tab: "settings" },
 		},
 	];
@@ -73,7 +75,7 @@ export type NavigationAction = {
 		| "/inbox"
 		| "/my-work"
 		| "/agents"
-		| "/projects"
+		| "/workspaces"
 		| "/library"
 		| "/tasks"
 		| "/memory"
@@ -103,10 +105,10 @@ export function navigationActions(): NavigationAction[] {
 			route: "/agents",
 		},
 		{
-			id: "go-projects",
-			label: m.sidebar_all_projects(),
-			keywords: "projects all projects",
-			route: "/projects",
+			id: "go-workspaces",
+			label: m.sidebar_all_workspaces(),
+			keywords: "workspaces all workspaces",
+			route: "/workspaces",
 		},
 		{
 			id: "go-library",

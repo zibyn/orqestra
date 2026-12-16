@@ -2,27 +2,27 @@ import { db } from "@orqestra/db";
 import {
 	conversation,
 	issue,
-	project,
-	projectMember,
 	type RunFailure,
+	workspace,
+	workspaceMember,
 } from "@orqestra/db/schema";
-import { readableProject } from "@orqestra/projects";
+import { readableWorkspace } from "@orqestra/workspaces";
 import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
 /** How an Agent session stands, derived from its Conversation's existing fields. */
 export type AgentRunStatus = "running" | "waiting" | "failed" | "idle";
 
-/** One top-level Project Agent session, as the global Agents page lists it. */
+/** One top-level Workspace Agent session, as the global Agents page lists it. */
 export type AgentRun = {
 	id: string;
-	kind: "issue" | "project";
-	projectId: string;
-	projectName: string;
-	projectState: "active" | "archived" | "deleting";
+	kind: "issue" | "workspace";
+	workspaceId: string;
+	workspaceName: string;
+	workspaceState: "active" | "archived" | "deleting";
 	issueId: string | null;
 	issueNumber: number | null;
 	issueTitle: string | null;
-	/** A private Project Conversation's title; null for an Issue conversation or an untitled chat. */
+	/** A private Workspace Conversation's title; null for an Issue conversation or an untitled chat. */
 	title: string | null;
 	agentId: string;
 	agentName: string;
@@ -39,9 +39,9 @@ export type AgentRunPage = {
 	next?: string;
 };
 
-/** One Project Agent's visible top-level sessions, aggregated over all of them. */
+/** One Workspace Agent's visible top-level sessions, aggregated over all of them. */
 export type AgentRunSummary = {
-	projectId: string;
+	workspaceId: string;
 	agentId: string;
 	status: AgentRunStatus;
 	/** Sessions that are not idle. */
@@ -50,7 +50,7 @@ export type AgentRunSummary = {
 };
 
 export type ListAgentRunsQuery = {
-	projectId?: string;
+	workspaceId?: string;
 	agentId?: string;
 	status?: AgentRunStatus;
 	cursor?: string;
@@ -79,14 +79,14 @@ const MAX_LIMIT = 100;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AT = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?$/;
 
-/** The one visibility predicate for Agent sessions: top-level, with an Agent, in a Project the caller may see. */
+/** The one visibility predicate for Agent sessions: top-level, with an Agent, in a Workspace the caller may see. */
 const visibleAgentRuns = (userId: string) =>
 	and(
 		isNotNull(conversation.agentId),
-		isNotNull(conversation.projectId),
+		isNotNull(conversation.workspaceId),
 		isNull(conversation.parentId),
-		ne(project.state, "deleting"),
-		readableProject("user", userId, conversation.projectId),
+		ne(workspace.state, "deleting"),
+		readableWorkspace("user", userId, conversation.workspaceId),
 	);
 
 /** Whether `text` is a real date and time in years 0001-9999, rather than one Postgres would reject. */
@@ -129,7 +129,7 @@ function decodeCursor(cursor: string | undefined) {
 	}
 }
 
-/** The caller's visible top-level Project Agent sessions, newest first; read-only. */
+/** The caller's visible top-level Workspace Agent sessions, newest first; read-only. */
 export async function listAgentRunsOf(
 	userId: string,
 	query: ListAgentRunsQuery,
@@ -141,10 +141,10 @@ export async function listAgentRunsOf(
 		.select({
 			id: conversation.id,
 			userId: conversation.userId,
-			projectId: project.id,
-			projectName: project.name,
-			projectState: project.state,
-			myRole: projectMember.role,
+			workspaceId: workspace.id,
+			workspaceName: workspace.name,
+			workspaceState: workspace.state,
+			myRole: workspaceMember.role,
 			issueId: issue.id,
 			issueNumber: issue.number,
 			issueTitle: issue.title,
@@ -157,20 +157,20 @@ export async function listAgentRunsOf(
 			cursorAt: sql<string>`to_char(${conversation.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
 		})
 		.from(conversation)
-		.innerJoin(project, eq(project.id, conversation.projectId))
+		.innerJoin(workspace, eq(workspace.id, conversation.workspaceId))
 		.leftJoin(issue, eq(issue.id, conversation.issueId))
 		.leftJoin(
-			projectMember,
+			workspaceMember,
 			and(
-				eq(projectMember.projectId, project.id),
-				eq(projectMember.actorKind, "user"),
-				eq(projectMember.actorId, userId),
+				eq(workspaceMember.workspaceId, workspace.id),
+				eq(workspaceMember.actorKind, "user"),
+				eq(workspaceMember.actorId, userId),
 			),
 		)
 		.where(
 			and(
 				visibleAgentRuns(userId),
-				query.projectId ? eq(project.id, query.projectId) : undefined,
+				query.workspaceId ? eq(workspace.id, query.workspaceId) : undefined,
 				query.agentId ? eq(conversation.agentId, query.agentId) : undefined,
 				query.status ? sql`${runStatus} = ${query.status}` : undefined,
 				cursor
@@ -189,16 +189,16 @@ export async function listAgentRunsOf(
 	const items = page.map(
 		({ cursorAt: _cursorAt, userId: ownerId, myRole, ...row }): AgentRun => {
 			// Stop has the existing Conversation checks: an Issue conversation's Owner, or its Editor when it is theirs;
-			// never in an archived Project.
+			// never in an archived Workspace.
 			const canStop =
-				row.projectState === "active" &&
+				row.workspaceState === "active" &&
 				(myRole === "owner" || (myRole === "editor" && ownerId === userId));
 			return {
 				id: row.id,
-				kind: row.issueId ? "issue" : "project",
-				projectId: row.projectId,
-				projectName: row.projectName,
-				projectState: row.projectState,
+				kind: row.issueId ? "issue" : "workspace",
+				workspaceId: row.workspaceId,
+				workspaceName: row.workspaceName,
+				workspaceState: row.workspaceState,
 				issueId: row.issueId,
 				issueNumber: row.issueNumber,
 				issueTitle: row.issueTitle,
@@ -222,21 +222,21 @@ export async function listAgentRunsOf(
 	};
 }
 
-/** Aggregates the caller's visible Project Agent sessions per Project and Agent; read-only. */
+/** Aggregates the caller's visible Workspace Agent sessions per Workspace and Agent; read-only. */
 export async function summarizeAgentRunsOf(
 	userId: string,
 ): Promise<AgentRunSummary[]> {
 	return db
 		.select({
-			projectId: project.id,
+			workspaceId: workspace.id,
 			agentId: sql<string>`${conversation.agentId}`,
 			status: summaryStatus,
 			activeCount: sql<number>`(count(*) filter (where (${runStatus}) <> 'idle'))::int`,
 			totalCount: sql<number>`count(*)::int`,
 		})
 		.from(conversation)
-		.innerJoin(project, eq(project.id, conversation.projectId))
+		.innerJoin(workspace, eq(workspace.id, conversation.workspaceId))
 		.where(visibleAgentRuns(userId))
-		.groupBy(project.id, conversation.agentId)
-		.orderBy(project.id, conversation.agentId);
+		.groupBy(workspace.id, conversation.agentId)
+		.orderBy(workspace.id, conversation.agentId);
 }

@@ -4,7 +4,7 @@ export type ActorKind = "user" | "agent";
 
 export type ActorRef = { actorKind: ActorKind; actorId: string };
 
-export type ProjectMember = {
+export type WorkspaceMember = {
 	actorKind: ActorKind;
 	actorId: string;
 	role: "owner" | "editor" | "viewer";
@@ -31,7 +31,7 @@ export type ActivityEvent = {
 	actorKind: ActorKind | "system";
 	actorId: string;
 	kind: string;
-	subjectKind: "thread" | "issue" | "link" | "member" | "project_update";
+	subjectKind: "thread" | "issue" | "link" | "member" | "workspace_update";
 	subjectId: string;
 	payload: unknown;
 	createdAt: Date | string;
@@ -39,7 +39,7 @@ export type ActivityEvent = {
 
 /** A Member's display name: their name, email or id, whichever is there. */
 export const memberName = (
-	members: ProjectMember[],
+	members: WorkspaceMember[],
 	actorKind: ActorKind | null,
 	actorId: string | null,
 ) => {
@@ -65,7 +65,7 @@ export const threadTime = (
 /** The Actors a message names, found by `@name` in its text. */
 export function parseMentions(
 	text: string,
-	members: ProjectMember[],
+	members: WorkspaceMember[],
 ): ActorRef[] {
 	const lowered = text.toLowerCase();
 	return members

@@ -99,36 +99,37 @@ function app(user: User | null) {
 	};
 }
 
-describe.skipIf(!url)("Project Activity through the api", () => {
+describe.skipIf(!url)("Workspace Activity through the api", () => {
 	let stopWorker: () => Promise<void>;
 	beforeAll(async () => {
 		stopWorker = await conversations.serveRuns(async () => {});
 	});
 	beforeEach(async () => {
 		await db.$client.query(
-			'truncate project, conversation, usage, limits, agent, "user" cascade',
+			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 		);
 		await seedGeneralAgent(db);
 	});
 	afterAll(() => stopWorker?.());
 
-	it("serves a Project's Activity to Members and filters by subject", async () => {
+	it("serves a Workspace's Activity to Members and filters by subject", async () => {
 		await addUser(bob);
 		const call = app(ada);
-		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
-			.body.id as string;
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const workspaceId = (
+			await call("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
 		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Plan",
 			})
 		).body.issue.id as string;
 
-		const seen = await call("GET", `/api/projects/${projectId}/activity`);
+		const seen = await call("GET", `/api/workspaces/${workspaceId}/activity`);
 		expect(seen.status).toBe(200);
 		expect(seen.body.events).toEqual(
 			expect.arrayContaining([
@@ -143,56 +144,62 @@ describe.skipIf(!url)("Project Activity through the api", () => {
 			(
 				await call(
 					"GET",
-					`/api/projects/${projectId}/activity?subjectKind=issue&subjectId=${issueId}`,
+					`/api/workspaces/${workspaceId}/activity?subjectKind=issue&subjectId=${issueId}`,
 				)
 			).body.events.map((event: { kind: string }) => event.kind),
 		).toContain("issue_created");
 
-		// a Member sees it too; a non-Member reads the Project as missing
+		// a Member sees it too; a non-Member reads the Workspace as missing
 		expect(
-			(await app(bob)("GET", `/api/projects/${projectId}/activity`)).status,
+			(await app(bob)("GET", `/api/workspaces/${workspaceId}/activity`)).status,
 		).toBe(200);
 		expect(
-			(await app(cara)("GET", `/api/projects/${projectId}/activity`)).status,
+			(await app(cara)("GET", `/api/workspaces/${workspaceId}/activity`))
+				.status,
 		).toBe(404);
 	});
 
 	it("answers every removed Thread route as not found", async () => {
 		await addUser(bob);
 		const call = app(ada);
-		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
-			.body.id as string;
+		const workspaceId = (
+			await call("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
 		const threadId = crypto.randomUUID();
 		for (const [method, path, body] of [
-			["GET", `/api/projects/${projectId}/threads`],
-			["POST", `/api/projects/${projectId}/threads`, { visibility: "project" }],
-			["GET", `/api/projects/${projectId}/threads/${threadId}`],
+			["GET", `/api/workspaces/${workspaceId}/threads`],
 			[
 				"POST",
-				`/api/projects/${projectId}/threads/${threadId}/participants`,
+				`/api/workspaces/${workspaceId}/threads`,
+				{ visibility: "workspace" },
+			],
+			["GET", `/api/workspaces/${workspaceId}/threads/${threadId}`],
+			[
+				"POST",
+				`/api/workspaces/${workspaceId}/threads/${threadId}/participants`,
 				{ actorKind: "user", actorId: bob.id },
 			],
 			[
 				"DELETE",
-				`/api/projects/${projectId}/threads/${threadId}/participants/user/bob`,
+				`/api/workspaces/${workspaceId}/threads/${threadId}/participants/user/bob`,
 			],
 			[
 				"PATCH",
-				`/api/projects/${projectId}/threads/${threadId}`,
+				`/api/workspaces/${workspaceId}/threads/${threadId}`,
 				{ title: "Mine" },
 			],
-			["DELETE", `/api/projects/${projectId}/threads/${threadId}`],
+			["DELETE", `/api/workspaces/${workspaceId}/threads/${threadId}`],
 			[
 				"POST",
-				`/api/projects/${projectId}/threads/${threadId}/read`,
+				`/api/workspaces/${workspaceId}/threads/${threadId}/read`,
 				{ lastReadMessageId: 1 },
 			],
 			[
 				"POST",
-				`/api/projects/${projectId}/threads/${threadId}/link`,
+				`/api/workspaces/${workspaceId}/threads/${threadId}/link`,
 				{ issueId: crypto.randomUUID() },
 			],
-			["POST", `/api/projects/${projectId}/threads/${threadId}/unlink`],
+			["POST", `/api/workspaces/${workspaceId}/threads/${threadId}/unlink`],
 		] as const) {
 			const response = await call(method, path, body);
 			expect([method, path, response.status]).toEqual([method, path, 404]);

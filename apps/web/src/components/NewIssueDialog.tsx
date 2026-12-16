@@ -13,9 +13,9 @@ import type {
 	IssueListSummary,
 	IssueTemplate,
 	IssueType,
-	ProjectMember,
-	ProjectStatus,
 	TypeFields,
+	WorkspaceMember,
+	WorkspaceStatus,
 } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
@@ -23,7 +23,7 @@ import { m } from "#/paraglide/messages";
 export function NewIssueDialog({
 	open,
 	onOpenChange,
-	projectId,
+	workspaceId,
 	types,
 	statuses,
 	typeFields,
@@ -37,12 +37,12 @@ export function NewIssueDialog({
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	projectId: string;
+	workspaceId: string;
 	types: IssueType[];
-	statuses: ProjectStatus[];
+	statuses: WorkspaceStatus[];
 	typeFields: TypeFields;
-	members: ProjectMember[];
-	/** The Project's loaded Issues, for the Parent picker. */
+	members: WorkspaceMember[];
+	/** The Workspace's loaded Issues, for the Parent picker. */
 	issues: IssueListSummary[];
 	currentUserId: string;
 	templates?: IssueTemplate[];
@@ -78,7 +78,7 @@ export function NewIssueDialog({
 					</DialogClose>
 				</DialogHeader>
 				<IssueForm
-					projectId={projectId}
+					workspaceId={workspaceId}
 					types={types}
 					statuses={statuses}
 					typeFields={typeFields}

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import type { Conversations } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import * as schema from "@orqestra/db/schema";
-import { createIssue, createProject } from "@orqestra/projects";
+import { createIssue, createWorkspace } from "@orqestra/workspaces";
 import { createApp, type User } from "./app.ts";
 import type { Capabilities } from "./capabilities.ts";
 
@@ -51,13 +51,13 @@ function app(user: User | null) {
 describe.skipIf(!url)("Search through the api", () => {
 	beforeEach(async () => {
 		await db.$client.query(
-			'truncate project, conversation, limits, agent, "user" cascade',
+			'truncate workspace, conversation, limits, agent, "user" cascade',
 		);
 	});
 
-	it("returns matching Projects, Issues and Conversations in one response", async () => {
-		const projectId = await createProject("ada", { name: "Search Lab" });
-		const issue = await createIssue("user", "ada", projectId, {
+	it("returns matching Workspaces, Issues and Conversations in one response", async () => {
+		const workspaceId = await createWorkspace("ada", { name: "Search Lab" });
+		const issue = await createIssue("user", "ada", workspaceId, {
 			title: "Fix search notes",
 		});
 		const [conversation] = await db
@@ -69,12 +69,12 @@ describe.skipIf(!url)("Search through the api", () => {
 
 		expect(status).toBe(200);
 		expect(body).toEqual({
-			projects: [{ id: projectId, name: "Search Lab" }],
+			workspaces: [{ id: workspaceId, name: "Search Lab" }],
 			issues: [
 				{
 					id: issue.id,
-					projectId,
-					projectName: "Search Lab",
+					workspaceId,
+					workspaceName: "Search Lab",
 					number: issue.number,
 					title: "Fix search notes",
 				},
@@ -104,8 +104,8 @@ describe.skipIf(!url)("Search through the api", () => {
 	});
 
 	it("returns 200 for a numeric query too large for an Issue number", async () => {
-		const projectId = await createProject("ada", { name: "Search Lab" });
-		const issue = await createIssue("user", "ada", projectId, {
+		const workspaceId = await createWorkspace("ada", { name: "Search Lab" });
+		const issue = await createIssue("user", "ada", workspaceId, {
 			title: "Ticket 13800138000 follow-up",
 		});
 
@@ -113,12 +113,12 @@ describe.skipIf(!url)("Search through the api", () => {
 
 		expect(status).toBe(200);
 		expect(body).toEqual({
-			projects: [],
+			workspaces: [],
 			issues: [
 				{
 					id: issue.id,
-					projectId,
-					projectName: "Search Lab",
+					workspaceId,
+					workspaceName: "Search Lab",
 					number: issue.number,
 					title: "Ticket 13800138000 follow-up",
 				},
@@ -130,6 +130,6 @@ describe.skipIf(!url)("Search through the api", () => {
 	it("returns empty groups when nothing matches", async () => {
 		const { status, body } = await app(ada)("GET", "/api/search?q=nothing");
 		expect(status).toBe(200);
-		expect(body).toEqual({ projects: [], issues: [], conversations: [] });
+		expect(body).toEqual({ workspaces: [], issues: [], conversations: [] });
 	});
 });

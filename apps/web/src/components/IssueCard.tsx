@@ -20,13 +20,13 @@ import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type IssueListSummary,
 	memberLabel,
-	type ProjectMember,
-	type ProjectStatus,
 	priorityLabels,
+	type WorkspaceMember,
+	type WorkspaceStatus,
 } from "#/lib/issues";
-import type { IssueDisplayProperty } from "#/lib/project-view";
 import { memberName, threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
+import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -70,7 +70,7 @@ export function TypeMark({ type }: { type: IssueListSummary["type"] }) {
  * to another Status instead of the card carrying a second Status select.
  */
 export function IssueCard({
-	projectId,
+	workspaceId,
 	issue,
 	members,
 	display,
@@ -81,13 +81,13 @@ export function IssueCard({
 	busy = false,
 	onMove,
 }: {
-	projectId: string;
+	workspaceId: string;
 	issue: IssueListSummary;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	display: IssueDisplayProperty[];
 	highlighted?: boolean;
 	onHighlight?: (issueId: string) => void;
-	statuses?: ProjectStatus[];
+	statuses?: WorkspaceStatus[];
 	canWrite?: boolean;
 	busy?: boolean;
 	onMove?: (issueId: string, statusId: string) => void;
@@ -99,8 +99,8 @@ export function IssueCard({
 	return (
 		<div className="group relative">
 			<Link
-				to="/projects/$projectId/issues/$issueId"
-				params={{ projectId, issueId: issue.id }}
+				to="/workspaces/$workspaceId/issues/$issueId"
+				params={{ workspaceId, issueId: issue.id }}
 				search
 				onMouseEnter={() => onHighlight?.(issue.id)}
 				className={cn(
@@ -208,7 +208,7 @@ export function IssueCard({
 }
 
 /** A compact Member badge for the list and detail headers. */
-export function MemberBadge({ member }: { member: ProjectMember }) {
+export function MemberBadge({ member }: { member: WorkspaceMember }) {
 	return (
 		<Badge variant="outline">
 			{member.actorKind === "agent" && <BotIcon />}

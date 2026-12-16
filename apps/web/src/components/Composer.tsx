@@ -65,10 +65,10 @@ export const pickModel = (options: ModelOptions, ref?: string) =>
 	options.models[0];
 export type Choice = { model?: string; thinking?: Level };
 
-/** The personal Files and readable Projects' Issues and Files a Conversation may reference. */
+/** The personal Files and readable Workspaces' Issues and Files a Conversation may reference. */
 export type ReferenceOptions = {
 	personalFiles: { id: string; name: string }[];
-	projects: {
+	workspaces: {
 		id: string;
 		name: string;
 		issues: { id: string; title: string }[];
@@ -107,7 +107,7 @@ export function Composer({
 	/** Last message's pick; a Model no longer enabled falls back to the default one. */
 	initial?: Choice;
 	running: boolean;
-	/** The personal Files and readable Projects' Issues and Files this Conversation may reference. */
+	/** The personal Files and readable Workspaces' Issues and Files this Conversation may reference. */
 	references?: ReferenceOptions;
 	onSend: (
 		message: Required<Choice> & {
@@ -164,14 +164,14 @@ export function Composer({
 		});
 	};
 	const issueTitles = new Map(
-		references?.projects.flatMap((project) =>
-			project.issues.map((issue) => [issue.id, issue.title] as const),
+		references?.workspaces.flatMap((workspace) =>
+			workspace.issues.map((issue) => [issue.id, issue.title] as const),
 		) ?? [],
 	);
 	const fileNames = new Map(
 		[
 			...(references?.personalFiles ?? []),
-			...(references?.projects.flatMap((project) => project.files) ?? []),
+			...(references?.workspaces.flatMap((workspace) => workspace.files) ?? []),
 		].map((file) => [file.id, file.name] as const),
 	);
 	const chips = [
@@ -189,8 +189,9 @@ export function Composer({
 	const hasReferences =
 		!!references &&
 		(references.personalFiles.length > 0 ||
-			references.projects.some(
-				(project) => project.issues.length > 0 || project.files.length > 0,
+			references.workspaces.some(
+				(workspace) =>
+					workspace.issues.length > 0 || workspace.files.length > 0,
 			));
 	const toggle = (kind: "issueIds" | "fileIds", id: string) =>
 		setSelected((current) => ({
@@ -466,15 +467,16 @@ export function Composer({
 										))}
 									</DropdownMenuGroup>
 								)}
-								{references.projects.map(
-									(project) =>
-										(project.issues.length > 0 || project.files.length > 0) && (
-											<DropdownMenuGroup key={project.id}>
+								{references.workspaces.map(
+									(workspace) =>
+										(workspace.issues.length > 0 ||
+											workspace.files.length > 0) && (
+											<DropdownMenuGroup key={workspace.id}>
 												{references.personalFiles.length > 0 && (
 													<DropdownMenuSeparator />
 												)}
-												<DropdownMenuLabel>{project.name}</DropdownMenuLabel>
-												{project.issues.map((issue) => (
+												<DropdownMenuLabel>{workspace.name}</DropdownMenuLabel>
+												{workspace.issues.map((issue) => (
 													<DropdownMenuCheckboxItem
 														key={issue.id}
 														checked={selected.issueIds.includes(issue.id)}
@@ -484,9 +486,11 @@ export function Composer({
 														<span className="truncate">{issue.title}</span>
 													</DropdownMenuCheckboxItem>
 												))}
-												{project.issues.length > 0 &&
-													project.files.length > 0 && <DropdownMenuSeparator />}
-												{project.files.map((file) => (
+												{workspace.issues.length > 0 &&
+													workspace.files.length > 0 && (
+														<DropdownMenuSeparator />
+													)}
+												{workspace.files.map((file) => (
 													<DropdownMenuCheckboxItem
 														key={file.id}
 														checked={selected.fileIds.includes(file.id)}

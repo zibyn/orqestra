@@ -23,7 +23,6 @@ import {
 	listLinks,
 	listStatuses,
 	listTypeFields,
-	ProjectError,
 	recordAssignedAttention,
 	removeIssueRelation,
 	removeLink,
@@ -33,10 +32,11 @@ import {
 	updateIssueTemplate,
 	updateIssueType,
 	updateStatus,
-} from "@orqestra/projects";
+	WorkspaceError,
+} from "@orqestra/workspaces";
 import { Elysia } from "elysia";
 import { z } from "zod";
-import { projectErrorStatus } from "./activity.ts";
+import { workspaceErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 
@@ -138,7 +138,7 @@ const templatePatch = z.object({
 	position: z.number().int().nonnegative().optional(),
 });
 
-/** The Issues, Issue Types, Fields, Statuses and Links of a Project. */
+/** The Issues, Issue Types, Fields, Statuses and Links of a Workspace. */
 export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 	new Elysia()
 		.use(signedIn)
@@ -156,18 +156,18 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 								: 422,
 					{ errors: { [error.field]: { code: error.code } } },
 				);
-			if (!(error instanceof ProjectError)) return;
-			return status(projectErrorStatus(error), {
+			if (!(error instanceof WorkspaceError)) return;
+			return status(workspaceErrorStatus(error), {
 				errors: { [error.field]: { code: error.code } },
 			});
 		})
 		.get(
-			"/projects/:id/statuses",
+			"/workspaces/:id/statuses",
 			({ user, params }) => listStatuses("user", user.id, params.id),
 			{ params: idParams },
 		)
 		.post(
-			"/projects/:id/statuses",
+			"/workspaces/:id/statuses",
 			({ user, params, body }) =>
 				createStatus("user", user.id, params.id, body),
 			{
@@ -180,7 +180,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.patch(
-			"/projects/:id/statuses/:statusId",
+			"/workspaces/:id/statuses/:statusId",
 			({ user, params, body }) =>
 				updateStatus("user", user.id, params.id, params.statusId, body),
 			{
@@ -193,18 +193,18 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.delete(
-			"/projects/:id/statuses/:statusId",
+			"/workspaces/:id/statuses/:statusId",
 			({ user, params }) =>
 				deleteStatus("user", user.id, params.id, params.statusId),
 			{ params: statusParams },
 		)
 		.get(
-			"/projects/:id/issue-types",
+			"/workspaces/:id/issue-types",
 			({ user, params }) => listIssueTypes("user", user.id, params.id),
 			{ params: idParams },
 		)
 		.post(
-			"/projects/:id/issue-types",
+			"/workspaces/:id/issue-types",
 			({ user, params, body }) =>
 				createIssueType("user", user.id, params.id, body),
 			{
@@ -219,7 +219,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.patch(
-			"/projects/:id/issue-types/:typeId",
+			"/workspaces/:id/issue-types/:typeId",
 			({ user, params, body }) =>
 				updateIssueType("user", user.id, params.id, params.typeId, body),
 			{
@@ -234,19 +234,19 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.delete(
-			"/projects/:id/issue-types/:typeId",
+			"/workspaces/:id/issue-types/:typeId",
 			({ user, params }) =>
 				deleteIssueType("user", user.id, params.id, params.typeId),
 			{ params: typeParams },
 		)
 		.get(
-			"/projects/:id/issue-types/:typeId/fields",
+			"/workspaces/:id/issue-types/:typeId/fields",
 			({ user, params }) =>
 				listTypeFields("user", user.id, params.id, params.typeId),
 			{ params: typeParams },
 		)
 		.post(
-			"/projects/:id/issue-types/:typeId/fields",
+			"/workspaces/:id/issue-types/:typeId/fields",
 			({ user, params, body }) =>
 				attachField("user", user.id, params.id, params.typeId, body.fieldId, {
 					required: body.required,
@@ -262,18 +262,18 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.delete(
-			"/projects/:id/issue-types/:typeId/fields/:fieldId",
+			"/workspaces/:id/issue-types/:typeId/fields/:fieldId",
 			({ user, params }) =>
 				detachField("user", user.id, params.id, params.typeId, params.fieldId),
 			{ params: typeParams.extend({ fieldId: z.uuid() }) },
 		)
 		.get(
-			"/projects/:id/fields",
+			"/workspaces/:id/fields",
 			({ user, params }) => listFields("user", user.id, params.id),
 			{ params: idParams },
 		)
 		.post(
-			"/projects/:id/fields",
+			"/workspaces/:id/fields",
 			({ user, params, body }) => createField("user", user.id, params.id, body),
 			{
 				params: idParams,
@@ -294,7 +294,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.patch(
-			"/projects/:id/fields/:fieldId",
+			"/workspaces/:id/fields/:fieldId",
 			({ user, params, body }) =>
 				updateField("user", user.id, params.id, params.fieldId, body),
 			{
@@ -315,24 +315,24 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.delete(
-			"/projects/:id/fields/:fieldId",
+			"/workspaces/:id/fields/:fieldId",
 			({ user, params }) =>
 				deleteField("user", user.id, params.id, params.fieldId),
 			{ params: fieldParams },
 		)
 		.get(
-			"/projects/:id/issue-templates",
+			"/workspaces/:id/issue-templates",
 			({ user, params }) => listIssueTemplates("user", user.id, params.id),
 			{ params: idParams },
 		)
 		.post(
-			"/projects/:id/issue-templates",
+			"/workspaces/:id/issue-templates",
 			({ user, params, body }) =>
 				createIssueTemplate("user", user.id, params.id, body),
 			{ params: idParams, body: templateInput },
 		)
 		.patch(
-			"/projects/:id/issue-templates/:templateId",
+			"/workspaces/:id/issue-templates/:templateId",
 			({ user, params, body }) =>
 				updateIssueTemplate(
 					"user",
@@ -344,19 +344,19 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: templateParams, body: templatePatch },
 		)
 		.delete(
-			"/projects/:id/issue-templates/:templateId",
+			"/workspaces/:id/issue-templates/:templateId",
 			({ user, params }) =>
 				deleteIssueTemplate("user", user.id, params.id, params.templateId),
 			{ params: templateParams },
 		)
 		.get(
-			"/projects/:id/issues",
+			"/workspaces/:id/issues",
 			({ user, params, query }) =>
 				listIssues("user", user.id, params.id, query),
 			{ params: idParams, query: issueQuery },
 		)
 		.post(
-			"/projects/:id/issues",
+			"/workspaces/:id/issues",
 			async ({ user, params, body }) => {
 				const issue = await createIssue("user", user.id, params.id, body);
 				for (const participant of body.participantIds ?? [])
@@ -368,7 +368,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 					)
 						await recordAssignedAttention(
 							participant,
-							{ projectId: params.id, issueId: issue.id },
+							{ workspaceId: params.id, issueId: issue.id },
 							{ actorKind: "user", actorId: user.id },
 						);
 				return getIssue("user", user.id, params.id, issue.id);
@@ -376,13 +376,13 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: idParams, body: issueInput },
 		)
 		.get(
-			"/projects/:id/issues/:issueId",
+			"/workspaces/:id/issues/:issueId",
 			({ user, params }) =>
 				getIssue("user", user.id, params.id, params.issueId),
 			{ params: issueParams },
 		)
 		.patch(
-			"/projects/:id/issues/:issueId",
+			"/workspaces/:id/issues/:issueId",
 			async ({ user, params, body }) => {
 				await updateIssue("user", user.id, params.id, params.issueId, body);
 				return getIssue("user", user.id, params.id, params.issueId);
@@ -390,7 +390,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: issueParams, body: issuePatch },
 		)
 		.delete(
-			"/projects/:id/issues/:issueId",
+			"/workspaces/:id/issues/:issueId",
 			async ({ user, params }) => {
 				// its hidden Conversation's Run would be left without its row; stop it first
 				await conversations.stopIssueConversation(params.id, params.issueId);
@@ -399,7 +399,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: issueParams },
 		)
 		.post(
-			"/projects/:id/issues/:issueId/participants",
+			"/workspaces/:id/issues/:issueId/participants",
 			async ({ user, params, body }) => {
 				const participant = await addParticipant(
 					"user",
@@ -411,7 +411,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				if (body.actorKind === "user")
 					await recordAssignedAttention(
 						body,
-						{ projectId: params.id, issueId: params.issueId },
+						{ workspaceId: params.id, issueId: params.issueId },
 						{ actorKind: "user", actorId: user.id },
 					);
 				return participant;
@@ -419,7 +419,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: issueParams, body: participant },
 		)
 		.delete(
-			"/projects/:id/issues/:issueId/participants/:actorKind/:actorId",
+			"/workspaces/:id/issues/:issueId/participants/:actorKind/:actorId",
 			({ user, params }) =>
 				removeParticipant("user", user.id, params.id, params.issueId, {
 					actorKind: params.actorKind,
@@ -433,7 +433,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
-			"/projects/:id/issues/:issueId/relations",
+			"/workspaces/:id/issues/:issueId/relations",
 			({ user, params, body }) =>
 				addIssueRelation("user", user.id, params.id, params.issueId, body),
 			{
@@ -445,7 +445,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.delete(
-			"/projects/:id/issues/:issueId/relations/:relationId",
+			"/workspaces/:id/issues/:issueId/relations/:relationId",
 			({ user, params }) =>
 				removeIssueRelation(
 					"user",
@@ -457,7 +457,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: relationParams },
 		)
 		.get(
-			"/projects/:id/issues/:issueId/comments",
+			"/workspaces/:id/issues/:issueId/comments",
 			({ user, params, query }) =>
 				conversations.listIssueComments(
 					"user",
@@ -475,7 +475,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
-			"/projects/:id/issues/:issueId/comments",
+			"/workspaces/:id/issues/:issueId/comments",
 			({ user, params, body }) =>
 				conversations.sendIssueComment(
 					"user",
@@ -495,7 +495,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
-			"/projects/:id/issues/:issueId/assign",
+			"/workspaces/:id/issues/:issueId/assign",
 			({ user, params, body }) =>
 				conversations.setIssueAgent(
 					"user",
@@ -513,7 +513,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.get(
-			"/projects/:id/links",
+			"/workspaces/:id/links",
 			({ user, params, query }) => listLinks("user", user.id, params.id, query),
 			{
 				params: idParams,
@@ -524,7 +524,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
-			"/projects/:id/links",
+			"/workspaces/:id/links",
 			({ user, params, query, body }) =>
 				addLink("user", user.id, params.id, {
 					subjectKind: query.subjectKind,
@@ -541,13 +541,13 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.delete(
-			"/projects/:id/links/:linkId",
+			"/workspaces/:id/links/:linkId",
 			({ user, params }) =>
 				removeLink("user", user.id, params.id, params.linkId),
 			{ params: idParams.extend({ linkId: z.uuid() }) },
 		)
 		.post(
-			"/projects/:id/issues/:issueId/links",
+			"/workspaces/:id/issues/:issueId/links",
 			({ user, params, body }) =>
 				addLink("user", user.id, params.id, {
 					subjectKind: "issue",

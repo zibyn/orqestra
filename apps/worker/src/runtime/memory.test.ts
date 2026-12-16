@@ -61,12 +61,12 @@ describe("memoryMessage", () => {
 			name: "a Memory added",
 			last,
 			since: changes([
-				{ path: "work/project", kind: "added", description: "Building it" },
+				{ path: "work/workspace", kind: "added", description: "Building it" },
 			]),
 			expected: [
 				/^<memory_changes rev="r2">\n/,
 				/changed since rev r1, here or in another conversation\. As of rev r2, the `seen`/,
-				/\n- added work\/project: Building it\n<\/memory_changes>$/,
+				/\n- added work\/workspace: Building it\n<\/memory_changes>$/,
 			],
 			kind: "changes",
 		},

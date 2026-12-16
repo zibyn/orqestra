@@ -1,0 +1,776 @@
+import { beforeEach, describe, expect, it } from "vitest";
+
+// Needs a migrated, throwaway Postgres: TEST_DATABASE_URL is wiped before every test
+const url = process.env.TEST_DATABASE_URL;
+if (url) process.env.DATABASE_URL = url;
+const { db } = await import("@orqestra/db");
+const schema = await import("@orqestra/db/schema");
+const { sql } = await import("drizzle-orm");
+const {
+	addAgentMember,
+	addUserMember,
+	createIssue,
+	createWorkspace,
+	listAttention,
+	markAllAttentionRead,
+	markAttentionRead,
+	recordAttention,
+	recordAgentAttention,
+	recordAssignedAttention,
+	recordMentionAttention,
+	recordReplyAttention,
+	removeMember,
+	updateIssue,
+} = await import("./index.ts");
+
+/** A row the test knows was inserted, rather than a deduplicated `undefined`. */
+const inserted = <T>(row: T | undefined): T => {
+	if (row === undefined) throw new Error("expected an inserted Attention");
+	return row;
+};
+
+/** A User who has signed in at least once, as the email lookup reads them. */
+const addUser = (id: string, email: string, name = id) =>
+	db.insert(schema.user).values({ id, name, email, lastActiveAt: new Date() });
+
+/** An Agent Definition as the console stores it. */
+const addAgent = (id: string, name: string) =>
+	db.insert(schema.agent).values({
+		id,
+		definition: {
+			id,
+			name,
+			description: "",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: [],
+		},
+	});
+
+const newConversation = async (
+	userId: string,
+	workspaceId: string,
+	actorId: string | null = null,
+	extra: { issueId?: string; title?: string } = {},
+) =>
+	(
+		await db
+			.insert(schema.conversation)
+			.values({ userId, workspaceId, actorId, ...extra })
+			.returning({ id: schema.conversation.id })
+	)[0].id;
+
+const say = async (
+	conversationId: string,
+	authorKind: "user" | "agent",
+	authorId: string,
+) =>
+	(
+		await db
+			.insert(schema.message)
+			.values({
+				conversationId,
+				authorKind,
+				authorId,
+				message: { role: "user", content: "hello", timestamp: 0 },
+				model: "m",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id })
+	)[0].id;
+
+describe.skipIf(!url)("Workspace Attention (Postgres)", () => {
+	beforeEach(async () => {
+		await db.execute(sql`truncate workspace, limits, agent, "user" cascade`);
+	});
+
+	it("records an Attention for one Member and lists it only for them", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Review it",
+		});
+
+		const created = await recordAttention("ada", {
+			workspaceId,
+			reason: "assigned",
+			subjectKind: "issue",
+			subjectId: issue.id,
+			actorKind: "user",
+			actorId: "owner",
+		});
+		expect(created).toEqual(
+			expect.objectContaining({
+				userId: "ada",
+				workspaceId,
+				reason: "assigned",
+				subjectKind: "issue",
+				subjectId: issue.id,
+				conversationId: null,
+				messageId: null,
+				actorKind: "user",
+				actorId: "owner",
+				readAt: null,
+				createdAt: expect.any(Date),
+			}),
+		);
+
+		const inbox = await listAttention("ada");
+		expect(inbox.items).toEqual([
+			{
+				...created,
+				issueId: null,
+				workspaceName: "Paper",
+				issueNumber: issue.number,
+				issueTitle: "Review it",
+				conversationTitle: null,
+				actorName: "owner",
+			},
+		]);
+		expect(inbox.next).toBeUndefined();
+		expect((await listAttention("owner")).items).toEqual([]);
+	});
+
+	it("refuses a non-Member target and a subject that target cannot see", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const other = await createWorkspace("owner", { name: "Other" });
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		await addUser("eve", "eve@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", workspaceId, {
+			email: "bob@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Here",
+		});
+		const elsewhere = await createIssue("user", "owner", other, {
+			title: "There",
+		});
+		const openConversation = await newConversation("owner", workspaceId);
+		const otherConversation = await newConversation("owner", other);
+		const openMessage = await say(openConversation, "user", "owner");
+		const otherMessage = await say(otherConversation, "user", "owner");
+
+		const record = (
+			userId: string,
+			subjectKind: "issue" | "message",
+			subjectId: string,
+		) =>
+			recordAttention(userId, {
+				workspaceId,
+				reason: "mention",
+				subjectKind,
+				subjectId,
+				actorKind: "user",
+				actorId: "owner",
+			});
+
+		// not a Workspace Member: the Workspace reads as missing
+		await expect(record("eve", "issue", issue.id)).rejects.toMatchObject({
+			field: "workspace",
+			code: "not_found",
+		});
+		// a subject from another Workspace, or a message in another Workspace's Conversation, reads as missing
+		await expect(record("ada", "issue", elsewhere.id)).rejects.toMatchObject({
+			field: "subjectId",
+			code: "not_found",
+		});
+		await expect(
+			record("bob", "message", String(otherMessage)),
+		).rejects.toMatchObject({
+			field: "subjectId",
+			code: "not_found",
+		});
+		// the same subject is visible to the Workspace's Members
+		expect(await record("ada", "issue", issue.id)).toBeDefined();
+		expect(await record("bob", "message", String(openMessage))).toBeDefined();
+	});
+
+	it("keeps one unread row per reason and subject, and inserts again after it is read", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Review it",
+		});
+		const record = () =>
+			recordAttention("ada", {
+				workspaceId,
+				reason: "assigned",
+				subjectKind: "issue",
+				subjectId: issue.id,
+				actorKind: "user",
+				actorId: "owner",
+			});
+
+		const first = inserted(await record());
+		expect(await record()).toBeUndefined();
+		expect((await listAttention("ada")).items).toHaveLength(1);
+
+		await markAttentionRead("ada", first.id);
+		const again = inserted(await record());
+		expect(again.id).not.toBe(first.id);
+		expect((await listAttention("ada")).items).toHaveLength(2);
+		expect(
+			(await listAttention("ada", { unread: true })).items.map((row) => row.id),
+		).toEqual([again.id]);
+
+		// a different reason on the same subject is its own row
+		expect(
+			await recordAttention("ada", {
+				workspaceId,
+				reason: "mention",
+				subjectKind: "issue",
+				subjectId: issue.id,
+				actorKind: "user",
+				actorId: "owner",
+			}),
+		).toBeDefined();
+		expect((await listAttention("ada")).items).toHaveLength(3);
+	});
+
+	it("enriches an Issue Attention with the Workspace, Issue and actor name", async () => {
+		await addUser("owner", "owner@x.io", "Owner Name");
+		await addUser("ada", "ada@x.io", "Ada Lovelace");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Review it",
+			leadUserId: "ada",
+		});
+
+		const [row] = (await listAttention("ada")).items;
+		expect(row).toEqual(
+			expect.objectContaining({
+				reason: "assigned",
+				subjectId: issue.id,
+				workspaceName: "Paper",
+				issueNumber: issue.number,
+				issueTitle: "Review it",
+				actorKind: "user",
+				actorId: "owner",
+				actorName: "Owner Name",
+			}),
+		);
+	});
+
+	it("names an Agent actor from its definition, falling back to its id, and leaves system null", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Names",
+		});
+		const record = (
+			reason: "mention" | "reply" | "question" | "run_failed",
+			actorKind: "user" | "agent" | "system",
+			actorId: string,
+		) =>
+			recordAttention("ada", {
+				workspaceId,
+				reason,
+				subjectKind: "issue",
+				subjectId: issue.id,
+				actorKind,
+				actorId,
+			});
+
+		await record("mention", "agent", "helper");
+		await record("reply", "agent", "ghost-agent");
+		await record("question", "system", "run");
+		await record("run_failed", "user", "ghost-user");
+		const byReason = new Map(
+			(await listAttention("ada")).items.map((row) => [row.reason, row]),
+		);
+		expect(byReason.get("mention")?.actorName).toBe("Helper");
+		expect(byReason.get("reply")?.actorName).toBe("ghost-agent");
+		expect(byReason.get("question")?.actorName).toBeNull();
+		expect(byReason.get("run_failed")?.actorName).toBe("ghost-user");
+	});
+
+	it("resolves Issue fields through a comment Conversation and keeps conversation title as fallback", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Commented",
+		});
+		const linked = await newConversation("owner", workspaceId, null, {
+			issueId: issue.id,
+			title: "Issue comments",
+		});
+		const linkedMessage = await say(linked, "user", "owner");
+		await recordMentionAttention(
+			"ada",
+			{ workspaceId, conversationId: linked, messageId: linkedMessage },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		const plain = await newConversation("owner", workspaceId, null, {
+			title: "Team chat",
+		});
+		const plainMessage = await say(plain, "user", "owner");
+		await recordMentionAttention(
+			"ada",
+			{ workspaceId, conversationId: plain, messageId: plainMessage },
+			{ actorKind: "user", actorId: "owner" },
+		);
+
+		const byConversation = new Map(
+			(await listAttention("ada")).items.map((row) => [
+				row.conversationId,
+				row,
+			]),
+		);
+		expect(byConversation.get(linked)).toEqual(
+			expect.objectContaining({
+				issueId: issue.id,
+				workspaceName: "Paper",
+				issueNumber: issue.number,
+				issueTitle: "Commented",
+				conversationTitle: "Issue comments",
+			}),
+		);
+		expect(byConversation.get(plain)).toEqual(
+			expect.objectContaining({
+				issueId: null,
+				workspaceName: "Paper",
+				issueNumber: null,
+				issueTitle: null,
+				conversationTitle: "Team chat",
+			}),
+		);
+	});
+
+	it("filters by Workspace, reason and read state, newest first with a stable cursor", async () => {
+		const a = await createWorkspace("owner", { name: "A" });
+		const b = await createWorkspace("owner", { name: "B" });
+		await addUser("ada", "ada@x.io");
+		for (const workspaceId of [a, b])
+			await addUserMember("owner", workspaceId, {
+				email: "ada@x.io",
+				role: "editor",
+			});
+		const [a1, a2, a4] = await Promise.all(
+			[1, 2, 4].map((n) => createIssue("user", "owner", a, { title: `A${n}` })),
+		);
+		const b3 = await createIssue("user", "owner", b, { title: "B3" });
+		const record = (
+			workspaceId: string,
+			reason: "assigned" | "mention" | "reply",
+			subjectId: string,
+		) =>
+			recordAttention("ada", {
+				workspaceId,
+				reason,
+				subjectKind: "issue",
+				subjectId,
+				actorKind: "user",
+				actorId: "owner",
+			});
+		const r1 = inserted(await record(a, "assigned", a1.id));
+		const r2 = inserted(await record(a, "mention", a2.id));
+		const r3 = inserted(await record(b, "assigned", b3.id));
+		const r4 = inserted(await record(a, "assigned", a4.id));
+
+		expect(
+			(await listAttention("ada", { workspaceId: a })).items.map((r) => r.id),
+		).toEqual([r4.id, r2.id, r1.id]);
+		expect(
+			(await listAttention("ada", { reason: "assigned" })).items.map(
+				(r) => r.id,
+			),
+		).toEqual([r4.id, r3.id, r1.id]);
+
+		await markAttentionRead("ada", r1.id);
+		expect(
+			(await listAttention("ada", { unread: true })).items.map((r) => r.id),
+		).toEqual([r4.id, r3.id, r2.id]);
+		expect(
+			(await listAttention("ada", { unread: false })).items.map((r) => r.id),
+		).toEqual([r1.id]);
+
+		const first = await listAttention("ada", { limit: 2 });
+		expect(first.items.map((r) => r.id)).toEqual([r4.id, r3.id]);
+		expect(first.next).toBeDefined();
+		const second = await listAttention("ada", {
+			limit: 2,
+			cursor: first.next,
+		});
+		expect(second.items.map((r) => r.id)).toEqual([r2.id, r1.id]);
+		expect(second.next).toBeUndefined();
+	});
+
+	it("refuses a reason, subject kind or actor kind the Inbox does not define", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Shape",
+		});
+		const base = {
+			workspaceId,
+			reason: "assigned" as const,
+			subjectKind: "issue" as const,
+			subjectId: issue.id,
+			actorKind: "user" as const,
+			actorId: "owner",
+		};
+		await expect(
+			recordAttention("ada", { ...base, reason: "nope" as never }),
+		).rejects.toMatchObject({ field: "reason", code: "invalid" });
+		await expect(
+			recordAttention("ada", { ...base, subjectKind: "link" as never }),
+		).rejects.toMatchObject({ field: "subjectKind", code: "invalid" });
+		await expect(
+			recordAttention("ada", { ...base, actorKind: "admin" as never }),
+		).rejects.toMatchObject({ field: "actorKind", code: "invalid" });
+	});
+
+	it("marks only this User's matching rows read, never another User's", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		for (const email of ["ada@x.io", "bob@x.io"])
+			await addUserMember("owner", workspaceId, { email, role: "editor" });
+		const [first, second] = await Promise.all([
+			createIssue("user", "owner", workspaceId, { title: "One" }),
+			createIssue("user", "owner", workspaceId, { title: "Two" }),
+		]);
+		const record = (
+			userId: string,
+			reason: "assigned" | "mention",
+			subjectId: string,
+		) =>
+			recordAttention(userId, {
+				workspaceId,
+				reason,
+				subjectKind: "issue",
+				subjectId,
+				actorKind: "user",
+				actorId: "owner",
+			});
+		await record("ada", "assigned", first.id);
+		const adaMention = inserted(await record("ada", "mention", second.id));
+		const bobAssigned = inserted(await record("bob", "assigned", first.id));
+
+		expect(await markAllAttentionRead("ada", { reason: "assigned" })).toBe(1);
+		expect(
+			(await listAttention("ada", { unread: true })).items.map((r) => r.id),
+		).toEqual([adaMention.id]);
+		expect(
+			(await listAttention("bob", { unread: true })).items.map((r) => r.id),
+		).toEqual([bobAssigned.id]);
+
+		// another User's row is not addressable, and stays unread
+		expect(await markAttentionRead("bob", adaMention.id)).toBeUndefined();
+		expect(
+			(await listAttention("ada", { unread: true })).items.map((r) => r.id),
+		).toEqual([adaMention.id]);
+		expect(await markAllAttentionRead("ada")).toBe(1);
+		expect((await listAttention("ada", { unread: true })).items).toEqual([]);
+		expect(
+			(await listAttention("bob", { unread: true })).items.map((r) => r.id),
+		).toEqual([bobAssigned.id]);
+	});
+
+	it("drops a removed User's Attention for the Workspace and keeps other Workspaces' rows", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const otherWorkspaceId = await createWorkspace("owner", { name: "Other" });
+		for (const id of [workspaceId, otherWorkspaceId])
+			await addUserMember("owner", id, {
+				email: "ada@x.io",
+				role: "editor",
+			});
+		await createIssue("user", "owner", workspaceId, {
+			title: "Assigned here",
+			leadUserId: "ada",
+		});
+		const otherIssue = await createIssue("user", "owner", otherWorkspaceId, {
+			title: "Assigned elsewhere",
+			leadUserId: "ada",
+		});
+
+		expect(
+			(await listAttention("ada")).items.map((row) => row.workspaceId).sort(),
+		).toEqual([workspaceId, otherWorkspaceId].sort());
+
+		await removeMember("owner", workspaceId, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+
+		const remaining = await listAttention("ada");
+		expect(
+			remaining.items.map((row) => ({
+				workspaceId: row.workspaceId,
+				subjectId: row.subjectId,
+			})),
+		).toEqual([{ workspaceId: otherWorkspaceId, subjectId: otherIssue.id }]);
+	});
+
+	it("does not notify a User who makes themselves Lead", async () => {
+		await addUser("owner", "owner@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+
+		await createIssue("user", "owner", workspaceId, {
+			title: "Mine",
+			leadUserId: "owner",
+		});
+		expect(
+			(await listAttention("owner", { reason: "assigned" })).items,
+		).toEqual([]);
+
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Later mine",
+		});
+		await updateIssue("user", "owner", workspaceId, issue.id, {
+			leadUserId: "owner",
+		});
+		expect(
+			(await listAttention("owner", { reason: "assigned" })).items,
+		).toEqual([]);
+	});
+
+	it("notifies a mentioned User about the message, once while unread", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		for (const email of ["ada@x.io", "bob@x.io"])
+			await addUserMember("owner", workspaceId, { email, role: "editor" });
+		const thread = await newConversation("owner", workspaceId);
+		const messageId = await say(thread, "user", "owner");
+
+		await recordMentionAttention(
+			"ada",
+			{ workspaceId, conversationId: thread, messageId },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		const [row] = (await listAttention("ada")).items;
+		expect(row).toEqual(
+			expect.objectContaining({
+				reason: "mention",
+				subjectKind: "message",
+				subjectId: String(messageId),
+				conversationId: thread,
+				messageId,
+				actorKind: "user",
+				actorId: "owner",
+			}),
+		);
+		expect((await listAttention("bob")).items).toEqual([]);
+
+		await recordMentionAttention(
+			"ada",
+			{ workspaceId, conversationId: thread, messageId },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		expect((await listAttention("ada")).items).toHaveLength(1);
+	});
+
+	it("notifies the Conversation's User authors, never the sender or an Agent", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		for (const id of ["ada", "bob", "carol"]) await addUser(id, `${id}@x.io`);
+		await addAgent("helper", "Helper");
+		for (const email of ["ada@x.io", "bob@x.io", "carol@x.io"])
+			await addUserMember("owner", workspaceId, { email, role: "editor" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "viewer",
+		});
+
+		const conversation = await newConversation("owner", workspaceId);
+		await say(conversation, "user", "owner");
+		const adaReply = await say(conversation, "user", "ada");
+		await recordReplyAttention(
+			{ workspaceId, conversationId: conversation, messageId: adaReply },
+			{ actorKind: "user", actorId: "ada" },
+		);
+		const repliesTo = async (userId: string) =>
+			(await listAttention(userId, { reason: "reply" })).items.map(
+				(row) => row.subjectId,
+			);
+		expect(await repliesTo("owner")).toEqual([String(adaReply)]);
+		expect(await repliesTo("ada")).toEqual([]);
+		expect(await repliesTo("bob")).toEqual([]);
+		expect(await repliesTo("carol")).toEqual([]);
+		expect(await repliesTo("helper")).toEqual([]);
+
+		// an Agent reply notifies the User authors, not the Agent itself
+		const helperMessage = await say(conversation, "agent", "helper");
+		await recordReplyAttention(
+			{ workspaceId, conversationId: conversation, messageId: helperMessage },
+			{ actorKind: "agent", actorId: "helper" },
+		);
+		expect(await repliesTo("owner")).toEqual([
+			String(helperMessage),
+			String(adaReply),
+		]);
+		expect(await repliesTo("ada")).toEqual([String(helperMessage)]);
+		expect(await repliesTo("bob")).toEqual([]);
+
+		// a User reply notifies the other authors, never the sender
+		const bobMessage = await say(conversation, "user", "bob");
+		await recordReplyAttention(
+			{ workspaceId, conversationId: conversation, messageId: bobMessage },
+			{ actorKind: "user", actorId: "bob" },
+		);
+		expect(await repliesTo("owner")).toEqual([
+			String(bobMessage),
+			String(helperMessage),
+			String(adaReply),
+		]);
+		expect(await repliesTo("ada")).toEqual([
+			String(bobMessage),
+			String(helperMessage),
+		]);
+		// the sender is skipped, even when they are an author
+		expect(await repliesTo("bob")).toEqual([]);
+	});
+
+	it("notifies a User added as an Issue Participant, but never an Agent", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		await addAgent("helper", "Helper");
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "viewer",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Work",
+		});
+		const actor = { actorKind: "user" as const, actorId: "owner" };
+
+		await recordAssignedAttention(
+			{ actorKind: "user", actorId: "ada" },
+			{ workspaceId, issueId: issue.id },
+			actor,
+		);
+		expect((await listAttention("ada")).items).toEqual([
+			expect.objectContaining({
+				reason: "assigned",
+				subjectKind: "issue",
+				subjectId: issue.id,
+				actorKind: "user",
+				actorId: "owner",
+			}),
+		]);
+
+		await recordAssignedAttention(
+			{ actorKind: "agent", actorId: "helper" },
+			{ workspaceId, issueId: issue.id },
+			actor,
+		);
+		expect((await listAttention("helper")).items).toEqual([]);
+	});
+
+	it("does not notify a User who adds themselves as an Issue Participant", async () => {
+		await addUser("owner", "owner@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Join my own",
+		});
+
+		await recordAssignedAttention(
+			{ actorKind: "user", actorId: "owner" },
+			{ workspaceId, issueId: issue.id },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		expect(
+			(await listAttention("owner", { reason: "assigned" })).items,
+		).toEqual([]);
+	});
+
+	it("notifies a Question or failed Run's Sponsor, starter and Issue Participants", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		for (const id of ["ada", "bob", "carol"]) await addUser(id, `${id}@x.io`);
+		await addAgent("helper", "Helper");
+		for (const email of ["ada@x.io", "bob@x.io", "carol@x.io"])
+			await addUserMember("owner", workspaceId, { email, role: "editor" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "viewer",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Linked",
+			participantIds: [
+				{ actorKind: "user", actorId: "bob" },
+				{ actorKind: "agent", actorId: "helper" },
+			],
+		});
+		const conversation = await newConversation("owner", workspaceId, "ada");
+
+		const inbox = async (userId: string, reason: "question" | "run_failed") =>
+			(await listAttention(userId, { reason })).items.map(
+				(row) => row.subjectId,
+			);
+
+		await recordAgentAttention({
+			workspaceId,
+			reason: "question",
+			subjectKind: "issue",
+			subjectId: issue.id,
+			conversationId: conversation,
+			agentId: "helper",
+		});
+		for (const userId of ["owner", "ada", "bob"])
+			expect(await inbox(userId, "question")).toEqual([issue.id]);
+		expect(await inbox("carol", "question")).toEqual([]);
+		// one unread row per recipient and subject
+		await recordAgentAttention({
+			workspaceId,
+			reason: "question",
+			subjectKind: "issue",
+			subjectId: issue.id,
+			conversationId: conversation,
+			agentId: "helper",
+		});
+		expect(await inbox("owner", "question")).toEqual([issue.id]);
+
+		// a failed Run notifies the same people, under its own reason
+		await recordAgentAttention({
+			workspaceId,
+			reason: "run_failed",
+			subjectKind: "issue",
+			subjectId: issue.id,
+			conversationId: conversation,
+			agentId: "helper",
+		});
+		for (const userId of ["owner", "ada", "bob"])
+			expect(await inbox(userId, "run_failed")).toEqual([issue.id]);
+		expect(await inbox("carol", "run_failed")).toEqual([]);
+	});
+});

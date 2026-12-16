@@ -43,7 +43,7 @@ export type RelationCandidate = Pick<
 	"id" | "number" | "title"
 >;
 
-/** Project Issues a writer may relate: excludes the current Issue and related ones, then matches `#N` or title. */
+/** Workspace Issues a writer may relate: excludes the current Issue and related ones, then matches `#N` or title. */
 export function relationCandidates(
 	issues: RelationCandidate[],
 	currentIssueId: string,

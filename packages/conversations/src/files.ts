@@ -4,14 +4,14 @@ import {
 	type FileKind,
 	type FileOrigin,
 	libraryFile,
-	project,
+	workspace,
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
 import {
-	getProject,
-	readableProject,
-	writableProject,
-} from "@orqestra/projects";
+	getWorkspace,
+	readableWorkspace,
+	writableWorkspace,
+} from "@orqestra/workspaces";
 import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -34,8 +34,8 @@ export type ListFilesQuery = {
 	kind?: FileKind;
 	cursor?: string;
 	limit?: number;
-	/** The Project whose Library to list; without it, the User's own personal Files. */
-	projectId?: string;
+	/** The Workspace whose Library to list; without it, the User's own personal Files. */
+	workspaceId?: string;
 };
 
 const MAX_LIMIT = 100;
@@ -89,21 +89,21 @@ function decodeCursor(cursor: string | undefined) {
 }
 
 /**
- * A Library, newest first, optionally searched by name and filtered by origin and kind: a Project's, which every
- * Collaborator may read, or else the User's personal one. Undefined when the User is not a Collaborator of the Project.
+ * A Library, newest first, optionally searched by name and filtered by origin and kind: a Workspace's, which every
+ * Collaborator may read, or else the User's personal one. Undefined when the User is not a Collaborator of the Workspace.
  * An opaque `next` cursor lists the page after `limit` (50 by default, 100 at most).
  */
 export async function listFiles(
 	userId: string,
 	query: ListFilesQuery = {},
 ): Promise<{ files: ListedFile[]; next?: string } | undefined> {
-	const { projectId } = query;
-	// the Project must be one the User may read; the same predicate decides it as lists its Conversations
-	if (projectId) {
+	const { workspaceId } = query;
+	// the Workspace must be one the User may read; the same predicate decides it as lists its Conversations
+	if (workspaceId) {
 		const [readable] = await db
-			.select({ id: project.id })
-			.from(project)
-			.where(readableProject("user", userId, project.id));
+			.select({ id: workspace.id })
+			.from(workspace)
+			.where(readableWorkspace("user", userId, workspace.id));
 		if (!readable) return undefined;
 	}
 	const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_LIMIT);
@@ -113,10 +113,10 @@ export async function listFiles(
 	const root = alias(conversation, "root");
 	const where = and(
 		eq(libraryFile.scope, "library"),
-		// a Project's Library is its own; a personal one is the User's Files with no Project
-		projectId
-			? eq(libraryFile.projectId, projectId)
-			: and(eq(libraryFile.userId, userId), isNull(libraryFile.projectId)),
+		// a Workspace's Library is its own; a personal one is the User's Files with no Workspace
+		workspaceId
+			? eq(libraryFile.workspaceId, workspaceId)
+			: and(eq(libraryFile.userId, userId), isNull(libraryFile.workspaceId)),
 		query.q
 			? sql`${libraryFile.name} ilike ${`%${escapeLike(query.q.slice(0, 100))}%`}`
 			: undefined,
@@ -186,10 +186,10 @@ export async function openLibraryFile(
 		where: and(
 			eq(libraryFile.id, id),
 			eq(libraryFile.scope, "library"),
-			// a personal File belongs to its User; a Project File to any of its Collaborators
+			// a personal File belongs to its User; a Workspace File to any of its Collaborators
 			or(
-				and(eq(libraryFile.userId, userId), isNull(libraryFile.projectId)),
-				readableProject("user", userId, libraryFile.projectId),
+				and(eq(libraryFile.userId, userId), isNull(libraryFile.workspaceId)),
+				readableWorkspace("user", userId, libraryFile.workspaceId),
 			),
 		),
 	});
@@ -208,8 +208,8 @@ export async function openLibraryFile(
 
 /**
  * Deletes a Library File: its object first, so a failed storage delete keeps the row; then the row, which takes every
- * Attachment showing it. A personal File is the User's alone; a Project File needs an Owner or Editor of an active
- * Project, a Viewer getting `forbidden` and an archived Project `archived`. `not_found` for a non-member or a non-library File.
+ * Attachment showing it. A personal File is the User's alone; a Workspace File needs an Owner or Editor of an active
+ * Workspace, a Viewer getting `forbidden` and an archived Workspace `archived`. `not_found` for a non-member or a non-library File.
  */
 export async function deleteLibraryFile(
 	store: ObjectStore,
@@ -220,23 +220,23 @@ export async function deleteLibraryFile(
 > {
 	const row = await db.query.libraryFile.findFirst({
 		where: and(eq(libraryFile.id, id), eq(libraryFile.scope, "library")),
-		columns: { key: true, userId: true, projectId: true },
+		columns: { key: true, userId: true, workspaceId: true },
 	});
 	if (!row) return "not_found";
-	if (row.projectId) {
-		// an Owner or Editor of an active Project may delete; the one predicate decides it
+	if (row.workspaceId) {
+		// an Owner or Editor of an active Workspace may delete; the one predicate decides it
 		const [writable] = await db
-			.select({ id: project.id })
-			.from(project)
+			.select({ id: workspace.id })
+			.from(workspace)
 			.where(
 				and(
-					eq(project.id, row.projectId),
-					writableProject("user", userId, project.id),
+					eq(workspace.id, row.workspaceId),
+					writableWorkspace("user", userId, workspace.id),
 				),
 			);
 		if (!writable) {
-			// then the Project itself only says whether it is a Viewer's (403) or archived (409)
-			const viewed = await getProject(userId, row.projectId);
+			// then the Workspace itself only says whether it is a Viewer's (403) or archived (409)
+			const viewed = await getWorkspace(userId, row.workspaceId);
 			if (!viewed) return "not_found";
 			if (viewed.state !== "active") return "archived";
 			return "forbidden";

@@ -46,9 +46,9 @@ import {
 	builtInViews,
 	type IssueView,
 	issueViewFromConfig,
-	type ProjectViewConfig,
 	viewConfigFromIssueView,
-} from "#/lib/project-view";
+	type WorkspaceViewConfig,
+} from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 type SavedViewTab = {
@@ -57,7 +57,7 @@ type SavedViewTab = {
 	scope: "shared" | "personal";
 	ownerUserId: string | null;
 	isDefault: boolean;
-	config: ProjectViewConfig;
+	config: WorkspaceViewConfig;
 };
 
 type ViewDialog =
@@ -70,7 +70,7 @@ type ViewDialog =
  * personal views, and Save view. Saved views can be renamed, deleted and set as default from their menu.
  */
 export function ViewTabs({
-	projectId,
+	workspaceId,
 	views,
 	view,
 	canWriteShared,
@@ -78,7 +78,7 @@ export function ViewTabs({
 	currentUserId,
 	onSelectView,
 }: {
-	projectId: string;
+	workspaceId: string;
 	views: SavedViewTab[];
 	view: IssueView;
 	canWriteShared: boolean;
@@ -103,10 +103,10 @@ export function ViewTabs({
 
 	const scopeItems = canWriteShared
 		? [
-				{ value: "personal", label: m.project_view_personal() },
-				{ value: "shared", label: m.project_view_shared() },
+				{ value: "personal", label: m.workspace_view_personal() },
+				{ value: "shared", label: m.workspace_view_shared() },
 			]
-		: [{ value: "personal", label: m.project_view_personal() }];
+		: [{ value: "personal", label: m.workspace_view_personal() }];
 
 	function canManage(item: SavedViewTab) {
 		if (item.scope === "shared")
@@ -165,7 +165,7 @@ export function ViewTabs({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: projectId })
+					.api.workspaces({ id: workspaceId })
 					.views({ viewId: item.id })
 					.patch({ isDefault: !item.isDefault }),
 			);
@@ -183,7 +183,7 @@ export function ViewTabs({
 			try {
 				await ok(
 					api()
-						.api.projects({ id: projectId })
+						.api.workspaces({ id: workspaceId })
 						.views({ viewId: dialog.view.id })
 						.delete(),
 				);
@@ -208,7 +208,7 @@ export function ViewTabs({
 			if (dialog.kind === "save") {
 				const created = await ok(
 					api()
-						.api.projects({ id: projectId })
+						.api.workspaces({ id: workspaceId })
 						.views.post({
 							name,
 							scope,
@@ -225,7 +225,7 @@ export function ViewTabs({
 			} else {
 				await ok(
 					api()
-						.api.projects({ id: projectId })
+						.api.workspaces({ id: workspaceId })
 						.views({ viewId: dialog.view.id })
 						.patch({ name }),
 				);
@@ -245,7 +245,7 @@ export function ViewTabs({
 				<Tabs value={activeTab} onValueChange={selectTab} className="gap-0">
 					<TabsList
 						variant="line"
-						aria-label={m.project_settings_views()}
+						aria-label={m.workspace_settings_views()}
 						className="flex-wrap"
 					>
 						{builtInViews.map((item) => (
@@ -264,8 +264,8 @@ export function ViewTabs({
 									value={`saved:${item.id}`}
 									title={
 										item.scope === "shared"
-											? m.project_view_shared()
-											: m.project_view_personal()
+											? m.workspace_view_shared()
+											: m.workspace_view_personal()
 									}
 									className="gap-1"
 								>
@@ -284,7 +284,7 @@ export function ViewTabs({
 												<Button
 													variant="ghost"
 													size="icon-xs"
-													aria-label={m.project_view_manage({
+													aria-label={m.workspace_view_manage({
 														name: item.name,
 													})}
 												/>
@@ -295,18 +295,18 @@ export function ViewTabs({
 										<DropdownMenuContent align="end">
 											<DropdownMenuGroup>
 												<DropdownMenuItem onClick={() => openRename(item)}>
-													{m.project_view_rename()}
+													{m.workspace_view_rename()}
 												</DropdownMenuItem>
 												<DropdownMenuItem onClick={() => void setDefault(item)}>
 													{item.isDefault
-														? m.project_view_unset_default()
-														: m.project_view_set_default()}
+														? m.workspace_view_unset_default()
+														: m.workspace_view_set_default()}
 												</DropdownMenuItem>
 												<DropdownMenuItem
 													variant="destructive"
 													onClick={() => openDelete(item)}
 												>
-													{m.project_view_delete()}
+													{m.workspace_view_delete()}
 												</DropdownMenuItem>
 											</DropdownMenuGroup>
 										</DropdownMenuContent>
@@ -323,7 +323,7 @@ export function ViewTabs({
 						className="ml-auto"
 						onClick={openSave}
 					>
-						{m.project_view_save()}
+						{m.workspace_view_save()}
 					</Button>
 				)}
 			</div>
@@ -343,19 +343,19 @@ export function ViewTabs({
 					<DialogHeader>
 						<DialogTitle>
 							{dialog?.kind === "save"
-								? m.project_view_save_title()
+								? m.workspace_view_save_title()
 								: dialog?.kind === "rename"
-									? m.project_view_rename_title()
+									? m.workspace_view_rename_title()
 									: ""}
 						</DialogTitle>
 						{dialog?.kind === "save" && (
 							<DialogDescription>
-								{m.project_view_scope_hint()}
+								{m.workspace_view_scope_hint()}
 							</DialogDescription>
 						)}
 						{dialog?.kind === "rename" && (
 							<DialogDescription className="sr-only">
-								{m.project_view_rename_title()}
+								{m.workspace_view_rename_title()}
 							</DialogDescription>
 						)}
 					</DialogHeader>
@@ -363,19 +363,19 @@ export function ViewTabs({
 						<FieldGroup className="gap-4">
 							<Field>
 								<FieldLabel htmlFor="view-save-name">
-									{m.project_view_name()}
+									{m.workspace_view_name()}
 								</FieldLabel>
 								<Input
 									id="view-save-name"
 									value={name}
 									maxLength={60}
-									placeholder={m.project_view_name_placeholder()}
+									placeholder={m.workspace_view_name_placeholder()}
 									onChange={(event) => setName(event.currentTarget.value)}
 								/>
 							</Field>
 							<Field>
 								<FieldLabel htmlFor="view-save-scope">
-									{m.project_view_scope()}
+									{m.workspace_view_scope()}
 								</FieldLabel>
 								<Select
 									items={scopeItems}
@@ -387,7 +387,7 @@ export function ViewTabs({
 									<SelectTrigger
 										id="view-save-scope"
 										className="w-full"
-										aria-label={m.project_view_scope()}
+										aria-label={m.workspace_view_scope()}
 									>
 										<SelectValue />
 									</SelectTrigger>
@@ -408,7 +408,7 @@ export function ViewTabs({
 						<FieldGroup>
 							<Field>
 								<FieldLabel htmlFor="view-rename-name">
-									{m.project_view_name()}
+									{m.workspace_view_name()}
 								</FieldLabel>
 								<Input
 									id="view-rename-name"
@@ -443,10 +443,12 @@ export function ViewTabs({
 			>
 				<AlertDialogContent>
 					<AlertDialogHeader>
-						<AlertDialogTitle>{m.project_view_delete_title()}</AlertDialogTitle>
+						<AlertDialogTitle>
+							{m.workspace_view_delete_title()}
+						</AlertDialogTitle>
 						<AlertDialogDescription>
 							{dialog?.kind === "delete" &&
-								m.project_view_delete_confirm({ name: dialog.view.name })}
+								m.workspace_view_delete_confirm({ name: dialog.view.name })}
 						</AlertDialogDescription>
 					</AlertDialogHeader>
 					{error && (

@@ -42,22 +42,22 @@ import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
 export type InboxFilter = {
-	projectId?: string;
+	workspaceId?: string;
 	reason?: AttentionReason;
 	unread?: boolean;
 };
 
 const all = "all";
 
-/** The User's Attention, newest first, with a Project, reason and unread filter and a way to clear it. */
+/** The User's Attention, newest first, with a Workspace, reason and unread filter and a way to clear it. */
 export function InboxView({
 	items,
-	projects,
+	workspaces,
 	filter,
 	onFilter,
 }: {
 	items: AttentionItem[];
-	projects: { id: string; name: string }[];
+	workspaces: { id: string; name: string }[];
 	filter: InboxFilter;
 	onFilter: (filter: InboxFilter) => void;
 }) {
@@ -65,7 +65,7 @@ export function InboxView({
 	const [busy, setBusy] = useState(false);
 	const [group, setGroup] = useState<InboxGroup>("priority");
 	const locale = getLocale();
-	const projectNames = new Map(projects.map((p) => [p.id, p.name]));
+	const workspaceNames = new Map(workspaces.map((p) => [p.id, p.name]));
 	const visible = filterInbox(items, group);
 	const empty =
 		items.length > 0
@@ -86,7 +86,7 @@ export function InboxView({
 		try {
 			await api().api.inbox["read-all"].post({
 				query: {
-					projectId: filter.projectId,
+					workspaceId: filter.workspaceId,
 					reason: filter.reason,
 				},
 			});
@@ -148,31 +148,34 @@ export function InboxView({
 				</ToggleGroup>
 				<Select
 					items={[
-						{ value: all, label: m.inbox_filter_all_projects() },
-						...projects.map((project) => ({
-							value: project.id,
-							label: project.name,
+						{ value: all, label: m.inbox_filter_all_workspaces() },
+						...workspaces.map((workspace) => ({
+							value: workspace.id,
+							label: workspace.name,
 						})),
 					]}
-					value={filter.projectId ?? all}
+					value={filter.workspaceId ?? all}
 					onValueChange={(value) =>
 						onFilter({
 							...filter,
-							projectId: value === all ? undefined : (value ?? undefined),
+							workspaceId: value === all ? undefined : (value ?? undefined),
 						})
 					}
 				>
-					<SelectTrigger className="w-52" aria-label={m.inbox_filter_project()}>
+					<SelectTrigger
+						className="w-52"
+						aria-label={m.inbox_filter_workspace()}
+					>
 						<SelectValue />
 					</SelectTrigger>
 					<SelectContent>
 						<SelectGroup>
 							<SelectItem value={all}>
-								{m.inbox_filter_all_projects()}
+								{m.inbox_filter_all_workspaces()}
 							</SelectItem>
-							{projects.map((project) => (
-								<SelectItem key={project.id} value={project.id}>
-									{project.name}
+							{workspaces.map((workspace) => (
+								<SelectItem key={workspace.id} value={workspace.id}>
+									{workspace.name}
 								</SelectItem>
 							))}
 						</SelectGroup>
@@ -239,9 +242,11 @@ export function InboxView({
 						<InboxRow
 							key={item.id}
 							item={item}
-							projectName={
-								item.projectName ??
-								(item.projectId ? projectNames.get(item.projectId) : undefined)
+							workspaceName={
+								item.workspaceName ??
+								(item.workspaceId
+									? workspaceNames.get(item.workspaceId)
+									: undefined)
 							}
 							locale={locale}
 						/>
@@ -262,14 +267,14 @@ export function InboxView({
 	);
 }
 
-/** One Attention: who did what, its Issue or Conversation, the Project and when; opening it marks it read. */
+/** One Attention: who did what, its Issue or Conversation, the Workspace and when; opening it marks it read. */
 function InboxRow({
 	item,
-	projectName,
+	workspaceName,
 	locale,
 }: {
 	item: AttentionItem;
-	projectName?: string;
+	workspaceName?: string;
 	locale: string;
 }) {
 	const router = useRouter();
@@ -299,7 +304,7 @@ function InboxRow({
 				</ItemTitle>
 				<ItemDescription className="truncate">
 					{title}
-					{projectName ? ` · ${projectName}` : ""}
+					{workspaceName ? ` · ${workspaceName}` : ""}
 				</ItemDescription>
 			</ItemContent>
 			<time className="shrink-0 text-xs text-muted-foreground">
@@ -323,13 +328,13 @@ function InboxRow({
 	// an Issue subject opens by the Issue, even when the Conversation it sits in is not readable
 	const issueId =
 		item.issueId ?? (item.subjectKind === "issue" ? item.subjectId : null);
-	if (item.projectId && issueId)
+	if (item.workspaceId && issueId)
 		return (
 			<Item
 				render={
 					<Link
-						to="/projects/$projectId/issues/$issueId"
-						params={{ projectId: item.projectId, issueId }}
+						to="/workspaces/$workspaceId/issues/$issueId"
+						params={{ workspaceId: item.workspaceId, issueId }}
 						hash={item.reason === "question" ? "issue-question" : undefined}
 						onClick={markRead}
 					/>

@@ -8,20 +8,20 @@ import {
 } from "#/lib/collaboration";
 
 type InboxSearch = {
-	projectId?: string;
+	workspaceId?: string;
 	reason?: AttentionReason;
 	unread?: boolean;
 };
 
 export const Route = createFileRoute("/_app/inbox")({
 	validateSearch: (search): InboxSearch => ({
-		projectId:
-			typeof search.projectId === "string" ? search.projectId : undefined,
+		workspaceId:
+			typeof search.workspaceId === "string" ? search.workspaceId : undefined,
 		reason: isAttentionReason(search.reason) ? search.reason : undefined,
 		unread: search.unread === true ? true : undefined,
 	}),
-	loaderDeps: ({ search: { projectId, reason, unread } }) => ({
-		projectId,
+	loaderDeps: ({ search: { workspaceId, reason, unread } }) => ({
+		workspaceId,
 		reason,
 		unread,
 	}),
@@ -29,7 +29,7 @@ export const Route = createFileRoute("/_app/inbox")({
 		const inbox = await ok(
 			api().api.inbox.get({
 				query: {
-					projectId: deps.projectId,
+					workspaceId: deps.workspaceId,
 					reason: deps.reason,
 					unread: deps.unread ? true : undefined,
 					limit: 100,
@@ -45,21 +45,21 @@ const app = getRouteApi("/_app");
 
 function InboxPage() {
 	const { items } = Route.useLoaderData();
-	const { projects } = app.useLoaderData();
+	const { workspaces } = app.useLoaderData();
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	return (
 		<InboxView
 			items={items}
-			projects={projects.map((project) => ({
-				id: project.id,
-				name: project.name,
+			workspaces={workspaces.map((workspace) => ({
+				id: workspace.id,
+				name: workspace.name,
 			}))}
 			filter={search}
 			onFilter={(filter) =>
 				void navigate({
 					search: {
-						projectId: filter.projectId,
+						workspaceId: filter.workspaceId,
 						reason: filter.reason,
 						unread: filter.unread,
 					},

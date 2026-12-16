@@ -6,7 +6,7 @@ import { Elysia } from "elysia";
 import { z } from "zod";
 import { activityRoutes } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
-import { adminProjectRoutes } from "./admin-projects.ts";
+import { adminWorkspaceRoutes } from "./admin-workspaces.ts";
 import { agentRuns, agents } from "./agents.ts";
 import type { Capabilities } from "./capabilities.ts";
 import { connectionRoutes } from "./connections.ts";
@@ -21,7 +21,6 @@ import { libraryRoutes } from "./library.ts";
 import { limits } from "./limits.ts";
 import { mcpServers } from "./mcp-servers.ts";
 import { memoryRoutes } from "./memories.ts";
-import { projectRoutes } from "./projects.ts";
 import { providers } from "./providers.ts";
 import { pushRoutes } from "./push.ts";
 import { sandboxProvider } from "./sandbox-provider.ts";
@@ -31,6 +30,7 @@ import { searchProviders } from "./search-providers.ts";
 import { skills } from "./skills.ts";
 import { usageRoutes } from "./usage.ts";
 import { users } from "./users.ts";
+import { workspaceRoutes } from "./workspaces.ts";
 
 export type { ConversationEvent } from "@orqestra/conversations";
 export type { SaveError, SaveErrors } from "./saved.ts";
@@ -121,12 +121,12 @@ export function createApp({
 				.use(skills(user, config.skills, config.agents))
 				.use(conversationRoutes(user, conversations))
 				.use(agentRuns(user, conversations, config.agents))
-				.use(projectRoutes(user, conversations))
+				.use(workspaceRoutes(user, conversations))
 				.use(activityRoutes(user))
 				.use(issueRoutes(user, conversations))
 				.use(inboxRoutes(user, conversations))
 				.use(searchRoutes(user))
-				.use(adminProjectRoutes(user, conversations))
+				.use(adminWorkspaceRoutes(user, conversations))
 				.use(scheduledTaskRoutes(user, conversations))
 				.use(pushRoutes(user, conversations))
 				.use(providers(user, config.models))

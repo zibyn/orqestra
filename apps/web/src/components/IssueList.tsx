@@ -12,13 +12,13 @@ import {
 import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type IssueListSummary,
-	type ProjectMember,
 	priorityLabels,
+	type WorkspaceMember,
 } from "#/lib/issues";
 import { issuePropertyLabels } from "#/lib/labels";
-import type { IssueDisplayProperty, IssueGroup } from "#/lib/project-view";
 import { memberName, threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
+import type { IssueDisplayProperty, IssueGroup } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
 
@@ -26,25 +26,25 @@ export { issuePropertyLabels };
 
 /**
  * One Issue as a list row: its Type, number and title link, sub-issue progress and the Display properties it
- * shows. The Project Issue list and My Work share this presentation; My Work adds its Project column.
+ * shows. The Workspace Issue list and My Work share this presentation; My Work adds its Workspace column.
  */
 export function IssueListRow({
-	projectId,
+	workspaceId,
 	issue,
 	members,
 	display,
 	highlighted = false,
 	onHighlight,
-	projectName,
+	workspaceName,
 	keepSearch = false,
 }: {
-	projectId: string;
+	workspaceId: string;
 	issue: IssueListSummary;
-	members?: ProjectMember[];
+	members?: WorkspaceMember[];
 	display: IssueDisplayProperty[];
 	highlighted?: boolean;
 	onHighlight?: (issueId: string) => void;
-	projectName?: string;
+	workspaceName?: string;
 	keepSearch?: boolean;
 }) {
 	const locale = getLocale();
@@ -72,8 +72,8 @@ export function IssueListRow({
 			<TableCell className="max-w-xs">
 				<div className="flex min-w-0 items-center gap-2">
 					<Link
-						to="/projects/$projectId/issues/$issueId"
-						params={{ projectId, issueId: issue.id }}
+						to="/workspaces/$workspaceId/issues/$issueId"
+						params={{ workspaceId, issueId: issue.id }}
 						search={keepSearch ? true : undefined}
 						className="min-w-0 flex-1 truncate font-medium hover:underline"
 					>
@@ -88,9 +88,9 @@ export function IssueListRow({
 					/>
 				</div>
 			</TableCell>
-			{projectName !== undefined && (
+			{workspaceName !== undefined && (
 				<TableCell>
-					<Badge variant="outline">{projectName}</Badge>
+					<Badge variant="outline">{workspaceName}</Badge>
 				</TableCell>
 			)}
 			{has("status") && (
@@ -120,16 +120,16 @@ export function IssueListRow({
 
 /** The List: named groups in the view's group order, each row showing the properties Display options keeps. */
 export function IssueList({
-	projectId,
+	workspaceId,
 	groups,
 	members,
 	display,
 	highlightedId,
 	onHighlight,
 }: {
-	projectId: string;
+	workspaceId: string;
 	groups: IssueGroup[];
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	display: IssueDisplayProperty[];
 	highlightedId: string | null;
 	onHighlight: (issueId: string) => void;
@@ -166,7 +166,7 @@ export function IssueList({
 								{group.issues.map((issue) => (
 									<IssueListRow
 										key={issue.id}
-										projectId={projectId}
+										workspaceId={workspaceId}
 										issue={issue}
 										members={members}
 										display={display}

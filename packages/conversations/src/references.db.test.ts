@@ -18,8 +18,8 @@ const { createConversations, DEFAULT_LIMITS, MAX_QUOTED_BYTES } = await import(
 );
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
-const { addUserMember, createIssue, createProject } = await import(
-	"@orqestra/projects"
+const { addUserMember, createIssue, createWorkspace } = await import(
+	"@orqestra/workspaces"
 );
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -64,27 +64,27 @@ const addUser = (id: string, email: string) =>
 		.insert(schema.user)
 		.values({ id, name: id, email, lastActiveAt: new Date() });
 
-/** A Project owned by `owner`, with editor `ada` and Viewer `viewer`. */
-async function project() {
+/** A Workspace owned by `owner`, with editor `ada` and Viewer `viewer`. */
+async function workspace() {
 	await addUser("owner", "owner@x.io");
 	await addUser("ada", "ada@x.io");
 	await addUser("viewer", "viewer@x.io");
-	const projectId = await createProject("owner", { name: "Paper" });
-	await addUserMember("owner", projectId, {
+	const workspaceId = await createWorkspace("owner", { name: "Paper" });
+	await addUserMember("owner", workspaceId, {
 		email: "ada@x.io",
 		role: "editor",
 	});
-	await addUserMember("owner", projectId, {
+	await addUserMember("owner", workspaceId, {
 		email: "viewer@x.io",
 		role: "viewer",
 	});
-	return projectId;
+	return workspaceId;
 }
 
-/** A library File in the in-memory store: a Project's, or a personal one with `projectId` null. */
+/** A library File in the in-memory store: a Workspace's, or a personal one with `workspaceId` null. */
 async function libraryFile(
 	userId: string,
-	projectId: string | null,
+	workspaceId: string | null,
 	name: string,
 	body: Uint8Array,
 ) {
@@ -94,7 +94,7 @@ async function libraryFile(
 		.insert(schema.libraryFile)
 		.values({
 			userId,
-			projectId,
+			workspaceId,
 			name,
 			size: body.byteLength,
 			key,
@@ -130,7 +130,7 @@ describe.skipIf(!url)("Conversation references (Postgres)", () => {
 
 	beforeEach(async () => {
 		await db.execute(
-			`truncate project, conversation, usage, limits, "user" cascade`,
+			`truncate workspace, conversation, usage, limits, "user" cascade`,
 		);
 		store.objects.clear();
 	});
@@ -146,22 +146,22 @@ describe.skipIf(!url)("Conversation references (Postgres)", () => {
 		});
 	}
 
-	it("brings personal Files and Project Issues and Files into a personal Conversation", async () => {
+	it("brings personal Files and Workspace Issues and Files into a personal Conversation", async () => {
 		await serve();
-		const projectId = await project();
-		const issue = await createIssue("user", "owner", projectId, {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Discuss the brief",
 			body: "The body of the Issue",
 		});
 		const notes = await libraryFile(
 			"owner",
-			projectId,
+			workspaceId,
 			"notes.txt",
 			new TextEncoder().encode("file content"),
 		);
 		const binary = await libraryFile(
 			"owner",
-			projectId,
+			workspaceId,
 			"data.bin",
 			new Uint8Array([0, 1, 2]),
 		);
@@ -240,13 +240,13 @@ describe.skipIf(!url)("Conversation references (Postgres)", () => {
 	it("validates references against what the User may read", async () => {
 		await addUser("ada", "ada@x.io");
 		await addUser("bob", "bob@x.io");
-		const projectId = await createProject("owner", { name: "Other" });
-		const foreignIssue = await createIssue("user", "owner", projectId, {
+		const workspaceId = await createWorkspace("owner", { name: "Other" });
+		const foreignIssue = await createIssue("user", "owner", workspaceId, {
 			title: "Elsewhere",
 		});
 		const foreignFile = await libraryFile(
 			"owner",
-			projectId,
+			workspaceId,
 			"other.txt",
 			new TextEncoder().encode("other"),
 		);
@@ -282,12 +282,12 @@ describe.skipIf(!url)("Conversation references (Postgres)", () => {
 	it("stages references while a Run is going and writes them when the inbox drains", async () => {
 		await addUser("ada", "ada@x.io");
 		await addUser("owner", "owner@x.io");
-		const projectId = await createProject("owner", { name: "Paper" });
-		await addUserMember("owner", projectId, {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
 			email: "ada@x.io",
 			role: "editor",
 		});
-		const issue = await createIssue("user", "owner", projectId, {
+		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "While running",
 		});
 		let release: () => void = () => {};
@@ -339,14 +339,14 @@ describe.skipIf(!url)("Conversation references (Postgres)", () => {
 		});
 	}, 15_000);
 
-	it("lists personal Files and readable Projects' Issues and Files as reference options", async () => {
-		const projectId = await project();
-		const issue = await createIssue("user", "owner", projectId, {
+	it("lists personal Files and readable Workspaces' Issues and Files as reference options", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Discuss the brief",
 		});
-		const projectNotes = await libraryFile(
+		const workspaceNotes = await libraryFile(
 			"owner",
-			projectId,
+			workspaceId,
 			"notes.txt",
 			new TextEncoder().encode("notes"),
 		);
@@ -371,17 +371,17 @@ describe.skipIf(!url)("Conversation references (Postgres)", () => {
 			id: bobFile.id,
 			name: "bob.txt",
 		});
-		expect(options.projects).toEqual([
+		expect(options.workspaces).toEqual([
 			{
-				id: projectId,
+				id: workspaceId,
 				name: "Paper",
 				issues: [{ id: issue.id, title: "Discuss the brief" }],
-				files: [{ id: projectNotes.id, name: "notes.txt" }],
+				files: [{ id: workspaceNotes.id, name: "notes.txt" }],
 			},
 		]);
 
-		// a non-Member sees none of the Project's resources
+		// a non-Member sees none of the Workspace's resources
 		const outsider = await conversations.referenceOptions("stranger");
-		expect(outsider).toEqual({ personalFiles: [], projects: [] });
+		expect(outsider).toEqual({ personalFiles: [], workspaces: [] });
 	});
 });

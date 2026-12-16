@@ -48,11 +48,11 @@ import {
 	type IssueType,
 	memberLabel,
 	NO_LEAD,
-	type ProjectMember,
-	type ProjectStatus,
 	priorityLabels,
 	type TypeField,
 	typeLabel,
+	type WorkspaceMember,
+	type WorkspaceStatus,
 } from "#/lib/issues";
 import { type ActorKind, memberName, threadTime } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
@@ -72,7 +72,7 @@ export type Person = {
 /** The Issue's Participants, with each Agent Participant's Sponsor and reply marker. */
 function people(
 	detail: IssueDetail,
-	members: ProjectMember[],
+	members: WorkspaceMember[],
 	agent: AgentSummary,
 ): Person[] {
 	const sponsorOf = (agentId: string): string | null => {
@@ -113,7 +113,7 @@ const dueText = (
 /** A custom Field's stored value as the reader sees it, with select and person values shown by name. */
 function fieldText(
 	field: IssueFieldValue,
-	members: ProjectMember[],
+	members: WorkspaceMember[],
 	locale: string,
 ): string {
 	const value = field.value;
@@ -189,10 +189,10 @@ export function IssueProperties({
 	onRemoveRelation,
 }: {
 	detail: IssueDetail;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	issues: IssueListSummary[];
 	agent: AgentSummary;
-	statuses: ProjectStatus[];
+	statuses: WorkspaceStatus[];
 	types: IssueType[];
 	fields: TypeField[];
 	canWrite: boolean;
@@ -210,7 +210,7 @@ export function IssueProperties({
 	agentError: string;
 	peopleBusy: boolean;
 	peopleError: string;
-	onAddParticipant: (member: ProjectMember) => void;
+	onAddParticipant: (member: WorkspaceMember) => void;
 	onRemoveParticipant: (person: Person) => void;
 	onAssignAgent: (agentId: string, wake: boolean) => void;
 	relationsBusy: boolean;
@@ -423,8 +423,11 @@ export function IssueProperties({
 						parent ? (
 							<div className="flex min-w-0 flex-1 items-center gap-1">
 								<Link
-									to="/projects/$projectId/issues/$issueId"
-									params={{ projectId: issue.projectId, issueId: parent.id }}
+									to="/workspaces/$workspaceId/issues/$issueId"
+									params={{
+										workspaceId: issue.workspaceId,
+										issueId: parent.id,
+									}}
 									search
 									className="min-w-0 flex-1 truncate text-sm hover:underline"
 								>
@@ -470,8 +473,8 @@ export function IssueProperties({
 						)
 					) : parent ? (
 						<Link
-							to="/projects/$projectId/issues/$issueId"
-							params={{ projectId: issue.projectId, issueId: parent.id }}
+							to="/workspaces/$workspaceId/issues/$issueId"
+							params={{ workspaceId: issue.workspaceId, issueId: parent.id }}
 							search
 							className="min-w-0 flex-1 truncate text-sm hover:underline"
 						>
@@ -786,7 +789,7 @@ export function IssueProperties({
 				</>
 			) : null}
 			<IssueRelations
-				projectId={issue.projectId}
+				workspaceId={issue.workspaceId}
 				currentIssueId={issue.id}
 				relations={detail.relations}
 				issues={issues}
@@ -797,7 +800,7 @@ export function IssueProperties({
 				onRemoveRelation={onRemoveRelation}
 			/>
 			<Links
-				projectId={issue.projectId}
+				workspaceId={issue.workspaceId}
 				issueId={issue.id}
 				links={detail.links}
 				canWrite={canWrite}

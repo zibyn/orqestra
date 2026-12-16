@@ -24,9 +24,9 @@ export const conversationRoutes = (
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
 			if (!(error instanceof ConversationError)) return;
-			// sent to a Conversation that is not the User's, or one in a Project they are not in
+			// sent to a Conversation that is not the User's, or one in a Workspace they are not in
 			if (error.code === "not_found") return status(404, notFound);
-			// a Viewer, or an archived Project
+			// a Viewer, or an archived Workspace
 			if (error.code === "forbidden" || error.code === "archived")
 				return status(error.code === "forbidden" ? 403 : 409, {
 					errors: { [error.field]: { code: error.code } },
@@ -37,7 +37,7 @@ export const conversationRoutes = (
 		})
 		.get("/agent-options", () => conversations.agentOptions())
 		.get("/model-options", () => conversations.modelOptions())
-		/** The personal Files and readable Projects' Issues and Files a Conversation may reference. */
+		/** The personal Files and readable Workspaces' Issues and Files a Conversation may reference. */
 		.get("/reference-options", ({ user }) =>
 			conversations.referenceOptions(user.id),
 		)

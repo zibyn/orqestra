@@ -126,14 +126,14 @@ function issueFormErrors(
 
 /** The Settings tab's Issue Types: a Type list beside the selected Type and its attached Fields. */
 export function IssueTypesSettings({
-	projectId,
+	workspaceId,
 	types,
 	fields,
 	typeFields,
 	canWrite,
 	readOnlyNotice,
 }: {
-	projectId: string;
+	workspaceId: string;
 	types: IssueType[];
 	fields: FieldDefinition[];
 	typeFields: TypeFields;
@@ -196,7 +196,7 @@ export function IssueTypesSettings({
 					type.position === position
 						? null
 						: api()
-								.api.projects({ id: projectId })
+								.api.workspaces({ id: workspaceId })
 								["issue-types"]({ typeId: type.id })
 								.patch({ position }),
 				),
@@ -207,7 +207,7 @@ export function IssueTypesSettings({
 	async function makeDefault(type: IssueType) {
 		await act(() =>
 			api()
-				.api.projects({ id: projectId })
+				.api.workspaces({ id: workspaceId })
 				["issue-types"]({ typeId: type.id })
 				.patch({ isDefault: true }),
 		);
@@ -217,7 +217,7 @@ export function IssueTypesSettings({
 		if (!selected) return;
 		await act(() =>
 			api()
-				.api.projects({ id: projectId })
+				.api.workspaces({ id: workspaceId })
 				["issue-types"]({ typeId: selected.id })
 				.fields.post({
 					fieldId: field.id,
@@ -231,7 +231,7 @@ export function IssueTypesSettings({
 		if (!selected) return;
 		await act(() =>
 			api()
-				.api.projects({ id: projectId })
+				.api.workspaces({ id: workspaceId })
 				["issue-types"]({ typeId: selected.id })
 				.fields({ fieldId: field.id })
 				.delete(),
@@ -250,7 +250,7 @@ export function IssueTypesSettings({
 					item.position === position
 						? null
 						: api()
-								.api.projects({ id: projectId })
+								.api.workspaces({ id: workspaceId })
 								["issue-types"]({ typeId: selected.id })
 								.fields.post({
 									fieldId: item.id,
@@ -269,7 +269,7 @@ export function IssueTypesSettings({
 		try {
 			throwEdenError(
 				await api()
-					.api.projects({ id: projectId })
+					.api.workspaces({ id: workspaceId })
 					["issue-types"]({ typeId: deleteTarget.id })
 					.delete(),
 			);
@@ -380,7 +380,7 @@ export function IssueTypesSettings({
 
 			{canWrite && createOpen && (
 				<IssueTypeDialog
-					projectId={projectId}
+					workspaceId={workspaceId}
 					open
 					onOpenChange={(open) => {
 						if (!open) setCreateOpen(false);
@@ -395,7 +395,7 @@ export function IssueTypesSettings({
 			{canWrite && editTarget && (
 				<IssueTypeDialog
 					key={editTarget.id}
-					projectId={projectId}
+					workspaceId={workspaceId}
 					type={editTarget}
 					open
 					onOpenChange={(open) => {
@@ -406,7 +406,7 @@ export function IssueTypesSettings({
 
 			{canWrite && selected && addOpen && (
 				<AttachFieldDialog
-					projectId={projectId}
+					workspaceId={workspaceId}
 					typeId={selected.id}
 					fields={attachable}
 					attachedCount={attached.length}
@@ -527,7 +527,7 @@ function IssueTypeDetail({
 										type="button"
 										variant="ghost"
 										size="icon-sm"
-										aria-label={`${m.admin_projects_actions()} ${type.name}`}
+										aria-label={`${m.admin_workspaces_actions()} ${type.name}`}
 										disabled={busy}
 									/>
 								}
@@ -770,13 +770,13 @@ function IssueTypeDetail({
 
 /** The New and Edit Issue Type dialog: name, icon and color. */
 function IssueTypeDialog({
-	projectId,
+	workspaceId,
 	type,
 	open,
 	onOpenChange,
 	onCreated,
 }: {
-	projectId: string;
+	workspaceId: string;
 	type?: IssueType;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
@@ -798,7 +798,7 @@ function IssueTypeDialog({
 				if (type) {
 					throwEdenError(
 						await api()
-							.api.projects({ id: projectId })
+							.api.workspaces({ id: workspaceId })
 							["issue-types"]({ typeId: type.id })
 							.patch({
 								name: value.name.trim(),
@@ -811,7 +811,7 @@ function IssueTypeDialog({
 				} else {
 					const created = await ok(
 						api()
-							.api.projects({ id: projectId })
+							.api.workspaces({ id: workspaceId })
 							["issue-types"].post({
 								name: value.name.trim(),
 								icon: value.icon.trim() || null,
@@ -984,14 +984,14 @@ function IssueTypeDialog({
 
 /** The Add field dialog: pick an unattached Field Definition and optionally require it. */
 function AttachFieldDialog({
-	projectId,
+	workspaceId,
 	typeId,
 	fields,
 	attachedCount,
 	open,
 	onOpenChange,
 }: {
-	projectId: string;
+	workspaceId: string;
 	typeId: string;
 	fields: FieldDefinition[];
 	attachedCount: number;
@@ -1006,7 +1006,7 @@ function AttachFieldDialog({
 			try {
 				throwEdenError(
 					await api()
-						.api.projects({ id: projectId })
+						.api.workspaces({ id: workspaceId })
 						["issue-types"]({ typeId })
 						.fields.post({
 							fieldId: value.fieldId,

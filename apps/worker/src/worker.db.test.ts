@@ -81,12 +81,12 @@ const {
 	integrationAccount,
 	integrationInstallation,
 	integrationSession,
-	projectEvent,
+	workspaceEvent,
 	pushSubscription,
 	usage,
 	user,
 } = await import("@orqestra/db/schema");
-const projects = await import("@orqestra/projects");
+const workspaces = await import("@orqestra/workspaces");
 const { encryptSecret } = await import("@orqestra/db/secret");
 const {
 	createConversations,
@@ -462,7 +462,7 @@ describe.skipIf(!url)(
 			// a Run the last test left winding down would deadlock with the truncate: stopping the worker waits for it
 			await stopWorker?.();
 			await db.execute(
-				sql`truncate project, conversation, scheduled_task, usage, limits, push_subscription, "user", integration_installation cascade`,
+				sql`truncate workspace, conversation, scheduled_task, usage, limits, push_subscription, "user", integration_installation cascade`,
 			);
 			spans.reset();
 			await start();
@@ -476,40 +476,45 @@ describe.skipIf(!url)(
 					.values({ id: userId, name: "Ada", lastActiveAt: new Date() })
 					.onConflictDoNothing();
 
-			/** A Project whose Editor Agent is assigned to an Issue titled `title`. */
+			/** A Workspace whose Editor Agent is assigned to an Issue titled `title`. */
 			const fixture = async ({
 				role = "editor" as "editor" | "viewer",
 				title = "Plan the paper",
 			} = {}) => {
 				await sponsor();
-				const projectId = await projects.createProject(userId, {
+				const workspaceId = await workspaces.createWorkspace(userId, {
 					name: "Paper",
 				});
-				await projects.updateProject(userId, projectId, {
+				await workspaces.updateWorkspace(userId, workspaceId, {
 					brief: "Goal: reproduce the result.",
 				});
-				await projects.addAgentMember(userId, projectId, {
+				await workspaces.addAgentMember(userId, workspaceId, {
 					agentId: "faux",
 					role,
 				});
-				const issue = await projects.createIssue("user", userId, projectId, {
-					title,
-				});
+				const issue = await workspaces.createIssue(
+					"user",
+					userId,
+					workspaceId,
+					{
+						title,
+					},
+				);
 				const { conversationId } = await conversations.setIssueAgent(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
 					issue.id,
 					{ agentId: "faux" },
 				);
-				return { projectId, issueId: issue.id, threadId: conversationId };
+				return { workspaceId, issueId: issue.id, threadId: conversationId };
 			};
 
 			/** Comments on the Issue and wakes its Agent, then waits for its Run to end. */
 			const ask = async (threadId: string) => {
 				const [conv] = await db
 					.select({
-						projectId: conversation.projectId,
+						workspaceId: conversation.workspaceId,
 						issueId: conversation.issueId,
 					})
 					.from(conversation)
@@ -517,7 +522,7 @@ describe.skipIf(!url)(
 				await conversations.sendIssueComment(
 					"user",
 					userId,
-					conv.projectId as string,
+					conv.workspaceId as string,
 					conv.issueId as string,
 					{
 						text: "hi",
@@ -535,28 +540,43 @@ describe.skipIf(!url)(
 				String((context.messages[0] as { content?: unknown }).content ?? "");
 
 			it("is told the Brief, the Issue's Conversation and its own place among the Members", async () => {
-				const { projectId, issueId, threadId } = await fixture();
-				const type = await projects.createIssueType("user", userId, projectId, {
-					name: "Research",
-				});
-				const field = await projects.createField("user", userId, projectId, {
-					key: "source",
-					name: "Source",
-					type: "text",
-				});
-				await projects.attachField(
+				const { workspaceId, issueId, threadId } = await fixture();
+				const type = await workspaces.createIssueType(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
+					{
+						name: "Research",
+					},
+				);
+				const field = await workspaces.createField(
+					"user",
+					userId,
+					workspaceId,
+					{
+						key: "source",
+						name: "Source",
+						type: "text",
+					},
+				);
+				await workspaces.attachField(
+					"user",
+					userId,
+					workspaceId,
 					type.id,
 					field.id,
 					{ required: true },
 				);
-				const review = await projects.createStatus("user", userId, projectId, {
-					name: "Review",
-					type: "active",
-				});
-				await projects.updateIssue("user", userId, projectId, issueId, {
+				const review = await workspaces.createStatus(
+					"user",
+					userId,
+					workspaceId,
+					{
+						name: "Review",
+						type: "active",
+					},
+				);
+				await workspaces.updateIssue("user", userId, workspaceId, issueId, {
 					typeId: type.id,
 					title: "Write the intro",
 					body: "Cover the background.",
@@ -628,7 +648,7 @@ describe.skipIf(!url)(
 						"issue_delete",
 						"link_add",
 						"link_remove",
-						"project_brief",
+						"workspace_brief",
 					]),
 				);
 
@@ -645,7 +665,7 @@ describe.skipIf(!url)(
 					"issue_delete",
 					"link_add",
 					"link_remove",
-					"project_brief",
+					"workspace_brief",
 				])
 					expect(viewer).not.toContain(write);
 			});
@@ -680,29 +700,44 @@ describe.skipIf(!url)(
 					.join("");
 
 			it("creates and updates an Issue through a custom Type, its Fields and a Review Status, which a User may also move directly", async () => {
-				const { projectId, threadId } = await fixture();
-				const type = await projects.createIssueType("user", userId, projectId, {
-					name: "Research",
-				});
-				const field = await projects.createField("user", userId, projectId, {
-					key: "source",
-					name: "Source",
-					type: "text",
-				});
-				await projects.attachField(
+				const { workspaceId, threadId } = await fixture();
+				const type = await workspaces.createIssueType(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
+					{
+						name: "Research",
+					},
+				);
+				const field = await workspaces.createField(
+					"user",
+					userId,
+					workspaceId,
+					{
+						key: "source",
+						name: "Source",
+						type: "text",
+					},
+				);
+				await workspaces.attachField(
+					"user",
+					userId,
+					workspaceId,
 					type.id,
 					field.id,
 					{ required: true },
 				);
-				const review = await projects.createStatus("user", userId, projectId, {
-					name: "Review",
-					type: "active",
-				});
+				const review = await workspaces.createStatus(
+					"user",
+					userId,
+					workspaceId,
+					{
+						name: "Review",
+						type: "active",
+					},
+				);
 				const done = (
-					await projects.listStatuses("user", userId, projectId)
+					await workspaces.listStatuses("user", userId, workspaceId)
 				).find((status) => status.name === "Done");
 				if (!done) throw new Error("no Done Status");
 
@@ -737,10 +772,10 @@ describe.skipIf(!url)(
 					],
 				]);
 
-				const view = await projects.getIssue(
+				const view = await workspaces.getIssue(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
 					issueId,
 				);
 				expect(view.type.id).toBe(type.id);
@@ -751,34 +786,44 @@ describe.skipIf(!url)(
 				);
 
 				// Review is a normal Status: a User moves straight to Done, with no sign-off gate
-				await projects.changeStatus(
+				await workspaces.changeStatus(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
 					issueId,
 					done.id,
 				);
 				expect(
-					(await projects.getIssue("user", userId, projectId, issueId)).status
-						.name,
+					(await workspaces.getIssue("user", userId, workspaceId, issueId))
+						.status.name,
 				).toBe("Done");
 			});
 
 			it("shows the Types, Fields, required flags, options and Statuses the form accepts", async () => {
-				const { projectId, threadId } = await fixture();
-				const type = await projects.createIssueType("user", userId, projectId, {
-					name: "Decision",
-				});
-				const field = await projects.createField("user", userId, projectId, {
-					key: "outcome",
-					name: "Outcome",
-					type: "select",
-					options: [{ id: "accepted", label: "Accepted" }],
-				});
-				await projects.attachField(
+				const { workspaceId, threadId } = await fixture();
+				const type = await workspaces.createIssueType(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
+					{
+						name: "Decision",
+					},
+				);
+				const field = await workspaces.createField(
+					"user",
+					userId,
+					workspaceId,
+					{
+						key: "outcome",
+						name: "Outcome",
+						type: "select",
+						options: [{ id: "accepted", label: "Accepted" }],
+					},
+				);
+				await workspaces.attachField(
+					"user",
+					userId,
+					workspaceId,
 					type.id,
 					field.id,
 					{ required: true },
@@ -794,14 +839,14 @@ describe.skipIf(!url)(
 			});
 
 			it("adds and removes Issue Participants, and assigns the Issue to an Agent", async () => {
-				const { projectId, issueId, threadId } = await fixture();
+				const { workspaceId, issueId, threadId } = await fixture();
 				await db.insert(user).values({
 					id: "u2",
 					name: "Grace",
 					email: "grace@example.com",
 					lastActiveAt: new Date(),
 				});
-				await projects.addUserMember(userId, projectId, {
+				await workspaces.addUserMember(userId, workspaceId, {
 					email: "grace@example.com",
 					role: "editor",
 				});
@@ -812,10 +857,10 @@ describe.skipIf(!url)(
 					["issue_assign_agent", { agentId: "faux" }],
 				]);
 
-				const view = await projects.getIssue(
+				const view = await workspaces.getIssue(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
 					issueId,
 				);
 				expect(view.participants).not.toContainEqual(
@@ -824,8 +869,8 @@ describe.skipIf(!url)(
 			});
 
 			it("adds and removes Links", async () => {
-				const { projectId, issueId, threadId } = await fixture();
-				const old = await projects.addLink("user", userId, projectId, {
+				const { workspaceId, issueId, threadId } = await fixture();
+				const old = await workspaces.addLink("user", userId, workspaceId, {
 					subjectKind: "issue",
 					subjectId: issueId,
 					url: "https://old.example/paper",
@@ -842,7 +887,7 @@ describe.skipIf(!url)(
 					["link_remove", { linkId: old.id }],
 				]);
 
-				const links = await projects.listLinks("user", userId, projectId, {
+				const links = await workspaces.listLinks("user", userId, workspaceId, {
 					subjectKind: "issue",
 					subjectId: issueId,
 				});
@@ -852,7 +897,7 @@ describe.skipIf(!url)(
 			});
 
 			it("deletes an Issue only after an explicit confirmation argument", async () => {
-				const { projectId, threadId } = await fixture();
+				const { workspaceId, threadId } = await fixture();
 				// the Agent creates it, so the Issue is its own to delete, as a User's would be
 				const created = await useTools(threadId, [
 					["issue_create", { title: "Delete me" }],
@@ -870,7 +915,7 @@ describe.skipIf(!url)(
 				expect(refused[0]?.isError).toBe(true);
 				expect(refused[1]?.isError).toBe(true);
 				expect(
-					(await projects.listIssues("user", userId, projectId)).issues.map(
+					(await workspaces.listIssues("user", userId, workspaceId)).issues.map(
 						(issue) => issue.id,
 					),
 				).toContain(issueId);
@@ -879,43 +924,43 @@ describe.skipIf(!url)(
 					["issue_delete", { issueId, confirm: true }],
 				]);
 				expect(
-					(await projects.listIssues("user", userId, projectId)).issues.map(
+					(await workspaces.listIssues("user", userId, workspaceId)).issues.map(
 						(issue) => issue.id,
 					),
 				).not.toContain(issueId);
 			});
 
-			/** The Project Activity of one subject, oldest first. */
+			/** The Workspace Activity of one subject, oldest first. */
 			const eventsOf = (
-				projectId: string,
+				workspaceId: string,
 				subjectKind: string,
 				subjectId: string,
 			) =>
 				db
 					.select()
-					.from(projectEvent)
+					.from(workspaceEvent)
 					.where(
 						and(
-							eq(projectEvent.projectId, projectId),
-							eq(projectEvent.subjectKind, subjectKind as "issue"),
-							eq(projectEvent.subjectId, subjectId),
+							eq(workspaceEvent.workspaceId, workspaceId),
+							eq(workspaceEvent.subjectKind, subjectKind as "issue"),
+							eq(workspaceEvent.subjectId, subjectId),
 						),
 					)
-					.orderBy(asc(projectEvent.id));
+					.orderBy(asc(workspaceEvent.id));
 
 			/** The subject's Activity once its Run has written `run_ended`. */
 			const runEnded = (
-				projectId: string,
+				workspaceId: string,
 				subjectKind: string,
 				subjectId: string,
 			) =>
 				waitFor(
-					() => eventsOf(projectId, subjectKind, subjectId),
+					() => eventsOf(workspaceId, subjectKind, subjectId),
 					(events) => events.some((event) => event.kind === "run_ended"),
 				);
 
 			it("writes run_started and run_ended Activity without moving the Issue's Status", async () => {
-				const { projectId, issueId, threadId } = await fixture({
+				const { workspaceId, issueId, threadId } = await fixture({
 					title: "Secret plan",
 				});
 				script({
@@ -924,7 +969,7 @@ describe.skipIf(!url)(
 
 				await ask(threadId);
 
-				const issueEvents = await runEnded(projectId, "issue", issueId);
+				const issueEvents = await runEnded(workspaceId, "issue", issueId);
 				expect(issueEvents.map((event) => event.kind)).toEqual(
 					expect.arrayContaining(["run_started", "run_ended"]),
 				);
@@ -940,17 +985,17 @@ describe.skipIf(!url)(
 					);
 				}
 
-				const view = await projects.getIssue(
+				const view = await workspaces.getIssue(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
 					issueId,
 				);
 				expect(view.status.name).toBe("Todo");
 			});
 
 			it("writes run_ended failed for a failed Run, and moves no Status", async () => {
-				const { projectId, issueId, threadId } = await fixture();
+				const { workspaceId, issueId, threadId } = await fixture();
 				script({
 					parent: [
 						fauxAssistantMessage("", {
@@ -962,16 +1007,16 @@ describe.skipIf(!url)(
 
 				await ask(threadId);
 
-				const ended = (await runEnded(projectId, "issue", issueId)).find(
+				const ended = (await runEnded(workspaceId, "issue", issueId)).find(
 					(event) => event.kind === "run_ended",
 				);
 				expect(ended?.payload).toMatchObject({
 					outcome: "failed",
 				});
-				const view = await projects.getIssue(
+				const view = await workspaces.getIssue(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
 					issueId,
 				);
 				expect(view.status.name).toBe("Todo");
@@ -981,7 +1026,7 @@ describe.skipIf(!url)(
 			});
 
 			it("ends a Run that asked a Question without changing the Status", async () => {
-				const { projectId, issueId, threadId } = await fixture();
+				const { workspaceId, issueId, threadId } = await fixture();
 				script({
 					parent: [
 						fauxAssistantMessage(
@@ -994,14 +1039,14 @@ describe.skipIf(!url)(
 
 				await ask(threadId);
 
-				const ended = (await runEnded(projectId, "issue", issueId)).find(
+				const ended = (await runEnded(workspaceId, "issue", issueId)).find(
 					(event) => event.kind === "run_ended",
 				);
 				expect(ended?.payload).toMatchObject({ outcome: "completed" });
-				const view = await projects.getIssue(
+				const view = await workspaces.getIssue(
 					"user",
 					userId,
-					projectId,
+					workspaceId,
 					issueId,
 				);
 				expect(view.status.name).toBe("Todo");

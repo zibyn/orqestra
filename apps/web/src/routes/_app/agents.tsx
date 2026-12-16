@@ -63,7 +63,7 @@ const isAgentsTab = (value: unknown): value is AgentsTab =>
 
 type AgentsSearch = {
 	tab?: AgentsTab;
-	projectId?: string;
+	workspaceId?: string;
 	agentId?: string;
 	status?: AgentRunStatus;
 };
@@ -88,9 +88,9 @@ const all = "all";
 export const Route = createFileRoute("/_app/agents")({
 	validateSearch: (search: Record<string, unknown>): AgentsSearch => ({
 		tab: isAgentsTab(search.tab) ? search.tab : undefined,
-		projectId:
-			typeof search.projectId === "string" && search.projectId
-				? search.projectId
+		workspaceId:
+			typeof search.workspaceId === "string" && search.workspaceId
+				? search.workspaceId
 				: undefined,
 		agentId:
 			typeof search.agentId === "string" && search.agentId
@@ -98,9 +98,9 @@ export const Route = createFileRoute("/_app/agents")({
 				: undefined,
 		status: isAgentRunStatus(search.status) ? search.status : undefined,
 	}),
-	loaderDeps: ({ search: { tab, projectId, agentId, status } }) => ({
+	loaderDeps: ({ search: { tab, workspaceId, agentId, status } }) => ({
 		tab: tab ?? "team",
-		projectId,
+		workspaceId,
 		agentId,
 		status,
 	}),
@@ -116,7 +116,7 @@ export const Route = createFileRoute("/_app/agents")({
 		const page = await ok(
 			api().api.agents.runs.get({
 				query: {
-					...(deps.projectId ? { projectId: deps.projectId } : {}),
+					...(deps.workspaceId ? { workspaceId: deps.workspaceId } : {}),
 					...(deps.agentId ? { agentId: deps.agentId } : {}),
 					...(deps.status ? { status: deps.status } : {}),
 					limit: 100,
@@ -140,7 +140,7 @@ function AgentsPage() {
 	const data = Route.useLoaderData();
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
-	const { projects, agents } = app.useLoaderData();
+	const { workspaces, agents } = app.useLoaderData();
 	const locale = getLocale();
 	const tab: AgentsTab = search.tab ?? "team";
 	const [more, setMore] = useState<AgentsLoad | null>(null);
@@ -167,7 +167,7 @@ function AgentsPage() {
 			const page = await ok(
 				api().api.agents.runs.get({
 					query: {
-						...(search.projectId ? { projectId: search.projectId } : {}),
+						...(search.workspaceId ? { workspaceId: search.workspaceId } : {}),
 						...(search.agentId ? { agentId: search.agentId } : {}),
 						...(search.status ? { status: search.status } : {}),
 						cursor,
@@ -220,7 +220,7 @@ function AgentsPage() {
 		void navigate({
 			search: {
 				tab: search.tab,
-				projectId: nextFilter.projectId || undefined,
+				workspaceId: nextFilter.workspaceId || undefined,
 				agentId: nextFilter.agentId || undefined,
 				status: nextFilter.status,
 			},
@@ -249,7 +249,7 @@ function AgentsPage() {
 									to="/agents"
 									search={{
 										tab: item.value,
-										projectId: search.projectId,
+										workspaceId: search.workspaceId,
 										agentId: search.agentId,
 										status: search.status,
 									}}
@@ -265,7 +265,7 @@ function AgentsPage() {
 					{data.members.length ? (
 						<ul className="flex flex-col divide-y rounded-xl border">
 							{data.members.map((member) => (
-								<li key={`${member.projectId}:${member.agentId}`}>
+								<li key={`${member.workspaceId}:${member.agentId}`}>
 									<AgentMemberRow member={member} />
 								</li>
 							))}
@@ -282,24 +282,24 @@ function AgentsPage() {
 								</EmptyDescription>
 							</EmptyHeader>
 							<EmptyContent>
-								{projects.length ? (
+								{workspaces.length ? (
 									<div className="flex flex-wrap justify-center gap-2">
-										{projects.map((project) => (
+										{workspaces.map((workspace) => (
 											<Button
-												key={project.id}
+												key={workspace.id}
 												variant="outline"
 												size="sm"
 												nativeButton={false}
 												render={
 													<Link
-														to="/projects/$projectId"
-														params={{ projectId: project.id }}
+														to="/workspaces/$workspaceId"
+														params={{ workspaceId: workspace.id }}
 														search={{ tab: "settings", section: "members" }}
 													/>
 												}
 											>
-												{m.agents_team_empty_project({
-													name: project.name,
+												{m.agents_team_empty_workspace({
+													name: workspace.name,
 												})}
 											</Button>
 										))}
@@ -309,7 +309,7 @@ function AgentsPage() {
 										variant="outline"
 										size="sm"
 										nativeButton={false}
-										render={<Link to="/projects" />}
+										render={<Link to="/workspaces" />}
 									>
 										{m.agents_team_empty_action()}
 									</Button>
@@ -323,34 +323,34 @@ function AgentsPage() {
 					<div className="flex flex-wrap items-center gap-2">
 						<Select
 							items={[
-								{ value: all, label: m.agents_filter_all_projects() },
-								...projects.map((project) => ({
-									value: project.id,
-									label: project.name,
+								{ value: all, label: m.agents_filter_all_workspaces() },
+								...workspaces.map((workspace) => ({
+									value: workspace.id,
+									label: workspace.name,
 								})),
 							]}
-							value={search.projectId ?? all}
+							value={search.workspaceId ?? all}
 							onValueChange={(value) =>
 								setFilter({
 									...search,
-									projectId: value === all ? undefined : (value ?? undefined),
+									workspaceId: value === all ? undefined : (value ?? undefined),
 								})
 							}
 						>
 							<SelectTrigger
 								className="w-52"
-								aria-label={m.agents_filter_project()}
+								aria-label={m.agents_filter_workspace()}
 							>
 								<SelectValue />
 							</SelectTrigger>
 							<SelectContent>
 								<SelectGroup>
 									<SelectItem value={all}>
-										{m.agents_filter_all_projects()}
+										{m.agents_filter_all_workspaces()}
 									</SelectItem>
-									{projects.map((project) => (
-										<SelectItem key={project.id} value={project.id}>
-											{project.name}
+									{workspaces.map((workspace) => (
+										<SelectItem key={workspace.id} value={workspace.id}>
+											{workspace.name}
 										</SelectItem>
 									))}
 								</SelectGroup>
@@ -483,17 +483,17 @@ function AgentMemberRow({ member }: { member: AgentMember }) {
 			<div className="flex min-w-0 flex-1 flex-col gap-1">
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
 					<Link
-						to="/projects/$projectId"
-						params={{ projectId: member.projectId }}
+						to="/workspaces/$workspaceId"
+						params={{ workspaceId: member.workspaceId }}
 						search={{ tab: "settings", section: "agents" }}
-						title={m.project_settings_agents()}
+						title={m.workspace_settings_agents()}
 						className="flex min-w-0 items-center gap-2 rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					>
 						<BotIcon className="size-4 shrink-0" />
 						<span className="truncate">{member.agentName}</span>
 					</Link>
 					<Badge variant="outline">{roleLabels[member.role]()}</Badge>
-					{member.projectState === "archived" && (
+					{member.workspaceState === "archived" && (
 						<Badge variant="secondary">{m.agents_archived()}</Badge>
 					)}
 				</div>
@@ -504,12 +504,12 @@ function AgentMemberRow({ member }: { member: AgentMember }) {
 				)}
 				<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
 					<Link
-						to="/projects/$projectId"
-						params={{ projectId: member.projectId }}
+						to="/workspaces/$workspaceId"
+						params={{ workspaceId: member.workspaceId }}
 						className="inline-flex items-center gap-1 hover:text-foreground"
 					>
 						<FolderKanbanIcon className="size-3.5" />
-						{member.projectName}
+						{member.workspaceName}
 					</Link>
 					<span>{m.member_sponsor_of({ name: member.sponsorName })}</span>
 					<span>
@@ -551,9 +551,9 @@ function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 				</Badge>
 				<Badge variant="outline" className="gap-1">
 					<FolderKanbanIcon />
-					{run.projectName}
+					{run.workspaceName}
 				</Badge>
-				{run.projectState === "archived" && (
+				{run.workspaceState === "archived" && (
 					<Badge variant="secondary">{m.agents_archived()}</Badge>
 				)}
 				<span className="min-w-0 flex-1 truncate font-medium">{title}</span>
@@ -589,8 +589,8 @@ function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 			<div className="flex items-start gap-3">
 				{run.kind === "issue" && run.issueId ? (
 					<Link
-						to="/projects/$projectId/issues/$issueId"
-						params={{ projectId: run.projectId, issueId: run.issueId }}
+						to="/workspaces/$workspaceId/issues/$issueId"
+						params={{ workspaceId: run.workspaceId, issueId: run.issueId }}
 						hash={run.status === "waiting" ? "issue-question" : undefined}
 						className={linkClass}
 					>

@@ -2,14 +2,14 @@ import type { Conversations } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import {
 	listAttention,
-	listProjects,
+	listWorkspaces,
 	markAllAttentionRead,
 	markAttentionRead,
-	ProjectError,
-} from "@orqestra/projects";
+	WorkspaceError,
+} from "@orqestra/workspaces";
 import { Elysia } from "elysia";
 import { z } from "zod";
-import { projectErrorStatus } from "./activity.ts";
+import { workspaceErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 
@@ -23,7 +23,7 @@ const reason = z.enum([
 const unread = z.enum(["true", "false"]).transform((value) => value === "true");
 const limit = z.coerce.number().int().positive().max(100).optional();
 const filter = z.object({
-	projectId: z.uuid().optional(),
+	workspaceId: z.uuid().optional(),
 	reason: reason.optional(),
 });
 
@@ -45,14 +45,14 @@ export const inboxRoutes = (
 		.use(signedIn)
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
-			if (!(error instanceof ProjectError)) return;
-			return status(projectErrorStatus(error), {
+			if (!(error instanceof WorkspaceError)) return;
+			return status(workspaceErrorStatus(error), {
 				errors: { [error.field]: { code: error.code } },
 			});
 		})
 		.get("/inbox", ({ user, query }) => listAttention(user.id, query), {
 			query: z.object({
-				projectId: z.uuid().optional(),
+				workspaceId: z.uuid().optional(),
 				reason: reason.optional(),
 				unread: unread.optional(),
 				cursor: z.string().optional(),
@@ -71,7 +71,7 @@ export const inboxRoutes = (
 			async ({ user, params }) => {
 				const row = await markAttentionRead(user.id, params.id);
 				if (!row)
-					throw new ProjectError("Attention not found", "id", "not_found");
+					throw new WorkspaceError("Attention not found", "id", "not_found");
 				return row;
 			},
 			{ params: z.object({ id: z.uuid() }) },
@@ -79,13 +79,18 @@ export const inboxRoutes = (
 		.get(
 			"/my-work",
 			async ({ user, query }) => {
-				const projects = (await listProjects(user.id)).filter(
-					(project) => !query.projectId || project.id === query.projectId,
+				const workspaces = (await listWorkspaces(user.id)).filter(
+					(workspace) =>
+						!query.workspaceId || workspace.id === query.workspaceId,
 				);
-				if (query.projectId && !projects.length)
-					throw new ProjectError("Project not found", "project", "not_found");
-				const projectIds = projects.map((project) => project.id);
-				if (!projectIds.length)
+				if (query.workspaceId && !workspaces.length)
+					throw new WorkspaceError(
+						"Workspace not found",
+						"workspace",
+						"not_found",
+					);
+				const workspaceIds = workspaces.map((workspace) => workspace.id);
+				if (!workspaceIds.length)
 					return {
 						items: [],
 						counts: {
@@ -100,11 +105,11 @@ export const inboxRoutes = (
 				const [countsResult, rowsResult] = await Promise.all([
 					db.$client.query<Record<MyWorkRole, number>>(ROLE_COUNTS_SQL, [
 						user.id,
-						projectIds,
+						workspaceIds,
 					]),
 					db.$client.query<MyWorkRow>(MY_WORK_SQL, [
 						user.id,
-						projectIds,
+						workspaceIds,
 						pageSize + 1,
 						offset,
 					]),
@@ -152,13 +157,13 @@ export const inboxRoutes = (
 							}>(PARTICIPANTS_SQL, [ids]),
 							db.$client.query<{ issueId: string; count: number }>(
 								LINK_COUNTS_SQL,
-								[projectIds, ids],
+								[workspaceIds, ids],
 							),
 							db.$client.query<{
 								parentId: string;
 								total: number;
 								done: number;
-							}>(SUB_ISSUE_COUNTS_SQL, [projectIds, ids]),
+							}>(SUB_ISSUE_COUNTS_SQL, [workspaceIds, ids]),
 						]);
 					for (const { issueId, ...participant } of participantsResult.rows) {
 						const list = participantsByIssue.get(issueId);
@@ -170,8 +175,8 @@ export const inboxRoutes = (
 					for (const { parentId, total, done } of subIssuesResult.rows)
 						subIssueCountsByParent.set(parentId, { total, done });
 				}
-				const projectNames = new Map(
-					projects.map((project) => [project.id, project.name]),
+				const workspaceNames = new Map(
+					workspaces.map((workspace) => [workspace.id, workspace.name]),
 				);
 				const items = page.map(
 					({
@@ -207,7 +212,7 @@ export const inboxRoutes = (
 							linkCount: linkCountByIssue.get(row.id) ?? 0,
 							subIssueTotal: subIssueCounts?.total ?? 0,
 							subIssueDone: subIssueCounts?.done ?? 0,
-							projectName: projectNames.get(row.projectId) ?? "",
+							workspaceName: workspaceNames.get(row.workspaceId) ?? "",
 							roles,
 						};
 					},
@@ -228,7 +233,7 @@ export const inboxRoutes = (
 			},
 			{
 				query: z.object({
-					projectId: z.uuid().optional(),
+					workspaceId: z.uuid().optional(),
 					cursor: z.string().optional(),
 					limit,
 				}),
@@ -237,7 +242,7 @@ export const inboxRoutes = (
 
 type MyWorkRow = {
 	id: string;
-	projectId: string;
+	workspaceId: string;
 	number: number;
 	parentId: string | null;
 	leadUserId: string | null;
@@ -282,8 +287,8 @@ const participatingSql = `exists (
 const createdSql = `(i.created_by_kind = 'user' and i.created_by_id = $1)`;
 /** A sponsored Agent takes part as creator, Participant, assigned conversation Agent or comment Author. */
 const sponsoredSql = `exists (
-	select 1 from project_member sponsor
-	where sponsor.project_id = i.project_id
+	select 1 from workspace_member sponsor
+	where sponsor.workspace_id = i.workspace_id
 		and sponsor.actor_kind = 'agent'
 		and sponsor.sponsor_user_id = $1
 		and (
@@ -294,13 +299,13 @@ const sponsoredSql = `exists (
 			)
 			or exists (
 				select 1 from conversation c
-				where c.issue_id = i.id and c.project_id = i.project_id and c.parent_id is null
+				where c.issue_id = i.id and c.workspace_id = i.workspace_id and c.parent_id is null
 					and c.agent_id = sponsor.actor_id
 			)
 			or exists (
 				select 1 from message m
 				join conversation c on c.id = m.conversation_id
-				where c.issue_id = i.id and c.project_id = i.project_id and c.parent_id is null
+				where c.issue_id = i.id and c.workspace_id = i.workspace_id and c.parent_id is null
 					and m.author_kind = 'agent' and m.author_id = sponsor.actor_id
 			)
 		)
@@ -320,7 +325,7 @@ const ROLE_COUNTS_SQL = `
 			${createdSql} as created,
 			${sponsoredSql} as sponsored
 		from issue i
-		where i.project_id = any($2::uuid[])
+		where i.workspace_id = any($2::uuid[])
 	) roles
 	where roles.leading or roles.participating or roles.created or roles.sponsored
 `;
@@ -328,7 +333,7 @@ const ROLE_COUNTS_SQL = `
 const MY_WORK_SQL = `
 	select
 		i.id,
-		i.project_id as "projectId",
+		i.workspace_id as "workspaceId",
 		i.number,
 		i.parent_id as "parentId",
 		i.lead_user_id as "leadUserId",
@@ -359,7 +364,7 @@ const MY_WORK_SQL = `
 	join issue_type t on t.id = i.type_id
 	join issue_status s on s.id = i.status_id
 	left join "user" lu on lu.id = i.lead_user_id
-	where i.project_id = any($2::uuid[])
+	where i.workspace_id = any($2::uuid[])
 		and ${matchedRoleSql}
 	order by i.updated_at desc, i.id::text asc
 	limit $3 offset $4
@@ -386,7 +391,7 @@ const PARTICIPANTS_SQL = `
 const LINK_COUNTS_SQL = `
 	select subject_id as "issueId", count(*)::int as count
 	from link
-	where project_id = any($1::uuid[]) and subject_kind = 'issue' and subject_id = any($2::uuid[])
+	where workspace_id = any($1::uuid[]) and subject_kind = 'issue' and subject_id = any($2::uuid[])
 	group by subject_id
 `;
 
@@ -397,7 +402,7 @@ const SUB_ISSUE_COUNTS_SQL = `
 		(count(*) filter (where s.type = 'done'))::int as done
 	from issue i
 	join issue_status s on s.id = i.status_id
-	where i.project_id = any($1::uuid[]) and i.parent_id = any($2::uuid[])
+	where i.workspace_id = any($1::uuid[]) and i.parent_id = any($2::uuid[])
 	group by i.parent_id
 `;
 

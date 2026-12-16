@@ -33,7 +33,7 @@ export async function searchConversations(
 		.where(
 			and(
 				eq(conversation.userId, userId),
-				isNull(conversation.projectId),
+				isNull(conversation.workspaceId),
 				isNull(conversation.issueId),
 				isNull(conversation.parentId),
 				isNull(conversation.scheduledTaskId),

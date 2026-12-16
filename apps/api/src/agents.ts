@@ -1,7 +1,7 @@
 import { type Agents, agentInput } from "@orqestra/agents/live";
 import { agentId } from "@orqestra/agents/shared";
 import type { Conversations } from "@orqestra/conversations";
-import { listAgentMembers } from "@orqestra/projects";
+import { listAgentMembers } from "@orqestra/workspaces";
 import { Elysia } from "elysia";
 import { z } from "zod";
 import { adminOnly, signedInOnly } from "./admin.ts";
@@ -29,7 +29,7 @@ export const agents = (signedIn: SignedIn, agents: Agents) =>
 
 const runStatus = z.enum(["running", "waiting", "failed", "idle"]);
 
-/** The signed-in User's visible Project Agent sessions and Agent Members; read-only. */
+/** The signed-in User's visible Workspace Agent sessions and Agent Members; read-only. */
 export const agentRuns = (
 	signedIn: SignedIn,
 	conversations: Conversations,
@@ -49,19 +49,19 @@ export const agentRuns = (
 			);
 			const summaryOf = new Map(
 				summaries.map((summary) => [
-					`${summary.projectId}:${summary.agentId}`,
+					`${summary.workspaceId}:${summary.agentId}`,
 					summary,
 				]),
 			);
-			// keep the Projects' order from the roster query; within a Project, sort by Agent name
-			const projects = new Map<string, number>();
+			// keep the Workspaces' order from the roster query; within a Workspace, sort by Agent name
+			const workspaces = new Map<string, number>();
 			for (const row of rows)
-				if (!projects.has(row.projectId))
-					projects.set(row.projectId, projects.size);
+				if (!workspaces.has(row.workspaceId))
+					workspaces.set(row.workspaceId, workspaces.size);
 			return rows
 				.map((row) => {
 					const definition = definitions.get(row.agentId);
-					const summary = summaryOf.get(`${row.projectId}:${row.agentId}`);
+					const summary = summaryOf.get(`${row.workspaceId}:${row.agentId}`);
 					return {
 						...row,
 						agentName: definition?.name ?? row.agentId,
@@ -73,8 +73,8 @@ export const agentRuns = (
 				})
 				.sort(
 					(a, b) =>
-						(projects.get(a.projectId) ?? 0) -
-							(projects.get(b.projectId) ?? 0) ||
+						(workspaces.get(a.workspaceId) ?? 0) -
+							(workspaces.get(b.workspaceId) ?? 0) ||
 						a.agentName.localeCompare(b.agentName) ||
 						a.agentId.localeCompare(b.agentId),
 				);
@@ -84,7 +84,7 @@ export const agentRuns = (
 			({ user, query }) => conversations.listAgentRuns(user.id, query),
 			{
 				query: z.object({
-					projectId: z.uuid().optional(),
+					workspaceId: z.uuid().optional(),
 					agentId: z.string().min(1).optional(),
 					status: runStatus.optional(),
 					cursor: z.string().optional(),

@@ -25,7 +25,7 @@ import {
 	type IssueView,
 	type IssueViewMode,
 	issueDisplayProperties,
-} from "#/lib/project-view";
+} from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 const views: { value: IssueViewMode; label: () => string }[] = [

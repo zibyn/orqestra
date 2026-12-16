@@ -1,21 +1,21 @@
-import type { IssueDisplayProperty } from "#/lib/project-view";
+import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
-export type ProjectUpdateHealth = "on_track" | "at_risk" | "off_track";
+export type WorkspaceUpdateHealth = "on_track" | "at_risk" | "off_track";
 
 export const roleLabels: Record<"owner" | "editor" | "viewer", () => string> = {
-	owner: m.project_role_owner,
-	editor: m.project_role_editor,
-	viewer: m.project_role_viewer,
+	owner: m.workspace_role_owner,
+	editor: m.workspace_role_editor,
+	viewer: m.workspace_role_viewer,
 };
 
-export const healthLabels: Record<ProjectUpdateHealth, () => string> = {
-	on_track: m.project_update_health_on_track,
-	at_risk: m.project_update_health_at_risk,
-	off_track: m.project_update_health_off_track,
+export const healthLabels: Record<WorkspaceUpdateHealth, () => string> = {
+	on_track: m.workspace_update_health_on_track,
+	at_risk: m.workspace_update_health_at_risk,
+	off_track: m.workspace_update_health_off_track,
 };
 
-export const healthClasses: Record<ProjectUpdateHealth, string> = {
+export const healthClasses: Record<WorkspaceUpdateHealth, string> = {
 	on_track: "border-success/40 text-success",
 	at_risk: "border-warning/40 text-warning",
 	off_track: "",

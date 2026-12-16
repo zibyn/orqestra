@@ -146,12 +146,12 @@ function fieldDialogFormErrors(error: unknown): FormErrors {
 
 /** The Settings tab's Fields: Field Definitions with create/edit dialogs and delete confirmation. */
 export function FieldsSettings({
-	projectId,
+	workspaceId,
 	fields,
 	canWrite,
 	readOnlyNotice,
 }: {
-	projectId: string;
+	workspaceId: string;
 	fields: FieldDefinition[];
 	canWrite: boolean;
 	readOnlyNotice?: string;
@@ -172,7 +172,7 @@ export function FieldsSettings({
 		try {
 			throwEdenError(
 				await api()
-					.api.projects({ id: projectId })
+					.api.workspaces({ id: workspaceId })
 					.fields({ fieldId: deleteTarget.id })
 					.delete(),
 			);
@@ -291,7 +291,7 @@ export function FieldsSettings({
 
 			{canWrite && createOpen && (
 				<FieldDialog
-					projectId={projectId}
+					workspaceId={workspaceId}
 					open
 					onOpenChange={(open) => {
 						if (!open) setCreateOpen(false);
@@ -302,7 +302,7 @@ export function FieldsSettings({
 			{canWrite && editTarget && (
 				<FieldDialog
 					key={editTarget.id}
-					projectId={projectId}
+					workspaceId={workspaceId}
 					field={editTarget}
 					open
 					onOpenChange={(open) => {
@@ -355,12 +355,12 @@ export function FieldsSettings({
 
 /** The New and Edit Field dialog, with the option-row editor for select and multi select Fields. */
 function FieldDialog({
-	projectId,
+	workspaceId,
 	field,
 	open,
 	onOpenChange,
 }: {
-	projectId: string;
+	workspaceId: string;
 	field?: FieldDefinition;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
@@ -400,7 +400,7 @@ function FieldDialog({
 				if (field) {
 					throwEdenError(
 						await api()
-							.api.projects({ id: projectId })
+							.api.workspaces({ id: workspaceId })
 							.fields({ fieldId: field.id })
 							.patch({
 								name: trimmedName,
@@ -410,7 +410,7 @@ function FieldDialog({
 					);
 				} else {
 					throwEdenError(
-						await api().api.projects({ id: projectId }).fields.post({
+						await api().api.workspaces({ id: workspaceId }).fields.post({
 							key: value.key.trim(),
 							name: trimmedName,
 							type: value.type,

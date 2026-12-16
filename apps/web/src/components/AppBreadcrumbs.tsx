@@ -9,7 +9,7 @@ import {
 } from "#/components/ui/breadcrumb";
 import { m } from "#/paraglide/messages";
 
-type ProjectSummary = { id: string; name: string };
+type WorkspaceSummary = { id: string; name: string };
 
 const sectionLabels: Record<string, () => string> = {
 	"/_app/inbox": m.sidebar_group_work,
@@ -20,7 +20,7 @@ const sectionLabels: Record<string, () => string> = {
 	"/_app/memory": m.sidebar_group_tools,
 	"/_app/connections": m.sidebar_group_tools,
 	"/_app/usage": m.sidebar_group_tools,
-	"/_app/projects": m.projects,
+	"/_app/workspaces": m.workspaces,
 	"/_app/": m.conversations,
 };
 
@@ -33,33 +33,34 @@ const pageLabels: Record<string, () => string> = {
 	"/_app/memory": m.memory_page,
 	"/_app/connections": m.connections_page,
 	"/_app/usage": m.usage_page,
-	"/_app/projects": m.sidebar_all_projects,
+	"/_app/workspaces": m.sidebar_all_workspaces,
 	"/_app/": m.new_conversation,
 };
 
 /**
  * The shell's top-bar breadcrumb, driven by the active route matches: the one place every page's location
- * (Projects, a Project, an Issue, a Conversation or a global page) is shown, outside the page's own scroll.
+ * (Workspaces, a Workspace, an Issue, a Conversation or a global page) is shown, outside the page's own scroll.
  */
 export function AppBreadcrumbs() {
 	const matches = useMatches();
-	const projectMatch = matches.find(
-		(match) => match.routeId === "/_app/projects_/$projectId",
+	const workspaceMatch = matches.find(
+		(match) => match.routeId === "/_app/workspaces_/$workspaceId",
 	);
 	const issueMatch = matches.find(
-		(match) => match.routeId === "/_app/projects_/$projectId/issues/$issueId",
+		(match) =>
+			match.routeId === "/_app/workspaces_/$workspaceId/issues/$issueId",
 	);
 	const conversationMatch = matches.find(
 		(match) => match.routeId === "/_app/c/$conversationId",
 	);
 	const current = matches.at(-1);
 
-	if (projectMatch) {
-		const project = (
-			projectMatch.loaderData as { project?: ProjectSummary } | undefined
-		)?.project;
-		const tab = (projectMatch.search as { tab?: string } | undefined)?.tab;
-		if (!project) return null;
+	if (workspaceMatch) {
+		const workspace = (
+			workspaceMatch.loaderData as { workspace?: WorkspaceSummary } | undefined
+		)?.workspace;
+		const tab = (workspaceMatch.search as { tab?: string } | undefined)?.tab;
+		if (!workspace) return null;
 		if (issueMatch) {
 			const issue = (
 				issueMatch.loaderData as
@@ -70,8 +71,8 @@ export function AppBreadcrumbs() {
 				<Breadcrumb className="min-w-0">
 					<BreadcrumbList className="flex-nowrap">
 						<BreadcrumbItem className="hidden shrink-0 sm:inline-flex">
-							<BreadcrumbLink render={<Link to="/projects" />}>
-								{m.projects()}
+							<BreadcrumbLink render={<Link to="/workspaces" />}>
+								{m.workspaces()}
 							</BreadcrumbLink>
 						</BreadcrumbItem>
 						<BreadcrumbSeparator className="hidden sm:block" />
@@ -80,13 +81,13 @@ export function AppBreadcrumbs() {
 								className="block truncate"
 								render={
 									<Link
-										to="/projects/$projectId"
-										params={{ projectId: project.id }}
+										to="/workspaces/$workspaceId"
+										params={{ workspaceId: workspace.id }}
 										search={{ tab: "issues" }}
 									/>
 								}
 							>
-								{project.name}
+								{workspace.name}
 							</BreadcrumbLink>
 						</BreadcrumbItem>
 						<BreadcrumbSeparator />
@@ -94,13 +95,13 @@ export function AppBreadcrumbs() {
 							<BreadcrumbLink
 								render={
 									<Link
-										to="/projects/$projectId"
-										params={{ projectId: project.id }}
+										to="/workspaces/$workspaceId"
+										params={{ workspaceId: workspace.id }}
 										search={{ tab: "issues" }}
 									/>
 								}
 							>
-								{m.project_tab_issues()}
+								{m.workspace_tab_issues()}
 							</BreadcrumbLink>
 						</BreadcrumbItem>
 						<BreadcrumbSeparator className="hidden sm:block" />
@@ -108,7 +109,7 @@ export function AppBreadcrumbs() {
 							<BreadcrumbPage className="truncate">
 								{issue
 									? `#${issue.number} — ${issue.title || m.untitled_conversation()}`
-									: m.project_tab_issues()}
+									: m.workspace_tab_issues()}
 							</BreadcrumbPage>
 						</BreadcrumbItem>
 					</BreadcrumbList>
@@ -119,8 +120,8 @@ export function AppBreadcrumbs() {
 			<Breadcrumb className="min-w-0">
 				<BreadcrumbList className="flex-nowrap">
 					<BreadcrumbItem className="hidden shrink-0 sm:inline-flex">
-						<BreadcrumbLink render={<Link to="/projects" />}>
-							{m.projects()}
+						<BreadcrumbLink render={<Link to="/workspaces" />}>
+							{m.workspaces()}
 						</BreadcrumbLink>
 					</BreadcrumbItem>
 					<BreadcrumbSeparator className="hidden sm:block" />
@@ -130,16 +131,16 @@ export function AppBreadcrumbs() {
 								className="block truncate"
 								render={
 									<Link
-										to="/projects/$projectId"
-										params={{ projectId: project.id }}
+										to="/workspaces/$workspaceId"
+										params={{ workspaceId: workspace.id }}
 									/>
 								}
 							>
-								{project.name}
+								{workspace.name}
 							</BreadcrumbLink>
 						) : (
 							<BreadcrumbPage className="truncate">
-								{project.name}
+								{workspace.name}
 							</BreadcrumbPage>
 						)}
 					</BreadcrumbItem>
@@ -147,7 +148,7 @@ export function AppBreadcrumbs() {
 						<>
 							<BreadcrumbSeparator />
 							<BreadcrumbItem className="shrink-0">
-								<BreadcrumbPage>{m.project_settings()}</BreadcrumbPage>
+								<BreadcrumbPage>{m.workspace_settings()}</BreadcrumbPage>
 							</BreadcrumbItem>
 						</>
 					)}

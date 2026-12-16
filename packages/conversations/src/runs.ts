@@ -11,16 +11,16 @@ import {
 	message,
 	messageMention,
 	messageReference,
-	type ProjectMemberKind,
 	type RunFailure,
 	scheduledTask,
 	subagent,
 	timer,
+	type WorkspaceMemberKind,
 } from "@orqestra/db/schema";
 import {
 	recordMentionAttention,
 	recordReplyAttention,
-} from "@orqestra/projects";
+} from "@orqestra/workspaces";
 import { createPostgresBackend, Queue } from "bullmq";
 import {
 	and,
@@ -118,8 +118,8 @@ export const AGENT_RUNS_QUEUE = "agent-runs";
 export const SUBAGENT_RUNS_QUEUE = "subagent-runs";
 /** BullMQ queue with one job `{ taskId }` per Firing: a Job Scheduler per recurring Scheduled Task, a delayed job per one-time one. */
 export const FIRINGS_QUEUE = "firings";
-/** BullMQ queue with one idempotent job `{ projectId }` per Project being purged. */
-export const PROJECT_PURGES_QUEUE = "project-purges";
+/** BullMQ queue with one idempotent job `{ workspaceId }` per Workspace being purged. */
+export const WORKSPACE_PURGES_QUEUE = "workspace-purges";
 
 /** NOTIFY channel carrying a Conversation's ConversationEvents (worker -> web SSE). */
 export const conversationChannel = (conversationId: string) =>
@@ -182,7 +182,7 @@ export function runQueue(
 		| "timers"
 		| "background-calls"
 		| typeof FIRINGS_QUEUE
-		| typeof PROJECT_PURGES_QUEUE,
+		| typeof WORKSPACE_PURGES_QUEUE,
 ) {
 	const queue = queues.get(name) ?? newQueue(name);
 	queues.set(name, queue);
@@ -214,20 +214,20 @@ export async function enqueue(conversationId: string) {
 }
 
 /**
- * Queues the purge of a Project whose row is already `deleting`. The job's id is the Project id, so asking again while it
+ * Queues the purge of a Workspace whose row is already `deleting`. The job's id is the Workspace id, so asking again while it
  * waits, runs or retries adds no second job; retries with backoff, the purge itself being idempotent.
  * A job that gave up is removed first, so the startup requeue or a second DELETE can add it again.
  */
-export async function enqueueProjectPurge(projectId: string) {
-	const queue = runQueue(PROJECT_PURGES_QUEUE);
-	const existing = await queue.getJob(projectId);
+export async function enqueueWorkspacePurge(workspaceId: string) {
+	const queue = runQueue(WORKSPACE_PURGES_QUEUE);
+	const existing = await queue.getJob(workspaceId);
 	if (existing && (await existing.getState()) === "failed")
 		await existing.remove();
 	await queue.add(
 		"purge",
-		{ projectId },
+		{ workspaceId },
 		{
-			jobId: projectId,
+			jobId: workspaceId,
 			removeOnComplete: true,
 			// a failed purge is retried by the next requeue or DELETE, not left to collide with it
 			removeOnFail: true,
@@ -966,9 +966,9 @@ export async function endSubagent(
  */
 /** What a Thread send stages on its inbox row: the author and mentions to write onto the message it becomes. */
 type StagedAuthor = {
-	actorKind: ProjectMemberKind;
+	actorKind: WorkspaceMemberKind;
 	actorId: string;
-	mentions: { actorKind: ProjectMemberKind; actorId: string }[];
+	mentions: { actorKind: WorkspaceMemberKind; actorId: string }[];
 	/** The comment the staged message replies to, written with it. */
 	replyToId?: number;
 };
@@ -1004,9 +1004,9 @@ export async function drain(
 	job?: string,
 ) {
 	let parentId: string | undefined;
-	/** User messages drained for a Project Thread, whose mention and reply Attention is written once they commit. */
+	/** User messages drained for a Workspace Thread, whose mention and reply Attention is written once they commit. */
 	const attention: {
-		projectId: string;
+		workspaceId: string;
 		conversationId: string;
 		messageId: number;
 		author: StagedAuthor;
@@ -1041,11 +1041,11 @@ export async function drain(
 			: [];
 		const sent: Message[] = [];
 		if (inputs.length) {
-			// only a Thread send stages an author; the conversation's Project then scopes its Attention
+			// only a Thread send stages an author; the conversation's Workspace then scopes its Attention
 			const authored = inputs.some((i) => staged(i.message).author);
 			const [thread] = authored
 				? await tx
-						.select({ projectId: conversation.projectId })
+						.select({ workspaceId: conversation.workspaceId })
 						.from(conversation)
 						.where(eq(conversation.id, conversationId))
 				: [];
@@ -1089,9 +1089,9 @@ export async function drain(
 						)
 						.onConflictDoNothing();
 				sent.push(body as Message);
-				if (author && thread?.projectId && author.actorKind === "user")
+				if (author && thread?.workspaceId && author.actorKind === "user")
 					attention.push({
-						projectId: thread.projectId,
+						workspaceId: thread.workspaceId,
 						conversationId,
 						messageId: row.id,
 						author,
@@ -1146,7 +1146,7 @@ export async function drain(
 					await recordMentionAttention(
 						mention.actorId,
 						{
-							projectId: item.projectId,
+							workspaceId: item.workspaceId,
 							conversationId: item.conversationId,
 							messageId: item.messageId,
 						},
@@ -1154,7 +1154,7 @@ export async function drain(
 					);
 			await recordReplyAttention(
 				{
-					projectId: item.projectId,
+					workspaceId: item.workspaceId,
 					conversationId: item.conversationId,
 					messageId: item.messageId,
 				},

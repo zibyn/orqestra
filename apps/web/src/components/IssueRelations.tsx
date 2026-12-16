@@ -44,12 +44,12 @@ import type {
 	IssueListSummary,
 	IssueRelation,
 	IssueRelationKind,
-	ProjectStatus,
+	WorkspaceStatus,
 } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
 /** A Status's icon for relation rows. */
-function StatusIcon({ status }: { status: ProjectStatus }) {
+function StatusIcon({ status }: { status: WorkspaceStatus }) {
 	if (status.type === "done") return <CircleCheckIcon className="size-3.5" />;
 	if (status.type === "canceled") return <CircleXIcon className="size-3.5" />;
 	if (status.type === "active") return <CircleDotIcon className="size-3.5" />;
@@ -61,7 +61,7 @@ function StatusIcon({ status }: { status: ProjectStatus }) {
  * picker and remove controls. Mutations are the caller's; a failed one shows inline and leaves the rows alone.
  */
 export function IssueRelations({
-	projectId,
+	workspaceId,
 	currentIssueId,
 	relations,
 	issues,
@@ -71,7 +71,7 @@ export function IssueRelations({
 	onAddRelation,
 	onRemoveRelation,
 }: {
-	projectId: string;
+	workspaceId: string;
 	currentIssueId: string;
 	relations: IssueRelation[];
 	issues: IssueListSummary[];
@@ -241,8 +241,8 @@ export function IssueRelations({
 												</span>
 											</span>
 											<Link
-												to="/projects/$projectId/issues/$issueId"
-												params={{ projectId, issueId: related.id }}
+												to="/workspaces/$workspaceId/issues/$issueId"
+												params={{ workspaceId, issueId: related.id }}
 												search
 												className="min-w-0 flex-1 truncate hover:underline"
 											>

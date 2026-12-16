@@ -119,8 +119,8 @@ function app(user: User | null) {
 	};
 }
 
-const createProject = async (call: ReturnType<typeof app>, name: string) =>
-	(await call("POST", "/api/projects", { name })).body.id as string;
+const createWorkspace = async (call: ReturnType<typeof app>, name: string) =>
+	(await call("POST", "/api/workspaces", { name })).body.id as string;
 
 describe.skipIf(!url)("Inbox and My Work through the api", () => {
 	let stopWorker: () => Promise<void>;
@@ -133,7 +133,7 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 	afterAll(() => stopWorker?.());
 	beforeEach(async () => {
 		await db.$client.query(
-			'truncate project, conversation, usage, limits, agent, "user" cascade',
+			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 		);
 		await seedGeneralAgent(db);
 	});
@@ -143,21 +143,21 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		await addUser(bob);
 		await addUser(cara);
 		const call = app(ada);
-		const projectId = await createProject(call, "Paper");
+		const workspaceId = await createWorkspace(call, "Paper");
 		for (const email of ["bob@x.io", "cara@x.io"])
-			await call("POST", `/api/projects/${projectId}/members`, {
+			await call("POST", `/api/workspaces/${workspaceId}/members`, {
 				kind: "user",
 				email,
 				role: "editor",
 			});
 		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Discuss",
 			})
 		).body.issue.id as string;
 		const first = await call(
 			"POST",
-			`/api/projects/${projectId}/issues/${issueId}/comments`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}/comments`,
 			{
 				text: "hey @bob",
 				mentions: [{ actorKind: "user", actorId: "bob" }],
@@ -166,17 +166,17 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		expect(first.status).toBe(200);
 		await app(bob)(
 			"POST",
-			`/api/projects/${projectId}/issues/${issueId}/comments`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}/comments`,
 			{ text: "on it" },
 		);
 		await call(
 			"POST",
-			`/api/projects/${projectId}/issues/${issueId}/comments`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}/comments`,
 			{ text: "thanks" },
 		);
 		await call(
 			"POST",
-			`/api/projects/${projectId}/issues/${issueId}/participants`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}/participants`,
 			{ actorKind: "user", actorId: "bob" },
 		);
 
@@ -225,9 +225,9 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 				(item: { id: string }) => item.id,
 			),
 		).toContain(firstItem.id);
-		// read-all leaves nothing unread in the Project
+		// read-all leaves nothing unread in the Workspace
 		expect(
-			await app(bob)("POST", `/api/inbox/read-all?projectId=${projectId}`),
+			await app(bob)("POST", `/api/inbox/read-all?workspaceId=${workspaceId}`),
 		).toEqual({ status: 200, body: { marked: expect.any(Number) } });
 		expect(
 			(await app(bob)("GET", "/api/inbox?unread=true")).body.items,
@@ -239,17 +239,17 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		).toBe(404);
 	});
 
-	it("suppresses self-assignment and enriches Inbox rows with actor, Project and Issue fields", async () => {
+	it("suppresses self-assignment and enriches Inbox rows with actor, Workspace and Issue fields", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		const call = app(ada);
-		const projectId = await createProject(call, "Paper");
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const workspaceId = await createWorkspace(call, "Paper");
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
-		const issues = `/api/projects/${projectId}/issues`;
+		const issues = `/api/workspaces/${workspaceId}/issues`;
 
 		const ownLead = await call("POST", issues, {
 			title: "Self lead",
@@ -299,8 +299,8 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 				expect.objectContaining({
 					reason: "assigned",
 					subjectId: assigned.body.issue.id,
-					projectId,
-					projectName: "Paper",
+					workspaceId,
+					workspaceName: "Paper",
 					issueNumber: assigned.body.issue.number,
 					issueTitle: "Review it",
 					actorKind: "user",
@@ -310,8 +310,8 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 				expect.objectContaining({
 					reason: "mention",
 					issueId: assigned.body.issue.id,
-					projectId,
-					projectName: "Paper",
+					workspaceId,
+					workspaceName: "Paper",
 					issueNumber: assigned.body.issue.number,
 					issueTitle: "Review it",
 					actorKind: "user",
@@ -322,41 +322,41 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		);
 	});
 
-	it("aggregates My Work across Projects with filters and a cursor", async () => {
+	it("aggregates My Work across Workspaces with filters and a cursor", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		const call = app(ada);
-		const first = await createProject(call, "Paper");
-		await call("POST", `/api/projects/${first}/members`, {
+		const first = await createWorkspace(call, "Paper");
+		await call("POST", `/api/workspaces/${first}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
 		const issueId = (
-			await call("POST", `/api/projects/${first}/issues`, {
+			await call("POST", `/api/workspaces/${first}/issues`, {
 				title: "Mine",
 			})
 		).body.issue.id as string;
 		await call(
 			"POST",
-			`/api/projects/${first}/issues/${issueId}/participants`,
+			`/api/workspaces/${first}/issues/${issueId}/participants`,
 			{ actorKind: "user", actorId: "bob" },
 		);
 
-		const second = await createProject(call, "Other");
-		await call("POST", `/api/projects/${second}/members`, {
+		const second = await createWorkspace(call, "Other");
+		await call("POST", `/api/workspaces/${second}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
 		const otherIssue = (
-			await call("POST", `/api/projects/${second}/issues`, {
+			await call("POST", `/api/workspaces/${second}/issues`, {
 				title: "Elsewhere",
 			})
 		).body.issue.id as string;
 		await call(
 			"POST",
-			`/api/projects/${second}/issues/${otherIssue}/participants`,
+			`/api/workspaces/${second}/issues/${otherIssue}/participants`,
 			{ actorKind: "user", actorId: "bob" },
 		);
 
@@ -367,14 +367,14 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 				expect.objectContaining({
 					kind: "issue",
 					id: issueId,
-					projectId: first,
-					projectName: "Paper",
+					workspaceId: first,
+					workspaceName: "Paper",
 				}),
 				expect.objectContaining({
 					kind: "issue",
 					id: otherIssue,
-					projectId: second,
-					projectName: "Other",
+					workspaceId: second,
+					workspaceName: "Other",
 				}),
 			]),
 		);
@@ -393,15 +393,18 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			(one.body.items[0] as { id: string }).id,
 		);
 
-		// a Project filter narrows the list
-		const filtered = await app(bob)("GET", `/api/my-work?projectId=${second}`);
+		// a Workspace filter narrows the list
+		const filtered = await app(bob)(
+			"GET",
+			`/api/my-work?workspaceId=${second}`,
+		);
 		expect(filtered.body.items).toEqual([
-			expect.objectContaining({ id: otherIssue, projectId: second }),
+			expect.objectContaining({ id: otherIssue, workspaceId: second }),
 		]);
-		// a non-Member has nothing, and cannot name a Project they are not in
+		// a non-Member has nothing, and cannot name a Workspace they are not in
 		expect((await app(cara)("GET", "/api/my-work")).body.items).toEqual([]);
 		expect(
-			(await app(cara)("GET", `/api/my-work?projectId=${first}`)).status,
+			(await app(cara)("GET", `/api/my-work?workspaceId=${first}`)).status,
 		).toBe(404);
 	});
 
@@ -411,25 +414,25 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		await addAgentRow("faux", "Faux");
 		await addAgentRow("other", "Other");
 		const call = app(ada);
-		const projectId = await createProject(call, "Roles");
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const workspaceId = await createWorkspace(call, "Roles");
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "agent",
 			agentId: "faux",
 			role: "editor",
 			sponsorUserId: "bob",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "agent",
 			agentId: "other",
 			role: "editor",
 			sponsorUserId: "ada",
 		});
-		const issues = `/api/projects/${projectId}/issues`;
+		const issues = `/api/workspaces/${workspaceId}/issues`;
 
 		const leadIssue = (
 			await call("POST", issues, { title: "Lead only", leadUserId: "bob" })
@@ -514,25 +517,25 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		await addAgentRow("faux", "Faux");
 		await addAgentRow("other", "Other");
 		const call = app(ada);
-		const projectId = await createProject(call, "Roles");
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const workspaceId = await createWorkspace(call, "Roles");
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "agent",
 			agentId: "faux",
 			role: "editor",
 			sponsorUserId: "bob",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "agent",
 			agentId: "other",
 			role: "editor",
 			sponsorUserId: "ada",
 		});
-		const issues = `/api/projects/${projectId}/issues`;
+		const issues = `/api/workspaces/${workspaceId}/issues`;
 
 		// sponsored only through the Issue comment conversation's Agent, with no Agent comment yet
 		const conversationAgentIssue = (

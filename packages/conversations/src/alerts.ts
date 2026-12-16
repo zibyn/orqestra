@@ -79,7 +79,7 @@ export async function alertRun(conversationId: string, status: AlertStatus) {
 			alertOnComplete: scheduledTask.alertOnComplete,
 			firing: firing.outcome,
 			unread: conversation.unread,
-			projectId: conversation.projectId,
+			workspaceId: conversation.workspaceId,
 			issueId: conversation.issueId,
 			issueTitle: issue.title,
 		})
@@ -97,14 +97,14 @@ export async function alertRun(conversationId: string, status: AlertStatus) {
 	)
 		return;
 	// an Issue's hidden comment Conversation opens the Issue, not the Conversation the User never sees
-	const onIssue = !!conv.projectId && !!conv.issueId;
+	const onIssue = !!conv.workspaceId && !!conv.issueId;
 	await sendAlert(conv.userId, {
 		title: onIssue
 			? (conv.issueTitle ?? conv.title ?? conv.taskName ?? "")
 			: (conv.title ?? conv.taskName ?? ""),
 		status,
 		url: onIssue
-			? `/projects/${conv.projectId}/issues/${conv.issueId}`
+			? `/workspaces/${conv.workspaceId}/issues/${conv.issueId}`
 			: `/c/${conversationId}`,
 	});
 }

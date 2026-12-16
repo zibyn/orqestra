@@ -12,8 +12,8 @@ import {
 	addAgentMember,
 	addUserMember,
 	createIssue,
-	createProject,
-} from "@orqestra/projects";
+	createWorkspace,
+} from "@orqestra/workspaces";
 import { eq, sql } from "drizzle-orm";
 import { createApp } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
@@ -110,14 +110,14 @@ async function makeFile(
 		origin = "upload",
 		scope = "library",
 		user = "u1",
-		projectId = null,
+		workspaceId = null,
 	}: {
 		name: string;
 		body?: string;
 		origin?: "upload" | "agent";
 		scope?: "pending" | "library" | "conversation";
 		user?: string;
-		projectId?: string | null;
+		workspaceId?: string | null;
 	} = { name: "a.txt" },
 ) {
 	const key = `files/${crypto.randomUUID()}`;
@@ -127,7 +127,7 @@ async function makeFile(
 		.insert(schema.libraryFile)
 		.values({
 			userId: user,
-			projectId,
+			workspaceId,
 			name,
 			size: bytes.length,
 			key,
@@ -151,7 +151,7 @@ describe.skipIf(skip)("the Library's api", () => {
 		failDelete = undefined;
 		memory.objects.clear();
 		await db.execute(
-			sql`truncate project, conversation, library_file, "user" cascade`,
+			sql`truncate workspace, conversation, library_file, "user" cascade`,
 		);
 	});
 
@@ -337,42 +337,42 @@ describe.skipIf(skip)("the Library's api", () => {
 		expect((await get(`/api/files/${file.id}`)).status).toBe(404);
 	});
 
-	it("lists a Project's Library to its Collaborators only, apart from the personal one", async () => {
+	it("lists a Workspace's Library to its Collaborators only, apart from the personal one", async () => {
 		await addUser("viewer", "viewer@x.io");
-		const projectId = await createProject("u1", { name: "Paper" });
-		await addUserMember("u1", projectId, {
+		const workspaceId = await createWorkspace("u1", { name: "Paper" });
+		await addUserMember("u1", workspaceId, {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const otherProject = await createProject("u1", { name: "Other" });
+		const otherWorkspace = await createWorkspace("u1", { name: "Other" });
 		await makeFile({ name: "mine.txt" });
-		await makeFile({ name: "shared.txt", projectId });
-		await makeFile({ name: "other.txt", projectId: otherProject });
+		await makeFile({ name: "shared.txt", workspaceId });
+		await makeFile({ name: "other.txt", workspaceId: otherWorkspace });
 
-		expect(await names(`/api/files?projectId=${projectId}`, "viewer")).toEqual([
-			"shared.txt",
-		]);
-		expect(await names(`/api/files?projectId=${projectId}`)).toEqual([
+		expect(
+			await names(`/api/files?workspaceId=${workspaceId}`, "viewer"),
+		).toEqual(["shared.txt"]);
+		expect(await names(`/api/files?workspaceId=${workspaceId}`)).toEqual([
 			"shared.txt",
 		]);
 		expect(
-			(await get(`/api/files?projectId=${projectId}`, "other")).status,
+			(await get(`/api/files?workspaceId=${workspaceId}`, "other")).status,
 		).toBe(404);
 		// the personal Library still holds only the User's own Files
 		expect(await names("/api/files")).toEqual(["mine.txt"]);
 	});
 
-	it("serves a Project File to a Collaborator and 404s a non-member", async () => {
+	it("serves a Workspace File to a Collaborator and 404s a non-member", async () => {
 		await addUser("viewer", "viewer@x.io");
-		const projectId = await createProject("u1", { name: "Paper" });
-		await addUserMember("u1", projectId, {
+		const workspaceId = await createWorkspace("u1", { name: "Paper" });
+		await addUserMember("u1", workspaceId, {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
 		const file = await makeFile({
 			name: "shared.txt",
 			body: "shared",
-			projectId,
+			workspaceId,
 		});
 
 		const download = await get(`/api/files/${file.id}`, "viewer");
@@ -388,19 +388,19 @@ describe.skipIf(skip)("the Library's api", () => {
 		expect((await get(`/api/files/${file.id}`, null)).status).toBe(401);
 	});
 
-	it("lets an Editor delete a Project File, while a Viewer gets 403, a non-member 404 and an archived Project 409", async () => {
+	it("lets an Editor delete a Workspace File, while a Viewer gets 403, a non-member 404 and an archived Workspace 409", async () => {
 		await addUser("editor", "editor@x.io");
 		await addUser("viewer", "viewer@x.io");
-		const projectId = await createProject("u1", { name: "Paper" });
-		await addUserMember("u1", projectId, {
+		const workspaceId = await createWorkspace("u1", { name: "Paper" });
+		await addUserMember("u1", workspaceId, {
 			email: "editor@x.io",
 			role: "editor",
 		});
-		await addUserMember("u1", projectId, {
+		await addUserMember("u1", workspaceId, {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const file = await makeFile({ name: "shared.txt", projectId });
+		const file = await makeFile({ name: "shared.txt", workspaceId });
 
 		const refused = await remove(`/api/files/${file.id}`, "viewer");
 		expect(refused.status).toBe(403);
@@ -414,11 +414,11 @@ describe.skipIf(skip)("the Library's api", () => {
 		expect(memory.objects.has(file.key)).toBe(false);
 		expect((await get(`/api/files/${file.id}`, "u1")).status).toBe(404);
 
-		const archived = await makeFile({ name: "archived.txt", projectId });
+		const archived = await makeFile({ name: "archived.txt", workspaceId });
 		await db
-			.update(schema.project)
+			.update(schema.workspace)
 			.set({ state: "archived" })
-			.where(eq(schema.project.id, projectId));
+			.where(eq(schema.workspace.id, workspaceId));
 		const blocked = await remove(`/api/files/${archived.id}`);
 		expect(blocked.status).toBe(409);
 		expect(await blocked.json()).toEqual({
@@ -426,16 +426,16 @@ describe.skipIf(skip)("the Library's api", () => {
 		});
 	});
 
-	it("refuses a message whose Attachment crosses the Project boundary with 422", async () => {
-		const projectId = await createProject("u1", { name: "Paper" });
-		await addAgentMember("u1", projectId, { agentId: "a", role: "editor" });
-		const issue = await createIssue("user", "u1", projectId, {
+	it("refuses a message whose Attachment crosses the Workspace boundary with 422", async () => {
+		const workspaceId = await createWorkspace("u1", { name: "Paper" });
+		await addAgentMember("u1", workspaceId, { agentId: "a", role: "editor" });
+		const issue = await createIssue("user", "u1", workspaceId, {
 			title: "Files",
 		});
 		const { conversationId } = await conversations.setIssueAgent(
 			"user",
 			"u1",
-			projectId,
+			workspaceId,
 			issue.id,
 			{ agentId: "a" },
 		);
@@ -453,7 +453,7 @@ describe.skipIf(skip)("the Library's api", () => {
 		});
 		expect(response.status).toBe(422);
 		expect(await response.json()).toEqual({
-			errors: { attachments: { code: "project_mismatch" } },
+			errors: { attachments: { code: "workspace_mismatch" } },
 		});
 	});
 

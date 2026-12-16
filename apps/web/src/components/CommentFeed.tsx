@@ -73,8 +73,8 @@ import { errorText } from "#/lib/save-errors";
 import {
 	memberName,
 	messageText,
-	type ProjectMember,
 	threadTime,
+	type WorkspaceMember,
 } from "#/lib/threads";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
@@ -190,7 +190,7 @@ function CommentItem({
 	onAnswer,
 }: {
 	comment: Comment;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	locale: string;
 	conversationId: string | null;
 	onReply: (replyToId: number) => void;
@@ -321,10 +321,10 @@ function CommentItem({
 
 /**
  * An Issue's Activity timeline: activity events and comments oldest first, with replies nested under their comment,
- * the Agent's status and one composer. A Viewer and an archived Project read it without the composer.
+ * the Agent's status and one composer. A Viewer and an archived Workspace read it without the composer.
  */
 export function IssueTimeline({
-	projectId,
+	workspaceId,
 	issueId,
 	page,
 	activity,
@@ -334,11 +334,11 @@ export function IssueTimeline({
 	answering = null,
 	answerError,
 }: {
-	projectId: string;
+	workspaceId: string;
 	issueId: string;
 	page: CommentPage;
 	activity: IssueEvent[];
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
 	answering?: string | null;
@@ -386,7 +386,7 @@ export function IssueTimeline({
 			)
 				void router.invalidate({
 					filter: (match) =>
-						match.routeId === "/_app/projects_/$projectId/issues/$issueId",
+						match.routeId === "/_app/workspaces_/$workspaceId/issues/$issueId",
 				});
 		};
 		return () => source.close();
@@ -400,7 +400,7 @@ export function IssueTimeline({
 		try {
 			const result = await ok(
 				api()
-					.api.projects({ id: projectId })
+					.api.workspaces({ id: workspaceId })
 					.issues({ issueId })
 					.comments.get({ query: { cursor: next, limit: 100 } }),
 			);
@@ -537,7 +537,7 @@ export function IssueTimeline({
 			)}
 			{canWrite ? (
 				<CommentComposer
-					projectId={projectId}
+					workspaceId={workspaceId}
 					issueId={issueId}
 					page={page}
 					comments={comments}
@@ -557,7 +557,7 @@ export function IssueTimeline({
 
 /** The single composer below the timeline: a comment with Attachments, mentions and one submit action. */
 export function CommentComposer({
-	projectId,
+	workspaceId,
 	issueId,
 	page,
 	comments,
@@ -566,11 +566,11 @@ export function CommentComposer({
 	onCancelReply,
 	onSent,
 }: {
-	projectId: string;
+	workspaceId: string;
 	issueId: string;
 	page: CommentPage;
 	comments: Comment[];
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	replyToId?: number;
 	onCancelReply: () => void;
 	onSent: () => void;
@@ -598,7 +598,7 @@ export function CommentComposer({
 			)
 		: [];
 
-	function chooseMention(member: ProjectMember) {
+	function chooseMention(member: WorkspaceMember) {
 		if (!mention) return;
 		const name = memberName(members, member.actorKind, member.actorId);
 		const caret = mention.start + name.length + 2;
@@ -624,7 +624,7 @@ export function CommentComposer({
 					: [];
 			await ok(
 				api()
-					.api.projects({ id: projectId })
+					.api.workspaces({ id: workspaceId })
 					.issues({ issueId })
 					.comments.post({
 						text,

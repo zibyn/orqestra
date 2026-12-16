@@ -12,7 +12,7 @@ import { m } from "#/paraglide/messages";
 
 type MyWorkSearch = {
 	tab?: MyWorkTab;
-	projectId?: string;
+	workspaceId?: string;
 };
 
 type MyWorkLoad = {
@@ -26,18 +26,18 @@ type MyWorkLoad = {
 export const Route = createFileRoute("/_app/my-work")({
 	validateSearch: (search): MyWorkSearch => ({
 		tab: isMyWorkTab(search.tab) ? search.tab : undefined,
-		projectId:
-			typeof search.projectId === "string" && search.projectId
-				? search.projectId
+		workspaceId:
+			typeof search.workspaceId === "string" && search.workspaceId
+				? search.workspaceId
 				: undefined,
 	}),
-	loaderDeps: ({ search: { projectId } }) => ({ projectId }),
+	loaderDeps: ({ search: { workspaceId } }) => ({ workspaceId }),
 	loader: async ({ deps }) => {
 		const work = await ok(
 			api().api["my-work"].get({
 				query: {
 					limit: 100,
-					...(deps.projectId ? { projectId: deps.projectId } : {}),
+					...(deps.workspaceId ? { workspaceId: deps.workspaceId } : {}),
 				},
 			}),
 		);
@@ -79,7 +79,7 @@ function MyWorkPage() {
 					query: {
 						limit: 100,
 						cursor,
-						...(search.projectId ? { projectId: search.projectId } : {}),
+						...(search.workspaceId ? { workspaceId: search.workspaceId } : {}),
 					},
 				}),
 			);

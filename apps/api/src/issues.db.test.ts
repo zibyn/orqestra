@@ -120,16 +120,18 @@ function app(user: User | null) {
 	};
 }
 
-/** A Project with Ada as Owner and a default Status and Type, with its ids. */
-async function project(call: ReturnType<typeof app>) {
-	const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
+/** A Workspace with Ada as Owner and a default Status and Type, with its ids. */
+async function workspace(call: ReturnType<typeof app>) {
+	const workspaceId = (await call("POST", "/api/workspaces", { name: "Paper" }))
 		.body.id as string;
-	const statuses = (await call("GET", `/api/projects/${projectId}/statuses`))
-		.body as { id: string; name: string; type: string }[];
-	const types = (await call("GET", `/api/projects/${projectId}/issue-types`))
-		.body as { id: string; name: string; isDefault: boolean }[];
+	const statuses = (
+		await call("GET", `/api/workspaces/${workspaceId}/statuses`)
+	).body as { id: string; name: string; type: string }[];
+	const types = (
+		await call("GET", `/api/workspaces/${workspaceId}/issue-types`)
+	).body as { id: string; name: string; isDefault: boolean }[];
 	return {
-		projectId,
+		workspaceId,
 		statuses,
 		types,
 		todo: statuses.find((s) => s.type === "todo") as { id: string },
@@ -146,7 +148,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 	afterAll(() => stopWorker?.());
 	beforeEach(async () => {
 		await db.$client.query(
-			'truncate project, conversation, usage, limits, agent, "user" cascade',
+			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 		);
 		await seedGeneralAgent(db);
 	});
@@ -155,22 +157,26 @@ describe.skipIf(!url)("Issues through the api", () => {
 		await addUser(ada);
 		await addUser(bob);
 		const call = app(ada);
-		const { projectId, todo } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const { workspaceId, todo } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "viewer",
 		});
 
-		const review = await call("POST", `/api/projects/${projectId}/statuses`, {
-			name: "Review",
-			type: "active",
-			position: 3,
-		});
+		const review = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/statuses`,
+			{
+				name: "Review",
+				type: "active",
+				position: 3,
+			},
+		);
 		expect(review.status).toBe(200);
 		const reviewId = review.body.id as string;
 		expect(
-			(await call("GET", `/api/projects/${projectId}/statuses`)).body,
+			(await call("GET", `/api/workspaces/${workspaceId}/statuses`)).body,
 		).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
@@ -182,13 +188,13 @@ describe.skipIf(!url)("Issues through the api", () => {
 		);
 
 		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Review me",
 			})
 		).body.issue.id as string;
 		const moved = await call(
 			"PATCH",
-			`/api/projects/${projectId}/issues/${issueId}`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}`,
 			{ statusId: reviewId },
 		);
 		expect(moved).toMatchObject({
@@ -202,50 +208,58 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 		// a Status still used by an Issue cannot be deleted
 		expect(
-			await call("DELETE", `/api/projects/${projectId}/statuses/${reviewId}`),
+			await call(
+				"DELETE",
+				`/api/workspaces/${workspaceId}/statuses/${reviewId}`,
+			),
 		).toEqual({
 			status: 409,
 			body: { errors: { statusId: { code: "status_in_use" } } },
 		});
-		// one from another Project is not a Status of this one
-		const other = await project(call);
+		// one from another Workspace is not a Status of this one
+		const other = await workspace(call);
 		expect(
-			await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
 				statusId: other.todo.id,
 			}),
 		).toEqual({
 			status: 422,
 			body: { errors: { statusId: { code: "invalid_status" } } },
 		});
-		const unused = await call("POST", `/api/projects/${projectId}/statuses`, {
-			name: "Won't do",
-			type: "canceled",
-		});
+		const unused = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/statuses`,
+			{
+				name: "Won't do",
+				type: "canceled",
+			},
+		);
 		expect(
 			(
 				await call(
 					"DELETE",
-					`/api/projects/${projectId}/statuses/${unused.body.id}`,
+					`/api/workspaces/${workspaceId}/statuses/${unused.body.id}`,
 				)
 			).status,
 		).toBe(200);
-		// a Viewer cannot manage Statuses, a non-Member reads the Project as missing
+		// a Viewer cannot manage Statuses, a non-Member reads the Workspace as missing
 		expect(
 			(
-				await app(bob)("POST", `/api/projects/${projectId}/statuses`, {
+				await app(bob)("POST", `/api/workspaces/${workspaceId}/statuses`, {
 					name: "Nope",
 					type: "todo",
 				})
 			).status,
 		).toBe(403);
 		expect(
-			(await app(cara)("GET", `/api/projects/${projectId}/statuses`)).status,
+			(await app(cara)("GET", `/api/workspaces/${workspaceId}/statuses`))
+				.status,
 		).toBe(404);
-		// archived Projects are read-only
-		await call("POST", `/api/projects/${projectId}/archive`);
+		// archived Workspaces are read-only
+		await call("POST", `/api/workspaces/${workspaceId}/archive`);
 		expect(
 			(
-				await call("POST", `/api/projects/${projectId}/statuses`, {
+				await call("POST", `/api/workspaces/${workspaceId}/statuses`, {
 					name: "Late",
 					type: "todo",
 				})
@@ -258,17 +272,17 @@ describe.skipIf(!url)("Issues through the api", () => {
 	it("manages Issue Types and Fields, refusing to strand stored values", async () => {
 		await addUser(ada);
 		const call = app(ada);
-		const { projectId, task, bug } = await project(call);
+		const { workspaceId, task, bug } = await workspace(call);
 
 		const decision = await call(
 			"POST",
-			`/api/projects/${projectId}/issue-types`,
+			`/api/workspaces/${workspaceId}/issue-types`,
 			{ name: "Decision", icon: "gavel", color: "#111111", isDefault: true },
 		);
 		expect(decision.status).toBe(200);
 		const decisionId = decision.body.id as string;
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issue-types`)).body,
+			(await call("GET", `/api/workspaces/${workspaceId}/issue-types`)).body,
 		).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({ id: decisionId, isDefault: true }),
@@ -280,37 +294,41 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await call(
 					"DELETE",
-					`/api/projects/${projectId}/issue-types/${task.id}`,
+					`/api/workspaces/${workspaceId}/issue-types/${task.id}`,
 				)
 			).status,
 		).toBe(200);
 		expect(
-			(await call("DELETE", `/api/projects/${projectId}/issue-types/${bug.id}`))
-				.status,
+			(
+				await call(
+					"DELETE",
+					`/api/workspaces/${workspaceId}/issue-types/${bug.id}`,
+				)
+			).status,
 		).toBe(200);
 		const feature = (
-			await call("GET", `/api/projects/${projectId}/issue-types`)
+			await call("GET", `/api/workspaces/${workspaceId}/issue-types`)
 		).body as { id: string; name: string }[];
 		const featureId = feature.find((type) => type.name === "Feature")?.id;
 		expect(
 			(
 				await call(
 					"DELETE",
-					`/api/projects/${projectId}/issue-types/${featureId}`,
+					`/api/workspaces/${workspaceId}/issue-types/${featureId}`,
 				)
 			).status,
 		).toBe(200);
 		expect(
 			await call(
 				"DELETE",
-				`/api/projects/${projectId}/issue-types/${decisionId}`,
+				`/api/workspaces/${workspaceId}/issue-types/${decisionId}`,
 			),
 		).toEqual({
 			status: 422,
 			body: { errors: { typeId: { code: "last_issue_type" } } },
 		});
 
-		const field = await call("POST", `/api/projects/${projectId}/fields`, {
+		const field = await call("POST", `/api/workspaces/${workspaceId}/fields`, {
 			key: "impact",
 			name: "Impact",
 			type: "text",
@@ -318,11 +336,11 @@ describe.skipIf(!url)("Issues through the api", () => {
 		const fieldId = field.body.id as string;
 		await call(
 			"POST",
-			`/api/projects/${projectId}/issue-types/${decisionId}/fields`,
+			`/api/workspaces/${workspaceId}/issue-types/${decisionId}/fields`,
 			{ fieldId, required: true },
 		);
 		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Decide",
 				fields: { impact: "high" },
 			})
@@ -330,7 +348,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		// a Field with values keeps its type and cannot be deleted
 		expect(
-			await call("PATCH", `/api/projects/${projectId}/fields/${fieldId}`, {
+			await call("PATCH", `/api/workspaces/${workspaceId}/fields/${fieldId}`, {
 				type: "number",
 			}),
 		).toEqual({
@@ -338,7 +356,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { type: { code: "field_in_use" } } },
 		});
 		expect(
-			await call("DELETE", `/api/projects/${projectId}/fields/${fieldId}`),
+			await call("DELETE", `/api/workspaces/${workspaceId}/fields/${fieldId}`),
 		).toEqual({
 			status: 409,
 			body: { errors: { fieldId: { code: "field_in_use" } } },
@@ -348,23 +366,23 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await call(
 					"DELETE",
-					`/api/projects/${projectId}/issue-types/${decisionId}/fields/${fieldId}`,
+					`/api/workspaces/${workspaceId}/issue-types/${decisionId}/fields/${fieldId}`,
 				)
 			).status,
 		).toBe(200);
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueId}`)).body
-				.fields,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.body.fields,
 		).toEqual([]);
 		// a Type used by an Issue may not be deleted
-		await call("POST", `/api/projects/${projectId}/issue-types`, {
+		await call("POST", `/api/workspaces/${workspaceId}/issue-types`, {
 			name: "Decision 2",
 			isDefault: true,
 		});
 		expect(
 			await call(
 				"DELETE",
-				`/api/projects/${projectId}/issue-types/${decisionId}`,
+				`/api/workspaces/${workspaceId}/issue-types/${decisionId}`,
 			),
 		).toEqual({
 			status: 409,
@@ -377,19 +395,19 @@ describe.skipIf(!url)("Issues through the api", () => {
 		await addUser(bob);
 		await addAgentRow("faux", "Faux");
 		const call = app(ada);
-		const { projectId } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "agent",
 			agentId: "faux",
 			role: "editor",
 		});
 		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Work on it",
 			})
 		).body.issue.id as string;
@@ -397,13 +415,13 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"POST",
-				`/api/projects/${projectId}/issues/${issueId}/participants`,
+				`/api/workspaces/${workspaceId}/issues/${issueId}/participants`,
 				{ actorKind: "user", actorId: "bob" },
 			),
 		).toMatchObject({ status: 200 });
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueId}`)).body
-				.participants,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.body.participants,
 		).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({ actorId: "bob", name: "Bob" }),
@@ -412,7 +430,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"POST",
-				`/api/projects/${projectId}/issues/${issueId}/participants`,
+				`/api/workspaces/${workspaceId}/issues/${issueId}/participants`,
 				{ actorKind: "user", actorId: "cara" },
 			),
 		).toEqual({
@@ -423,14 +441,14 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await call(
 					"DELETE",
-					`/api/projects/${projectId}/issues/${issueId}/participants/user/bob`,
+					`/api/workspaces/${workspaceId}/issues/${issueId}/participants/user/bob`,
 				)
 			).status,
 		).toBe(200);
 
 		const assigned = await call(
 			"POST",
-			`/api/projects/${projectId}/issues/${issueId}/assign`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
 			{ agentId: "faux" },
 		);
 		expect(assigned.status).toBe(200);
@@ -440,7 +458,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"POST",
-				`/api/projects/${projectId}/issues/${issueId}/assign`,
+				`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
 				{
 					agentId: "faux",
 				},
@@ -449,7 +467,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"POST",
-				`/api/projects/${projectId}/issues/${issueId}/assign`,
+				`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
 				{
 					agentId: "helper",
 				},
@@ -462,7 +480,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		// a URL Link on the Issue, through the generic and the convenience route
 		const link = await call(
 			"POST",
-			`/api/projects/${projectId}/links?subjectKind=issue&subjectId=${issueId}`,
+			`/api/workspaces/${workspaceId}/links?subjectKind=issue&subjectId=${issueId}`,
 			{ url: "https://example.com/pr/1", title: "PR 1" },
 		);
 		expect(link.status).toBe(200);
@@ -475,7 +493,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await call(
 					"POST",
-					`/api/projects/${projectId}/issues/${issueId}/links`,
+					`/api/workspaces/${workspaceId}/issues/${issueId}/links`,
 					{ url: "https://example.com/doc" },
 				)
 			).status,
@@ -484,19 +502,23 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await call(
 					"GET",
-					`/api/projects/${projectId}/links?subjectKind=issue&subjectId=${issueId}`,
+					`/api/workspaces/${workspaceId}/links?subjectKind=issue&subjectId=${issueId}`,
 				)
 			).body,
 		).toHaveLength(2);
 		expect(
-			(await call("DELETE", `/api/projects/${projectId}/links/${link.body.id}`))
-				.status,
+			(
+				await call(
+					"DELETE",
+					`/api/workspaces/${workspaceId}/links/${link.body.id}`,
+				)
+			).status,
 		).toBe(200);
 		expect(
 			(
 				await call(
 					"GET",
-					`/api/projects/${projectId}/links?subjectKind=issue&subjectId=${issueId}`,
+					`/api/workspaces/${workspaceId}/links?subjectKind=issue&subjectId=${issueId}`,
 				)
 			).body,
 		).toHaveLength(1);
@@ -505,10 +527,10 @@ describe.skipIf(!url)("Issues through the api", () => {
 	it("refuses a client-supplied number on create and update, and returns the allocated number", async () => {
 		await addUser(ada);
 		const call = app(ada);
-		const { projectId } = await project(call);
+		const { workspaceId } = await workspace(call);
 
 		expect(
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Numbered",
 				number: 99,
 			}),
@@ -517,16 +539,20 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { number: { code: "invalid" } } },
 		});
 
-		const created = await call("POST", `/api/projects/${projectId}/issues`, {
-			title: "Numbered",
-		});
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Numbered",
+			},
+		);
 		expect(created).toMatchObject({
 			status: 200,
 			body: { issue: { number: 1 } },
 		});
 		const issueId = created.body.issue.id as string;
 		expect(
-			await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
 				number: 7,
 			}),
 		).toMatchObject({
@@ -534,15 +560,16 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { number: { code: "invalid" } } },
 		});
 		expect(
-			await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
 				title: "Renamed",
 			}),
 		).toMatchObject({ status: 200, body: { issue: { number: 1 } } });
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueId}`)).body,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.body,
 		).toMatchObject({ issue: { number: 1 } });
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues`)).body,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues`)).body,
 		).toMatchObject({ issues: [expect.objectContaining({ number: 1 })] });
 	});
 
@@ -558,14 +585,14 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 		await addAgentRow("faux", "Faux");
 		const call = app(ada);
-		const { projectId } = await project(call);
+		const { workspaceId } = await workspace(call);
 		for (const [email, role] of [
 			["bob@x.io", "editor"],
 			["cara@x.io", "viewer"],
 		] as const)
 			expect(
 				(
-					await call("POST", `/api/projects/${projectId}/members`, {
+					await call("POST", `/api/workspaces/${workspaceId}/members`, {
 						kind: "user",
 						email,
 						role,
@@ -574,7 +601,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			).toBe(200);
 		expect(
 			(
-				await call("POST", `/api/projects/${projectId}/members`, {
+				await call("POST", `/api/workspaces/${workspaceId}/members`, {
 					kind: "agent",
 					agentId: "faux",
 					role: "editor",
@@ -582,10 +609,14 @@ describe.skipIf(!url)("Issues through the api", () => {
 			).status,
 		).toBe(200);
 
-		const created = await call("POST", `/api/projects/${projectId}/issues`, {
-			title: "Led from the start",
-			leadUserId: "bob",
-		});
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Led from the start",
+				leadUserId: "bob",
+			},
+		);
 		expect(created).toMatchObject({
 			status: 200,
 			body: {
@@ -614,7 +645,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			]),
 		);
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues`)).body.issues,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues`)).body.issues,
 		).toEqual([
 			expect.objectContaining({
 				id: issueId,
@@ -625,7 +656,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		const cleared = await call(
 			"PATCH",
-			`/api/projects/${projectId}/issues/${issueId}`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}`,
 			{ leadUserId: null },
 		);
 		expect(cleared).toMatchObject({
@@ -648,68 +679,80 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		// only User Members may be the Lead
 		for (const leadUserId of ["faux", "dave"]) {
-			const refused = await call("POST", `/api/projects/${projectId}/issues`, {
-				title: "Bad lead",
-				leadUserId,
-			});
+			const refused = await call(
+				"POST",
+				`/api/workspaces/${workspaceId}/issues`,
+				{
+					title: "Bad lead",
+					leadUserId,
+				},
+			);
 			expect(refused).toEqual({
 				status: 422,
 				body: { errors: { leadUserId: { code: "lead_invalid" } } },
 			});
 			expect(
-				await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
-					leadUserId,
-				}),
+				await call(
+					"PATCH",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+					{
+						leadUserId,
+					},
+				),
 			).toEqual({
 				status: 422,
 				body: { errors: { leadUserId: { code: "lead_invalid" } } },
 			});
 		}
 
-		// a Viewer writes no Lead; an archived Project is read-only
+		// a Viewer writes no Lead; an archived Workspace is read-only
 		const viewer = app(cara);
 		expect(
-			await viewer("POST", `/api/projects/${projectId}/issues`, {
+			await viewer("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "No",
 				leadUserId: "bob",
 			}),
 		).toEqual({
 			status: 403,
-			body: { errors: { project: { code: "forbidden" } } },
+			body: { errors: { workspace: { code: "forbidden" } } },
 		});
 		expect(
-			await viewer("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
-				leadUserId: "bob",
-			}),
+			await viewer(
+				"PATCH",
+				`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				{
+					leadUserId: "bob",
+				},
+			),
 		).toEqual({
 			status: 403,
-			body: { errors: { project: { code: "forbidden" } } },
+			body: { errors: { workspace: { code: "forbidden" } } },
 		});
-		await call("POST", `/api/projects/${projectId}/archive`);
+		await call("POST", `/api/workspaces/${workspaceId}/archive`);
 		expect(
-			await call("PATCH", `/api/projects/${projectId}/issues/${issueId}`, {
+			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
 				leadUserId: "bob",
 			}),
 		).toEqual({
 			status: 409,
-			body: { errors: { project: { code: "archived" } } },
+			body: { errors: { workspace: { code: "archived" } } },
 		});
 		expect(
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Late",
 				leadUserId: "bob",
 			}),
 		).toEqual({
 			status: 409,
-			body: { errors: { project: { code: "archived" } } },
+			body: { errors: { workspace: { code: "archived" } } },
 		});
 	});
 
 	it("creates an Issue with its Type, Status and custom Fields, and reads it back", async () => {
 		await addUser(ada);
 		const call = app(ada);
-		const { projectId, todo, task } = await project(call);
-		const field = await call("POST", `/api/projects/${projectId}/fields`, {
+		const { workspaceId, todo, task } = await workspace(call);
+		const field = await call("POST", `/api/workspaces/${workspaceId}/fields`, {
 			key: "severity",
 			name: "Severity",
 			type: "select",
@@ -722,23 +765,27 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"POST",
-				`/api/projects/${projectId}/issue-types/${task.id}/fields`,
+				`/api/workspaces/${workspaceId}/issue-types/${task.id}/fields`,
 				{ fieldId: field.body.id, required: true, position: 0 },
 			),
 		).toMatchObject({ status: 200, body: { required: true } });
 
-		const created = await call("POST", `/api/projects/${projectId}/issues`, {
-			title: "Fix the paper",
-			body: "A body",
-			fields: { severity: "high" },
-		});
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Fix the paper",
+				body: "A body",
+				fields: { severity: "high" },
+			},
+		);
 		expect(created.status).toBe(200);
 		const issueId = created.body.issue.id as string;
 		expect(issueId).toMatch(/^[0-9a-f-]{36}$/);
 		expect(created.body).toMatchObject({
 			issue: {
 				id: expect.any(String),
-				projectId,
+				workspaceId,
 				title: "Fix the paper",
 				body: "A body",
 				typeId: task.id,
@@ -771,7 +818,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			],
 		});
 		// the list shows the Issue with its Type and Status
-		expect(await call("GET", `/api/projects/${projectId}/issues`)).toEqual({
+		expect(await call("GET", `/api/workspaces/${workspaceId}/issues`)).toEqual({
 			status: 200,
 			body: {
 				issues: [
@@ -789,19 +836,20 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await call(
 					"GET",
-					`/api/projects/${projectId}/issues?typeId=${(await project(call)).bug.id}`,
+					`/api/workspaces/${workspaceId}/issues?typeId=${(await workspace(call)).bug.id}`,
 				)
 			).body,
 		).toMatchObject({ issues: [] });
 
 		// the detail is the same read
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueId}`)).body,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.body,
 		).toMatchObject({ issue: { id: issueId }, fields: [{ key: "severity" }] });
 
 		// required, unknown and invalid custom values are refused
 		expect(
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Missing field",
 			}),
 		).toEqual({
@@ -809,7 +857,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { severity: { code: "field_required" } } },
 		});
 		expect(
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Unknown field",
 				fields: { priority: 1 },
 			}),
@@ -818,7 +866,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { priority: { code: "field_not_on_type" } } },
 		});
 		expect(
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Bad option",
 				fields: { severity: "nope" },
 			}),
@@ -830,7 +878,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		// a PATCH merges Field values
 		const patched = await call(
 			"PATCH",
-			`/api/projects/${projectId}/issues/${issueId}`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}`,
 			{ fields: { severity: "low" }, title: "Fix the paper v2" },
 		);
 		expect(patched).toMatchObject({
@@ -843,21 +891,25 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		// only the creator or the Owner may delete
 		await addUser(bob);
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
 		expect(
-			(await app(bob)("DELETE", `/api/projects/${projectId}/issues/${issueId}`))
-				.status,
+			(
+				await app(bob)(
+					"DELETE",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
 		).toBe(403);
 		expect(
-			(await call("DELETE", `/api/projects/${projectId}/issues/${issueId}`))
+			(await call("DELETE", `/api/workspaces/${workspaceId}/issues/${issueId}`))
 				.status,
 		).toBe(200);
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueId}`))
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
 				.status,
 		).toBe(404);
 	});
@@ -865,13 +917,13 @@ describe.skipIf(!url)("Issues through the api", () => {
 	it("creates and moves sub-issues, returns hierarchy shapes and maps parent errors", async () => {
 		await addUser(ada);
 		const call = app(ada);
-		const { projectId, statuses, todo, bug } = await project(call);
+		const { workspaceId, statuses, todo, bug } = await workspace(call);
 		const done = statuses.find((status) => status.type === "done") as {
 			id: string;
 		};
 		const createdParent = await call(
 			"POST",
-			`/api/projects/${projectId}/issues`,
+			`/api/workspaces/${workspaceId}/issues`,
 			{ title: "Parent", typeId: bug.id, priority: "urgent" },
 		);
 		expect(createdParent.status).toBe(200);
@@ -891,7 +943,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		const createdChild = await call(
 			"POST",
-			`/api/projects/${projectId}/issues`,
+			`/api/workspaces/${workspaceId}/issues`,
 			{ title: "Child", parentId },
 		);
 		expect(createdChild.status).toBe(200);
@@ -917,7 +969,8 @@ describe.skipIf(!url)("Issues through the api", () => {
 		const childId = createdChild.body.issue.id as string;
 
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${parentId}`)).body,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${parentId}`))
+				.body,
 		).toMatchObject({
 			parent: null,
 			subIssues: [
@@ -934,16 +987,21 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		expect(
 			(
-				await call("PATCH", `/api/projects/${projectId}/issues/${childId}`, {
-					statusId: done.id,
-				})
+				await call(
+					"PATCH",
+					`/api/workspaces/${workspaceId}/issues/${childId}`,
+					{
+						statusId: done.id,
+					},
+				)
 			).status,
 		).toBe(200);
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${parentId}`)).body,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${parentId}`))
+				.body,
 		).toMatchObject({ progress: { total: 1, done: 1 } });
 
-		const list = await call("GET", `/api/projects/${projectId}/issues`);
+		const list = await call("GET", `/api/workspaces/${workspaceId}/issues`);
 		expect(list.status).toBe(200);
 		const rows = new Map(
 			(list.body.issues as { title: string }[]).map((row) => [row.title, row]),
@@ -961,7 +1019,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		const missingId = "00000000-0000-0000-0000-000000000000";
 		expect(
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Missing parent",
 				parentId: missingId,
 			}),
@@ -969,14 +1027,14 @@ describe.skipIf(!url)("Issues through the api", () => {
 			status: 404,
 			body: { errors: { parentId: { code: "not_found" } } },
 		});
-		const other = await project(call);
+		const other = await workspace(call);
 		const foreignId = (
-			await call("POST", `/api/projects/${other.projectId}/issues`, {
+			await call("POST", `/api/workspaces/${other.workspaceId}/issues`, {
 				title: "Foreign",
 			})
 		).body.issue.id as string;
 		expect(
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Foreign parent",
 				parentId: foreignId,
 			}),
@@ -985,7 +1043,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { parentId: { code: "invalid_parent" } } },
 		});
 		expect(
-			await call("PATCH", `/api/projects/${projectId}/issues/${parentId}`, {
+			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${parentId}`, {
 				parentId,
 			}),
 		).toEqual({
@@ -993,7 +1051,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { parentId: { code: "parent_cycle" } } },
 		});
 		expect(
-			await call("PATCH", `/api/projects/${projectId}/issues/${parentId}`, {
+			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${parentId}`, {
 				parentId: childId,
 			}),
 		).toEqual({
@@ -1001,14 +1059,14 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { parentId: { code: "parent_cycle" } } },
 		});
 		expect(
-			await call("PATCH", `/api/projects/${projectId}/issues/${childId}`, {
+			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${childId}`, {
 				parentId: "not-a-uuid",
 			}),
 		).toMatchObject({ status: 422 });
 
 		const removed = await call(
 			"PATCH",
-			`/api/projects/${projectId}/issues/${childId}`,
+			`/api/workspaces/${workspaceId}/issues/${childId}`,
 			{ parentId: null },
 		);
 		expect(removed).toMatchObject({
@@ -1025,20 +1083,25 @@ describe.skipIf(!url)("Issues through the api", () => {
 			}),
 		);
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${parentId}`)).body,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${parentId}`))
+				.body,
 		).toMatchObject({ subIssues: [], progress: { total: 0, done: 0 } });
 
 		let leaf = parentId;
 		for (let level = 2; level <= 8; level++) {
-			const nested = await call("POST", `/api/projects/${projectId}/issues`, {
-				title: `Level ${level}`,
-				parentId: leaf,
-			});
+			const nested = await call(
+				"POST",
+				`/api/workspaces/${workspaceId}/issues`,
+				{
+					title: `Level ${level}`,
+					parentId: leaf,
+				},
+			);
 			expect(nested.status).toBe(200);
 			leaf = nested.body.issue.id as string;
 		}
 		expect(
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Too deep",
 				parentId: leaf,
 			}),
@@ -1051,17 +1114,21 @@ describe.skipIf(!url)("Issues through the api", () => {
 	it("adds and removes Issue relations through the api and returns them on both sides", async () => {
 		await addUser(ada);
 		const call = app(ada);
-		const { projectId } = await project(call);
+		const { workspaceId } = await workspace(call);
 		const issueA = (
-			await call("POST", `/api/projects/${projectId}/issues`, { title: "A" })
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "A",
+			})
 		).body.issue.id as string;
 		const issueB = (
-			await call("POST", `/api/projects/${projectId}/issues`, { title: "B" })
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "B",
+			})
 		).body.issue.id as string;
 
 		const added = await call(
 			"POST",
-			`/api/projects/${projectId}/issues/${issueA}/relations`,
+			`/api/workspaces/${workspaceId}/issues/${issueA}/relations`,
 			{ relatedIssueId: issueB, kind: "blocks" },
 		);
 		expect(added).toMatchObject({
@@ -1081,7 +1148,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(typeof relationId).toBe("string");
 
 		const detailA = (
-			await call("GET", `/api/projects/${projectId}/issues/${issueA}`)
+			await call("GET", `/api/workspaces/${workspaceId}/issues/${issueA}`)
 		).body;
 		expect(detailA.relations).toEqual([
 			expect.objectContaining({
@@ -1115,7 +1182,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			}),
 		);
 		const detailB = (
-			await call("GET", `/api/projects/${projectId}/issues/${issueB}`)
+			await call("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`)
 		).body;
 		expect(detailB.relations).toEqual([
 			expect.objectContaining({
@@ -1130,21 +1197,21 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await call(
 					"DELETE",
-					`/api/projects/${projectId}/issues/${issueB}/relations/${relationId}`,
+					`/api/workspaces/${workspaceId}/issues/${issueB}/relations/${relationId}`,
 				)
 			).status,
 		).toBe(200);
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueA}`)).body
-				.relations,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueA}`))
+				.body.relations,
 		).toEqual([]);
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueB}`)).body
-				.relations,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`))
+				.body.relations,
 		).toEqual([]);
 		expect(
-			(await call("GET", `/api/projects/${projectId}/issues/${issueB}`)).body
-				.activity,
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`))
+				.body.activity,
 		).toContainEqual(
 			expect.objectContaining({
 				kind: "issue_relation_removed",
@@ -1160,27 +1227,33 @@ describe.skipIf(!url)("Issues through the api", () => {
 		);
 	});
 
-	it("maps relation errors to the Project envelope and enforces roles", async () => {
+	it("maps relation errors to the Workspace envelope and enforces roles", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		const call = app(ada);
-		const { projectId } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "viewer",
 		});
 		const issueA = (
-			await call("POST", `/api/projects/${projectId}/issues`, { title: "A" })
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "A",
+			})
 		).body.issue.id as string;
 		const issueB = (
-			await call("POST", `/api/projects/${projectId}/issues`, { title: "B" })
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "B",
+			})
 		).body.issue.id as string;
 		const issueC = (
-			await call("POST", `/api/projects/${projectId}/issues`, { title: "C" })
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "C",
+			})
 		).body.issue.id as string;
 		const missingId = "00000000-0000-0000-0000-000000000000";
-		const relationsUrl = `/api/projects/${projectId}/issues/${issueA}/relations`;
+		const relationsUrl = `/api/workspaces/${workspaceId}/issues/${issueA}/relations`;
 
 		const added = await call("POST", relationsUrl, {
 			relatedIssueId: issueB,
@@ -1192,8 +1265,8 @@ describe.skipIf(!url)("Issues through the api", () => {
 		// a Viewer reads from either side, and gets 403 on writes
 		const viewer = app(bob);
 		expect(
-			(await viewer("GET", `/api/projects/${projectId}/issues/${issueB}`)).body
-				.relations,
+			(await viewer("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`))
+				.body.relations,
 		).toEqual([expect.objectContaining({ id: relationId, kind: "related" })]);
 		expect(
 			await viewer("POST", relationsUrl, {
@@ -1202,18 +1275,18 @@ describe.skipIf(!url)("Issues through the api", () => {
 			}),
 		).toEqual({
 			status: 403,
-			body: { errors: { project: { code: "forbidden" } } },
+			body: { errors: { workspace: { code: "forbidden" } } },
 		});
 		expect(
 			await viewer(
 				"DELETE",
-				`/api/projects/${projectId}/issues/${issueA}/relations/${relationId}`,
+				`/api/workspaces/${workspaceId}/issues/${issueA}/relations/${relationId}`,
 			),
 		).toEqual({
 			status: 403,
-			body: { errors: { project: { code: "forbidden" } } },
+			body: { errors: { workspace: { code: "forbidden" } } },
 		});
-		// a non-Member reads the Project as missing
+		// a non-Member reads the Workspace as missing
 		expect(
 			await app(cara)("POST", relationsUrl, {
 				relatedIssueId: issueC,
@@ -1221,10 +1294,10 @@ describe.skipIf(!url)("Issues through the api", () => {
 			}),
 		).toEqual({
 			status: 404,
-			body: { errors: { project: { code: "not_found" } } },
+			body: { errors: { workspace: { code: "not_found" } } },
 		});
 
-		// duplicate, self and cross-Project are 422; missing related Issue is 404
+		// duplicate, self and cross-Workspace are 422; missing related Issue is 404
 		expect(
 			await call("POST", relationsUrl, {
 				relatedIssueId: issueB,
@@ -1243,9 +1316,9 @@ describe.skipIf(!url)("Issues through the api", () => {
 			status: 422,
 			body: { errors: { relatedIssueId: { code: "invalid_relation" } } },
 		});
-		const other = await project(call);
+		const other = await workspace(call);
 		const foreignId = (
-			await call("POST", `/api/projects/${other.projectId}/issues`, {
+			await call("POST", `/api/workspaces/${other.workspaceId}/issues`, {
 				title: "Foreign",
 			})
 		).body.issue.id as string;
@@ -1270,7 +1343,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"POST",
-				`/api/projects/${projectId}/issues/${missingId}/relations`,
+				`/api/workspaces/${workspaceId}/issues/${missingId}/relations`,
 				{ relatedIssueId: issueB, kind: "blocks" },
 			),
 		).toEqual({
@@ -1280,7 +1353,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"POST",
-				`/api/projects/${projectId}/issues/${foreignId}/relations`,
+				`/api/workspaces/${workspaceId}/issues/${foreignId}/relations`,
 				{ relatedIssueId: issueB, kind: "blocks" },
 			),
 		).toEqual({
@@ -1304,7 +1377,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"DELETE",
-				`/api/projects/${projectId}/issues/${issueC}/relations/${relationId}`,
+				`/api/workspaces/${workspaceId}/issues/${issueC}/relations/${relationId}`,
 			),
 		).toEqual({
 			status: 404,
@@ -1313,7 +1386,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"DELETE",
-				`/api/projects/${projectId}/issues/${issueA}/relations/${missingId}`,
+				`/api/workspaces/${workspaceId}/issues/${issueA}/relations/${missingId}`,
 			),
 		).toEqual({
 			status: 404,
@@ -1322,7 +1395,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await call(
 				"DELETE",
-				`/api/projects/${projectId}/issues/${missingId}/relations/${relationId}`,
+				`/api/workspaces/${workspaceId}/issues/${missingId}/relations/${relationId}`,
 			),
 		).toEqual({
 			status: 404,
@@ -1336,23 +1409,23 @@ describe.skipIf(!url)("Issues through the api", () => {
 		await addUser(cara);
 		await addAgentRow("faux", "Faux");
 		const call = app(ada);
-		const { projectId } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "viewer",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "agent",
 			agentId: "faux",
 			role: "editor",
 		});
 		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Waiting",
 			})
 		).body.issue.id as string;
-		const detailUrl = `/api/projects/${projectId}/issues/${issueId}`;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
 
 		expect((await call("GET", detailUrl)).body.agentSummary).toBeNull();
 
@@ -1424,23 +1497,23 @@ describe.skipIf(!url)("Issues through the api", () => {
 		await addUser(bob);
 		await addAgentRow("faux", "Faux");
 		const call = app(ada);
-		const { projectId } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "viewer",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "agent",
 			agentId: "faux",
 			role: "editor",
 		});
 		const issueId = (
-			await call("POST", `/api/projects/${projectId}/issues`, {
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Discuss",
 			})
 		).body.issue.id as string;
-		const comments = `/api/projects/${projectId}/issues/${issueId}/comments`;
+		const comments = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
 
 		// reading an Issue with no comments creates nothing; a non-Member reads as missing
 		expect(await call("GET", comments)).toMatchObject({
@@ -1450,9 +1523,13 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect((await app(cara)("GET", comments)).status).toBe(404);
 
 		// the assigned Agent shows on the feed
-		await call("POST", `/api/projects/${projectId}/issues/${issueId}/assign`, {
-			agentId: "faux",
-		});
+		await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
+			{
+				agentId: "faux",
+			},
+		);
 		const first = await call("POST", comments, {
 			text: "hello @bob",
 			mentions: [{ actorKind: "user", actorId: "bob" }],
@@ -1551,8 +1628,8 @@ describe.skipIf(!url)("Issues through the api", () => {
 		await addUser(ada);
 		await addUser(cara);
 		const call = app(ada);
-		const { projectId, todo, task } = await project(call);
-		await call("POST", `/api/projects/${projectId}/members`, {
+		const { workspaceId, todo, task } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "cara@x.io",
 			role: "viewer",
@@ -1560,7 +1637,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		const created = await call(
 			"POST",
-			`/api/projects/${projectId}/issue-templates`,
+			`/api/workspaces/${workspaceId}/issue-templates`,
 			{
 				name: "  Bug report  ",
 				typeId: task.id,
@@ -1573,7 +1650,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(created).toEqual({
 			status: 200,
 			body: expect.objectContaining({
-				projectId,
+				workspaceId,
 				name: "Bug report",
 				typeId: task.id,
 				statusId: todo.id,
@@ -1585,7 +1662,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			}),
 		});
 		expect(
-			await app(cara)("GET", `/api/projects/${projectId}/issue-templates`),
+			await app(cara)("GET", `/api/workspaces/${workspaceId}/issue-templates`),
 		).toEqual({ status: 200, body: [created.body] });
 	});
 
@@ -1602,18 +1679,18 @@ describe.skipIf(!url)("Issues through the api", () => {
 			email: "eve@x.io",
 			admin: false,
 		});
-		const { projectId, todo, task } = await project(owner);
-		await owner("POST", `/api/projects/${projectId}/members`, {
+		const { workspaceId, todo, task } = await workspace(owner);
+		await owner("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
-		await owner("POST", `/api/projects/${projectId}/members`, {
+		await owner("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "cara@x.io",
 			role: "viewer",
 		});
-		const field = await owner("POST", `/api/projects/${projectId}/fields`, {
+		const field = await owner("POST", `/api/workspaces/${workspaceId}/fields`, {
 			key: "impact",
 			name: "Impact",
 			type: "text",
@@ -1622,7 +1699,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		const created = await owner(
 			"POST",
-			`/api/projects/${projectId}/issue-templates`,
+			`/api/workspaces/${workspaceId}/issue-templates`,
 			{
 				name: "Crash",
 				typeId: task.id,
@@ -1636,7 +1713,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await editor(
 				"PATCH",
-				`/api/projects/${projectId}/issue-templates/${templateId}`,
+				`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
 				{
 					name: "Crash report",
 					priority: "urgent",
@@ -1659,7 +1736,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(
 			await editor(
 				"PATCH",
-				`/api/projects/${projectId}/issue-templates/${templateId}`,
+				`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
 				{ typeId: null, statusId: null, priority: null },
 			),
 		).toEqual({
@@ -1673,39 +1750,39 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		for (const call of [
 			() =>
-				viewer("POST", `/api/projects/${projectId}/issue-templates`, {
+				viewer("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
 					name: "Nope",
 				}),
 			() =>
 				viewer(
 					"PATCH",
-					`/api/projects/${projectId}/issue-templates/${templateId}`,
+					`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
 					{ name: "Nope" },
 				),
 			() =>
 				viewer(
 					"DELETE",
-					`/api/projects/${projectId}/issue-templates/${templateId}`,
+					`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
 				),
 		]) {
 			expect(await call()).toEqual({
 				status: 403,
-				body: { errors: { project: { code: "forbidden" } } },
+				body: { errors: { workspace: { code: "forbidden" } } },
 			});
 		}
 		expect(
-			await eve("GET", `/api/projects/${projectId}/issue-templates`),
+			await eve("GET", `/api/workspaces/${workspaceId}/issue-templates`),
 		).toEqual({
 			status: 404,
-			body: { errors: { project: { code: "not_found" } } },
+			body: { errors: { workspace: { code: "not_found" } } },
 		});
 		expect(
-			await eve("POST", `/api/projects/${projectId}/issue-templates`, {
+			await eve("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
 				name: "Eve",
 			}),
 		).toEqual({
 			status: 404,
-			body: { errors: { project: { code: "not_found" } } },
+			body: { errors: { workspace: { code: "not_found" } } },
 		});
 
 		const badBodies = [
@@ -1719,15 +1796,15 @@ describe.skipIf(!url)("Issues through the api", () => {
 		for (const [field, body] of badBodies) {
 			const response = await owner(
 				"POST",
-				`/api/projects/${projectId}/issue-templates`,
+				`/api/workspaces/${workspaceId}/issue-templates`,
 				body,
 			);
 			expect(response.status).toBe(422);
 			expect(response.body.errors[field]).toBeDefined();
 		}
-		const other = await project(owner);
+		const other = await workspace(owner);
 		expect(
-			await owner("POST", `/api/projects/${projectId}/issue-templates`, {
+			await owner("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
 				name: "Bad",
 				typeId: other.task.id,
 			}),
@@ -1736,7 +1813,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { typeId: { code: "invalid_issue_type" } } },
 		});
 		expect(
-			await owner("POST", `/api/projects/${projectId}/issue-templates`, {
+			await owner("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
 				name: "Bad",
 				statusId: other.todo.id,
 			}),
@@ -1745,7 +1822,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { statusId: { code: "invalid_status" } } },
 		});
 		expect(
-			await owner("POST", `/api/projects/${projectId}/issue-templates`, {
+			await owner("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
 				name: "Bad",
 				fieldValues: { missing: "x" },
 			}),
@@ -1757,17 +1834,17 @@ describe.skipIf(!url)("Issues through the api", () => {
 		// deleting a referenced Type, Status or Field clears or keeps the template's stored values
 		const tempType = await owner(
 			"POST",
-			`/api/projects/${projectId}/issue-types`,
+			`/api/workspaces/${workspaceId}/issue-types`,
 			{ name: "Temporary type" },
 		);
 		const tempStatus = await owner(
 			"POST",
-			`/api/projects/${projectId}/statuses`,
+			`/api/workspaces/${workspaceId}/statuses`,
 			{ name: "Temporary status", type: "active" },
 		);
 		const stale = await owner(
 			"POST",
-			`/api/projects/${projectId}/issue-templates`,
+			`/api/workspaces/${workspaceId}/issue-templates`,
 			{
 				name: "Stale",
 				typeId: tempType.body.id,
@@ -1779,21 +1856,21 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await owner(
 					"DELETE",
-					`/api/projects/${projectId}/fields/${field.body.id}`,
+					`/api/workspaces/${workspaceId}/fields/${field.body.id}`,
 				)
 			).status,
 		).toBe(200);
 		await owner(
 			"DELETE",
-			`/api/projects/${projectId}/issue-types/${tempType.body.id}`,
+			`/api/workspaces/${workspaceId}/issue-types/${tempType.body.id}`,
 		);
 		await owner(
 			"DELETE",
-			`/api/projects/${projectId}/statuses/${tempStatus.body.id}`,
+			`/api/workspaces/${workspaceId}/statuses/${tempStatus.body.id}`,
 		);
 		expect(
 			(
-				await owner("GET", `/api/projects/${projectId}/issue-templates`)
+				await owner("GET", `/api/workspaces/${workspaceId}/issue-templates`)
 			).body.find((item: { id: string }) => item.id === stale.body.id),
 		).toEqual(
 			expect.objectContaining({
@@ -1807,14 +1884,14 @@ describe.skipIf(!url)("Issues through the api", () => {
 			(
 				await editor(
 					"DELETE",
-					`/api/projects/${projectId}/issue-templates/${templateId}`,
+					`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
 				)
 			).status,
 		).toBe(200);
 		expect(
 			await editor(
 				"DELETE",
-				`/api/projects/${projectId}/issue-templates/${templateId}`,
+				`/api/workspaces/${workspaceId}/issue-templates/${templateId}`,
 			),
 		).toEqual({
 			status: 404,
@@ -1822,41 +1899,41 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 		expect(
 			(
-				await owner("GET", `/api/projects/${projectId}/issue-templates`)
+				await owner("GET", `/api/workspaces/${workspaceId}/issue-templates`)
 			).body.map((item: { name: string }) => item.name),
 		).toEqual(["Stale"]);
 
-		await owner("POST", `/api/projects/${projectId}/archive`);
+		await owner("POST", `/api/workspaces/${workspaceId}/archive`);
 		expect(
-			(await viewer("GET", `/api/projects/${projectId}/issue-templates`))
+			(await viewer("GET", `/api/workspaces/${workspaceId}/issue-templates`))
 				.status,
 		).toBe(200);
 		expect(
-			await owner("POST", `/api/projects/${projectId}/issue-templates`, {
+			await owner("POST", `/api/workspaces/${workspaceId}/issue-templates`, {
 				name: "Too late",
 			}),
 		).toEqual({
 			status: 409,
-			body: { errors: { project: { code: "archived" } } },
+			body: { errors: { workspace: { code: "archived" } } },
 		});
 		expect(
 			await owner(
 				"PATCH",
-				`/api/projects/${projectId}/issue-templates/${stale.body.id}`,
+				`/api/workspaces/${workspaceId}/issue-templates/${stale.body.id}`,
 				{ name: "Too late" },
 			),
 		).toEqual({
 			status: 409,
-			body: { errors: { project: { code: "archived" } } },
+			body: { errors: { workspace: { code: "archived" } } },
 		});
 		expect(
 			await owner(
 				"DELETE",
-				`/api/projects/${projectId}/issue-templates/${stale.body.id}`,
+				`/api/workspaces/${workspaceId}/issue-templates/${stale.body.id}`,
 			),
 		).toEqual({
 			status: 409,
-			body: { errors: { project: { code: "archived" } } },
+			body: { errors: { workspace: { code: "archived" } } },
 		});
 	});
 });

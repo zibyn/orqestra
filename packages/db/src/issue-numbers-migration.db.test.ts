@@ -33,9 +33,9 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 	adminUrl.pathname = "/postgres";
 	const database = `orqestra_issue_numbers_${process.pid}_${Date.now()}`;
 	let client: Client;
-	let projectA: string;
-	let projectB: string;
-	let projectEmpty: string;
+	let workspaceA: string;
+	let workspaceB: string;
+	let workspaceEmpty: string;
 	let typeA: string;
 	let statusA: string;
 
@@ -63,38 +63,38 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 			await apply(client, file);
 		}
 
-		const project = async (name: string) => {
+		const seed = async (name: string) => {
 			const result = await client.query<{ id: string }>(
 				`insert into project (name) values ($1) returning id`,
 				[name],
 			);
 			return result.rows[0].id;
 		};
-		projectEmpty = await project("Empty");
-		projectA = await project("Alpha");
-		projectB = await project("Beta");
+		workspaceEmpty = await seed("Empty");
+		workspaceA = await seed("Alpha");
+		workspaceB = await seed("Beta");
 
-		const statusType = async (projectId: string) => {
+		const statusType = async (workspaceId: string) => {
 			const status = await client.query<{ id: string }>(
 				`insert into issue_status (project_id, name, type, position)
 				 values ($1, 'Todo', 'todo', 0) returning id`,
-				[projectId],
+				[workspaceId],
 			);
 			const type = await client.query<{ id: string }>(
 				`insert into issue_type (project_id, name, position, is_default)
 				 values ($1, 'Task', 0, true) returning id`,
-				[projectId],
+				[workspaceId],
 			);
 			return { statusId: status.rows[0].id, typeId: type.rows[0].id };
 		};
-		const alpha = await statusType(projectA);
-		const beta = await statusType(projectB);
+		const alpha = await statusType(workspaceA);
+		const beta = await statusType(workspaceB);
 		typeA = alpha.typeId;
 		statusA = alpha.statusId;
 
 		const addIssue = (
 			id: string,
-			projectId: string,
+			workspaceId: string,
 			typeId: string,
 			statusId: string,
 			title: string,
@@ -104,13 +104,13 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 				`insert into issue
 				 (id, project_id, type_id, title, status_id, created_by_kind, created_by_id, created_at, updated_at)
 				 values ($1, $2, $3, $4, $5, 'user', 'user-1', $6::timestamptz, $6::timestamptz)`,
-				[id, projectId, typeId, title, statusId, createdAt],
+				[id, workspaceId, typeId, title, statusId, createdAt],
 			);
 
 		// deliberately inserted out of (created_at, id) order, with same-timestamp ties
 		await addIssue(
 			aLate,
-			projectA,
+			workspaceA,
 			alpha.typeId,
 			alpha.statusId,
 			"A late",
@@ -118,7 +118,7 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 		);
 		await addIssue(
 			aMidHigh,
-			projectA,
+			workspaceA,
 			alpha.typeId,
 			alpha.statusId,
 			"A mid high",
@@ -126,7 +126,7 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 		);
 		await addIssue(
 			aEarly,
-			projectA,
+			workspaceA,
 			alpha.typeId,
 			alpha.statusId,
 			"A early",
@@ -134,7 +134,7 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 		);
 		await addIssue(
 			aMidLow,
-			projectA,
+			workspaceA,
 			alpha.typeId,
 			alpha.statusId,
 			"A mid low",
@@ -142,7 +142,7 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 		);
 		await addIssue(
 			bTieHigh,
-			projectB,
+			workspaceB,
 			beta.typeId,
 			beta.statusId,
 			"B tie high",
@@ -150,7 +150,7 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 		);
 		await addIssue(
 			bTieLow,
-			projectB,
+			workspaceB,
 			beta.typeId,
 			beta.statusId,
 			"B tie low",
@@ -169,48 +169,48 @@ describe.skipIf(!url)("issue numbers backfill (0056 to 0057)", () => {
 		await admin.end();
 	});
 
-	it("assigns numbers per Project in (created_at, id) order starting at 1", async () => {
+	it("assigns numbers per Workspace in (created_at, id) order starting at 1", async () => {
 		const rows = await client.query<{
-			project_id: string;
+			workspace_id: string;
 			id: string;
 			number: number;
-		}>(`select project_id, id, number from issue`);
+		}>(`select workspace_id, id, number from issue`);
 		const numbers = Object.fromEntries(
 			rows.rows.map((row) => [
 				row.id,
-				{ project: row.project_id, number: row.number },
+				{ workspace: row.workspace_id, number: row.number },
 			]),
 		);
 		expect(numbers).toEqual({
-			[aEarly]: { project: projectA, number: 1 },
-			[aMidLow]: { project: projectA, number: 2 },
-			[aMidHigh]: { project: projectA, number: 3 },
-			[aLate]: { project: projectA, number: 4 },
-			[bTieLow]: { project: projectB, number: 1 },
-			[bTieHigh]: { project: projectB, number: 2 },
+			[aEarly]: { workspace: workspaceA, number: 1 },
+			[aMidLow]: { workspace: workspaceA, number: 2 },
+			[aMidHigh]: { workspace: workspaceA, number: 3 },
+			[aLate]: { workspace: workspaceA, number: 4 },
+			[bTieLow]: { workspace: workspaceB, number: 1 },
+			[bTieHigh]: { workspace: workspaceB, number: 2 },
 		});
 	});
 
-	it("sets issue_counter to the highest number per Project and 0 for an empty Project", async () => {
+	it("sets issue_counter to the highest number per Workspace and 0 for an empty Workspace", async () => {
 		const rows = await client.query<{ id: string; issue_counter: number }>(
-			`select id, issue_counter from project`,
+			`select id, issue_counter from workspace`,
 		);
 		expect(
 			Object.fromEntries(rows.rows.map((row) => [row.id, row.issue_counter])),
 		).toEqual({
-			[projectA]: 4,
-			[projectB]: 2,
-			[projectEmpty]: 0,
+			[workspaceA]: 4,
+			[workspaceB]: 2,
+			[workspaceEmpty]: 0,
 		});
 	});
 
-	it("enforces the unique (project_id, number) constraint", async () => {
+	it("enforces the unique (workspace_id, number) constraint", async () => {
 		await expect(
 			client.query(
 				`insert into issue
-				 (project_id, number, type_id, title, status_id, created_by_kind, created_by_id)
+				 (workspace_id, number, type_id, title, status_id, created_by_kind, created_by_id)
 				 values ($1, 1, $2, 'Duplicate', $3, 'user', 'user-1')`,
-				[projectA, typeA, statusA],
+				[workspaceA, typeA, statusA],
 			),
 		).rejects.toMatchObject({ code: "23505" });
 	});

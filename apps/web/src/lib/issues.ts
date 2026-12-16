@@ -2,12 +2,12 @@
 
 import type {
 	ActorKind,
-	ProjectMember,
 	ThreadParticipant,
+	WorkspaceMember,
 } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
-export type { ProjectMember } from "#/lib/threads";
+export type { WorkspaceMember } from "#/lib/threads";
 
 export type StatusType = "todo" | "active" | "done" | "canceled";
 export type IssuePriority = "low" | "normal" | "high" | "urgent";
@@ -20,7 +20,7 @@ export type FieldType =
 	| "person"
 	| "url"
 	| "checkbox";
-export type ProjectStatus = {
+export type WorkspaceStatus = {
 	id: string;
 	name: string;
 	type: StatusType;
@@ -65,7 +65,7 @@ export type IssueParticipant = ThreadParticipant & {
 
 export type IssueRecord = {
 	id: string;
-	projectId: string;
+	workspaceId: string;
 	number: number;
 	typeId: string;
 	title: string;
@@ -94,7 +94,7 @@ export type IssueReference = {
 	number: number;
 	title: string;
 	type: IssueType;
-	status: ProjectStatus;
+	status: WorkspaceStatus;
 };
 
 /** How an Issue relates to another, from the acting Issue's perspective. */
@@ -109,7 +109,7 @@ export type IssueRelation = {
 
 export type IssueLink = {
 	id: string;
-	projectId: string;
+	workspaceId: string;
 	subjectKind: "thread" | "issue";
 	subjectId: string;
 	url: string;
@@ -162,7 +162,7 @@ export type IssueDetail = {
 	relations: IssueRelation[];
 	agentSummary: IssueAgentSummary | null;
 	type: IssueType;
-	status: ProjectStatus;
+	status: WorkspaceStatus;
 	participants: IssueParticipant[];
 	fields: IssueFieldValue[];
 	activity: IssueEvent[];
@@ -172,7 +172,7 @@ export type IssueDetail = {
 /** One Issue as the list and board read it: the card fields, without the detail's Fields, Activity or Links. */
 export type IssueListSummary = IssueRecord & {
 	type: IssueType;
-	status: ProjectStatus;
+	status: WorkspaceStatus;
 	lead: IssueLead | null;
 	participants: IssueParticipant[];
 	linkCount: number;
@@ -180,13 +180,13 @@ export type IssueListSummary = IssueRecord & {
 	subIssueDone: number;
 };
 
-/** The Field attachments of every Type of a Project, by Type id. */
+/** The Field attachments of every Type of a Workspace, by Type id. */
 export type TypeFields = Record<string, TypeField[]>;
 
-/** A Project-defined prefill for new Issues, as the api returns it. */
+/** A Workspace-defined prefill for new Issues, as the api returns it. */
 export type IssueTemplate = {
 	id: string;
-	projectId: string;
+	workspaceId: string;
 	name: string;
 	typeId: string | null;
 	statusId: string | null;
@@ -319,7 +319,7 @@ export function templatePrefill(
 	context: {
 		typeId: string;
 		types: IssueType[];
-		statuses: ProjectStatus[];
+		statuses: WorkspaceStatus[];
 		typeFields: TypeFields;
 	},
 ) {
@@ -353,7 +353,7 @@ export function templateFormPrefill(
 		defaultStatusId: string;
 		defaultPriority: IssuePriority;
 		types: IssueType[];
-		statuses: ProjectStatus[];
+		statuses: WorkspaceStatus[];
 		typeFields: TypeFields;
 	},
 ) {
@@ -432,15 +432,15 @@ const texts: Record<string, () => string> = {
 	parent_limit: m.issue_error_parent_limit,
 	relation_duplicate: m.issue_error_relation_duplicate,
 	invalid_relation: m.issue_error_invalid_relation,
-	invalid_run_mode: m.project_agents_error_run_mode,
-	invalid_skills: m.project_agents_error_skills,
-	invalid_config: m.project_view_error_invalid_config,
-	invalid_reference: m.project_view_error_invalid_reference,
-	invalid_position: m.project_view_error_invalid_position,
-	invalid_default: m.project_view_error_invalid_default,
-	invalid_scope: m.project_view_error_invalid_scope,
-	invalid_body: m.project_template_error_invalid_body,
-	invalid_field_values: m.project_template_error_invalid_field_values,
+	invalid_run_mode: m.workspace_agents_error_run_mode,
+	invalid_skills: m.workspace_agents_error_skills,
+	invalid_config: m.workspace_view_error_invalid_config,
+	invalid_reference: m.workspace_view_error_invalid_reference,
+	invalid_position: m.workspace_view_error_invalid_position,
+	invalid_default: m.workspace_view_error_invalid_default,
+	invalid_scope: m.workspace_view_error_invalid_scope,
+	invalid_body: m.workspace_template_error_invalid_body,
+	invalid_field_values: m.workspace_template_error_invalid_field_values,
 	reply_depth: m.comment_reply_depth,
 };
 
@@ -456,7 +456,7 @@ export function throwEdenError(value: unknown): void {
 	}
 }
 
-/** What to show for a failed Project request: its first field error, translated, or a generic failure. */
+/** What to show for a failed Workspace request: its first field error, translated, or a generic failure. */
 export function issueErrorText(error: unknown) {
 	const errors = (
 		error as { value?: { errors?: Record<string, { code?: string }> } } | null
@@ -467,5 +467,5 @@ export function issueErrorText(error: unknown) {
 }
 
 /** A Member's display name, for the pickers and badges. */
-export const memberLabel = (member: ProjectMember) =>
+export const memberLabel = (member: WorkspaceMember) =>
 	member.name ?? member.email ?? member.actorId;

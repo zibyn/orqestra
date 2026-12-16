@@ -20,8 +20,8 @@ const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
-const { addAgentMember, addUserMember, createIssue, createProject } =
-	await import("@orqestra/projects");
+const { addAgentMember, addUserMember, createIssue, createWorkspace } =
+	await import("@orqestra/workspaces");
 const { storeAttachment } = await import("./uploads.ts");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -60,15 +60,15 @@ const conversations = createConversations({
 });
 const userId = "u1";
 
-/** A Project-scoped Conversation with the `plain` Agent: an Issue's hidden comment feed. */
-async function projectConversationWith(projectId: string) {
-	const issue = await createIssue("user", userId, projectId, {
+/** A Workspace-scoped Conversation with the `plain` Agent: an Issue's hidden comment feed. */
+async function workspaceConversationWith(workspaceId: string) {
+	const issue = await createIssue("user", userId, workspaceId, {
 		title: crypto.randomUUID(),
 	});
 	const { conversationId } = await conversations.setIssueAgent(
 		"user",
 		userId,
-		projectId,
+		workspaceId,
 		issue.id,
 		{ agentId: "plain" },
 	);
@@ -137,14 +137,14 @@ const makeFile = async (
 		body = "data",
 		sourceConversationId = null,
 		user = userId,
-		projectId = null,
+		workspaceId = null,
 	}: {
 		origin?: "upload" | "agent";
 		scope?: "pending" | "library" | "conversation";
 		body?: string;
 		sourceConversationId?: string | null;
 		user?: string;
-		projectId?: string | null;
+		workspaceId?: string | null;
 	} = {},
 ) => {
 	const key = `files/${crypto.randomUUID()}`;
@@ -153,7 +153,7 @@ const makeFile = async (
 		.insert(schema.libraryFile)
 		.values({
 			userId: user,
-			projectId,
+			workspaceId,
 			name,
 			size: Buffer.byteLength(body),
 			key,
@@ -178,7 +178,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		o = memoryOrrery();
 		s.objects.clear();
 		await db.execute(
-			sql`truncate project, conversation, library_file, "user" cascade`,
+			sql`truncate workspace, conversation, library_file, "user" cascade`,
 		);
 	});
 
@@ -207,17 +207,17 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		return view;
 	};
 
-	it("records the Conversation's Project on a User's upload and an Agent's attach, and none personally", async () => {
-		const projectId = await createProject(userId, { name: "Paper" });
-		await addAgentMember(userId, projectId, {
+	it("records the Conversation's Workspace on a User's upload and an Agent's attach, and none personally", async () => {
+		const workspaceId = await createWorkspace(userId, { name: "Paper" });
+		await addAgentMember(userId, workspaceId, {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await projectConversationWith(projectId);
+		const id = await workspaceConversationWith(workspaceId);
 		await upload(id, "by-user.txt", stream("user"));
 		await storeAttachment(
 			s.store,
-			{ id, rootId: id, userId, projectId },
+			{ id, rootId: id, userId, workspaceId },
 			"by-agent.txt",
 			stream("agent"),
 			{ origin: "agent" },
@@ -228,44 +228,44 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		const rows = await db
 			.select({
 				name: schema.libraryFile.name,
-				projectId: schema.libraryFile.projectId,
+				workspaceId: schema.libraryFile.workspaceId,
 			})
 			.from(schema.libraryFile);
 		expect(
-			Object.fromEntries(rows.map((row) => [row.name, row.projectId])),
+			Object.fromEntries(rows.map((row) => [row.name, row.workspaceId])),
 		).toEqual({
-			"by-user.txt": projectId,
-			"by-agent.txt": projectId,
+			"by-user.txt": workspaceId,
+			"by-agent.txt": workspaceId,
 			"personal.txt": null,
 		});
 	});
 
 	it("refuses an Attachment that belongs to the other Library scope", async () => {
-		const projectId = await createProject(userId, { name: "Paper" });
-		await addAgentMember(userId, projectId, {
+		const workspaceId = await createWorkspace(userId, { name: "Paper" });
+		await addAgentMember(userId, workspaceId, {
 			agentId: "plain",
 			role: "editor",
 		});
-		const projectConversation = await projectConversationWith(projectId);
+		const workspaceConversation = await workspaceConversationWith(workspaceId);
 		const personalConversation = await newConversation();
 
-		// a personal File put in a Project Conversation
+		// a personal File put in a Workspace Conversation
 		const personal = await makeFile("personal.txt");
 		await db.insert(schema.attachment).values({
-			conversationId: projectConversation,
+			conversationId: workspaceConversation,
 			fileId: personal.id,
 			name: "personal.txt",
 		});
 		await expect(
 			conversations.send(userId, {
-				conversationId: projectConversation,
+				conversationId: workspaceConversation,
 				text: "hi",
 				attachments: ["personal.txt"],
 			}),
-		).rejects.toMatchObject({ code: "project_mismatch" });
+		).rejects.toMatchObject({ code: "workspace_mismatch" });
 
-		// a Project File put in a personal Conversation
-		const shared = await makeFile("shared.txt", { projectId });
+		// a Workspace File put in a personal Conversation
+		const shared = await makeFile("shared.txt", { workspaceId });
 		await db.insert(schema.attachment).values({
 			conversationId: personalConversation,
 			fileId: shared.id,
@@ -277,7 +277,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 				text: "hi",
 				attachments: ["shared.txt"],
 			}),
-		).rejects.toMatchObject({ code: "project_mismatch" });
+		).rejects.toMatchObject({ code: "workspace_mismatch" });
 	});
 
 	it("lists a sent upload, not one still pending, and sweeps the pending one a day later", async () => {
@@ -331,54 +331,54 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		]);
 	});
 
-	it("lists a Project's Library to its Collaborators, apart from personal and other Projects", async () => {
+	it("lists a Workspace's Library to its Collaborators, apart from personal and other Workspaces", async () => {
 		await addUser("viewer", "viewer@x.io");
-		const projectId = await createProject(userId, { name: "Paper" });
-		await addUserMember(userId, projectId, {
+		const workspaceId = await createWorkspace(userId, { name: "Paper" });
+		await addUserMember(userId, workspaceId, {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const otherProject = await createProject(userId, { name: "Other" });
+		const otherWorkspace = await createWorkspace(userId, { name: "Other" });
 		await makeFile("mine.txt");
 		await makeFile("theirs.txt", { user: "u2" });
-		await makeFile("project.txt", { projectId });
-		await makeFile("other.txt", { projectId: otherProject });
-		await makeFile("pending.txt", { projectId, scope: "pending" });
+		await makeFile("workspace.txt", { workspaceId });
+		await makeFile("other.txt", { workspaceId: otherWorkspace });
+		await makeFile("pending.txt", { workspaceId, scope: "pending" });
 
-		const listed = async (user: string, project?: string) =>
-			(await conversations.listFiles(user, { projectId: project }))?.files
+		const listed = async (user: string, workspace?: string) =>
+			(await conversations.listFiles(user, { workspaceId: workspace }))?.files
 				.map((file) => file.name)
 				.sort();
 
-		// personal: the User's own Files only, never a Project's
+		// personal: the User's own Files only, never a Workspace's
 		expect(await listed(userId)).toEqual(["mine.txt"]);
-		// a Collaborator, Viewer included, sees exactly that Project's Library Files
-		expect(await listed(userId, projectId)).toEqual(["project.txt"]);
-		expect(await listed("viewer", projectId)).toEqual(["project.txt"]);
-		// another Project's Files stay out of it
-		expect(await listed(userId, otherProject)).toEqual(["other.txt"]);
+		// a Collaborator, Viewer included, sees exactly that Workspace's Library Files
+		expect(await listed(userId, workspaceId)).toEqual(["workspace.txt"]);
+		expect(await listed("viewer", workspaceId)).toEqual(["workspace.txt"]);
+		// another Workspace's Files stay out of it
+		expect(await listed(userId, otherWorkspace)).toEqual(["other.txt"]);
 		// a non-Collaborator cannot list it
 		expect(
-			await conversations.listFiles("other", { projectId }),
+			await conversations.listFiles("other", { workspaceId }),
 		).toBeUndefined();
 	});
 
-	it("opens a Project File for every Collaborator and for no one else", async () => {
+	it("opens a Workspace File for every Collaborator and for no one else", async () => {
 		await addUser("viewer", "viewer@x.io");
-		const projectId = await createProject(userId, { name: "Paper" });
-		await addUserMember(userId, projectId, {
+		const workspaceId = await createWorkspace(userId, { name: "Paper" });
+		await addUserMember(userId, workspaceId, {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
 		const shared = await makeFile("shared.txt", {
-			projectId,
+			workspaceId,
 			body: "shared bytes",
 		});
 		const personal = await makeFile("private.txt", { user: "u2" });
 
 		for (const user of [userId, "viewer"]) {
 			const opened = await conversations.openLibraryFile(user, shared.id);
-			if (!opened) throw new Error(`${user} cannot open the Project File`);
+			if (!opened) throw new Error(`${user} cannot open the Workspace File`);
 			expect(await new Response(opened.body).text()).toBe("shared bytes");
 		}
 		expect(
@@ -390,24 +390,24 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		).toBeUndefined();
 	});
 
-	it("deletes a Project File for an Owner or Editor, refusing a Viewer and a non-Collaborator", async () => {
+	it("deletes a Workspace File for an Owner or Editor, refusing a Viewer and a non-Collaborator", async () => {
 		await addUser("editor", "editor@x.io");
 		await addUser("viewer", "viewer@x.io");
-		const projectId = await createProject(userId, { name: "Paper" });
-		await addUserMember(userId, projectId, {
+		const workspaceId = await createWorkspace(userId, { name: "Paper" });
+		await addUserMember(userId, workspaceId, {
 			email: "editor@x.io",
 			role: "editor",
 		});
-		await addUserMember(userId, projectId, {
+		await addUserMember(userId, workspaceId, {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const file = await makeFile("shared.txt", { projectId, body: "shared" });
-		await addAgentMember(userId, projectId, {
+		const file = await makeFile("shared.txt", { workspaceId, body: "shared" });
+		await addAgentMember(userId, workspaceId, {
 			agentId: "plain",
 			role: "editor",
 		});
-		const conversation = await projectConversationWith(projectId);
+		const conversation = await workspaceConversationWith(workspaceId);
 		await db.insert(schema.attachment).values({
 			conversationId: conversation,
 			fileId: file.id,
@@ -440,13 +440,13 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 		expect(await db.select().from(schema.attachment)).toHaveLength(0);
 	});
 
-	it("refuses deleting a Project File in an archived Project", async () => {
-		const projectId = await createProject(userId, { name: "Paper" });
-		const file = await makeFile("shared.txt", { projectId });
+	it("refuses deleting a Workspace File in an archived Workspace", async () => {
+		const workspaceId = await createWorkspace(userId, { name: "Paper" });
+		const file = await makeFile("shared.txt", { workspaceId });
 		await db
-			.update(schema.project)
+			.update(schema.workspace)
 			.set({ state: "archived" })
-			.where(eq(schema.project.id, projectId));
+			.where(eq(schema.workspace.id, workspaceId));
 
 		expect(await conversations.deleteLibraryFile(userId, file.id)).toBe(
 			"archived",
@@ -638,7 +638,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			.returning();
 		const attached = await storeAttachment(
 			s.store,
-			{ id: sub.id, rootId: top, userId, projectId: null },
+			{ id: sub.id, rootId: top, userId, workspaceId: null },
 			"sub.txt",
 			stream("sub"),
 			{ origin: "agent" },
@@ -778,7 +778,12 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			subId = sub.id;
 			await storeAttachment(
 				s.store,
-				{ id: sub.id, rootId: run.rootConversationId, userId, projectId: null },
+				{
+					id: sub.id,
+					rootId: run.rootConversationId,
+					userId,
+					workspaceId: null,
+				},
 				"sub.txt",
 				stream("sub"),
 				{ origin: "agent" },

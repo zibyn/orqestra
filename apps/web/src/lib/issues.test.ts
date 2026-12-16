@@ -5,11 +5,11 @@ import {
 	type IssueType,
 	issueAgentStatus,
 	issueFieldParams,
-	type ProjectStatus,
 	type TypeField,
 	type TypeFields,
 	templateFormPrefill,
 	templatePrefill,
+	type WorkspaceStatus,
 } from "./issues";
 
 /** One Type Field with only what the params helpers read. */
@@ -53,7 +53,7 @@ const issueType = (id: string, isDefault = false): IssueType => ({
 	isDefault,
 });
 
-const issueStatus = (id: string): ProjectStatus => ({
+const issueStatus = (id: string): WorkspaceStatus => ({
 	id,
 	name: id,
 	type: "todo",
@@ -64,7 +64,7 @@ const issueTemplate = (
 	overrides: Partial<IssueTemplate> = {},
 ): IssueTemplate => ({
 	id: "template-1",
-	projectId: "project-1",
+	workspaceId: "workspace-1",
 	name: "Crash",
 	typeId: null,
 	statusId: null,

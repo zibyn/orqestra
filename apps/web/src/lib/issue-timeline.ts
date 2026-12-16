@@ -1,4 +1,4 @@
-/** The pure ordering of an Issue's Activity timeline: comments and Project Events merged oldest-first. */
+/** The pure ordering of an Issue's Activity timeline: comments and Workspace Events merged oldest-first. */
 
 import type { Comment } from "#/lib/comments";
 import type { IssueEvent } from "#/lib/issues";

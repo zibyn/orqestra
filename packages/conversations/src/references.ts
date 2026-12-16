@@ -1,6 +1,11 @@
 import { db } from "@orqestra/db";
-import { issue, issueStatus, libraryFile, project } from "@orqestra/db/schema";
-import { readableProject } from "@orqestra/projects";
+import {
+	issue,
+	issueStatus,
+	libraryFile,
+	workspace,
+} from "@orqestra/db/schema";
+import { readableWorkspace } from "@orqestra/workspaces";
 import { and, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { ConversationError } from "./errors.ts";
 
@@ -20,7 +25,7 @@ export type ReferenceChip = {
 /** An Issue or File the Composer offers to reference. */
 export type ReferenceOptions = {
 	personalFiles: { id: string; name: string }[];
-	projects: {
+	workspaces: {
 		id: string;
 		name: string;
 		issues: { id: string; title: string }[];
@@ -69,7 +74,7 @@ export async function resolveReferences(
 			.where(
 				and(
 					inArray(issue.id, issueIds),
-					readableProject("user", userId, issue.projectId),
+					readableWorkspace("user", userId, issue.workspaceId),
 				),
 			);
 		if (issues.length !== issueIds.length)
@@ -97,8 +102,11 @@ export async function resolveReferences(
 					inArray(libraryFile.id, fileIds),
 					eq(libraryFile.scope, "library"),
 					or(
-						and(eq(libraryFile.userId, userId), isNull(libraryFile.projectId)),
-						readableProject("user", userId, libraryFile.projectId),
+						and(
+							eq(libraryFile.userId, userId),
+							isNull(libraryFile.workspaceId),
+						),
+						readableWorkspace("user", userId, libraryFile.workspaceId),
 					),
 				),
 			);
@@ -126,41 +134,41 @@ export async function resolveReferences(
 }
 
 /**
- * The personal Files and readable Projects' Issues and Files a User may reference in a Conversation;
+ * The personal Files and readable Workspaces' Issues and Files a User may reference in a Conversation;
  * bounded per list so the Composer stays manageable.
  */
 export async function referenceOptionsOf(
 	userId: string,
 ): Promise<ReferenceOptions> {
-	const projects = await db
-		.select({ id: project.id, name: project.name })
-		.from(project)
+	const workspaces = await db
+		.select({ id: workspace.id, name: workspace.name })
+		.from(workspace)
 		.where(
 			and(
-				readableProject("user", userId, project.id),
-				ne(project.state, "deleting"),
+				readableWorkspace("user", userId, workspace.id),
+				ne(workspace.state, "deleting"),
 			),
 		)
-		.orderBy(desc(project.updatedAt), desc(project.id));
-	const [personalFiles, ...projectOptions] = await Promise.all([
+		.orderBy(desc(workspace.updatedAt), desc(workspace.id));
+	const [personalFiles, ...workspaceOptions] = await Promise.all([
 		db
 			.select({ id: libraryFile.id, name: libraryFile.name })
 			.from(libraryFile)
 			.where(
 				and(
 					eq(libraryFile.userId, userId),
-					isNull(libraryFile.projectId),
+					isNull(libraryFile.workspaceId),
 					eq(libraryFile.scope, "library"),
 				),
 			)
 			.orderBy(desc(libraryFile.createdAt), desc(libraryFile.id))
 			.limit(100),
-		...projects.map(async (row) => {
+		...workspaces.map(async (row) => {
 			const [issues, files] = await Promise.all([
 				db
 					.select({ id: issue.id, title: issue.title })
 					.from(issue)
-					.where(eq(issue.projectId, row.id))
+					.where(eq(issue.workspaceId, row.id))
 					.orderBy(desc(issue.updatedAt), desc(issue.id))
 					.limit(100),
 				db
@@ -168,7 +176,7 @@ export async function referenceOptionsOf(
 					.from(libraryFile)
 					.where(
 						and(
-							eq(libraryFile.projectId, row.id),
+							eq(libraryFile.workspaceId, row.id),
 							eq(libraryFile.scope, "library"),
 						),
 					)
@@ -178,5 +186,5 @@ export async function referenceOptionsOf(
 			return { id: row.id, name: row.name, issues, files };
 		}),
 	]);
-	return { personalFiles, projects: projectOptions };
+	return { personalFiles, workspaces: workspaceOptions };
 }

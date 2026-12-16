@@ -57,16 +57,16 @@ import {
 	type IssueType,
 	issueAgentStatus,
 	issueErrorText,
-	type ProjectMember,
-	type ProjectStatus,
 	type TypeField,
 	type TypeFields,
+	type WorkspaceMember,
+	type WorkspaceStatus,
 } from "#/lib/issues";
 import { memberName } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
-type ProjectSummary = {
+type WorkspaceSummary = {
 	id: string;
 	name: string;
 	state: "active" | "archived" | "deleting";
@@ -85,7 +85,7 @@ function errorTarget(patch: IssuePatch): ErrorTarget {
 }
 
 /** A Status's icon for sub-issue rows. */
-function StatusIcon({ status }: { status: ProjectStatus }) {
+function StatusIcon({ status }: { status: WorkspaceStatus }) {
 	if (status.type === "done") return <CircleCheckIcon className="size-3.5" />;
 	if (status.type === "canceled") return <CircleXIcon className="size-3.5" />;
 	if (status.type === "active") return <CircleDotIcon className="size-3.5" />;
@@ -97,7 +97,7 @@ function StatusIcon({ status }: { status: ProjectStatus }) {
  * editable title, description, Links and comments, and the Properties rail.
  */
 export function IssueDetailView({
-	project,
+	workspace,
 	detail,
 	members,
 	issues,
@@ -110,16 +110,16 @@ export function IssueDetailView({
 	typeFields,
 	onAddSubIssue,
 }: {
-	project: ProjectSummary;
+	workspace: WorkspaceSummary;
 	detail: IssueDetail;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	issues: IssueListSummary[];
 	comments: CommentPage;
 	/** The Issue ids in the current filtered view, in the order the list or board shows them. */
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
-	statuses: ProjectStatus[];
+	statuses: WorkspaceStatus[];
 	types: IssueType[];
 	typeFields: TypeFields;
 	onAddSubIssue: () => void;
@@ -251,7 +251,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.patch(plan.patch),
 			);
@@ -281,7 +281,7 @@ export function IssueDetailView({
 				void saveRef.current();
 			}
 		}
-	}, [canWrite, issue.id, project.id, revertProperties, router, typeFields]);
+	}, [canWrite, issue.id, workspace.id, revertProperties, router, typeFields]);
 
 	useEffect(() => {
 		saveRef.current = save;
@@ -339,13 +339,13 @@ export function IssueDetailView({
 		(issueId: string | null) => {
 			if (!issueId) return;
 			void navigate({
-				to: "/projects/$projectId/issues/$issueId",
-				params: { projectId: project.id, issueId },
+				to: "/workspaces/$workspaceId/issues/$issueId",
+				params: { workspaceId: workspace.id, issueId },
 				search: true,
 				replace: true,
 			});
 		},
-		[navigate, project.id],
+		[navigate, workspace.id],
 	);
 
 	// focus moves into the overlay on open and back to the list on close
@@ -396,8 +396,8 @@ export function IssueDetailView({
 			if (event.key === "Escape") {
 				event.preventDefault();
 				void navigate({
-					to: "/projects/$projectId",
-					params: { projectId: project.id },
+					to: "/workspaces/$workspaceId",
+					params: { workspaceId: workspace.id },
 					search: true,
 				});
 				return;
@@ -412,17 +412,17 @@ export function IssueDetailView({
 		}
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [navigate, project.id, nextId, previousId, goTo]);
+	}, [navigate, workspace.id, nextId, previousId, goTo]);
 
 	const canDelete =
 		canWrite &&
-		(project.myRole === "owner" ||
+		(workspace.myRole === "owner" ||
 			(issue.createdByKind === "user" && issue.createdById === currentUserId));
 
 	async function copyLink() {
 		try {
 			await navigator.clipboard.writeText(
-				`${window.location.origin}/projects/${project.id}/issues/${issue.id}`,
+				`${window.location.origin}/workspaces/${workspace.id}/issues/${issue.id}`,
 			);
 			setCopied(true);
 			window.setTimeout(() => setCopied(false), 2000);
@@ -438,14 +438,14 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.delete(),
 			);
 			await router.invalidate();
 			await navigate({
-				to: "/projects/$projectId",
-				params: { projectId: project.id },
+				to: "/workspaces/$workspaceId",
+				params: { workspaceId: workspace.id },
 				search: true,
 			});
 		} catch (e) {
@@ -461,7 +461,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.patch({ leadUserId }),
 			);
@@ -481,7 +481,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.comments.post({
 						text,
@@ -498,13 +498,13 @@ export function IssueDetailView({
 		}
 	}
 
-	async function addParticipant(member: ProjectMember) {
+	async function addParticipant(member: WorkspaceMember) {
 		setPeopleBusy(true);
 		setPeopleError("");
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.participants.post({
 						actorKind: member.actorKind,
@@ -525,7 +525,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.participants({ actorKind: person.actorKind })({
 						actorId: person.actorId,
@@ -546,7 +546,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.assign.post({ agentId, wake }),
 			);
@@ -567,7 +567,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.relations.post({ relatedIssueId, kind }),
 			);
@@ -587,7 +587,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.relations({ relationId })
 					.delete(),
@@ -620,8 +620,8 @@ export function IssueDetailView({
 							nativeButton={false}
 							render={
 								<Link
-									to="/projects/$projectId"
-									params={{ projectId: project.id }}
+									to="/workspaces/$workspaceId"
+									params={{ workspaceId: workspace.id }}
 									search
 								/>
 							}
@@ -729,8 +729,8 @@ export function IssueDetailView({
 				{!canWrite && (
 					<Alert>
 						<AlertDescription>
-							{project.state !== "active"
-								? m.project_archived_read_only()
+							{workspace.state !== "active"
+								? m.workspace_archived_read_only()
 								: m.issue_read_only()}
 						</AlertDescription>
 					</Alert>
@@ -743,9 +743,9 @@ export function IssueDetailView({
 								<CornerDownRightIcon className="size-4 shrink-0" />
 								<span>{m.issue_parent()}:</span>
 								<Link
-									to="/projects/$projectId/issues/$issueId"
+									to="/workspaces/$workspaceId/issues/$issueId"
 									params={{
-										projectId: project.id,
+										workspaceId: workspace.id,
 										issueId: detail.parent.id,
 									}}
 									search
@@ -885,9 +885,9 @@ export function IssueDetailView({
 														{subIssue.status.name}
 													</span>
 													<Link
-														to="/projects/$projectId/issues/$issueId"
+														to="/workspaces/$workspaceId/issues/$issueId"
 														params={{
-															projectId: project.id,
+															workspaceId: workspace.id,
 															issueId: subIssue.id,
 														}}
 														search
@@ -964,7 +964,7 @@ export function IssueDetailView({
 
 						<IssueTimeline
 							key={issue.id}
-							projectId={project.id}
+							workspaceId={workspace.id}
 							issueId={issue.id}
 							page={comments}
 							activity={detail.activity}

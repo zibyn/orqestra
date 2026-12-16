@@ -28,7 +28,7 @@ import {
 	type MyWorkTab,
 	myWorkTabs,
 } from "#/lib/collaboration";
-import type { IssueDisplayProperty } from "#/lib/project-view";
+import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 const emptyHints: Record<MyWorkTab, () => string> = {
@@ -100,7 +100,7 @@ export function MyWorkView({
 									<TableRow>
 										<TableHead>{m.issue_type()}</TableHead>
 										<TableHead>{m.issue_title()}</TableHead>
-										<TableHead>{m.my_work_project()}</TableHead>
+										<TableHead>{m.my_work_workspace()}</TableHead>
 										{myWorkDisplay.map((property) => (
 											<TableHead
 												key={property}
@@ -119,10 +119,10 @@ export function MyWorkView({
 									{visible.map((item) => (
 										<IssueListRow
 											key={`${item.kind}:${item.id}`}
-											projectId={item.projectId}
+											workspaceId={item.workspaceId}
 											issue={item}
 											display={myWorkDisplay}
-											projectName={item.projectName}
+											workspaceName={item.workspaceName}
 										/>
 									))}
 								</TableBody>

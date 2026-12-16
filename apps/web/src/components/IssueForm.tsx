@@ -77,13 +77,13 @@ import {
 	memberLabel,
 	NO_LEAD,
 	NO_TEMPLATE,
-	type ProjectMember,
-	type ProjectStatus,
 	priorityLabels,
 	type TypeField,
 	type TypeFields,
 	templateFormPrefill,
 	typeLabel,
+	type WorkspaceMember,
+	type WorkspaceStatus,
 } from "#/lib/issues";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
@@ -100,7 +100,7 @@ export function IssueFieldInputs({
 }: {
 	fields: TypeField[];
 	values: Record<string, unknown>;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	disabled?: boolean;
 	/** Compact horizontal property rows for the detail rail and Create issue modal instead of stacked fields with type hints. */
 	compact?: boolean;
@@ -151,7 +151,7 @@ function IssueField({
 	labelId: string;
 	value: unknown;
 	error?: string;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	disabled?: boolean;
 	compact?: boolean;
 	onChange: (value: unknown) => void;
@@ -269,7 +269,7 @@ function FieldInput({
 	id: string;
 	field: TypeField;
 	value: unknown;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	disabled?: boolean;
 	compact?: boolean;
 	invalid?: boolean;
@@ -402,7 +402,7 @@ function FieldInput({
 	);
 }
 
-function defaultStatusId(statuses: ProjectStatus[]) {
+function defaultStatusId(statuses: WorkspaceStatus[]) {
 	return (
 		statuses.find((status) => status.type === "todo")?.id ??
 		statuses[0]?.id ??
@@ -410,10 +410,10 @@ function defaultStatusId(statuses: ProjectStatus[]) {
 	);
 }
 
-const memberKey = (member: ProjectMember) =>
+const memberKey = (member: WorkspaceMember) =>
 	`${member.actorKind}:${member.actorId}`;
 
-function memberInitial(member: ProjectMember) {
+function memberInitial(member: WorkspaceMember) {
 	return memberLabel(member).trim().charAt(0).toUpperCase() || "?";
 }
 
@@ -512,7 +512,7 @@ function fieldErrorText(errors: readonly unknown[]) {
 
 export type IssueChoice = Pick<IssueListSummary, "id" | "number" | "title">;
 
-/** A searchable picker over the Project's loaded Issues. */
+/** A searchable picker over the Workspace's loaded Issues. */
 export function IssuePicker({
 	issues,
 	excludeId,
@@ -626,7 +626,7 @@ export type InitialIssueParent = {
 
 /** The compact Create issue composer: borderless title, Markdown description, property pills, Fields and footer. */
 export function IssueForm({
-	projectId,
+	workspaceId,
 	types,
 	statuses,
 	typeFields,
@@ -638,11 +638,11 @@ export function IssueForm({
 	stayOpenOnCreate = false,
 	onCreated,
 }: {
-	projectId: string;
+	workspaceId: string;
 	types: IssueType[];
-	statuses: ProjectStatus[];
+	statuses: WorkspaceStatus[];
 	typeFields: TypeFields;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	issues: IssueListSummary[];
 	currentUserId: string;
 	templates?: IssueTemplate[];
@@ -675,7 +675,7 @@ export function IssueForm({
 			try {
 				const created = await ok(
 					api()
-						.api.projects({ id: projectId })
+						.api.workspaces({ id: workspaceId })
 						.issues.post({
 							typeId: value.typeId || undefined,
 							title: value.title.trim(),
