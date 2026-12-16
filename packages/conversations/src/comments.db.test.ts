@@ -299,7 +299,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			attachments: [
 				expect.objectContaining({
 					name: "report.txt",
-					path: "/workspace/uploads/report.txt",
+					path: `/workspace/uploads/${conversationId}/report.txt`,
 				}),
 			],
 		});

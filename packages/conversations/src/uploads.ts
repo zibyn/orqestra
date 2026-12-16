@@ -18,8 +18,15 @@ export class UploadTooLarge extends Error {
 	}
 }
 
+/** Where an attachment goes in the Sandbox, relative to /workspace; a Workspace Shares its Sandbox, so each Conversation has its own folder there. */
+const uploadRelativePath = (name: string, conversationId?: string) =>
+	conversationId
+		? `${UPLOADS}/${conversationId}/${name}`
+		: `${UPLOADS}/${name}`;
+
 /** The path the Agent reads an attachment at. */
-export const uploadPath = (name: string) => `/workspace/${UPLOADS}/${name}`;
+export const uploadPath = (name: string, conversationId?: string) =>
+	`/workspace/${uploadRelativePath(name, conversationId)}`;
 
 /** `name` as its stem and extension (with its dot); a leading dot starts no extension. */
 function splitName(name: string) {
@@ -235,7 +242,7 @@ export async function sweepPendingFiles(store: ObjectStore, now = new Date()) {
 /**
  * Sends the Conversation's Attachments `names` (as `upload` returned them) with a user message: in one transaction, locks their
  * Files, promotes a `pending` File to `library` or, in an Incognito Conversation, `conversation`, then, with a Sandbox Provider,
- * copies them into its Sandbox at /workspace/uploads/<name> after the transaction commits. Returns the text telling the Agent
+ * copies them into its Sandbox at /workspace/uploads/<name> (or /workspace/uploads/<conversationId>/<name> in a Workspace, whose Sandbox is shared) after the transaction commits. Returns the text telling the Agent
  * about them and the list the User sees, or undefined with none. A copy that fails leaves the Files in their new scope.
  * Throws ConversationError for a name that is not one of its Attachments.
  */
@@ -256,7 +263,7 @@ export async function sendAttachments(
 		"not_attachment",
 	);
 	if (!conversationId) throw notAttachment;
-	const rows = await db.transaction(async (tx) => {
+	const { rows, workspaceId } = await db.transaction(async (tx) => {
 		const found = await tx
 			.select({
 				name: attachment.name,
@@ -309,17 +316,21 @@ export async function sendAttachments(
 					eq(libraryFile.scope, "pending"),
 				),
 			);
-		return found.map((r) => ({
-			...r,
-			scope: r.scope === "pending" ? scope : r.scope,
-		}));
+		return {
+			workspaceId: conv.workspaceId,
+			rows: found.map((r) => ({
+				...r,
+				scope: r.scope === "pending" ? scope : r.scope,
+			})),
+		};
 	});
+	const uploadsIn = workspaceId ? conversationId : undefined;
 	const attachments = names.map((name) => {
 		const row = rows.find((r) => r.name === name);
 		// only a File of the Library carries its id: an Incognito one is not the Library's to reuse
 		return row?.scope === "library"
-			? { name, path: uploadPath(name), fileId: row.fileId }
-			: { name, path: uploadPath(name) };
+			? { name, path: uploadPath(name, uploadsIn), fileId: row.fileId }
+			: { name, path: uploadPath(name, uploadsIn) };
 	});
 	if (!provider)
 		return {
@@ -335,7 +346,11 @@ export async function sendAttachments(
 		const object = await store.get(key);
 		if (!object)
 			throw new Error(`The Attachment ${name} is missing from storage`);
-		await client.writeFile(sandbox.id, `${UPLOADS}/${name}`, object.body);
+		await client.writeFile(
+			sandbox.id,
+			uploadRelativePath(name, uploadsIn),
+			object.body,
+		);
 	}
 	return {
 		text: `\n\nAttached files, in your Sandbox:\n${attachments.map((a) => `- ${a.path}`).join("\n")}`,

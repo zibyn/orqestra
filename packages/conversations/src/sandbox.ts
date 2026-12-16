@@ -5,6 +5,7 @@ import type { Sandbox, SandboxClient } from "@orqestra/integrations";
 import { OrreryError } from "@orqestra/integrations/orrery";
 import {
 	readySandbox,
+	runCommand,
 	SANDBOX_READY_MS,
 	type SandboxProvider,
 } from "@orqestra/tools";
@@ -74,23 +75,6 @@ export const ensureSandbox = (
 		options,
 	);
 
-/**
- * Reads the Workspace's existing Sandbox without creating or starting one: null when it has never started (or the
- * Workspace is gone), and the Sandbox Provider's view of it otherwise.
- */
-export async function workspaceSandbox(
-	workspaceId: string,
-	client: SandboxClient,
-	options: { signal?: AbortSignal } = {},
-): Promise<Sandbox | null> {
-	const [row] = await db
-		.select({ sandboxId: workspace.sandboxId })
-		.from(workspace)
-		.where(eq(workspace.id, workspaceId));
-	if (!row?.sandboxId) return null;
-	return client.getSandbox(row.sandboxId, options);
-}
-
 /** Where a Workspace's files live in its Sandbox, and the root of the read-only file browser. */
 export const WORKSPACE_ROOT = "/workspace";
 
@@ -135,6 +119,49 @@ function workspaceFilePath(input: string, allowRoot: boolean) {
 	return {
 		full,
 		relative: full.slice(WORKSPACE_ROOT.length).replace(/^\/+/, ""),
+	};
+}
+
+const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The real path `full` resolves to inside the Sandbox: symlinks are followed, so one leading out of /workspace is
+ * refused as `invalid_path`; null when it does not exist.
+ */
+async function realWorkspacePath(
+	client: SandboxClient,
+	sandboxId: string,
+	full: string,
+	allowRoot: boolean,
+	options: { signal?: AbortSignal },
+) {
+	const result = await runCommand(
+		client,
+		sandboxId,
+		`realpath -e -- ${quote(full)}`,
+		{ signal: options.signal },
+	);
+	if (result.exit !== 0) return null;
+	// an in-memory client may not run commands; the lexical path is already confined
+	const resolved = result.stdout.trim()
+		? posix.normalize(result.stdout.trim())
+		: full;
+	if (
+		!posix.isAbsolute(resolved) ||
+		(resolved !== WORKSPACE_ROOT &&
+			!resolved.startsWith(`${WORKSPACE_ROOT}/`)) ||
+		(!allowRoot && resolved === WORKSPACE_ROOT)
+	)
+		throw new ConversationError(
+			allowRoot
+				? "The path must stay under /workspace"
+				: "The path must be a file under /workspace",
+			"path",
+			"invalid_path",
+		);
+	return {
+		full: resolved,
+		relative: resolved.slice(WORKSPACE_ROOT.length).replace(/^\/+/, ""),
 	};
 }
 
@@ -213,26 +240,35 @@ export async function listWorkspaceFiles(
 	if (!client) return { state: "not_started" };
 	const sandboxId = await readyWorkspaceForRead(workspaceId, client, options);
 	if (!sandboxId) return { state: "not_started" };
+	const real = await realWorkspacePath(
+		client,
+		sandboxId,
+		resolved.full,
+		true,
+		options,
+	);
+	if (!real)
+		throw new ConversationError("Directory not found", "path", "not_found");
 	let items: { name: string; type: string }[];
 	try {
-		items = await client.listFiles(sandboxId, resolved.relative, {
+		items = await client.listFiles(sandboxId, real.relative, {
 			signal: options.signal,
 		});
 	} catch (error) {
 		if (error instanceof OrreryError && error.code === "not_found") {
 			// the Workspace root always exists; an empty one has no entries
-			if (resolved.full === WORKSPACE_ROOT) items = [];
+			if (real.full === WORKSPACE_ROOT) items = [];
 			else
 				throw new ConversationError("Directory not found", "path", "not_found");
 		} else throw error;
 	}
 	return {
 		state: "ready",
-		path: resolved.full,
+		path: real.full,
 		entries: items.map((item) => ({
 			name: item.name,
 			type: item.type,
-			path: `${resolved.full}/${item.name}`,
+			path: `${real.full}/${item.name}`,
 		})),
 	};
 }
@@ -287,9 +323,17 @@ export async function readWorkspaceFile(
 	if (!client) return { state: "not_started" };
 	const sandboxId = await readyWorkspaceForRead(workspaceId, client, options);
 	if (!sandboxId) return { state: "not_started" };
+	const real = await realWorkspacePath(
+		client,
+		sandboxId,
+		resolved.full,
+		false,
+		options,
+	);
+	if (!real) throw new ConversationError("File not found", "path", "not_found");
 	let file: Awaited<ReturnType<SandboxClient["openFile"]>>;
 	try {
-		file = await client.openFile(sandboxId, resolved.relative, {
+		file = await client.openFile(sandboxId, real.relative, {
 			signal: options.signal,
 		});
 	} catch (error) {
@@ -322,7 +366,7 @@ export async function readWorkspaceFile(
 	}
 	return {
 		state: "ready",
-		path: resolved.full,
+		path: real.full,
 		content,
 		size: file.size ?? size,
 		truncated,
