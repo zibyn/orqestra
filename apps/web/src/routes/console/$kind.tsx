@@ -1,6 +1,7 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 import { createFileRoute, notFound, useRouter } from "@tanstack/react-router";
 import { CheckCircle2Icon, TriangleAlertIcon } from "lucide-react";
+import type { ChangeEvent } from "react";
 import { z } from "zod";
 import { ConsolePage } from "#/components/ConsolePage";
 import { IntegrationSetup, translated } from "#/components/IntegrationSetup";
@@ -15,6 +16,7 @@ import {
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { Spinner } from "#/components/ui/spinner";
+import { Textarea } from "#/components/ui/textarea";
 import { api } from "#/lib/api";
 import { formErrorMessage, formErrors } from "#/lib/form-errors";
 import { errorText, saved } from "#/lib/save-errors";
@@ -134,31 +136,45 @@ function Integration() {
 										{(field) => {
 											const isInvalid =
 												field.state.meta.isTouched && !field.state.meta.isValid;
+											const placeholder =
+												f.secret && f.readable
+													? m.mcp_oauth_client_secret_set()
+													: f.optional
+														? m.integration_optional()
+														: undefined;
+											const shared = {
+												id: `${kind}-${f.name}`,
+												name: field.name,
+												autoComplete: "off",
+												"aria-invalid": isInvalid || undefined,
+												value: field.state.value,
+												onBlur: field.handleBlur,
+												onChange: (
+													e: ChangeEvent<
+														HTMLInputElement | HTMLTextAreaElement
+													>,
+												) => field.handleChange(e.currentTarget.value),
+												placeholder,
+											};
 											return (
 												<Field data-invalid={isInvalid || undefined}>
 													<FieldLabel htmlFor={`${kind}-${f.name}`}>
 														{translated(key, f.label)}
 													</FieldLabel>
-													<Input
-														id={`${kind}-${f.name}`}
-														name={field.name}
-														type={f.secret ? "password" : "text"}
-														autoComplete="off"
-														className={f.secret ? undefined : "font-mono"}
-														aria-invalid={isInvalid || undefined}
-														value={field.state.value}
-														onBlur={field.handleBlur}
-														onChange={(e) =>
-															field.handleChange(e.currentTarget.value)
-														}
-														placeholder={
-															f.secret && f.readable
-																? m.mcp_oauth_client_secret_set()
-																: f.optional
-																	? m.integration_optional()
-																	: undefined
-														}
-													/>
+													{f.multiline ? (
+														<Textarea
+															{...shared}
+															rows={5}
+															spellCheck={false}
+															className="font-mono text-xs"
+														/>
+													) : (
+														<Input
+															{...shared}
+															type={f.secret ? "password" : "text"}
+															className={f.secret ? undefined : "font-mono"}
+														/>
+													)}
 													{hint && <FieldDescription>{hint}</FieldDescription>}
 													<FieldError errors={field.state.meta.errors} />
 												</Field>
