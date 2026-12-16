@@ -34,15 +34,18 @@ export const workspacePrompt = (
 	agent?: {
 		guidance?: string;
 		runMode?: WorkspaceAgentRunMode;
-		issueNumber?: number;
+		/** The Run's working directory, such as its Issue's folder or a Subagent's own folder under it. */
+		workdir?: string;
+		/** Whether the Run is a Subagent, whose working directory is under its parent Issue's. */
+		subagent?: boolean;
 	},
 ) => {
 	const guidance = agent?.guidance ?? "";
 	const runMode = agent?.runMode;
-	const issueNumber = agent?.issueNumber;
+	const workdir = agent?.workdir;
 	return `\n\n<workspace name="${inside(name)}">\nThis Run belongs to the shared Workspace "${inside(name)}".\n\n/workspace is the Workspace's shared persistent Sandbox, shared with other Members and Runs: files, clones and experiment outputs there persist between Runs and Conversations.${
-		issueNumber !== undefined
-			? ` Your own Issue working directory is /workspace/issues/${issueNumber}; shared repositories and data at /workspace stay reachable.`
+		workdir
+			? ` Your own${agent?.subagent ? "" : " Issue"} working directory is ${workdir}; shared repositories and data at /workspace stay reachable.`
 			: ""
 	} Commit and push important outputs, or attach them to your reply.${
 		brief ? `\n\n<workspace_brief>\n${inside(brief)}\n</workspace_brief>` : ""

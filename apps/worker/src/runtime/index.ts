@@ -35,6 +35,7 @@ import {
 	type SessionGitResolver,
 	sandboxTools,
 	skillsPrompt,
+	workdir,
 } from "./sandbox.ts";
 import { workspaceThreadPrompt } from "./thread.ts";
 import { generateTitle } from "./title.ts";
@@ -469,7 +470,7 @@ async function reply(
 						? workspacePrompt(run.workspace.name, run.workspace.brief, {
 								guidance: run.workspace.guidance,
 								runMode: run.workspace.runMode,
-								issueNumber: run.issue?.number,
+								...(run.issue ? { workdir: workdir(run), subagent: sub } : {}),
 							})
 						: "") +
 					threadBlock +
