@@ -42,6 +42,7 @@ export function memoryRun({
 	transcript,
 	turn,
 	project,
+	integration,
 	scheduledTaskId,
 	firingId,
 	trace = { links: [] },
@@ -74,6 +75,8 @@ export function memoryRun({
 	turn: Turn;
 	/** The Project a Project Run belongs to; none for a personal Run, which then gets the User's Memory. */
 	project?: RunHandle["project"];
+	/** The Integration whose session the Conversation is. */
+	integration?: RunHandle["integration"];
 	/** A Firing of this Scheduled Task started the Conversation. */
 	scheduledTaskId?: string;
 	firingId?: number;
@@ -135,6 +138,7 @@ export function memoryRun({
 		userId: "memory-user",
 		rootConversationId: isSubagent ? "memory-root" : "memory",
 		project,
+		integration,
 		scheduledTaskId,
 		firingId,
 		trace,
