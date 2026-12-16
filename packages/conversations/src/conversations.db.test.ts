@@ -409,6 +409,119 @@ describe.skipIf(!url)(
 			expect(view?.messages[1].model).toBe("faux/faux-1");
 		});
 
+		it("gives a top-level Run and its Subagents the Integration session identity and whether it is shared", async () => {
+			const seen = async (shared: boolean) => {
+				let parent: RunHandle["integration"];
+				let child: RunHandle["integration"];
+				script({
+					parent: [
+						call({
+							name: "subagent",
+							run: async ({ run, toolCallId }) => {
+								parent = run.integration;
+								return String(
+									await subagents(run).start(toolCallId, [
+										{ brief: "b", title: "b" },
+									]),
+								);
+							},
+						}),
+						say("Asked"),
+						say("Done"),
+					],
+					sub: [
+						({ run }) => {
+							child = run.integration;
+							return "done";
+						},
+					],
+				});
+				const sessionId = shared ? "session-shared" : "session-private";
+				const id = await conversations.send(userId, {
+					agentId: "faux",
+					text: "go",
+					session: { kind: "linear", id: sessionId, shared },
+				});
+				await waitFor(() => get(id), idle(6));
+				return { parent, child };
+			};
+			expect(await seen(true)).toEqual({
+				parent: { kind: "linear", sessionId: "session-shared", shared: true },
+				child: { kind: "linear", sessionId: "session-shared", shared: true },
+			});
+			expect(await seen(false)).toEqual({
+				parent: { kind: "linear", sessionId: "session-private", shared: false },
+				child: { kind: "linear", sessionId: "session-private", shared: false },
+			});
+		});
+
+		it("gives a shared Integration Session's Run no Memory or Recall, for its Subagents too, while a private one keeps both", async () => {
+			const [past] = await db
+				.insert(schema.conversation)
+				.values({ userId, agentId: "faux" })
+				.returning();
+			await db.insert(schema.message).values({
+				conversationId: past.id,
+				message: { role: "user", content: "kiwi", timestamp: 0 },
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			});
+			const observe = async (shared: boolean) => {
+				let parent: { memory: boolean; recall: number } | undefined;
+				let child: { memory: boolean; recall: number } | undefined;
+				let parentDone = false;
+				const check = async (run: RunHandle) => {
+					const seen = {
+						memory: !!run.memory,
+						recall: (await run.recall.search("kiwi")).length,
+					};
+					if (run.memory) await run.memory.close();
+					return seen;
+				};
+				script({
+					parent: [
+						async ({ run }) => {
+							parent = await check(run);
+							return [start("look")];
+						},
+						say("started"),
+						() => {
+							parentDone = true;
+							return "done";
+						},
+					],
+					sub: [
+						async ({ run }) => {
+							child = await check(run);
+							return "done";
+						},
+					],
+				});
+				const id = await conversations.send(userId, {
+					agentId: "faux",
+					text: "go",
+					session: {
+						kind: "linear",
+						id: shared ? "memory-shared" : "memory-private",
+						shared,
+					},
+				});
+				await waitFor(
+					() => get(id),
+					(v) => v?.status === "idle" && !!parent && !!child && parentDone,
+				);
+				return { parent, child };
+			};
+			expect(await observe(true)).toEqual({
+				parent: { memory: false, recall: 0 },
+				child: { memory: false, recall: 0 },
+			});
+			expect(await observe(false)).toEqual({
+				parent: { memory: true, recall: 1 },
+				child: { memory: true, recall: 1 },
+			});
+		});
+
 		it("stops a run that is still queued", async () => {
 			const { gate: busy, release } = gate();
 			let replying = false;

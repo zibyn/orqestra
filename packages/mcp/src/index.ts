@@ -1,6 +1,7 @@
 // MCP Servers: the protocol client, a Run's MCP Tools, the connection test and probe, the Background Call poll and cancel, Users'
 // Connections with OAuth, and what Admins edit in /console/mcp.
 import type { AuthProvider } from "@modelcontextprotocol/client";
+import type { GitHost } from "@orqestra/integrations";
 import {
 	type McpConnection,
 	type McpTool,
@@ -48,12 +49,7 @@ export interface FixedAuthorization {
 	scope: string;
 }
 
-/** A Git Host: git signs in to `host` as `username` with the token in `tokenEnv`, which `gh` and other tools read too. */
-export interface GitHost {
-	host: string;
-	username: string;
-	tokenEnv: string;
-}
+export type { GitHost };
 
 /** The MCP Servers a Run can use, by id. */
 export type McpServices = { mcpServers: Record<string, McpServer> };

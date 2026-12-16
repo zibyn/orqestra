@@ -8,7 +8,12 @@ import {
 import { int, obj, opt, type Schema, str } from "@earendil-works/pi-schema";
 import type { turnSkills } from "@orqestra/agents";
 import type { RunHandle } from "@orqestra/conversations";
-import type { ExecRequest, Fetch, SandboxClient } from "@orqestra/integrations";
+import type {
+	ExecRequest,
+	Fetch,
+	SandboxClient,
+	SessionGit,
+} from "@orqestra/integrations";
 import { OrreryError } from "@orqestra/integrations/orrery";
 import { connectionToken, type McpServer } from "@orqestra/mcp";
 import { SKILLS_DIR } from "@orqestra/skills/shared";
@@ -72,10 +77,33 @@ const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** How long a bash command may run on the Git Host token it is given: one expiring sooner is refreshed first. */
 const GIT_TOKEN_MARGIN_MS = 60 * 60_000;
+/** A shared session's App token lasts an hour: refresh it when it has less than this left. */
+const SESSION_GIT_TOKEN_MARGIN_MS = 5 * 60_000;
+
+/** Resolves a shared Integration Session's scoped App Git credential; undefined when the source declares none. */
+export type SessionGitResolver = (
+	integration: NonNullable<RunHandle["integration"]>,
+) => Promise<SessionGit | undefined>;
 
 /** By the name of the orrery Secret a User's Git Host token is kept in: the SHA-256 of the token this process last wrote to it. */
 const writtenTokens = new Map<string, string>();
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/** Writes `token` to the Orrery Secret `secret` unless `written` already holds its SHA-256 for that Secret. */
+async function putSecretOnce(
+	client: SandboxClient,
+	secret: string,
+	token: string,
+	signal: AbortSignal,
+	written: Map<string, string>,
+) {
+	const hash = sha256(token);
+	// shortcut: another process writing an older token after this one wrote a newer one leaves orrery the older; only the next refresh fixes it
+	if (written.get(secret) !== hash) {
+		await client.putSecret(secret, token, { signal });
+		written.set(secret, hash);
+	}
+}
 
 /** orrery refused an Exec naming a Secret it does not have: another Sandbox Provider, or it was deleted. */
 const missingSecret = (error: unknown) =>
@@ -84,6 +112,35 @@ const missingSecret = (error: unknown) =>
 	error.detail.startsWith("no such Secret");
 
 type GitHostServer = [string, McpServer & Required<Pick<McpServer, "git">>];
+type GitSignIn = {
+	host: string;
+	username: string;
+	tokenEnv: string;
+	secret: string;
+};
+
+/** The Exec's `secrets` and git credential-helper `env` for hosts already written as Orrery Secrets: no token in the request. */
+const gitSignIn = (
+	hosts: GitSignIn[],
+): Pick<ExecRequest, "env" | "secrets"> => {
+	if (!hosts.length) return {};
+	return {
+		secrets: Object.fromEntries(hosts.map((h) => [h.tokenEnv, h.secret])),
+		// git's config from the environment, as `git -c` would set it: no secret in it
+		env: {
+			GIT_CONFIG_COUNT: String(hosts.length),
+			...Object.fromEntries(
+				hosts.flatMap((h, i) => [
+					[`GIT_CONFIG_KEY_${i}`, `credential.https://${h.host}.helper`],
+					[
+						`GIT_CONFIG_VALUE_${i}`,
+						`!f(){ printf '%s\\n' username=${h.username} "password=$${h.tokenEnv}"; }; f`,
+					],
+				]),
+			),
+		},
+	};
+};
 
 /**
  * What a bash command needs to sign git (and gh, which reads `tokenEnv`) in to each Git Host as the Run's User: their Connection's
@@ -115,33 +172,56 @@ async function gitCredentials(
 			});
 			if (!token) return [];
 			const secret = `orq-git-${sha256(`${userId}:${serverId}`).slice(0, 16)}`;
-			const hash = sha256(token);
-			// shortcut: another process writing an older token after this one wrote a newer one leaves orrery the older; only the next refresh fixes it
-			if (writtenTokens.get(secret) !== hash) {
-				await client.putSecret(secret, token, { signal });
-				writtenTokens.set(secret, hash);
-			}
+			await putSecretOnce(client, secret, token, signal, writtenTokens);
 			return [{ ...server.git, secret }];
 		}),
 	);
-	const hosts = signedIn.flat();
-	if (!hosts.length) return {};
-	return {
-		secrets: Object.fromEntries(hosts.map((h) => [h.tokenEnv, h.secret])),
-		// git's config from the environment, as `git -c` would set it: no secret in it
-		env: {
-			GIT_CONFIG_COUNT: String(hosts.length),
-			...Object.fromEntries(
-				hosts.flatMap((h, i) => [
-					[`GIT_CONFIG_KEY_${i}`, `credential.https://${h.host}.helper`],
-					[
-						`GIT_CONFIG_VALUE_${i}`,
-						`!f(){ printf '%s\\n' username=${h.username} "password=$${h.tokenEnv}"; }; f`,
-					],
-				]),
-			),
-		},
-	};
+	return gitSignIn(signedIn.flat());
+}
+
+type SharedGitState = {
+	credential?: SessionGit;
+	secret?: string;
+	/** By the name of this Run's shared Secret: the SHA-256 of the token it last wrote there. */
+	written: Map<string, string>;
+};
+
+/**
+ * What a bash command needs to sign git and gh in to the Git Host as the App of a shared Integration Session: a token the source
+ * mints scoped to the session's source repository, cached for these Sandbox tools until shortly before it expires, kept in an Orrery
+ * Secret named for the Integration and session. A failure to mint it leaves the command unauthenticated, logged, not failing the Run.
+ */
+async function sharedGitCredentials(
+	integration: NonNullable<RunHandle["integration"]>,
+	resolve: SessionGitResolver,
+	client: SandboxClient,
+	signal: AbortSignal,
+	state: SharedGitState,
+): Promise<Pick<ExecRequest, "env" | "secrets">> {
+	if (
+		!state.credential ||
+		!(state.credential.expiresAt - Date.now() > SESSION_GIT_TOKEN_MARGIN_MS)
+	) {
+		const credential = await resolve(integration).catch((error) => {
+			console.error(
+				`Minting the ${integration.kind} app's Git token for shared session ${integration.sessionId} failed`,
+				error,
+			);
+			return undefined;
+		});
+		if (!credential) {
+			state.credential = undefined;
+			state.secret = undefined;
+			return {};
+		}
+		state.credential = credential;
+		// shortcut: Orrery's SandboxClient has no delete-secret API, so a shared session's Secret outlives its Run and stays in Orrery; delete it when Orrery adds deletion
+		state.secret = `orq-git-${integration.kind}-${sha256(integration.sessionId).slice(0, 16)}`;
+	}
+	const { git, token } = state.credential;
+	const secret = state.secret as string;
+	await putSecretOnce(client, secret, token, signal, state.written);
+	return gitSignIn([{ ...git, secret }]);
 }
 
 const tail = (s: string) =>
@@ -160,7 +240,12 @@ export function sandboxTools(
 	{
 		mcpServers = {},
 		fetch,
-	}: { mcpServers?: Record<string, McpServer>; fetch?: Fetch } = {},
+		sessionGit,
+	}: {
+		mcpServers?: Record<string, McpServer>;
+		fetch?: Fetch;
+		sessionGit?: SessionGitResolver;
+	} = {},
 ): AgentTool[] {
 	const signal = run.signal;
 	const dir = workdir(run);
@@ -171,12 +256,21 @@ export function sandboxTools(
 		: "";
 	let written = false;
 	let queue: Promise<unknown> = Promise.resolve();
-	const gitHosts = Object.entries(mcpServers).filter(
-		(e): e is GitHostServer => e[1].auth === "oauth" && !!e[1].git,
-	);
-	const gitHint = gitHosts.length
-		? ` git and gh sign in to ${gitHosts.map(([, s]) => s.git.host).join(", ")} as the user once they connect ${gitHosts.map(([, s]) => s.name).join(", ")} on their Connections page (/connections): when cloning, pushing or gh fails to authenticate there, ask them to connect or reconnect it.`
-		: "";
+	const shared = run.integration?.shared === true;
+	const integration = run.integration;
+	const sharedGit: SharedGitState = { written: new Map() };
+	// a shared session ignores the User's connections and per-User Git Host servers: it acts as the Integration's app
+	const gitHosts = shared
+		? []
+		: Object.entries(mcpServers).filter(
+				(e): e is GitHostServer => e[1].auth === "oauth" && !!e[1].git,
+			);
+	const gitHint =
+		shared && integration?.kind === "github"
+			? ` git and gh sign in to github.com as the GitHub App for ${integration.sessionId.split("#")[0]}: when cloning, pushing or gh fails to authenticate, the app needs access to that repository.`
+			: !shared && gitHosts.length
+				? ` git and gh sign in to ${gitHosts.map(([, s]) => s.git.host).join(", ")} as the user once they connect ${gitHosts.map(([, s]) => s.name).join(", ")} on their Connections page (/connections): when cloning, pushing or gh fails to authenticate there, ask them to connect or reconnect it.`
+				: "";
 
 	// the Sandbox is shared with the other Agents of the Conversation's tree, whose Skills may differ: write only the
 	// Skills not there at their version, leaving the others; VERSIONS records each one's version
@@ -284,7 +378,18 @@ export function sandboxTools(
 			execute: async (_id, { command, timeout = DEFAULT_COMMAND_TIMEOUT }) => {
 				const { id, client } = await ready();
 				const attempt = async () => {
-					const git = await gitCredentials(run, gitHosts, client, fetch);
+					const git =
+						shared && integration
+							? sessionGit
+								? await sharedGitCredentials(
+										integration,
+										sessionGit,
+										client,
+										signal,
+										sharedGit,
+									)
+								: {}
+							: await gitCredentials(run, gitHosts, client, fetch);
 					return runCommand(
 						client,
 						id,
@@ -293,9 +398,11 @@ export function sandboxTools(
 							: command,
 						{ signal, timeout, ...git },
 					).catch((error) => {
-						if (missingSecret(error))
+						if (missingSecret(error)) {
+							const written = shared ? sharedGit.written : writtenTokens;
 							for (const name of Object.values(git.secrets ?? {}))
-								writtenTokens.delete(name);
+								written.delete(name);
+						}
 						throw error;
 					});
 				};

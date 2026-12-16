@@ -37,7 +37,11 @@ import {
 	recordRunEnded,
 	recordRunStarted,
 } from "./project.ts";
-import { sandboxTools, skillsPrompt } from "./sandbox.ts";
+import {
+	type SessionGitResolver,
+	sandboxTools,
+	skillsPrompt,
+} from "./sandbox.ts";
 import { projectThreadPrompt } from "./thread.ts";
 import { generateTitle } from "./title.ts";
 import type { openToolbox } from "./toolbox.ts";
@@ -72,6 +76,8 @@ export type RuntimeDeps = {
 	threads?: IssueAssignments;
 	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
 	governor?: ToolGovernor;
+	/** Mints a shared Integration Session's scoped App Git credential; tests inject one. */
+	sessionGit?: SessionGitResolver;
 	/** Where the Run's spans go; nowhere by default. */
 	telemetry?: TelemetryContext;
 	/** The spans also carry what was said: messages, Memory, Tool arguments and results, error text. */
@@ -287,6 +293,7 @@ async function reply(
 		openToolbox,
 		threads,
 		governor,
+		sessionGit,
 		replied,
 		span,
 		attributes,
@@ -312,12 +319,13 @@ async function reply(
 	const carriers = new Map<string, TraceCarrier>();
 	// MCP Servers are connected for this Run only, so changes on the server side show up in the next one
 	const background = run.backgroundCalls;
+	// a shared Integration Session acts as the app: no per-User OAuth MCP Servers, only shared-auth ones and built-ins
+	const shared = run.integration?.shared === true;
 	const toolbox = await openToolbox(config, turn.agent.tools, {
 		signal,
 		governor,
 		// a Subagent's and a Firing's Conversation are their top-level Conversation's User's
-		userId: run.userId,
-		connections: run.connections,
+		...(shared ? {} : { userId: run.userId, connections: run.connections }),
 		backgroundCall:
 			background &&
 			(async (call) =>
@@ -345,7 +353,7 @@ async function reply(
 	// no Sandbox or Sandbox Tools without a Sandbox Provider; no Skill list without an available Skill
 	const skills = turnSkills(config, turn.agent);
 	const sandbox = config.sandboxProvider
-		? sandboxTools(run, skills, { mcpServers: config.mcpServers })
+		? sandboxTools(run, skills, { mcpServers: config.mcpServers, sessionGit })
 		: [];
 	// a Subagent only reads; none when the User turned memory off
 	const memory = run.memory;
@@ -421,9 +429,9 @@ async function reply(
 		const quiet = run.unattended && !sub ? quietTool() : undefined;
 		// an Issue's own Agent is told its Conversation and, when linked, its Issue
 		const threadBlock = await projectThreadPrompt(run);
-		// an Integration posts the Agent's final answer as the app itself: the Agent must not post replies under the User's identity
+		// an Integration posts the Agent's final answer as the app itself: the Agent must not post replies into that thread, for every Integration
 		const integrationBlock = run.integration
-			? "\n\nThis Conversation is an Integration session: Orqestra posts your final answer back into the Integration's thread as the app itself, so write your reply as your final answer. Do not post comments, replies or messages there yourself with gh, the GitHub API or any other tool; use git and gh for repository work such as cloning, pushing and opening pull requests only."
+			? "\n\nThis Conversation is an Integration session: Orqestra posts your final answer back into the Integration's thread as the app itself, so write your reply as your final answer. Do not post replies or messages into that thread yourself with any tool; use tools for the work itself, such as repository or pull request operations."
 			: "";
 		// its Issue Tools go only to that top-level Agent, and only as far as its Member role allows
 		const context =

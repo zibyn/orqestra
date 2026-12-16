@@ -1903,6 +1903,8 @@ export const integrationSession = pgTable(
 			.notNull()
 			.unique()
 			.references(() => conversation.id, { onDelete: "cascade" }),
+		/** People other than the sender read what is posted into the session: an issue, a group chat. */
+		shared: boolean("shared").notNull(),
 		/** The job whose Run's turn was last closed in the session: by its reply, its failure or the stop the Integration asked for, whichever came first. */
 		closedJobId: text("closed_job_id"),
 	},

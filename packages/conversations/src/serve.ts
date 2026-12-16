@@ -188,7 +188,11 @@ export type RunHandle = {
 		activity: Awaited<ReturnType<typeof getIssue>>["activity"];
 	};
 	/** The Integration whose session the top-level Conversation is (GitHub, Linear, a chat, a mail thread); none for a personal Conversation. */
-	integration?: IntegrationKind;
+	integration?: {
+		kind: IntegrationKind;
+		sessionId: string;
+		shared: boolean;
+	};
 	/** The Scheduled Task whose Firing started the top-level Conversation, and that Firing; none otherwise. */
 	scheduledTaskId?: string;
 	firingId?: number;
@@ -268,7 +272,7 @@ export type RunHandle = {
 	attachment(name: string): Promise<{ key: string } | undefined>;
 	/**
 	 * The Memories of the Conversation's User, in the Memory Service: writes record this Conversation, a Subagent only reads; `close` when the Run ends.
-	 * None while the User has memory off, the Conversation is Incognito or no Memory Service is configured, and no Recall then either.
+	 * None while the User has memory off, the Conversation is Incognito, a shared Integration Session or a Project Conversation, or no Memory Service is configured, and no Recall then either.
 	 */
 	memory?: RunMemory;
 	/** The User's past Conversations, for Recall. */
@@ -362,7 +366,7 @@ export type RunDeps = {
 	purgeProject: (projectId: string) => Promise<void>;
 };
 
-/** A Project Conversation's Run recalls no personal Conversation: Project knowledge stays in its Brief, Conversations and Issues. */
+/** A Project Conversation's or shared Integration Session's Run recalls no personal Conversation: Project knowledge stays in its Brief, Conversations and Issues. */
 const noRecall: Recall = {
 	search: async () => [],
 	list: async () => [],
@@ -611,10 +615,12 @@ async function open(
 	});
 	const session = await db.query.integrationSession.findFirst({
 		where: eq(integrationSession.conversationId, conv.rootId),
-		columns: { kind: true },
+		columns: { kind: true, sessionId: true, shared: true },
 	});
 	const saved = () => emit({ type: "saved" });
 	const { incognito, unattended, projectId } = root;
+	// a shared Integration Session runs as the Integration's app, without the sender's personal Memory or Recall
+	const shared = !!session?.shared;
 	const isThread = !!projectId;
 	// the Project Run acts for the Conversation's Sponsor (its `user_id`), while `actor_id` is the User whose message started it
 	const rootThread =
@@ -734,7 +740,11 @@ async function open(
 					activity: issueView.activity,
 				}
 			: undefined,
-		integration: session?.kind,
+		integration: session && {
+			kind: session.kind,
+			sessionId: session.sessionId,
+			shared: session.shared,
+		},
 		scheduledTaskId: root.scheduledTaskId ?? undefined,
 		firingId: root.firingId,
 		previousReport:
@@ -906,10 +916,14 @@ async function open(
 			);
 			return rows[0] && { key: rows[0].key };
 		},
-		// an Incognito Conversation's Runs, its Subagents' too, have no memory; nor a Project-scoped one, whose other
-		// Collaborators would otherwise read one User's private Memory through the Agent
+		// an Incognito Conversation's Runs, its Subagents' too, have no memory; nor a Project-scoped or shared
+		// Integration Session one, whose other Collaborators or readers would otherwise read one User's private Memory
 		memory:
-			memoryService && !incognito && !projectId && (await memoryOn(sponsorId))
+			memoryService &&
+			!incognito &&
+			!projectId &&
+			!shared &&
+			(await memoryOn(sponsorId))
 				? memoryService.forRun({
 						userId: sponsorId,
 						conversationId,
@@ -917,8 +931,8 @@ async function open(
 					})
 				: undefined,
 		// a Subagent works within its parent's Conversation, so that is not a past one either; a Project Conversation
-		// recalls nothing personal
-		recall: projectId ? noRecall : recallOf(sponsorId, conv.rootId),
+		// and a shared Integration Session recall nothing personal
+		recall: projectId || shared ? noRecall : recallOf(sponsorId, conv.rootId),
 		timer: sub
 			? undefined
 			: {

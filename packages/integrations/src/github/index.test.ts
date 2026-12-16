@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+	Auth,
 	Credentials,
 	CredentialsInstall,
 	Fetch,
@@ -27,6 +28,11 @@ const { event } = github.ingress as WebhookIngress;
 const accept = (event: SessionEvent, token: string, fetch: Fetch) => {
 	if (!github.accept) throw new Error("GitHub checks who hands work in");
 	return github.accept({ token, credentials: {} }, event, fetch);
+};
+const sessionGit = (auth: Auth, sessionId: string, fetch: Fetch) => {
+	if (!github.sessionGit)
+		throw new Error("GitHub mints a shared session's scoped token");
+	return github.sessionGit(auth, sessionId, fetch);
 };
 
 /** A delivery's event as the adapter reads it, signed with the fake's webhook secret unless `secret` says otherwise. */
@@ -489,6 +495,60 @@ describe("github post", () => {
 				gh.fetch,
 			),
 		).rejects.toThrow(/401/);
+	});
+});
+
+describe("github sessionGit", () => {
+	it("mints an installation token for the session's repository only, with contents and pull requests write and issues read", async () => {
+		const gh = fakeGitHub();
+		const { accessToken } = await installToken(gh.credentials, gh.fetch);
+		const scoped = await sessionGit(
+			{ token: accessToken, credentials: gh.credentials },
+			"acme/web#7",
+			gh.fetch,
+		);
+
+		expect(gh.scopedTokenRequests).toEqual([
+			{
+				repositories: ["web"],
+				permissions: {
+					contents: "write",
+					pull_requests: "write",
+					issues: "read",
+				},
+			},
+		]);
+		expect(gh.installationTokens.has(scoped.token)).toBe(true);
+		expect(scoped.token).not.toBe(accessToken);
+		expect(scoped.expiresAt - Date.now()).toBeGreaterThan(3_590_000);
+		expect(scoped.git).toEqual({
+			host: "github.com",
+			username: "x-access-token",
+			tokenEnv: "GH_TOKEN",
+		});
+	});
+
+	it("throws a clear error when GitHub refuses the narrowed token", async () => {
+		const gh = fakeGitHub();
+		const refuse = async (input: string | URL, init?: RequestInit) =>
+			String(input).endsWith("/access_tokens")
+				? Response.json(
+						{
+							message:
+								"The permissions requested are not granted to this installation.",
+						},
+						{ status: 422 },
+					)
+				: gh.fetch(input, init);
+		await expect(
+			sessionGit(
+				{ token: "", credentials: gh.credentials },
+				"acme/web#7",
+				refuse,
+			),
+		).rejects.toThrow(
+			/POST \/app\/installations\/678\/access_tokens answered 422: The permissions requested are not granted/,
+		);
 	});
 });
 
