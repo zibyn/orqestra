@@ -89,6 +89,22 @@ export type SessionGitResolver = (
 const writtenTokens = new Map<string, string>();
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
+/** Writes `token` to the Orrery Secret `secret` unless `written` already holds its SHA-256 for that Secret. */
+async function putSecretOnce(
+	client: SandboxClient,
+	secret: string,
+	token: string,
+	signal: AbortSignal,
+	written: Map<string, string>,
+) {
+	const hash = sha256(token);
+	// shortcut: another process writing an older token after this one wrote a newer one leaves orrery the older; only the next refresh fixes it
+	if (written.get(secret) !== hash) {
+		await client.putSecret(secret, token, { signal });
+		written.set(secret, hash);
+	}
+}
+
 /** orrery refused an Exec naming a Secret it does not have: another Sandbox Provider, or it was deleted. */
 const missingSecret = (error: unknown) =>
 	error instanceof OrreryError &&
@@ -156,19 +172,19 @@ async function gitCredentials(
 			});
 			if (!token) return [];
 			const secret = `orq-git-${sha256(`${userId}:${serverId}`).slice(0, 16)}`;
-			const hash = sha256(token);
-			// shortcut: another process writing an older token after this one wrote a newer one leaves orrery the older; only the next refresh fixes it
-			if (writtenTokens.get(secret) !== hash) {
-				await client.putSecret(secret, token, { signal });
-				writtenTokens.set(secret, hash);
-			}
+			await putSecretOnce(client, secret, token, signal, writtenTokens);
 			return [{ ...server.git, secret }];
 		}),
 	);
 	return gitSignIn(signedIn.flat());
 }
 
-type SharedGitState = { credential?: SessionGit; secret?: string };
+type SharedGitState = {
+	credential?: SessionGit;
+	secret?: string;
+	/** By the name of this Run's shared Secret: the SHA-256 of the token it last wrote there. */
+	written: Map<string, string>;
+};
 
 /**
  * What a bash command needs to sign git and gh in to the Git Host as the App of a shared Integration Session: a token the source
@@ -199,16 +215,12 @@ async function sharedGitCredentials(
 			return {};
 		}
 		state.credential = credential;
+		// shortcut: Orrery's SandboxClient has no delete-secret API, so a shared session's Secret outlives its Run and stays in Orrery; delete it when Orrery adds deletion
 		state.secret = `orq-git-${integration.kind}-${sha256(integration.sessionId).slice(0, 16)}`;
 	}
 	const { git, token } = state.credential;
 	const secret = state.secret as string;
-	const hash = sha256(token);
-	// shortcut: another process writing an older token after this one wrote a newer one leaves orrery the older; only the next refresh fixes it
-	if (writtenTokens.get(secret) !== hash) {
-		await client.putSecret(secret, token, { signal });
-		writtenTokens.set(secret, hash);
-	}
+	await putSecretOnce(client, secret, token, signal, state.written);
 	return gitSignIn([{ ...git, secret }]);
 }
 
@@ -246,7 +258,7 @@ export function sandboxTools(
 	let queue: Promise<unknown> = Promise.resolve();
 	const shared = run.integration?.shared === true;
 	const integration = run.integration;
-	const sharedGit: SharedGitState = {};
+	const sharedGit: SharedGitState = { written: new Map() };
 	// a shared session ignores the User's connections and per-User Git Host servers: it acts as the Integration's app
 	const gitHosts = shared
 		? []
@@ -386,9 +398,11 @@ export function sandboxTools(
 							: command,
 						{ signal, timeout, ...git },
 					).catch((error) => {
-						if (missingSecret(error))
+						if (missingSecret(error)) {
+							const written = shared ? sharedGit.written : writtenTokens;
 							for (const name of Object.values(git.secrets ?? {}))
-								writtenTokens.delete(name);
+								written.delete(name);
+						}
 						throw error;
 					});
 				};

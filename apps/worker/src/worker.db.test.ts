@@ -1956,6 +1956,9 @@ describe.skipIf(!url)(
 				let seen: Context | undefined;
 				script({
 					parent: [
+						fauxAssistantMessage(
+							fauxToolCall("bash", { command: "printenv GH_TOKEN" }),
+						),
 						(context) => {
 							seen = context;
 							return fauxAssistantMessage("Fixed the login button.");
@@ -1963,6 +1966,7 @@ describe.skipIf(!url)(
 					],
 				});
 				const slowBefore = slow.requests.length;
+				const execsBefore = orrery.execs.length;
 				await queueEvent(githubSource, {
 					id: `${crypto.randomUUID()}/issues/comments/55`,
 					sessionId: "acme/web#7",
@@ -1992,6 +1996,33 @@ describe.skipIf(!url)(
 						body: "Fixed the login button.",
 					},
 				]);
+				// the production resolver minted a repo-scoped App token and the Sandbox bash got it through an Orrery Secret
+				expect(gh.scopedTokenRequests).toEqual([
+					{
+						repositories: ["web"],
+						permissions: {
+							contents: "write",
+							pull_requests: "write",
+							issues: "read",
+						},
+					},
+				]);
+				const bashExec = orrery.execs
+					.slice(execsBefore)
+					.find((e) => e.argv.at(-1)?.includes("printenv GH_TOKEN"));
+				expect(bashExec).toBeDefined();
+				const secret = bashExec?.secrets?.GH_TOKEN ?? "";
+				expect(secret).toMatch(/^orq-git-github-[0-9a-f]{16}$/);
+				const appToken = orrery.secrets.get(secret) ?? "";
+				expect(appToken).toStartWith("ghs_");
+				expect(appToken).not.toBe(token.accessToken);
+				expect(gh.installationTokens.has(appToken)).toBe(true);
+				expect(JSON.stringify(bashExec)).not.toContain(appToken);
+				expect(bashExec?.env).toEqual({
+					GIT_CONFIG_COUNT: "1",
+					GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
+					GIT_CONFIG_VALUE_0: `!f(){ printf '%s\\n' username=x-access-token "password=$GH_TOKEN"; }; f`,
+				});
 				const offered = (
 					seen?.messages[0] as
 						| { toolsAdded?: { name: string }[]; content?: string }
