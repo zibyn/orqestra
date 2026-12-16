@@ -28,11 +28,14 @@ describe("workspacePrompt", () => {
 	});
 
 	it("tells the Agent that /workspace is the Workspace's shared persistent Sandbox and its Issue working directory", () => {
-		const prompt = workspacePrompt("Paper", "Goal.", { issueNumber: 3 });
+		const prompt = workspacePrompt("Paper", "Goal.", {
+			workdir: "/workspace/issues/3",
+		});
 		expect(prompt).toContain("/workspace");
 		expect(prompt).toContain("shared persistent Sandbox");
 		expect(prompt).toContain("other Members and Runs");
 		expect(prompt).toContain("/workspace/issues/3");
+		expect(prompt).toContain("Issue working directory is /workspace/issues/3");
 		expect(prompt).toContain("Commit and push");
 		expect(prompt).toContain("attach");
 	});

@@ -2590,6 +2590,32 @@ describe("runAgent in a Workspace", () => {
 		expect(subPrompt).toContain("Goal: reproduce the result.");
 	});
 
+	it("tells a Subagent of an Issue comment Conversation its own working directory under the Issue", async () => {
+		const workspace = workspaceOf("Goal.");
+		let prompt = "";
+		script([
+			(c) => {
+				prompt = JSON.stringify(c.messages[0]);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("dig")),
+			turn: turn(),
+			isSubagent: true,
+			workspace: workspace.handle,
+		});
+		Object.assign(m.run, {
+			conversationId: "sub-1",
+			issue: { id: "i1", number: 7, title: "T" },
+		});
+		await runAgent(m.run, deps());
+		expect(prompt).toContain("/workspace/issues/7/subagents/sub-1");
+		expect(prompt).not.toContain(
+			"Your own Issue working directory is /workspace/issues/7;",
+		);
+	});
+
 	it("puts the Workspace guidance and runMode instruction in the prompt", async () => {
 		const workspace = workspaceOf(
 			"Goal: reproduce the result.",
