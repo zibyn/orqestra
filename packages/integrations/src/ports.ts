@@ -103,6 +103,8 @@ export interface SandboxClient {
 	me(o?: Opts): Promise<{ id: string; name: string }>;
 	/** Creates or overwrites a Secret of the API Token's User; orrery never gives its value back. */
 	putSecret(name: string, value: string, o?: Opts): Promise<void>;
+	/** Deletes a Secret of the API Token's User; `not_found` when it does not exist. */
+	deleteSecret(name: string, o?: Opts): Promise<void>;
 
 	/** Returns it `pending`; with no `workspace` orrery makes a temporary one, deleted with it. */
 	createSandbox(request: CreateSandbox, o?: Opts): Promise<Sandbox>;

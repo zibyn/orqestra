@@ -352,8 +352,14 @@ async function reply(
 	});
 	// no Sandbox or Sandbox Tools without a Sandbox Provider; no Skill list without an available Skill
 	const skills = turnSkills(config, turn.agent);
+	// Orrery Secrets the Sandbox Tools wrote for this Run, deleted when it ends
+	const cleanups: (() => Promise<void>)[] = [];
 	const sandbox = config.sandboxProvider
-		? sandboxTools(run, skills, { mcpServers: config.mcpServers, sessionGit })
+		? sandboxTools(run, skills, {
+				mcpServers: config.mcpServers,
+				sessionGit,
+				onCleanup: (cleanup) => cleanups.push(cleanup),
+			})
 		: [];
 	// a Subagent only reads; none when the User turned memory off
 	const memory = run.memory;
@@ -627,6 +633,10 @@ async function reply(
 		throw error;
 	} finally {
 		span.setAttributes({ "orqestra.run.steps": steps });
-		await Promise.all([toolbox.close(), memory?.close()]);
+		await Promise.all([
+			toolbox.close(),
+			memory?.close(),
+			...cleanups.map((cleanup) => cleanup()),
+		]);
 	}
 }

@@ -79,6 +79,8 @@ const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const GIT_TOKEN_MARGIN_MS = 60 * 60_000;
 /** A shared session's App token lasts an hour: refresh it when it has less than this left. */
 const SESSION_GIT_TOKEN_MARGIN_MS = 5 * 60_000;
+/** How long deleting a shared session's Secret may take once the Run is over. */
+const SECRET_CLEANUP_TIMEOUT_MS = 5_000;
 
 /** Resolves a shared Integration Session's scoped App Git credential; undefined when the source declares none. */
 export type SessionGitResolver = (
@@ -184,7 +186,20 @@ type SharedGitState = {
 	secret?: string;
 	/** By the name of this Run's shared Secret: the SHA-256 of the token it last wrote there. */
 	written: Map<string, string>;
+	/** Its cleanup has been registered with the Run. */
+	cleanupRegistered?: boolean;
 };
+
+/** Deletes a shared session's Secret when the Run ends: independent of the Run's signal, logging and swallowing any failure. */
+async function deleteSecretBestEffort(client: SandboxClient, name: string) {
+	try {
+		await client.deleteSecret(name, {
+			signal: AbortSignal.timeout(SECRET_CLEANUP_TIMEOUT_MS),
+		});
+	} catch (error) {
+		console.error(`Deleting the Orrery Secret ${name} failed`, error);
+	}
+}
 
 /**
  * What a bash command needs to sign git and gh in to the Git Host as the App of a shared Integration Session: a token the source
@@ -197,6 +212,7 @@ async function sharedGitCredentials(
 	client: SandboxClient,
 	signal: AbortSignal,
 	state: SharedGitState,
+	onCleanup?: (cleanup: () => Promise<void>) => void,
 ): Promise<Pick<ExecRequest, "env" | "secrets">> {
 	if (
 		!state.credential ||
@@ -215,12 +231,15 @@ async function sharedGitCredentials(
 			return {};
 		}
 		state.credential = credential;
-		// shortcut: Orrery's SandboxClient has no delete-secret API, so a shared session's Secret outlives its Run and stays in Orrery; delete it when Orrery adds deletion
 		state.secret = `orq-git-${integration.kind}-${sha256(integration.sessionId).slice(0, 16)}`;
 	}
 	const { git, token } = state.credential;
 	const secret = state.secret as string;
 	await putSecretOnce(client, secret, token, signal, state.written);
+	if (!state.cleanupRegistered && onCleanup) {
+		state.cleanupRegistered = true;
+		onCleanup(() => deleteSecretBestEffort(client, secret));
+	}
 	return gitSignIn([{ ...git, secret }]);
 }
 
@@ -241,10 +260,13 @@ export function sandboxTools(
 		mcpServers = {},
 		fetch,
 		sessionGit,
+		onCleanup,
 	}: {
 		mcpServers?: Record<string, McpServer>;
 		fetch?: Fetch;
 		sessionGit?: SessionGitResolver;
+		/** Receives the cleanup for any Orrery Secret this Run writes and must delete when it ends. */
+		onCleanup?: (cleanup: () => Promise<void>) => void;
 	} = {},
 ): AgentTool[] {
 	const signal = run.signal;
@@ -387,6 +409,7 @@ export function sandboxTools(
 										client,
 										signal,
 										sharedGit,
+										onCleanup,
 									)
 								: {}
 							: await gitCredentials(run, gitHosts, client, fetch);

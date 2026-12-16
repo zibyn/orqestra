@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { frameEnd, OrreryError, orrery, testSandboxProvider } from "./index.ts";
+import { memoryOrrery } from "./testing.ts";
 
 type Sent = {
 	method: string;
@@ -168,6 +169,36 @@ describe("orrery client", () => {
 		]);
 	});
 
+	it("deletes a Secret, accepting 202 and surfacing a missing one as OrreryError", async () => {
+		const fake = fakeOrrery(() => new Response(null, { status: 202 }));
+		const client = orrery({ url: "http://o", token: "t", fetch: fake.fetch });
+		await expect(
+			client.deleteSecret("orq-git-github-abc"),
+		).resolves.toBeUndefined();
+		expect(fake.sent).toEqual([
+			{
+				method: "DELETE",
+				url: "http://o/api/v1/secrets/orq-git-github-abc",
+				auth: "Bearer t",
+				body: undefined,
+			},
+		]);
+		const missing = fakeOrrery(() =>
+			problem(404, "not_found", "no such secret"),
+		);
+		const missingClient = orrery({
+			url: "http://o",
+			token: "t",
+			fetch: missing.fetch,
+		});
+		await expect(
+			missingClient.deleteSecret("orq-git-github-abc"),
+		).rejects.toBeInstanceOf(OrreryError);
+		await expect(
+			missingClient.deleteSecret("orq-git-github-abc"),
+		).rejects.toMatchObject({ status: 404, code: "not_found" });
+	});
+
 	it("writes and reads Workspace files, and uploads a tar", async () => {
 		const fake = fakeOrrery((s) =>
 			s.method === "GET"
@@ -328,6 +359,20 @@ describe("orrery client", () => {
 		await expect(client.getSandbox("sb1")).rejects.toMatchObject({
 			name: "TimeoutError",
 		});
+	});
+});
+
+describe("memory orrery", () => {
+	it("records and deletes a Secret, and refuses a missing one as not_found", async () => {
+		const o = memoryOrrery();
+		await o.client.putSecret("s1", "v");
+		await o.client.deleteSecret("s1");
+		expect(o.secrets.has("s1")).toBe(false);
+		expect(o.calls).toEqual(["putSecret s1", "deleteSecret s1"]);
+		const error = await o.client.deleteSecret("s1").catch((e) => e);
+		expect(error).toBeInstanceOf(OrreryError);
+		expect(error).toMatchObject({ status: 404, code: "not_found" });
+		expect(o.calls.at(-1)).toBe("deleteSecret s1");
 	});
 });
 

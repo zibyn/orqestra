@@ -78,6 +78,11 @@ export function memoryOrrery({
 			call("putSecret", name);
 			secrets.set(name, value);
 		},
+		deleteSecret: async (name) => {
+			call("deleteSecret", name);
+			if (!secrets.delete(name))
+				throw new OrreryError(404, "not_found", `no such Secret: ${name}`);
+		},
 		createSandbox: async (request) => {
 			call("createSandbox", JSON.stringify(request));
 			const id = `sb${++n}`;

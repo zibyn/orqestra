@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
 	type AssistantMessage,
 	type Context,
@@ -1070,14 +1070,64 @@ describe("runAgent with Skills", () => {
 				};
 			},
 		});
+		await titlesSettled();
 
 		expect(seen).toEqual([
 			{ kind: "github", sessionId: "acme/web#9", shared: true },
 		]);
 		expect(resultText(toolResults(m)[0] as ToolResultMessage)).toContain(token);
-		expect([...o.secrets.values()]).toEqual([token]);
+		const put = o.calls.find((c) => c.startsWith("putSecret ")) as string;
+		expect(o.calls).toContain(`deleteSecret ${put.slice("putSecret ".length)}`);
+		expect(o.secrets.size).toBe(0);
 		expect(JSON.stringify(o.execs)).not.toContain(token);
 		expect(JSON.stringify(o.execs)).not.toContain("ghu_");
+	});
+
+	it("finishes the Run when the shared Secret cleanup fails, logging it", async () => {
+		const o = memoryOrrery();
+		const cfg = skillConfig();
+		script([
+			fauxAssistantMessage(fauxToolCall("bash", { command: "true" })),
+			() => {
+				o.down = true;
+				return fauxAssistantMessage("done");
+			},
+		]);
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const m = memoryRun({
+				transcript: transcript(user("help")),
+				turn: resolveTurn(cfg, "skilled") as Turn,
+				orrery: o.client,
+				memoryOff: true,
+				titled: true,
+				integration: {
+					kind: "github",
+					sessionId: "acme/web#10",
+					shared: true,
+				},
+			});
+			await runAgent(m.run, {
+				config: cfg,
+				openToolbox,
+				sessionGit: async () => ({
+					git: {
+						host: "github.com",
+						username: "x-access-token",
+						tokenEnv: "GH_TOKEN",
+					},
+					token: "ghs_cleanup_failure",
+					expiresAt: Date.now() + 3_600_000,
+				}),
+			});
+			await titlesSettled();
+
+			expect(m.over).toBe(true);
+			expect(errors).toHaveBeenCalled();
+			expect(o.calls.some((c) => c.startsWith("deleteSecret "))).toBe(true);
+		} finally {
+			errors.mockRestore();
+		}
 	});
 
 	it("writes the Skills again only when the Sandbox lacks them at their version, leaving other Agents' Skills", async () => {

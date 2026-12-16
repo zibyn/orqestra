@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Turn } from "@orqestra/conversations";
 import { memoryRun } from "@orqestra/conversations/testing";
+import type { SandboxClient } from "@orqestra/integrations";
 import { memoryOrrery } from "@orqestra/integrations/testing";
 import {
 	finishConnection,
@@ -333,6 +334,160 @@ describe("bash in a shared Integration Session", () => {
 		expect(bash.description).not.toContain("/connections");
 	});
 
+	it("registers a cleanup on the first shared Secret write that deletes only that Secret, writing once for two commands", async () => {
+		const { o, as, stdout, serverId, server, connections, puts } =
+			await gitHost();
+		const token = "ghs_cleanup";
+		const run = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: o.client,
+			connections,
+			integration: {
+				kind: "github",
+				sessionId: "acme/web#11",
+				shared: true,
+			},
+		}).run;
+		const cleanups: (() => Promise<void>)[] = [];
+		const bash = sandboxTools(run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit: async () => ({
+				git,
+				token,
+				expiresAt: Date.now() + 3_600_000,
+			}),
+			onCleanup: (cleanup) => cleanups.push(cleanup),
+		}).find((t) => t.name === "bash") as AgentTool;
+
+		expect(await stdout(bash, "printenv GH_TOKEN")).toBe(token);
+		expect(await stdout(bash, "printenv GH_TOKEN")).toBe(token);
+		expect(puts()).toHaveLength(1);
+		expect(cleanups).toHaveLength(1);
+		const [secret] = o.secrets.keys();
+		expect(secret).toMatch(/^orq-git-github-[0-9a-f]{16}$/);
+		expect(o.secrets.get(secret as string)).toBe(token);
+
+		for (const cleanup of cleanups) await cleanup();
+		expect(o.secrets.size).toBe(0);
+		expect(o.calls).toContain(`deleteSecret ${secret}`);
+	});
+
+	it("cleans the shared Secret even after the Run's signal is aborted, with a signal of its own", async () => {
+		const { o, as, stdout, serverId, server, connections } = await gitHost();
+		let deletedWith: AbortSignal | undefined;
+		const client: SandboxClient = {
+			...o.client,
+			deleteSecret: async (name, opts) => {
+				deletedWith = opts?.signal;
+				opts?.signal?.throwIfAborted();
+				return o.client.deleteSecret(name, opts);
+			},
+		};
+		const m = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: client,
+			connections,
+			integration: {
+				kind: "github",
+				sessionId: "acme/web#12",
+				shared: true,
+			},
+		});
+		const cleanups: (() => Promise<void>)[] = [];
+		const bash = sandboxTools(m.run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit: async () => ({
+				git,
+				token: "ghs_after_abort",
+				expiresAt: Date.now() + 3_600_000,
+			}),
+			onCleanup: (cleanup) => cleanups.push(cleanup),
+		}).find((t) => t.name === "bash") as AgentTool;
+		await stdout(bash, "true");
+		m.stop();
+
+		for (const cleanup of cleanups) await cleanup();
+		expect(deletedWith).toBeInstanceOf(AbortSignal);
+		expect(deletedWith?.aborted).toBe(false);
+		expect(o.secrets.size).toBe(0);
+	});
+
+	it("logs and swallows a failed shared Secret cleanup", async () => {
+		const { o, as, stdout, serverId, server, connections } = await gitHost();
+		const cleanups: (() => Promise<void>)[] = [];
+		const run = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: o.client,
+			connections,
+			integration: {
+				kind: "github",
+				sessionId: "acme/web#13",
+				shared: true,
+			},
+		}).run;
+		const bash = sandboxTools(run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit: async () => ({
+				git,
+				token: "ghs_fail_cleanup",
+				expiresAt: Date.now() + 3_600_000,
+			}),
+			onCleanup: (cleanup) => cleanups.push(cleanup),
+		}).find((t) => t.name === "bash") as AgentTool;
+		await stdout(bash, "true");
+		o.down = true;
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			for (const cleanup of cleanups)
+				await expect(cleanup()).resolves.toBeUndefined();
+			expect(errors).toHaveBeenCalled();
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
+	it("rewrites a deleted shared Secret on a missingSecret retry without registering another cleanup", async () => {
+		const { o, as, stdout, serverId, server, connections, puts } =
+			await gitHost();
+		const token = "ghs_retry";
+		const cleanups: (() => Promise<void>)[] = [];
+		const run = memoryRun({
+			transcript: { messages: [] },
+			turn: {} as Turn,
+			orrery: o.client,
+			connections,
+			integration: {
+				kind: "github",
+				sessionId: "acme/web#14",
+				shared: true,
+			},
+		}).run;
+		const bash = sandboxTools(run, [], {
+			mcpServers: { [serverId]: server },
+			fetch: as.fetch,
+			sessionGit: async () => ({
+				git,
+				token,
+				expiresAt: Date.now() + 3_600_000,
+			}),
+			onCleanup: (cleanup) => cleanups.push(cleanup),
+		}).find((t) => t.name === "bash") as AgentTool;
+
+		expect(await stdout(bash, "printenv GH_TOKEN")).toBe(token);
+		o.secrets.clear();
+		expect(await stdout(bash, "printenv GH_TOKEN")).toBe(token);
+		expect(puts()).toHaveLength(2);
+		expect(cleanups).toHaveLength(1);
+		for (const cleanup of cleanups) await cleanup();
+		expect(o.secrets.size).toBe(0);
+	});
+
 	it("injects no git credential for a non-GitHub shared session and reads no User Connection", async () => {
 		const { o, as, serverId, server, connections, stdout } = await gitHost();
 		const reads: string[] = [];
@@ -386,6 +541,7 @@ describe("bash in a shared Integration Session", () => {
 			},
 		}).run;
 		let resolved = 0;
+		const cleanups: (() => Promise<void>)[] = [];
 		const bash = sandboxTools(run, [], {
 			mcpServers: { [serverId]: server },
 			fetch: as.fetch,
@@ -397,12 +553,14 @@ describe("bash in a shared Integration Session", () => {
 					expiresAt: Date.now() + 3_600_000,
 				};
 			},
+			onCleanup: (cleanup) => cleanups.push(cleanup),
 		}).find((t) => t.name === "bash") as AgentTool;
 
 		const token = (await stored())?.tokens?.access_token ?? "";
 		expect(token).toStartWith("ghu_");
 		expect(await stdout(bash, "printenv GH_TOKEN")).toBe(token);
 		expect(resolved).toBe(0);
+		expect(cleanups).toHaveLength(0);
 		expect([...o.secrets.values()]).toEqual([token]);
 		expect(JSON.stringify(o.execs)).not.toContain("ghs_should_not_be_used");
 		expect(JSON.stringify(o.execs)).not.toContain(token);
