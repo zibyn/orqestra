@@ -45,6 +45,14 @@ export type Session = (
 	request: Request,
 ) => Promise<{ user: User | null; cookies: string[] }>;
 
+/** The session could not be read right now; the User is still signed in, so the request may be retried. */
+export class SessionUnavailable extends Error {
+	constructor(options?: ErrorOptions) {
+		super("session unavailable", options);
+		this.name = "SessionUnavailable";
+	}
+}
+
 /** Polaris' /auth/login, /auth/callback and /auth/logout. */
 export type Auth = (request: Request) => Response | Promise<Response>;
 
@@ -89,8 +97,12 @@ export function createApp({
 		.all("/auth/*", ({ request }) => auth(request))
 		.group("/api", (api) =>
 			api
-				// invalid input: every field zod refused, with its message
 				.onError(({ code, error, status }) => {
+					if (error instanceof SessionUnavailable)
+						return status(503, {
+							errors: { session: { code: "unavailable" } },
+						});
+					// invalid input: every field zod refused, with its message
 					if (code !== "VALIDATION") return;
 					return status(422, {
 						errors: Object.fromEntries(

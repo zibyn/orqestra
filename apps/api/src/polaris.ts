@@ -1,5 +1,5 @@
 import { accessTokenVerifier, createPolaris } from "@zibyn/polaris";
-import type { Auth, Session } from "./app.ts";
+import { type Auth, type Session, SessionUnavailable } from "./app.ts";
 import { toUser } from "./identity.ts";
 
 export type PolarisEnv = {
@@ -29,7 +29,11 @@ export function polaris(env: PolarisEnv): { session: Session; auth: Auth } {
 	return {
 		auth: sdk.handler,
 		async session(request) {
-			const { session, headers } = await sdk.getSession(request);
+			const { session, headers } = await sdk
+				.getSession(request)
+				.catch((cause) => {
+					throw new SessionUnavailable({ cause });
+				});
 			const cookies = headers.getSetCookie();
 			if (!session) return { user: null, cookies };
 			const { entitlements } = await verifyAccessToken(
