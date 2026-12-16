@@ -258,14 +258,16 @@ describe.skipIf(skip)("Workspace file api", () => {
 
 	it("has no write endpoints", async () => {
 		const { workspaceId } = await workspaceWithFiles({ "a.txt": "hello" });
-		for (const method of ["POST", "PUT", "DELETE"]) {
-			const response = await app("owner")(
-				new Request(
-					`http://localhost/api/workspaces/${workspaceId}/workspace/file?path=/workspace/a.txt`,
-					{ method },
-				),
-			);
-			expect(response.status).toBe(404);
+		for (const endpoint of ["file", "files"]) {
+			for (const method of ["POST", "PUT", "DELETE"]) {
+				const response = await app("owner")(
+					new Request(
+						`http://localhost/api/workspaces/${workspaceId}/workspace/${endpoint}?path=/workspace/a.txt`,
+						{ method },
+					),
+				);
+				expect(response.status).toBe(404);
+			}
 		}
 	});
 

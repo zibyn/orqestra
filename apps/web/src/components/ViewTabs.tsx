@@ -3,6 +3,7 @@ import {
 	builtInViewId,
 	builtInViews,
 	type IssueView,
+	parseIssueView,
 } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
@@ -23,14 +24,7 @@ export function ViewTabs({
 		if (typeof value !== "string") return;
 		const item = builtInViews.find((candidate) => candidate.id === value);
 		if (!item) return;
-		onSelectView({
-			...item.view,
-			...(item.view.statuses === undefined
-				? {}
-				: { statusTypes: [...item.view.statuses] }),
-			display: [...item.view.display],
-			preset: item.id,
-		});
+		onSelectView(parseIssueView({ viewId: item.id }));
 	}
 
 	return (
