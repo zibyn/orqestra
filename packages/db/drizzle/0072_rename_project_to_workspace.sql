@@ -102,3 +102,30 @@ ALTER INDEX "project_update_project_idx" RENAME TO "workspace_update_workspace_i
 ALTER INDEX "project_view_one_default" RENAME TO "workspace_view_one_default";--> statement-breakpoint
 ALTER INDEX "project_view_project_idx" RENAME TO "workspace_view_workspace_idx";--> statement-breakpoint
 ALTER INDEX "usage_project_idx" RENAME TO "usage_workspace_idx";
+--> statement-breakpoint
+DO $$
+DECLARE
+	r record;
+	new_name text;
+BEGIN
+	-- PostgreSQL 18 tracks NOT NULL constraints in pg_constraint, with names generated from the old table and column names.
+	IF EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'n') THEN
+		FOR r IN
+			SELECT n.nspname AS schema_name, c.relname AS table_name, con.conname AS old_name,
+			       a.attname AS column_name, con.conrelid, con.oid AS constraint_oid
+			FROM pg_constraint con
+			JOIN pg_class c ON c.oid = con.conrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+			WHERE con.contype = 'n' AND con.conname ILIKE '%project%'
+		LOOP
+			new_name := r.table_name || '_' || r.column_name || '_not_null';
+			IF new_name <> r.old_name AND NOT EXISTS (
+				SELECT 1 FROM pg_constraint WHERE conrelid = r.conrelid AND conname = new_name
+			) THEN
+				EXECUTE format('ALTER TABLE %I.%I RENAME CONSTRAINT %I TO %I',
+					r.schema_name, r.table_name, r.old_name, new_name);
+			END IF;
+		END LOOP;
+	END IF;
+END $$;
