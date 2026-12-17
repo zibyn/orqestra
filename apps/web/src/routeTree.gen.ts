@@ -18,9 +18,9 @@ import { Route as AppInboxRouteImport } from './routes/_app/inbox'
 import { Route as AppLibraryRouteImport } from './routes/_app/library'
 import { Route as AppMemoryRouteImport } from './routes/_app/memory'
 import { Route as AppMyWorkRouteImport } from './routes/_app/my-work'
-import { Route as AppProjectsRouteImport } from './routes/_app/projects'
 import { Route as AppTasksRouteImport } from './routes/_app/tasks'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
+import { Route as AppWorkspacesRouteImport } from './routes/_app/workspaces'
 import { Route as ConsoleIndexRouteImport } from './routes/console/index'
 import { Route as ConsoleKindRouteImport } from './routes/console/$kind'
 import { Route as ConsoleAgentsRouteImport } from './routes/console/agents'
@@ -28,17 +28,17 @@ import { Route as ConsoleLimitsRouteImport } from './routes/console/limits'
 import { Route as ConsoleLinearRouteImport } from './routes/console/linear'
 import { Route as ConsoleMcpRouteImport } from './routes/console/mcp'
 import { Route as ConsoleParseRouteImport } from './routes/console/parse'
-import { Route as ConsoleProjectsRouteImport } from './routes/console/projects'
 import { Route as ConsoleProvidersRouteImport } from './routes/console/providers'
 import { Route as ConsoleSandboxRouteImport } from './routes/console/sandbox'
 import { Route as ConsoleSearchRouteImport } from './routes/console/search'
 import { Route as ConsoleSkillsRouteImport } from './routes/console/skills'
 import { Route as ConsoleUsageRouteImport } from './routes/console/usage'
 import { Route as ConsoleUsersRouteImport } from './routes/console/users'
+import { Route as ConsoleWorkspacesRouteImport } from './routes/console/workspaces'
 import { Route as AppCConversationIdRouteImport } from './routes/_app/c.$conversationId'
-import { Route as AppProjectsProjectIdRouteImport } from './routes/_app/projects_.$projectId'
-import { Route as AppProjectsProjectIdIndexRouteImport } from './routes/_app/projects_.$projectId.index'
-import { Route as AppProjectsProjectIdIssuesIssueIdRouteImport } from './routes/_app/projects_.$projectId.issues.$issueId'
+import { Route as AppWorkspacesWorkspaceIdRouteImport } from './routes/_app/workspaces_.$workspaceId'
+import { Route as AppWorkspacesWorkspaceIdIndexRouteImport } from './routes/_app/workspaces_.$workspaceId.index'
+import { Route as AppWorkspacesWorkspaceIdIssuesIssueIdRouteImport } from './routes/_app/workspaces_.$workspaceId.issues.$issueId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -84,11 +84,6 @@ const AppMyWorkRoute = AppMyWorkRouteImport.update({
   path: '/my-work',
   getParentRoute: () => AppRoute,
 } as any)
-const AppProjectsRoute = AppProjectsRouteImport.update({
-  id: '/projects',
-  path: '/projects',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppTasksRoute = AppTasksRouteImport.update({
   id: '/tasks',
   path: '/tasks',
@@ -97,6 +92,11 @@ const AppTasksRoute = AppTasksRouteImport.update({
 const AppUsageRoute = AppUsageRouteImport.update({
   id: '/usage',
   path: '/usage',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppWorkspacesRoute = AppWorkspacesRouteImport.update({
+  id: '/workspaces',
+  path: '/workspaces',
   getParentRoute: () => AppRoute,
 } as any)
 const ConsoleIndexRoute = ConsoleIndexRouteImport.update({
@@ -134,11 +134,6 @@ const ConsoleParseRoute = ConsoleParseRouteImport.update({
   path: '/parse',
   getParentRoute: () => ConsoleRoute,
 } as any)
-const ConsoleProjectsRoute = ConsoleProjectsRouteImport.update({
-  id: '/projects',
-  path: '/projects',
-  getParentRoute: () => ConsoleRoute,
-} as any)
 const ConsoleProvidersRoute = ConsoleProvidersRouteImport.update({
   id: '/providers',
   path: '/providers',
@@ -169,27 +164,33 @@ const ConsoleUsersRoute = ConsoleUsersRouteImport.update({
   path: '/users',
   getParentRoute: () => ConsoleRoute,
 } as any)
+const ConsoleWorkspacesRoute = ConsoleWorkspacesRouteImport.update({
+  id: '/workspaces',
+  path: '/workspaces',
+  getParentRoute: () => ConsoleRoute,
+} as any)
 const AppCConversationIdRoute = AppCConversationIdRouteImport.update({
   id: '/c/$conversationId',
   path: '/c/$conversationId',
   getParentRoute: () => AppRoute,
 } as any)
-const AppProjectsProjectIdRoute = AppProjectsProjectIdRouteImport.update({
-  id: '/projects_/$projectId',
-  path: '/projects/$projectId',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppProjectsProjectIdIndexRoute =
-  AppProjectsProjectIdIndexRouteImport.update({
+const AppWorkspacesWorkspaceIdRoute =
+  AppWorkspacesWorkspaceIdRouteImport.update({
+    id: '/workspaces_/$workspaceId',
+    path: '/workspaces/$workspaceId',
+    getParentRoute: () => AppRoute,
+  } as any)
+const AppWorkspacesWorkspaceIdIndexRoute =
+  AppWorkspacesWorkspaceIdIndexRouteImport.update({
     id: '/',
     path: '/',
-    getParentRoute: () => AppProjectsProjectIdRoute,
+    getParentRoute: () => AppWorkspacesWorkspaceIdRoute,
   } as any)
-const AppProjectsProjectIdIssuesIssueIdRoute =
-  AppProjectsProjectIdIssuesIssueIdRouteImport.update({
+const AppWorkspacesWorkspaceIdIssuesIssueIdRoute =
+  AppWorkspacesWorkspaceIdIssuesIssueIdRouteImport.update({
     id: '/issues/$issueId',
     path: '/issues/$issueId',
-    getParentRoute: () => AppProjectsProjectIdRoute,
+    getParentRoute: () => AppWorkspacesWorkspaceIdRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -201,27 +202,27 @@ export interface FileRoutesByFullPath {
   '/library': typeof AppLibraryRoute
   '/memory': typeof AppMemoryRoute
   '/my-work': typeof AppMyWorkRoute
-  '/projects': typeof AppProjectsRoute
   '/tasks': typeof AppTasksRoute
   '/usage': typeof AppUsageRoute
+  '/workspaces': typeof AppWorkspacesRoute
   '/console/$kind': typeof ConsoleKindRoute
   '/console/agents': typeof ConsoleAgentsRoute
   '/console/limits': typeof ConsoleLimitsRoute
   '/console/linear': typeof ConsoleLinearRoute
   '/console/mcp': typeof ConsoleMcpRoute
   '/console/parse': typeof ConsoleParseRoute
-  '/console/projects': typeof ConsoleProjectsRoute
   '/console/providers': typeof ConsoleProvidersRoute
   '/console/sandbox': typeof ConsoleSandboxRoute
   '/console/search': typeof ConsoleSearchRoute
   '/console/skills': typeof ConsoleSkillsRoute
   '/console/usage': typeof ConsoleUsageRoute
   '/console/users': typeof ConsoleUsersRoute
+  '/console/workspaces': typeof ConsoleWorkspacesRoute
   '/console/': typeof ConsoleIndexRoute
   '/c/$conversationId': typeof AppCConversationIdRoute
-  '/projects/$projectId': typeof AppProjectsProjectIdRouteWithChildren
-  '/projects/$projectId/': typeof AppProjectsProjectIdIndexRoute
-  '/projects/$projectId/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
+  '/workspaces/$workspaceId': typeof AppWorkspacesWorkspaceIdRouteWithChildren
+  '/workspaces/$workspaceId/': typeof AppWorkspacesWorkspaceIdIndexRoute
+  '/workspaces/$workspaceId/issues/$issueId': typeof AppWorkspacesWorkspaceIdIssuesIssueIdRoute
 }
 export interface FileRoutesByTo {
   '/agents': typeof AppAgentsRoute
@@ -230,27 +231,27 @@ export interface FileRoutesByTo {
   '/library': typeof AppLibraryRoute
   '/memory': typeof AppMemoryRoute
   '/my-work': typeof AppMyWorkRoute
-  '/projects': typeof AppProjectsRoute
   '/tasks': typeof AppTasksRoute
   '/usage': typeof AppUsageRoute
+  '/workspaces': typeof AppWorkspacesRoute
   '/console/$kind': typeof ConsoleKindRoute
   '/console/agents': typeof ConsoleAgentsRoute
   '/console/limits': typeof ConsoleLimitsRoute
   '/console/linear': typeof ConsoleLinearRoute
   '/console/mcp': typeof ConsoleMcpRoute
   '/console/parse': typeof ConsoleParseRoute
-  '/console/projects': typeof ConsoleProjectsRoute
   '/console/providers': typeof ConsoleProvidersRoute
   '/console/sandbox': typeof ConsoleSandboxRoute
   '/console/search': typeof ConsoleSearchRoute
   '/console/skills': typeof ConsoleSkillsRoute
   '/console/usage': typeof ConsoleUsageRoute
   '/console/users': typeof ConsoleUsersRoute
+  '/console/workspaces': typeof ConsoleWorkspacesRoute
   '/': typeof AppIndexRoute
   '/console': typeof ConsoleIndexRoute
   '/c/$conversationId': typeof AppCConversationIdRoute
-  '/projects/$projectId': typeof AppProjectsProjectIdIndexRoute
-  '/projects/$projectId/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
+  '/workspaces/$workspaceId': typeof AppWorkspacesWorkspaceIdIndexRoute
+  '/workspaces/$workspaceId/issues/$issueId': typeof AppWorkspacesWorkspaceIdIssuesIssueIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -262,28 +263,28 @@ export interface FileRoutesById {
   '/_app/library': typeof AppLibraryRoute
   '/_app/memory': typeof AppMemoryRoute
   '/_app/my-work': typeof AppMyWorkRoute
-  '/_app/projects': typeof AppProjectsRoute
   '/_app/tasks': typeof AppTasksRoute
   '/_app/usage': typeof AppUsageRoute
+  '/_app/workspaces': typeof AppWorkspacesRoute
   '/console/$kind': typeof ConsoleKindRoute
   '/console/agents': typeof ConsoleAgentsRoute
   '/console/limits': typeof ConsoleLimitsRoute
   '/console/linear': typeof ConsoleLinearRoute
   '/console/mcp': typeof ConsoleMcpRoute
   '/console/parse': typeof ConsoleParseRoute
-  '/console/projects': typeof ConsoleProjectsRoute
   '/console/providers': typeof ConsoleProvidersRoute
   '/console/sandbox': typeof ConsoleSandboxRoute
   '/console/search': typeof ConsoleSearchRoute
   '/console/skills': typeof ConsoleSkillsRoute
   '/console/usage': typeof ConsoleUsageRoute
   '/console/users': typeof ConsoleUsersRoute
+  '/console/workspaces': typeof ConsoleWorkspacesRoute
   '/_app/': typeof AppIndexRoute
   '/console/': typeof ConsoleIndexRoute
   '/_app/c/$conversationId': typeof AppCConversationIdRoute
-  '/_app/projects_/$projectId': typeof AppProjectsProjectIdRouteWithChildren
-  '/_app/projects_/$projectId/': typeof AppProjectsProjectIdIndexRoute
-  '/_app/projects_/$projectId/issues/$issueId': typeof AppProjectsProjectIdIssuesIssueIdRoute
+  '/_app/workspaces_/$workspaceId': typeof AppWorkspacesWorkspaceIdRouteWithChildren
+  '/_app/workspaces_/$workspaceId/': typeof AppWorkspacesWorkspaceIdIndexRoute
+  '/_app/workspaces_/$workspaceId/issues/$issueId': typeof AppWorkspacesWorkspaceIdIssuesIssueIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -296,27 +297,27 @@ export interface FileRouteTypes {
     | '/library'
     | '/memory'
     | '/my-work'
-    | '/projects'
     | '/tasks'
     | '/usage'
+    | '/workspaces'
     | '/console/$kind'
     | '/console/agents'
     | '/console/limits'
     | '/console/linear'
     | '/console/mcp'
     | '/console/parse'
-    | '/console/projects'
     | '/console/providers'
     | '/console/sandbox'
     | '/console/search'
     | '/console/skills'
     | '/console/usage'
     | '/console/users'
+    | '/console/workspaces'
     | '/console/'
     | '/c/$conversationId'
-    | '/projects/$projectId'
-    | '/projects/$projectId/'
-    | '/projects/$projectId/issues/$issueId'
+    | '/workspaces/$workspaceId'
+    | '/workspaces/$workspaceId/'
+    | '/workspaces/$workspaceId/issues/$issueId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/agents'
@@ -325,27 +326,27 @@ export interface FileRouteTypes {
     | '/library'
     | '/memory'
     | '/my-work'
-    | '/projects'
     | '/tasks'
     | '/usage'
+    | '/workspaces'
     | '/console/$kind'
     | '/console/agents'
     | '/console/limits'
     | '/console/linear'
     | '/console/mcp'
     | '/console/parse'
-    | '/console/projects'
     | '/console/providers'
     | '/console/sandbox'
     | '/console/search'
     | '/console/skills'
     | '/console/usage'
     | '/console/users'
+    | '/console/workspaces'
     | '/'
     | '/console'
     | '/c/$conversationId'
-    | '/projects/$projectId'
-    | '/projects/$projectId/issues/$issueId'
+    | '/workspaces/$workspaceId'
+    | '/workspaces/$workspaceId/issues/$issueId'
   id:
     | '__root__'
     | '/_app'
@@ -356,28 +357,28 @@ export interface FileRouteTypes {
     | '/_app/library'
     | '/_app/memory'
     | '/_app/my-work'
-    | '/_app/projects'
     | '/_app/tasks'
     | '/_app/usage'
+    | '/_app/workspaces'
     | '/console/$kind'
     | '/console/agents'
     | '/console/limits'
     | '/console/linear'
     | '/console/mcp'
     | '/console/parse'
-    | '/console/projects'
     | '/console/providers'
     | '/console/sandbox'
     | '/console/search'
     | '/console/skills'
     | '/console/usage'
     | '/console/users'
+    | '/console/workspaces'
     | '/_app/'
     | '/console/'
     | '/_app/c/$conversationId'
-    | '/_app/projects_/$projectId'
-    | '/_app/projects_/$projectId/'
-    | '/_app/projects_/$projectId/issues/$issueId'
+    | '/_app/workspaces_/$workspaceId'
+    | '/_app/workspaces_/$workspaceId/'
+    | '/_app/workspaces_/$workspaceId/issues/$issueId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -450,13 +451,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppMyWorkRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/projects': {
-      id: '/_app/projects'
-      path: '/projects'
-      fullPath: '/projects'
-      preLoaderRoute: typeof AppProjectsRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/tasks': {
       id: '/_app/tasks'
       path: '/tasks'
@@ -469,6 +463,13 @@ declare module '@tanstack/react-router' {
       path: '/usage'
       fullPath: '/usage'
       preLoaderRoute: typeof AppUsageRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/workspaces': {
+      id: '/_app/workspaces'
+      path: '/workspaces'
+      fullPath: '/workspaces'
+      preLoaderRoute: typeof AppWorkspacesRouteImport
       parentRoute: typeof AppRoute
     }
     '/console/': {
@@ -520,13 +521,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleParseRouteImport
       parentRoute: typeof ConsoleRoute
     }
-    '/console/projects': {
-      id: '/console/projects'
-      path: '/projects'
-      fullPath: '/console/projects'
-      preLoaderRoute: typeof ConsoleProjectsRouteImport
-      parentRoute: typeof ConsoleRoute
-    }
     '/console/providers': {
       id: '/console/providers'
       path: '/providers'
@@ -569,6 +563,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleUsersRouteImport
       parentRoute: typeof ConsoleRoute
     }
+    '/console/workspaces': {
+      id: '/console/workspaces'
+      path: '/workspaces'
+      fullPath: '/console/workspaces'
+      preLoaderRoute: typeof ConsoleWorkspacesRouteImport
+      parentRoute: typeof ConsoleRoute
+    }
     '/_app/c/$conversationId': {
       id: '/_app/c/$conversationId'
       path: '/c/$conversationId'
@@ -576,43 +577,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppCConversationIdRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/projects_/$projectId': {
-      id: '/_app/projects_/$projectId'
-      path: '/projects/$projectId'
-      fullPath: '/projects/$projectId'
-      preLoaderRoute: typeof AppProjectsProjectIdRouteImport
+    '/_app/workspaces_/$workspaceId': {
+      id: '/_app/workspaces_/$workspaceId'
+      path: '/workspaces/$workspaceId'
+      fullPath: '/workspaces/$workspaceId'
+      preLoaderRoute: typeof AppWorkspacesWorkspaceIdRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/projects_/$projectId/': {
-      id: '/_app/projects_/$projectId/'
+    '/_app/workspaces_/$workspaceId/': {
+      id: '/_app/workspaces_/$workspaceId/'
       path: '/'
-      fullPath: '/projects/$projectId/'
-      preLoaderRoute: typeof AppProjectsProjectIdIndexRouteImport
-      parentRoute: typeof AppProjectsProjectIdRoute
+      fullPath: '/workspaces/$workspaceId/'
+      preLoaderRoute: typeof AppWorkspacesWorkspaceIdIndexRouteImport
+      parentRoute: typeof AppWorkspacesWorkspaceIdRoute
     }
-    '/_app/projects_/$projectId/issues/$issueId': {
-      id: '/_app/projects_/$projectId/issues/$issueId'
+    '/_app/workspaces_/$workspaceId/issues/$issueId': {
+      id: '/_app/workspaces_/$workspaceId/issues/$issueId'
       path: '/issues/$issueId'
-      fullPath: '/projects/$projectId/issues/$issueId'
-      preLoaderRoute: typeof AppProjectsProjectIdIssuesIssueIdRouteImport
-      parentRoute: typeof AppProjectsProjectIdRoute
+      fullPath: '/workspaces/$workspaceId/issues/$issueId'
+      preLoaderRoute: typeof AppWorkspacesWorkspaceIdIssuesIssueIdRouteImport
+      parentRoute: typeof AppWorkspacesWorkspaceIdRoute
     }
   }
 }
 
-interface AppProjectsProjectIdRouteChildren {
-  AppProjectsProjectIdIndexRoute: typeof AppProjectsProjectIdIndexRoute
-  AppProjectsProjectIdIssuesIssueIdRoute: typeof AppProjectsProjectIdIssuesIssueIdRoute
+interface AppWorkspacesWorkspaceIdRouteChildren {
+  AppWorkspacesWorkspaceIdIndexRoute: typeof AppWorkspacesWorkspaceIdIndexRoute
+  AppWorkspacesWorkspaceIdIssuesIssueIdRoute: typeof AppWorkspacesWorkspaceIdIssuesIssueIdRoute
 }
 
-const AppProjectsProjectIdRouteChildren: AppProjectsProjectIdRouteChildren = {
-  AppProjectsProjectIdIndexRoute: AppProjectsProjectIdIndexRoute,
-  AppProjectsProjectIdIssuesIssueIdRoute:
-    AppProjectsProjectIdIssuesIssueIdRoute,
-}
+const AppWorkspacesWorkspaceIdRouteChildren: AppWorkspacesWorkspaceIdRouteChildren =
+  {
+    AppWorkspacesWorkspaceIdIndexRoute: AppWorkspacesWorkspaceIdIndexRoute,
+    AppWorkspacesWorkspaceIdIssuesIssueIdRoute:
+      AppWorkspacesWorkspaceIdIssuesIssueIdRoute,
+  }
 
-const AppProjectsProjectIdRouteWithChildren =
-  AppProjectsProjectIdRoute._addFileChildren(AppProjectsProjectIdRouteChildren)
+const AppWorkspacesWorkspaceIdRouteWithChildren =
+  AppWorkspacesWorkspaceIdRoute._addFileChildren(
+    AppWorkspacesWorkspaceIdRouteChildren,
+  )
 
 interface AppRouteChildren {
   AppAgentsRoute: typeof AppAgentsRoute
@@ -621,12 +625,12 @@ interface AppRouteChildren {
   AppLibraryRoute: typeof AppLibraryRoute
   AppMemoryRoute: typeof AppMemoryRoute
   AppMyWorkRoute: typeof AppMyWorkRoute
-  AppProjectsRoute: typeof AppProjectsRoute
   AppTasksRoute: typeof AppTasksRoute
   AppUsageRoute: typeof AppUsageRoute
+  AppWorkspacesRoute: typeof AppWorkspacesRoute
   AppIndexRoute: typeof AppIndexRoute
   AppCConversationIdRoute: typeof AppCConversationIdRoute
-  AppProjectsProjectIdRoute: typeof AppProjectsProjectIdRouteWithChildren
+  AppWorkspacesWorkspaceIdRoute: typeof AppWorkspacesWorkspaceIdRouteWithChildren
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -636,12 +640,12 @@ const AppRouteChildren: AppRouteChildren = {
   AppLibraryRoute: AppLibraryRoute,
   AppMemoryRoute: AppMemoryRoute,
   AppMyWorkRoute: AppMyWorkRoute,
-  AppProjectsRoute: AppProjectsRoute,
   AppTasksRoute: AppTasksRoute,
   AppUsageRoute: AppUsageRoute,
+  AppWorkspacesRoute: AppWorkspacesRoute,
   AppIndexRoute: AppIndexRoute,
   AppCConversationIdRoute: AppCConversationIdRoute,
-  AppProjectsProjectIdRoute: AppProjectsProjectIdRouteWithChildren,
+  AppWorkspacesWorkspaceIdRoute: AppWorkspacesWorkspaceIdRouteWithChildren,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
@@ -653,13 +657,13 @@ interface ConsoleRouteChildren {
   ConsoleLinearRoute: typeof ConsoleLinearRoute
   ConsoleMcpRoute: typeof ConsoleMcpRoute
   ConsoleParseRoute: typeof ConsoleParseRoute
-  ConsoleProjectsRoute: typeof ConsoleProjectsRoute
   ConsoleProvidersRoute: typeof ConsoleProvidersRoute
   ConsoleSandboxRoute: typeof ConsoleSandboxRoute
   ConsoleSearchRoute: typeof ConsoleSearchRoute
   ConsoleSkillsRoute: typeof ConsoleSkillsRoute
   ConsoleUsageRoute: typeof ConsoleUsageRoute
   ConsoleUsersRoute: typeof ConsoleUsersRoute
+  ConsoleWorkspacesRoute: typeof ConsoleWorkspacesRoute
   ConsoleIndexRoute: typeof ConsoleIndexRoute
 }
 
@@ -670,13 +674,13 @@ const ConsoleRouteChildren: ConsoleRouteChildren = {
   ConsoleLinearRoute: ConsoleLinearRoute,
   ConsoleMcpRoute: ConsoleMcpRoute,
   ConsoleParseRoute: ConsoleParseRoute,
-  ConsoleProjectsRoute: ConsoleProjectsRoute,
   ConsoleProvidersRoute: ConsoleProvidersRoute,
   ConsoleSandboxRoute: ConsoleSandboxRoute,
   ConsoleSearchRoute: ConsoleSearchRoute,
   ConsoleSkillsRoute: ConsoleSkillsRoute,
   ConsoleUsageRoute: ConsoleUsageRoute,
   ConsoleUsersRoute: ConsoleUsersRoute,
+  ConsoleWorkspacesRoute: ConsoleWorkspacesRoute,
   ConsoleIndexRoute: ConsoleIndexRoute,
 }
 

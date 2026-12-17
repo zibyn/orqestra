@@ -11,7 +11,7 @@ function isTypingTarget(target: EventTarget | null) {
 
 /**
  * The app-wide shortcuts: `Cmd/Ctrl+K` opens the command menu and `?` the shortcuts sheet. Both are ignored
- * while typing and while another dialog owns the keyboard, so the Project's `C` and the Issue `j/k` keep
+ * while typing and while another dialog owns the keyboard, so the Workspace's `C` and the Issue `j/k` keep
  * their behavior.
  */
 export function useGlobalShortcuts({

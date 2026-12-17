@@ -28,11 +28,10 @@ import {
 	type MyWorkTab,
 	myWorkTabs,
 } from "#/lib/collaboration";
-import type { IssueDisplayProperty } from "#/lib/project-view";
+import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 const emptyHints: Record<MyWorkTab, () => string> = {
-	leading: m.my_work_empty_leading,
 	participating: m.my_work_empty_participating,
 	created: m.my_work_empty_created,
 	sponsored: m.my_work_empty_sponsored,
@@ -40,12 +39,11 @@ const emptyHints: Record<MyWorkTab, () => string> = {
 
 const myWorkDisplay: IssueDisplayProperty[] = [
 	"status",
-	"priority",
 	"participants",
 	"updated",
 ];
 
-/** The Issues the User leads, takes part in, created or a sponsored Agent works on, newest activity first. */
+/** The Issues the User takes part in, created or a sponsored Agent works on, newest activity first. */
 export function MyWorkView({
 	items,
 	counts,
@@ -98,9 +96,8 @@ export function MyWorkView({
 							<Table>
 								<TableHeader>
 									<TableRow>
-										<TableHead>{m.issue_type()}</TableHead>
 										<TableHead>{m.issue_title()}</TableHead>
-										<TableHead>{m.my_work_project()}</TableHead>
+										<TableHead>{m.my_work_workspace()}</TableHead>
 										{myWorkDisplay.map((property) => (
 											<TableHead
 												key={property}
@@ -119,10 +116,10 @@ export function MyWorkView({
 									{visible.map((item) => (
 										<IssueListRow
 											key={`${item.kind}:${item.id}`}
-											projectId={item.projectId}
+											workspaceId={item.workspaceId}
 											issue={item}
 											display={myWorkDisplay}
-											projectName={item.projectName}
+											workspaceName={item.workspaceName}
 										/>
 									))}
 								</TableBody>

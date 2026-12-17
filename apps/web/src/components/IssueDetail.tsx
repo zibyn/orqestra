@@ -1,22 +1,14 @@
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
 	ArrowLeftIcon,
-	BotIcon,
 	CheckIcon,
 	ChevronDownIcon,
 	ChevronUpIcon,
-	CircleCheckIcon,
-	CircleDotIcon,
-	CircleIcon,
-	CircleXIcon,
-	CornerDownRightIcon,
 	LinkIcon,
-	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentQuestionCard, IssueTimeline } from "#/components/CommentFeed";
-import { TypeMark } from "#/components/IssueCard";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -30,12 +22,10 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog";
-import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Button } from "#/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
-import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
 import {
 	type CommentPage,
@@ -44,29 +34,20 @@ import {
 } from "#/lib/comments";
 import {
 	editorDraft,
-	fieldErrorKeys,
 	type IssueDraft,
 	type IssuePatch,
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
-	dueDateParam,
 	type IssueDetail,
-	type IssueListSummary,
-	type IssueRelationKind,
-	type IssueType,
 	issueAgentStatus,
 	issueErrorText,
-	type ProjectMember,
-	type ProjectStatus,
-	type TypeField,
-	type TypeFields,
+	type WorkspaceMember,
 } from "#/lib/issues";
-import { memberName } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
-type ProjectSummary = {
+type WorkspaceSummary = {
 	id: string;
 	name: string;
 	state: "active" | "archived" | "deleting";
@@ -74,22 +55,13 @@ type ProjectSummary = {
 };
 
 type SaveState = "idle" | "saving" | "saved" | "failed";
-type ErrorTarget = "" | "title" | "body" | "properties" | "fields";
+type ErrorTarget = "" | "title" | "body" | "properties";
 
 /** Which control a failed PATCH belongs beside. */
 function errorTarget(patch: IssuePatch): ErrorTarget {
 	if (patch.title !== undefined) return "title";
 	if (patch.body !== undefined) return "body";
-	if (patch.fields !== undefined) return "fields";
 	return "properties";
-}
-
-/** A Status's icon for sub-issue rows. */
-function StatusIcon({ status }: { status: ProjectStatus }) {
-	if (status.type === "done") return <CircleCheckIcon className="size-3.5" />;
-	if (status.type === "canceled") return <CircleXIcon className="size-3.5" />;
-	if (status.type === "active") return <CircleDotIcon className="size-3.5" />;
-	return <CircleIcon className="size-3.5" />;
 }
 
 /**
@@ -97,36 +69,25 @@ function StatusIcon({ status }: { status: ProjectStatus }) {
  * editable title, description, Links and comments, and the Properties rail.
  */
 export function IssueDetailView({
-	project,
+	workspace,
 	detail,
 	members,
-	issues,
 	comments,
 	issueOrder,
 	currentUserId,
 	canWrite,
-	statuses,
-	types,
-	typeFields,
-	onAddSubIssue,
 }: {
-	project: ProjectSummary;
+	workspace: WorkspaceSummary;
 	detail: IssueDetail;
-	members: ProjectMember[];
-	issues: IssueListSummary[];
+	members: WorkspaceMember[];
 	comments: CommentPage;
 	/** The Issue ids in the current filtered view, in the order the list or board shows them. */
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
-	statuses: ProjectStatus[];
-	types: IssueType[];
-	typeFields: TypeFields;
-	onAddSubIssue: () => void;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
-	const timeZone = useTimeZone();
 	const issue = detail.issue;
 	const overlayRef = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -135,22 +96,17 @@ export function IssueDetailView({
 	const [copied, setCopied] = useState(false);
 
 	const [draft, setDraftState] = useState<IssueDraft>(() =>
-		editorDraft(detail, timeZone),
+		editorDraft(detail),
 	);
 	const [saveState, setSaveState] = useState<SaveState>("idle");
 	const [saveError, setSaveError] = useState("");
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
-	const [missingFields, setMissingFields] = useState<TypeField[]>([]);
-	const [leadBusy, setLeadBusy] = useState(false);
-	const [leadError, setLeadError] = useState("");
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
 	const [agentBusy, setAgentBusy] = useState(false);
 	const [agentError, setAgentError] = useState("");
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
-	const [relationsBusy, setRelationsBusy] = useState(false);
-	const [relationsError, setRelationsError] = useState("");
 	const draftRef = useRef(draft);
 	const savedRef = useRef(draft);
 	const savingRef = useRef(false);
@@ -158,10 +114,6 @@ export function IssueDetailView({
 	const timerRef = useRef<number | undefined>(undefined);
 	const saveRef = useRef<() => Promise<void>>(async () => {});
 
-	const type = types.find((item) => item.id === draft.typeId) ?? detail.type;
-	const fields = typeFields[draft.typeId] ?? [];
-	const subIssues = [...detail.subIssues].sort((a, b) => a.number - b.number);
-	const issueById = new Map(issues.map((item) => [item.id, item]));
 	const agentSummary = detail.agentSummary;
 	const agentStatus = agentSummary
 		? issueAgentStatus(agentSummary)
@@ -188,27 +140,11 @@ export function IssueDetailView({
 	// the user changed that property again while the request was in flight (then the newer value stays
 	// queued and is sent next)
 	const revertProperties = useCallback(
-		(patch: IssuePatch, baseline: IssueDraft, keepType = false) => {
+		(patch: IssuePatch, baseline: IssueDraft) => {
 			const current = draftRef.current;
 			const revert: Partial<IssueDraft> = {};
-			if (patch.statusId !== undefined && current.statusId === patch.statusId)
-				revert.statusId = baseline.statusId;
-			if (patch.priority !== undefined && current.priority === patch.priority)
-				revert.priority = baseline.priority;
-			if (
-				!keepType &&
-				patch.typeId !== undefined &&
-				current.typeId === patch.typeId
-			)
-				revert.typeId = baseline.typeId;
-			if (
-				patch.dueAt !== undefined &&
-				(dueDateParam(current.due)?.getTime() ?? null) ===
-					(patch.dueAt?.getTime() ?? null)
-			)
-				revert.due = baseline.due;
-			if (patch.parentId !== undefined && current.parentId === patch.parentId)
-				revert.parentId = baseline.parentId;
+			if (patch.status !== undefined && current.status === patch.status)
+				revert.status = baseline.status;
 			if (Object.keys(revert).length) updateDraft({ ...current, ...revert });
 		},
 		[updateDraft],
@@ -224,34 +160,23 @@ export function IssueDetailView({
 			window.clearTimeout(timerRef.current);
 			timerRef.current = undefined;
 		}
-		const plan = issueSavePlan(
-			savedRef.current,
-			draftRef.current,
-			typeFields[draftRef.current.typeId] ?? [],
-		);
+		const plan = issueSavePlan(savedRef.current, draftRef.current);
 		if (plan.kind === "noop") return;
 		if (plan.kind === "invalid") {
 			setSaveState("failed");
-			setSaveError(
-				plan.titleRequired
-					? m.issue_title_required()
-					: m.field_error_required(),
-			);
-			setSaveErrorTarget(plan.titleRequired ? "title" : "fields");
-			setMissingFields(plan.missingFields);
+			setSaveError(m.issue_title_required());
+			setSaveErrorTarget("title");
 			return;
 		}
 		const snapshot = draftRef.current;
-		const attemptedTypeId = snapshot.typeId;
 		savingRef.current = true;
 		setSaveState("saving");
 		setSaveError("");
 		setSaveErrorTarget("");
-		setMissingFields([]);
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.patch(plan.patch),
 			);
@@ -262,18 +187,7 @@ export function IssueDetailView({
 			setSaveState("failed");
 			setSaveError(issueErrorText(e));
 			setSaveErrorTarget(errorTarget(plan.patch));
-			const keys = fieldErrorKeys(e);
-			setMissingFields(
-				(typeFields[attemptedTypeId] ?? []).filter((field) =>
-					keys.includes(field.key),
-				),
-			);
-			// a Type change refused for missing required Fields keeps the new Type so its inputs stay
-			revertProperties(
-				plan.patch,
-				savedRef.current,
-				plan.patch.typeId !== undefined && keys.length > 0,
-			);
+			revertProperties(plan.patch, savedRef.current);
 		} finally {
 			savingRef.current = false;
 			if (queuedRef.current) {
@@ -281,7 +195,7 @@ export function IssueDetailView({
 				void saveRef.current();
 			}
 		}
-	}, [canWrite, issue.id, project.id, revertProperties, router, typeFields]);
+	}, [canWrite, issue.id, workspace.id, revertProperties, router]);
 
 	useEffect(() => {
 		saveRef.current = save;
@@ -293,7 +207,6 @@ export function IssueDetailView({
 			updateDraft({ ...draftRef.current, ...patch });
 			setSaveError("");
 			setSaveErrorTarget("");
-			setMissingFields([]);
 			if (timerRef.current) window.clearTimeout(timerRef.current);
 			if (mode === "immediate") {
 				void saveRef.current();
@@ -307,17 +220,13 @@ export function IssueDetailView({
 	// the server's copy replaces the draft only while nothing local is unsaved
 	useEffect(() => {
 		if (savingRef.current) return;
-		const plan = issueSavePlan(
-			savedRef.current,
-			draftRef.current,
-			typeFields[draftRef.current.typeId] ?? [],
-		);
+		const plan = issueSavePlan(savedRef.current, draftRef.current);
 		if (plan.kind !== "noop") return;
-		const next = editorDraft(detail, timeZone);
+		const next = editorDraft(detail);
 		savedRef.current = next;
 		draftRef.current = next;
 		setDraftState(next);
-	}, [detail, typeFields, timeZone]);
+	}, [detail]);
 
 	useEffect(
 		() => () => {
@@ -339,13 +248,13 @@ export function IssueDetailView({
 		(issueId: string | null) => {
 			if (!issueId) return;
 			void navigate({
-				to: "/projects/$projectId/issues/$issueId",
-				params: { projectId: project.id, issueId },
+				to: "/workspaces/$workspaceId/issues/$issueId",
+				params: { workspaceId: workspace.id, issueId },
 				search: true,
 				replace: true,
 			});
 		},
-		[navigate, project.id],
+		[navigate, workspace.id],
 	);
 
 	// focus moves into the overlay on open and back to the list on close
@@ -396,8 +305,8 @@ export function IssueDetailView({
 			if (event.key === "Escape") {
 				event.preventDefault();
 				void navigate({
-					to: "/projects/$projectId",
-					params: { projectId: project.id },
+					to: "/workspaces/$workspaceId",
+					params: { workspaceId: workspace.id },
 					search: true,
 				});
 				return;
@@ -412,17 +321,17 @@ export function IssueDetailView({
 		}
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [navigate, project.id, nextId, previousId, goTo]);
+	}, [navigate, workspace.id, nextId, previousId, goTo]);
 
 	const canDelete =
 		canWrite &&
-		(project.myRole === "owner" ||
+		(workspace.myRole === "owner" ||
 			(issue.createdByKind === "user" && issue.createdById === currentUserId));
 
 	async function copyLink() {
 		try {
 			await navigator.clipboard.writeText(
-				`${window.location.origin}/projects/${project.id}/issues/${issue.id}`,
+				`${window.location.origin}/workspaces/${workspace.id}/issues/${issue.id}`,
 			);
 			setCopied(true);
 			window.setTimeout(() => setCopied(false), 2000);
@@ -438,38 +347,19 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.delete(),
 			);
 			await router.invalidate();
 			await navigate({
-				to: "/projects/$projectId",
-				params: { projectId: project.id },
+				to: "/workspaces/$workspaceId",
+				params: { workspaceId: workspace.id },
 				search: true,
 			});
 		} catch (e) {
 			setError(issueErrorText(e));
 			setBusy(false);
-		}
-	}
-
-	async function changeLead(leadUserId: string | null) {
-		if ((issue.leadUserId ?? null) === leadUserId) return;
-		setLeadBusy(true);
-		setLeadError("");
-		try {
-			await ok(
-				api()
-					.api.projects({ id: project.id })
-					.issues({ issueId: issue.id })
-					.patch({ leadUserId }),
-			);
-			await router.invalidate();
-		} catch (e) {
-			setLeadError(issueErrorText(e));
-		} finally {
-			setLeadBusy(false);
 		}
 	}
 
@@ -481,7 +371,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.comments.post({
 						text,
@@ -498,13 +388,13 @@ export function IssueDetailView({
 		}
 	}
 
-	async function addParticipant(member: ProjectMember) {
+	async function addParticipant(member: WorkspaceMember) {
 		setPeopleBusy(true);
 		setPeopleError("");
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.participants.post({
 						actorKind: member.actorKind,
@@ -525,7 +415,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.participants({ actorKind: person.actorKind })({
 						actorId: person.actorId,
@@ -546,7 +436,7 @@ export function IssueDetailView({
 		try {
 			await ok(
 				api()
-					.api.projects({ id: project.id })
+					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.assign.post({ agentId, wake }),
 			);
@@ -555,50 +445,6 @@ export function IssueDetailView({
 			setAgentError(issueErrorText(e));
 		} finally {
 			setAgentBusy(false);
-		}
-	}
-
-	async function addRelation(
-		relatedIssueId: string,
-		kind: IssueRelationKind,
-	): Promise<boolean> {
-		setRelationsBusy(true);
-		setRelationsError("");
-		try {
-			await ok(
-				api()
-					.api.projects({ id: project.id })
-					.issues({ issueId: issue.id })
-					.relations.post({ relatedIssueId, kind }),
-			);
-			await router.invalidate();
-			return true;
-		} catch (e) {
-			setRelationsError(issueErrorText(e));
-			return false;
-		} finally {
-			setRelationsBusy(false);
-		}
-	}
-
-	async function removeRelation(relationId: string): Promise<boolean> {
-		setRelationsBusy(true);
-		setRelationsError("");
-		try {
-			await ok(
-				api()
-					.api.projects({ id: project.id })
-					.issues({ issueId: issue.id })
-					.relations({ relationId })
-					.delete(),
-			);
-			await router.invalidate();
-			return true;
-		} catch (e) {
-			setRelationsError(issueErrorText(e));
-			return false;
-		} finally {
-			setRelationsBusy(false);
 		}
 	}
 
@@ -620,8 +466,8 @@ export function IssueDetailView({
 							nativeButton={false}
 							render={
 								<Link
-									to="/projects/$projectId"
-									params={{ projectId: project.id }}
+									to="/workspaces/$workspaceId"
+									params={{ workspaceId: workspace.id }}
 									search
 								/>
 							}
@@ -729,8 +575,8 @@ export function IssueDetailView({
 				{!canWrite && (
 					<Alert>
 						<AlertDescription>
-							{project.state !== "active"
-								? m.project_archived_read_only()
+							{workspace.state !== "active"
+								? m.workspace_archived_read_only()
 								: m.issue_read_only()}
 						</AlertDescription>
 					</Alert>
@@ -738,28 +584,7 @@ export function IssueDetailView({
 
 				<div className="flex flex-col-reverse gap-6 lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
 					<main className="flex min-w-0 flex-col gap-6">
-						{detail.parent && (
-							<div className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
-								<CornerDownRightIcon className="size-4 shrink-0" />
-								<span>{m.issue_parent()}:</span>
-								<Link
-									to="/projects/$projectId/issues/$issueId"
-									params={{
-										projectId: project.id,
-										issueId: detail.parent.id,
-									}}
-									search
-									className="min-w-0 truncate hover:text-foreground hover:underline"
-								>
-									<span className="tabular-nums">#{detail.parent.number}</span>{" "}
-									{detail.parent.title}
-								</Link>
-							</div>
-						)}
 						<div className="flex items-start gap-2">
-							<span className="pt-1.5">
-								<TypeMark type={type} />
-							</span>
 							<span className="pt-1 text-3xl font-semibold tabular-nums text-muted-foreground">
 								#{issue.number}
 							</span>
@@ -830,126 +655,6 @@ export function IssueDetailView({
 							</Empty>
 						)}
 
-						{(subIssues.length > 0 || canWrite) && (
-							<section
-								aria-labelledby="issue-sub-issues-heading"
-								className="flex flex-col gap-2"
-							>
-								<div className="flex flex-wrap items-center gap-2">
-									<h2
-										id="issue-sub-issues-heading"
-										className="text-sm font-medium text-muted-foreground"
-									>
-										{m.issue_sub_issues()}
-									</h2>
-									<span className="text-xs text-muted-foreground tabular-nums">
-										{m.issue_sub_issues_progress({
-											done: detail.progress.done,
-											total: detail.progress.total,
-										})}
-									</span>
-								</div>
-								{subIssues.length === 0 ? (
-									<Empty className="p-4">
-										<EmptyHeader>
-											<EmptyDescription>
-												{m.issue_sub_issues_empty()}
-											</EmptyDescription>
-										</EmptyHeader>
-									</Empty>
-								) : (
-									<ul className="flex flex-col gap-1">
-										{subIssues.map((subIssue) => {
-											const participants =
-												issueById.get(subIssue.id)?.participants ?? [];
-											const names = participants
-												.map((participant) =>
-													memberName(
-														members,
-														participant.actorKind,
-														participant.actorId,
-													),
-												)
-												.filter(Boolean);
-											return (
-												<li
-													key={subIssue.id}
-													className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
-												>
-													<TypeMark type={subIssue.type} />
-													<span
-														className="flex items-center gap-1 text-xs text-muted-foreground"
-														title={subIssue.status.name}
-													>
-														<StatusIcon status={subIssue.status} />
-														{subIssue.status.name}
-													</span>
-													<Link
-														to="/projects/$projectId/issues/$issueId"
-														params={{
-															projectId: project.id,
-															issueId: subIssue.id,
-														}}
-														search
-														className="min-w-0 flex-1 truncate font-medium hover:underline"
-													>
-														<span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
-															#{subIssue.number}
-														</span>
-														{subIssue.title}
-													</Link>
-													{participants.length > 0 && (
-														<span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
-															{participants.slice(0, 3).map((participant) => {
-																const name = memberName(
-																	members,
-																	participant.actorKind,
-																	participant.actorId,
-																);
-																return (
-																	<Avatar
-																		key={`${participant.actorKind}:${participant.actorId}`}
-																		size="sm"
-																		title={name}
-																	>
-																		<AvatarFallback className="text-[10px] font-medium uppercase">
-																			{participant.actorKind === "agent" ? (
-																				<BotIcon className="size-3" />
-																			) : (
-																				name.charAt(0)
-																			)}
-																		</AvatarFallback>
-																	</Avatar>
-																);
-															})}
-															{names.length > 0 && (
-																<span className="max-w-40 truncate">
-																	{names.join(", ")}
-																</span>
-															)}
-														</span>
-													)}
-												</li>
-											);
-										})}
-									</ul>
-								)}
-								{canWrite && (
-									<div>
-										<Button
-											type="button"
-											variant="outline"
-											size="sm"
-											onClick={onAddSubIssue}
-										>
-											<PlusIcon data-icon="inline-start" />
-											{m.issue_sub_issue_add()}
-										</Button>
-									</div>
-								)}
-							</section>
-						)}
-
 						{fallbackQuestion && (
 							<AgentQuestionCard
 								id="issue-question"
@@ -964,7 +669,7 @@ export function IssueDetailView({
 
 						<IssueTimeline
 							key={issue.id}
-							projectId={project.id}
+							workspaceId={workspace.id}
 							issueId={issue.id}
 							page={comments}
 							activity={detail.activity}
@@ -979,31 +684,11 @@ export function IssueDetailView({
 					<IssueProperties
 						detail={detail}
 						members={members}
-						issues={issues}
 						agent={comments.agent}
-						statuses={statuses}
-						types={types}
-						fields={fields}
 						canWrite={canWrite}
 						draft={draft}
 						onChange={(patch) => commit(patch, "immediate")}
-						onFieldChange={(key, value) =>
-							commit(
-								{
-									fields: {
-										...draftRef.current.fields,
-										[key]: value,
-									},
-								},
-								"immediate",
-							)
-						}
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
-						fieldsError={saveErrorTarget === "fields" ? saveError : ""}
-						missingFields={missingFields}
-						leadBusy={leadBusy}
-						leadError={leadError}
-						onLeadChange={(leadUserId) => void changeLead(leadUserId)}
 						agentStatus={agentStatus}
 						agentBusy={agentBusy}
 						agentError={agentError}
@@ -1012,10 +697,6 @@ export function IssueDetailView({
 						onAddParticipant={(member) => void addParticipant(member)}
 						onRemoveParticipant={(person) => void removeParticipant(person)}
 						onAssignAgent={(agentId, wake) => void assignAgent(agentId, wake)}
-						relationsBusy={relationsBusy}
-						relationsError={relationsError}
-						onAddRelation={addRelation}
-						onRemoveRelation={removeRelation}
 					/>
 				</div>
 			</article>

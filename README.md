@@ -13,23 +13,24 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 - **Tool**：Search / Scrape（Tavily、Firecrawl、DeepSeek）、MCP Server。
 - **Integration**：Admin 把 Orqestra 作为应用安装到 Linear、GitHub、飞书、企微或邮箱；在那里指派 issue、在文档评论里 @、在群里 @ 或写信给它，就会开一个 Conversation，Run 的回复、提问或失败回到原处。共享位置只发固定状态和私有链接，不发 Agent 正文。
 - **Skill**：遵循 Agent Skills 标准，脚本在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行。
-- **Project**：User 与 Agent 的协作空间：Issue 带评论，User 还可以有私有的项目对话，见 [Project 与协作](#project-与协作)。
+- **Workspace**：User 与 Agent 的协作空间：Issue 带评论，Issue 的 Run 共享 Workspace 的持久 Sandbox，User 还可以有私有的工作空间对话，见 [Workspace 与协作](#workspace-与协作)。
 - **配置热加载**：控制台保存后 api 与 worker 自动重新加载，无需重启。
 
-## Project 与协作
+## Workspace 与协作
 
-Project 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条隐藏的评论对话；User 还可以围绕 Project 开多条私有对话，聊清楚之后再从对话创建议题。
+Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条隐藏的评论对话；User 还可以围绕 Workspace 开多条私有对话，聊清楚之后再从对话创建议题。Workspace 没有状态更新对象；Issues 页的布局、分组、筛选和显示选项只是 URL 中的展示状态，不保存为命名视图。
 
-- **Member**：Project 的成员，是 User 或 Agent，角色为 Owner、Editor 或 Viewer。Owner 恰好一个且必须是 User；Agent Member 有一个 Sponsor（同 Project 的 Owner 或 Editor），用 Sponsor 的 Spending Limit 与 Connections 运行，但身份、消息作者和 Activity actor 都是 Agent 自己。同角色同权。
+- **Member**：Workspace 的成员，是 User 或 Agent，角色为 Owner、Editor 或 Viewer。Owner 恰好一个且必须是 User；Agent Member 有一个 Sponsor（同 Workspace 的 Owner 或 Editor），用 Sponsor 的 Spending Limit 与 Connections 运行，但身份、消息作者和 Activity actor 都是 Agent 自己。同角色同权。
 - **评论**：Issue 的评论流，顶层评论加一层回复；所有 Member 可读，Owner / Editor 可写，Viewer 只读。`Comment` 只发评论、不唤醒 Agent；`Ask agent` / `@agent` 才唤醒。评论记录作者（User 或 Agent），删除父评论后回复留在顶层。
-- **Issue**：带 Issue Type、Status、Participants、优先级、截止时间和自定义字段的工作对象；可以从项目对话创建，也可以独立存在。删除 Issue 会删除它的评论对话，但保留来源对话。
-- **Issue Type**：Project 定义的表单类型，默认 Task / Bug / Feature，可自定义；它决定这个 Issue 显示哪些自定义字段、哪些必填。Field Definition 是 Project 级的受控字段（text / number / select / multi_select / date / person / url / checkbox），通过 Issue Type 挂载并设置必填与顺序；Field Value 按字段类型校验。
+- **Issue**：带编号、标题、正文、固定 Status、Participants、Links 和评论的工作对象；可以从工作空间对话创建，也可以独立存在。没有 Issue Type、自定义字段、模板、关联或父子层级；删除 Issue 会删除它的评论对话，但保留来源对话。
 - **Participant**：挂在 Issue 上的 User 或 Agent，表示参与这份契约，不是权限边界。**Assign to Agent** 只是把 Agent 加为 Issue Participant 并确保它在 Issue 的评论对话里作答，不产生新对象。
-- **Status**：Project 默认 Todo / Doing / Done，可增删改自定义 Status；类型只有 `todo` / `active` / `done` / `canceled`，没有固定流转，任意两个 Status 之间都可以移动。Review 是普通 Status（例如自定义一个 `Review`）加一条签核评论，不是策略或对象。
-- **共享上下文**：Project Brief、Files、Issue 评论和 Issue 本身。决策也不是独立对象：用一个 Project 自定义的 `Decision` Issue Type 建 Issue 记录（选项、结论、决定者），或把结论写在 Issue 评论里。
+- **Status**：Issue 只有四个固定状态：`todo` / `doing` / `done` / `canceled`，界面显示为待办 / 进行中 / 完成 / 已取消。没有 Workspace 自定义 Status，也没有 `Review` 之类的自定义状态或模板；任意状态之间都可以直接移动。
+- **共享上下文**：Workspace Brief、Files、Issue 评论和 Issue 本身。决策也不是独立对象：用 Issue 记录，或把结论写在 Issue 评论里。
+- **执行环境**：每个 Workspace 懒创建一个持久的 Sandbox，Workspace 内所有 Issue 评论对话及其 Subagent 共用，文件、仓库克隆和实验输出在 Run 之间保留。Issue 的 Run 从 `/workspace/issues/<编号>` 开始，Subagent 在其子目录，`/workspace` 仍存放共享仓库与数据；重要输出需要 commit/push 或 attach。删除 Issue 评论对话或归档 Workspace 不删除该 Sandbox，删除 Workspace 才删除。个人 Conversation 与 Integration Session 仍各自使用独立的 Sandbox，权限和凭据策略不变。
+- **Workspace 标签页**：任何 Member（包括 Viewer）都可以在 Workspace 页的「工作空间」标签页只读浏览持久 Sandbox 里的文件：目录列表、路径导航和 UTF-8 文本预览；预览上限 100,000 字节并提示已截断，二进制或非 UTF-8 文件拒绝预览。所有路径限制在 `/workspace` 内，`GET /api/workspaces/:id/workspace/files` 与 `/workspace/file` 只读且仅 Member 可访问（非 Member 返回 404，归档 Workspace 仍可读），没有写入、上传或删除接口。还没有 Sandbox 时显示空状态，说明环境在工作空间议题的第一次 Agent Run 时启动；只是打开标签页或读取文件不会创建 Sandbox，已停止的 Sandbox 会为读取而唤醒。
 - **Attention / Inbox**：每个 User 自己的注意力条目（mention、reply、assigned、question、run_failed）；My Work 汇总参与的 Issue 和 Sponsor 的 Agent 的 Issue 评论。Agent 没有 Inbox。
-- **Run 隔离**：Issue 评论对话里的 Run 不读写个人 Memory / Recall；私有项目对话也一样；个人 Conversation 的行为不变。
-- **Limits**：Admin 在 `/console/limits` 设置实例级上限。`maxProjectsPerUser`（默认 20）、`maxCollaboratorsPerProject`（默认 20，计 User + Agent Member，界面称 Members）、`maxIssuesPerProject`（默认 500，含 done / canceled）。Admin 在 `/console/projects` 只看到元数据与计数（Members、Agents、评论、Issues、未完成 Issues），看不到 Brief、评论或消息内容、Issue 标题或正文、File 或 Agent 内容；私有项目对话对 Admin 也不可见。
+- **Run 隔离**：Issue 评论对话里的 Run 不读写个人 Memory / Recall；私有工作空间对话也一样；个人 Conversation 的行为不变。
+- **Limits**：Admin 在 `/console/limits` 设置实例级上限。`maxWorkspacesPerUser`（默认 20）、`maxCollaboratorsPerWorkspace`（默认 20，计 User + Agent Member，界面称 Members）、`maxIssuesPerWorkspace`（默认 500，含 done / canceled）。Admin 在 `/console/workspaces` 只看到元数据与计数（Members、Agents、评论、Issues、未完成 Issues），看不到 Brief、评论或消息内容、Issue 标题或正文、File 或 Agent 内容；私有工作空间对话对 Admin 也不可见。
 
 ## 架构
 
@@ -46,7 +47,7 @@ Project 是一个协作空间：成员、Brief、Files、Issues、评论、Activ
 | `packages/skills` | Skill 的增删改、zip 与 Skill 文件 |
 | `packages/memory` | Memory 及其改动记录 |
 | `packages/agents` | Agent Definition 与 Turn 解析 |
-| `packages/projects` | Project Member、Status、Issue、Issue Type、Field、Link、Attention 与 Project Event |
+| `packages/workspaces` | Workspace Member、Issue、Link、Attention 与 Workspace Event |
 | `packages/conversations` | Conversation 生命周期（Run、Inbox、Subagent、Notification、Integration Session）与 Limits，唯一写这些表的代码 |
 
 api 和 worker 共用一个 PostgreSQL；web 只渲染界面，经 api 读写数据，不连数据库、不持有密钥。领域术语见 [`GLOSSARY.md`](GLOSSARY.md)。
@@ -143,7 +144,7 @@ Agent 可以调用 Search（搜索网页）和 Scrape（读取一个网页，返
 
 ### 配置 Sandbox Provider（orrery）
 
-Skill 的脚本在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行。Admin 在 `/console/sandbox` 填写 orrery 的 API 地址（不带 `/api/v1`）、API Token（加密保存、只写不读）、Template（可选，留空用 orrery 默认的 Platform Template），以及每个 Sandbox 的 CPU 和内存（默认 2 CPU、2 GiB）。最多配置一个；没有配置时所有 Skill 都不可用。保存时会用该 Token 请求一次 orrery 的 `GET /api/v1/users/me`，失败时显示原因（无法连接、Token 无效等），配置照常保存。所有 User 的 Sandbox 都在这个 Token 所属的 orrery User 下运行。
+Skill 的脚本和 Agent 的工作都在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行；每个 Workspace 有一个持久的 Sandbox 供其 Issue 的 Run 共享，个人 Conversation 与 Integration Session 各有自己的 Sandbox。Admin 在 `/console/sandbox` 填写 orrery 的 API 地址（不带 `/api/v1`）、API Token（加密保存、只写不读）、Template（可选，留空用 orrery 默认的 Platform Template），以及每个 Sandbox 的 CPU 和内存（默认 2 CPU、2 GiB）。最多配置一个；没有配置时所有 Skill 都不可用。保存时会用该 Token 请求一次 orrery 的 `GET /api/v1/users/me`，失败时显示原因（无法连接、Token 无效等），配置照常保存。所有 User 的 Sandbox 都在这个 Token 所属的 orrery User 下运行。
 
 **签发 API Token**：用一个专门给 Orqestra 用的 orrery User 登录 CLI，再签发一枚 `user` scope 的 Token（`read_only` 不能创建 Sandbox）。明文只显示这一次，形如 `orr_<id>_<secret>`：
 

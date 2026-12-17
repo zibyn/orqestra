@@ -17,7 +17,7 @@ import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
 import * as schema from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
-import { createIssue } from "@orqestra/projects";
+import { createIssue } from "@orqestra/workspaces";
 import { eq } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
@@ -130,7 +130,7 @@ const userText = (message: unknown) => {
 
 async function libraryFile(
 	userId: string,
-	projectId: string | null,
+	workspaceId: string | null,
 	name: string,
 	content: string,
 ) {
@@ -140,7 +140,7 @@ async function libraryFile(
 		.insert(schema.libraryFile)
 		.values({
 			userId,
-			projectId,
+			workspaceId,
 			name,
 			size: content.length,
 			key,
@@ -162,39 +162,40 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 	afterAll(() => stopWorker?.());
 	beforeEach(async () => {
 		await db.$client.query(
-			'truncate project, conversation, usage, limits, agent, "user" cascade',
+			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 		);
 		store.objects.clear();
 		await seedGeneralAgent(db);
 	});
 
-	/** A Project owned by `owner` with `bob` as a Viewer and the `faux` Agent Member. */
-	async function project(call: ReturnType<typeof app>) {
-		const projectId = (await call("POST", "/api/projects", { name: "Paper" }))
-			.body.id as string;
-		await call("POST", `/api/projects/${projectId}/members`, {
+	/** A Workspace owned by `owner` with `bob` as a Viewer and the `faux` Agent Member. */
+	async function workspace(call: ReturnType<typeof app>) {
+		const workspaceId = (
+			await call("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "viewer",
 		});
-		await call("POST", `/api/projects/${projectId}/members`, {
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "agent",
 			agentId: "faux",
 			role: "editor",
 		});
-		return projectId;
+		return workspaceId;
 	}
 
-	it("lists personal Files and readable Projects' Issues and Files as reference options", async () => {
+	it("lists personal Files and readable Workspaces' Issues and Files as reference options", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		await addUser(cara);
 		const call = app(ada);
-		const projectId = await project(call);
-		const issue = await createIssue("user", "ada", projectId, {
+		const workspaceId = await workspace(call);
+		const issue = await createIssue("user", "ada", workspaceId, {
 			title: "Discuss the brief",
 		});
-		const notes = await libraryFile("ada", projectId, "notes.md", "notes");
+		const notes = await libraryFile("ada", workspaceId, "notes.md", "notes");
 		const mine = await libraryFile("ada", null, "mine.md", "mine");
 		const bobFile = await libraryFile("bob", null, "bob.md", "bob");
 
@@ -202,9 +203,9 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 		expect(options.status).toBe(200);
 		expect(options.body).toEqual({
 			personalFiles: [{ id: mine.id, name: "mine.md" }],
-			projects: [
+			workspaces: [
 				{
-					id: projectId,
+					id: workspaceId,
 					name: "Paper",
 					issues: [{ id: issue.id, title: "Discuss the brief" }],
 					files: [{ id: notes.id, name: "notes.md" }],
@@ -215,19 +216,19 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 			(options.body as { personalFiles: { id: string }[] }).personalFiles,
 		).not.toContainEqual({ id: bobFile.id, name: "bob.md" });
 
-		// a Viewer sees the Project's resources; a non-Member sees none of them
+		// a Viewer sees the Workspace's resources; a non-Member sees none of them
 		const viewerOptions = await app(bob)("GET", "/api/reference-options");
 		expect(viewerOptions.body).toMatchObject({
-			projects: [
+			workspaces: [
 				expect.objectContaining({
-					id: projectId,
+					id: workspaceId,
 					issues: [{ id: issue.id, title: "Discuss the brief" }],
 				}),
 			],
 		});
 		expect((await app(cara)("GET", "/api/reference-options")).body).toEqual({
 			personalFiles: [],
-			projects: [],
+			workspaces: [],
 		});
 	});
 
@@ -235,14 +236,14 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 		await addUser(ada);
 		await addUser(bob);
 		const call = app(ada);
-		const projectId = await project(call);
-		const issue = await createIssue("user", "ada", projectId, {
+		const workspaceId = await workspace(call);
+		const issue = await createIssue("user", "ada", workspaceId, {
 			title: "Discuss the brief",
 			body: "The body of the Issue",
 		});
 		const notes = await libraryFile(
 			"ada",
-			projectId,
+			workspaceId,
 			"notes.md",
 			"file content",
 		);
@@ -276,7 +277,7 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 			.join("\n");
 		expect(block).toContain("Discuss the brief");
 		expect(block).toContain("The body of the Issue");
-		expect(block).toContain("Todo");
+		expect(block).toContain("todo");
 		expect(block).toContain("file content");
 		expect(block).toContain("personal content");
 		expect((message.message as { references?: unknown }).references).toEqual([
@@ -299,15 +300,15 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 		await addUser(ada);
 		await addUser(bob);
 		const call = app(ada);
-		const projectId = await project(call);
-		const other = (await app(bob)("POST", "/api/projects", { name: "Other" }))
+		const workspaceId = await workspace(call);
+		const other = (await app(bob)("POST", "/api/workspaces", { name: "Other" }))
 			.body.id as string;
 		const foreignIssue = await createIssue("user", "bob", other, {
 			title: "Elsewhere",
 		});
 		const foreignFile = await libraryFile("bob", other, "other.md", "other");
 		const bobFile = await libraryFile("bob", null, "bob.md", "bob");
-		const issue = await createIssue("user", "ada", projectId, {
+		const issue = await createIssue("user", "ada", workspaceId, {
 			title: "Comment target",
 		});
 
@@ -332,12 +333,16 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 			).toBe(404);
 
 		// an Issue's comment conversation does not take references
-		await call("POST", `/api/projects/${projectId}/issues/${issue.id}/assign`, {
-			agentId: "faux",
-		});
+		await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues/${issue.id}/assign`,
+			{
+				agentId: "faux",
+			},
+		);
 		const comments = await call(
 			"GET",
-			`/api/projects/${projectId}/issues/${issue.id}/comments`,
+			`/api/workspaces/${workspaceId}/issues/${issue.id}/comments`,
 		);
 		expect(
 			(
@@ -348,9 +353,10 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 				})
 			).status,
 		).toBe(422);
-		// the old Project conversation routes are gone
+		// the old Workspace conversation routes are gone
 		expect(
-			(await call("GET", `/api/projects/${projectId}/conversations`)).status,
+			(await call("GET", `/api/workspaces/${workspaceId}/conversations`))
+				.status,
 		).toBe(404);
 	});
 });

@@ -18,7 +18,7 @@
     "@orqestra/mcp": "workspace:*",
     "@orqestra/memory": "workspace:*",
     "@orqestra/models": "workspace:*",
-    "@orqestra/projects": "workspace:*",
+    "@orqestra/workspaces": "workspace:*",
     "@orqestra/skills": "workspace:*",
     "@orqestra/tools": "workspace:*",
     "@zibyn/polaris": "^0.1.8",

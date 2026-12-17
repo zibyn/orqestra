@@ -67,8 +67,10 @@ type Listed = NonNullable<
 	>["data"]
 >[number];
 
-type Project = NonNullable<
-	Awaited<ReturnType<ReturnType<typeof api>["api"]["projects"]["get"]>>["data"]
+type Workspace = NonNullable<
+	Awaited<
+		ReturnType<ReturnType<typeof api>["api"]["workspaces"]["get"]>
+	>["data"]
 >[number];
 
 type NavItem = {
@@ -111,18 +113,18 @@ function sidebarConversation(value: Listed): SidebarConversation {
 export function AppSidebar({
 	user,
 	conversations,
-	projects,
+	workspaces,
 	attention,
 }: {
 	user: User;
 	conversations: Listed[];
-	projects: Project[];
+	workspaces: Workspace[];
 	attention: number;
 }) {
 	const { pathname } = useLocation();
 	const rows = conversations.map(sidebarConversation);
-	const activeProjects = projects.filter((p) => p.state !== "archived");
-	const archivedProjects = projects.filter((p) => p.state === "archived");
+	const activeWorkspaces = workspaces.filter((p) => p.state !== "archived");
+	const archivedWorkspaces = workspaces.filter((p) => p.state === "archived");
 	const workNav: NavItem[] = [
 		{ to: "/inbox", label: m.inbox_page(), icon: InboxIcon, badge: attention },
 		{ to: "/my-work", label: m.my_work_page(), icon: ListTodoIcon },
@@ -174,29 +176,29 @@ export function AppSidebar({
 					<SidebarMenu>{navItems(toolsNav)}</SidebarMenu>
 				</SidebarGroup>
 				<SidebarGroup>
-					<SidebarGroupLabel>{m.projects()}</SidebarGroupLabel>
+					<SidebarGroupLabel>{m.workspaces()}</SidebarGroupLabel>
 					<SidebarMenu>
 						<SidebarMenuItem>
 							<SidebarMenuButton
-								isActive={pathname === "/projects"}
-								render={<Link to="/projects" />}
+								isActive={pathname === "/workspaces"}
+								render={<Link to="/workspaces" />}
 							>
 								<FolderKanbanIcon />
-								{m.sidebar_all_projects()}
+								{m.sidebar_all_workspaces()}
 							</SidebarMenuButton>
 						</SidebarMenuItem>
-						{activeProjects.map((project) => (
-							<ProjectItem key={project.id} project={project} />
+						{activeWorkspaces.map((workspace) => (
+							<WorkspaceItem key={workspace.id} workspace={workspace} />
 						))}
 					</SidebarMenu>
-					{!!archivedProjects.length && (
+					{!!archivedWorkspaces.length && (
 						<>
 							<SidebarGroupLabel className="mt-2">
-								{m.project_archived()}
+								{m.workspace_archived()}
 							</SidebarGroupLabel>
 							<SidebarMenu>
-								{archivedProjects.map((project) => (
-									<ProjectItem key={project.id} project={project} />
+								{archivedWorkspaces.map((workspace) => (
+									<WorkspaceItem key={workspace.id} workspace={workspace} />
 								))}
 							</SidebarMenu>
 						</>
@@ -226,20 +228,23 @@ export function AppSidebar({
 	);
 }
 
-/** A Project in the sidebar: one link to the Project, whose header carries its content tabs. */
-function ProjectItem({ project }: { project: Project }) {
+/** A Workspace in the sidebar: one link to the Workspace, whose header carries its content tabs. */
+function WorkspaceItem({ workspace }: { workspace: Workspace }) {
 	const params = useParams({ strict: false });
-	const active = params.projectId === project.id;
+	const active = params.workspaceId === workspace.id;
 	return (
 		<SidebarMenuItem>
 			<SidebarMenuButton
 				isActive={active}
 				render={
-					<Link to="/projects/$projectId" params={{ projectId: project.id }} />
+					<Link
+						to="/workspaces/$workspaceId"
+						params={{ workspaceId: workspace.id }}
+					/>
 				}
 			>
 				<FolderKanbanIcon className="text-muted-foreground" />
-				<span className="truncate">{project.name}</span>
+				<span className="truncate">{workspace.name}</span>
 			</SidebarMenuButton>
 		</SidebarMenuItem>
 	);

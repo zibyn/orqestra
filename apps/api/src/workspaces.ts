@@ -1,0 +1,317 @@
+import {
+	type Conversations,
+	enqueueWorkspacePurge,
+	summarizeUsage,
+} from "@orqestra/conversations";
+import {
+	addAgentMember,
+	addUserMember,
+	archiveWorkspace,
+	createWorkspace,
+	getWorkspace,
+	getWorkspaceIssueStats,
+	listMembers,
+	listWorkspaces,
+	markDeleting,
+	removeMember,
+	transferOwner,
+	unarchiveWorkspace,
+	updateMemberRole,
+	updateWorkspace,
+	updateWorkspaceAgentConfig,
+	WorkspaceError,
+} from "@orqestra/workspaces";
+import { Elysia } from "elysia";
+import { z } from "zod";
+import { signedInOnly } from "./admin.ts";
+import type { SignedIn } from "./app.ts";
+import { instant } from "./usage.ts";
+
+const idParams = z.object({ id: z.uuid() });
+const memberParams = idParams.extend({
+	kind: z.enum(["user", "agent"]),
+	actorId: z.string().min(1),
+});
+const agentConfigParams = idParams.extend({ agentId: z.string().min(1) });
+const agentConfigInput = z.object({
+	guidance: z.string().max(20_000).optional(),
+	runMode: z
+		.enum(["plan_first", "ask_sensitive", "auto_until_review"])
+		.optional(),
+	allowedSkillIds: z.array(z.string()).nullable().optional(),
+});
+const role = z.enum(["editor", "viewer"]);
+
+/** A Workspace's Usage over a range: by the Member who ran each request, or by Model. */
+const workspaceUsageQuery = z.object({
+	from: instant,
+	to: instant,
+	group: z.enum(["user", "model"]).default("user"),
+});
+
+/** What a User does with their Workspaces; one they do not take part in reads as not found. */
+export const workspaceRoutes = (
+	signedIn: SignedIn,
+	conversations: Conversations,
+) =>
+	new Elysia()
+		.use(signedIn)
+		.derive(signedInOnly)
+		.onError(({ error, status }) => {
+			if (!(error instanceof WorkspaceError)) return;
+			const errors = { [error.field]: { code: error.code } };
+			// not a Member, no such Workspace, or no User with that email
+			if (error.code === "not_found" || error.code === "email_not_found")
+				return status(404, { errors });
+			// an Editor or Viewer changing membership
+			if (error.code === "forbidden") return status(403, { errors });
+			// archived, only an archived Workspace may be deleted, a purge is under way, or a Sponsor still has Agents
+			if (
+				error.code === "archived" ||
+				error.code === "not_archived" ||
+				error.code === "deleting" ||
+				error.code === "sponsor_has_agents"
+			)
+				return status(409, { errors });
+			return status(422, { errors });
+		})
+		.get("/workspaces", ({ user }) => listWorkspaces(user.id))
+		.post(
+			"/workspaces",
+			async ({ user, body }) => ({
+				id: await createWorkspace(user.id, body),
+			}),
+			{
+				body: z.object({
+					name: z.string().trim().min(1).max(100),
+					description: z.string().max(500).optional(),
+				}),
+			},
+		)
+		.get(
+			"/workspaces/:id",
+			async ({ user, params }) => {
+				const workspace = await getWorkspace(user.id, params.id);
+				if (!workspace)
+					throw new WorkspaceError(
+						"Workspace not found",
+						"workspace",
+						"not_found",
+					);
+				return workspace;
+			},
+			{ params: idParams },
+		)
+		/** Changes the name, description or Brief; the Brief replaces the stored one whole. */
+		.patch(
+			"/workspaces/:id",
+			async ({ user, params, body }) =>
+				updateWorkspace(user.id, params.id, body),
+			{
+				params: idParams,
+				body: z.object({
+					name: z.string().max(100).optional(),
+					description: z.string().max(500).optional(),
+					brief: z.string().max(20_000).optional(),
+				}),
+			},
+		)
+		/**
+		 * Freezes the Workspace for every Member, then stops its Runs: the state first, so a write arriving while the
+		 * stops go out is already refused, and the Conversations stay readable.
+		 */
+		.post(
+			"/workspaces/:id/archive",
+			async ({ user, params }) => {
+				await archiveWorkspace(user.id, params.id);
+				await conversations.stopWorkspace(params.id);
+				return { id: params.id, state: "archived" };
+			},
+			{ params: idParams },
+		)
+		/** Returns an archived Workspace to active; it starts nothing by itself. */
+		.post(
+			"/workspaces/:id/unarchive",
+			async ({ user, params }) => {
+				await unarchiveWorkspace(user.id, params.id);
+				return { id: params.id, state: "active" };
+			},
+			{ params: idParams },
+		)
+		/**
+		 * Permanently deletes only an archived Workspace: marks it deleting, so it leaves every list at once and refuses
+		 * all reads and writes, then queues the idempotent purge. Answers 202 while the purge runs in the background.
+		 */
+		.delete(
+			"/workspaces/:id",
+			async ({ user, params, status }) => {
+				await markDeleting(user.id, params.id);
+				await enqueueWorkspacePurge(params.id);
+				return status(202, { id: params.id, state: "deleting" });
+			},
+			{ params: idParams },
+		)
+		/** Exact Issue counts by Status type for the Overview; any Member may read them. */
+		.get(
+			"/workspaces/:id/stats",
+			async ({ user, params }) => ({
+				issues: await getWorkspaceIssueStats(user.id, params.id),
+			}),
+			{ params: idParams },
+		)
+		/** Every Member may see who else is in the Workspace, with their role and, for an Agent, its Sponsor. */
+		.get(
+			"/workspaces/:id/members",
+			async ({ user, params }) => {
+				if (!(await getWorkspace(user.id, params.id)))
+					throw new WorkspaceError(
+						"Workspace not found",
+						"workspace",
+						"not_found",
+					);
+				return listMembers(params.id);
+			},
+			{ params: idParams },
+		)
+		/**
+		 * The Owner adds a User by email or an Agent Definition by id. An Agent must be pickable, and its Sponsor an
+		 * Owner or Editor Member; the Sponsor defaults to the caller.
+		 */
+		.post(
+			"/workspaces/:id/members",
+			async ({ user, params, body }) => {
+				// the Owner check comes first, so a non-Owner learns nothing about an Agent it names
+				const workspace = await getWorkspace(user.id, params.id);
+				if (!workspace)
+					throw new WorkspaceError(
+						"Workspace not found",
+						"workspace",
+						"not_found",
+					);
+				if (workspace.myRole !== "owner")
+					throw new WorkspaceError(
+						"Only the Owner may change Members",
+						"workspace",
+						"forbidden",
+					);
+				if (body.kind === "user") {
+					await addUserMember(user.id, params.id, {
+						email: body.email,
+						role: body.role,
+					});
+					return;
+				}
+				const agents = await conversations.agentOptions();
+				const agent = agents.find((option) => option.id === body.agentId);
+				if (!agent)
+					throw new WorkspaceError("Agent not found", "agentId", "not_found");
+				if (!agent.pickable)
+					throw new WorkspaceError(
+						"This Agent cannot be added to a Workspace",
+						"agentId",
+						"agent_not_pickable",
+					);
+				await addAgentMember(user.id, params.id, {
+					agentId: body.agentId,
+					role: body.role,
+					sponsorUserId: body.sponsorUserId,
+				});
+			},
+			{
+				params: idParams,
+				body: z.discriminatedUnion("kind", [
+					z.object({
+						kind: z.literal("user"),
+						email: z.email(),
+						role,
+					}),
+					z.object({
+						kind: z.literal("agent"),
+						agentId: z.string().min(1),
+						role,
+						sponsorUserId: z.string().min(1).optional(),
+					}),
+				]),
+			},
+		)
+		/** The Agent Member's Workspace config; any Member may read it, Owner/Editor saves it. */
+		.get(
+			"/workspaces/:id/agents/:agentId/config",
+			({ user, params }) =>
+				conversations.workspaceAgentConfig(user.id, params.id, params.agentId),
+			{ params: agentConfigParams },
+		)
+		.put(
+			"/workspaces/:id/agents/:agentId/config",
+			({ user, params, body }) =>
+				updateWorkspaceAgentConfig(user.id, params.id, params.agentId, body),
+			{ params: agentConfigParams, body: agentConfigInput },
+		)
+		.patch(
+			"/workspaces/:id/members/:kind/:actorId",
+			async ({ user, params, body }) => {
+				await updateMemberRole(user.id, params.id, {
+					actorKind: params.kind,
+					actorId: params.actorId,
+					role: body.role,
+				});
+			},
+			{
+				params: memberParams,
+				body: z.object({ role }),
+			},
+		)
+		.delete(
+			"/workspaces/:id/members/:kind/:actorId",
+			async ({ user, params }) => {
+				await removeMember(user.id, params.id, {
+					actorKind: params.kind,
+					actorId: params.actorId,
+				});
+				// an Agent's comment conversations stop; none is not an error
+				if (params.kind === "agent")
+					await conversations.detachAgent(params.id, params.actorId);
+			},
+			{ params: memberParams },
+		)
+		.post(
+			"/workspaces/:id/owner",
+			async ({ user, params, body }) => {
+				await transferOwner(user.id, params.id, body.userId);
+			},
+			{
+				params: idParams,
+				body: z.object({ userId: z.string().min(1) }),
+			},
+		)
+		/** Every Member, a Viewer too, reads the Workspace's Usage over a range. */
+		.get(
+			"/workspaces/:id/usage",
+			async ({ user, params, query }) => {
+				if (!(await getWorkspace(user.id, params.id)))
+					throw new WorkspaceError(
+						"Workspace not found",
+						"workspace",
+						"not_found",
+					);
+				const rows = await summarizeUsage({ ...query, workspace: params.id });
+				const totals = {
+					requests: 0,
+					inputTokens: 0,
+					outputTokens: 0,
+					cacheReadTokens: 0,
+					cacheWriteTokens: 0,
+					cost: 0,
+				};
+				for (const row of rows) {
+					totals.requests += row.requests;
+					totals.inputTokens += row.inputTokens;
+					totals.outputTokens += row.outputTokens;
+					totals.cacheReadTokens += row.cacheReadTokens;
+					totals.cacheWriteTokens += row.cacheWriteTokens;
+					totals.cost += row.cost;
+				}
+				return { rows, totals };
+			},
+			{ params: idParams, query: workspaceUsageQuery },
+		);

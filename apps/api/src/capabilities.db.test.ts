@@ -208,9 +208,9 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			unattendedMaxSteps: 50,
 			unattendedMaxDuration: 1800,
 			maxSubagentDepth: 2,
-			maxProjectsPerUser: 20,
-			maxCollaboratorsPerProject: 20,
-			maxIssuesPerProject: 500,
+			maxWorkspacesPerUser: 20,
+			maxCollaboratorsPerWorkspace: 20,
+			maxIssuesPerWorkspace: 500,
 			spendingLimit: { mode: "unlimited" as const },
 			resetTimeZone: "UTC",
 			backgroundCallMaxDuration: 86400,
@@ -232,22 +232,22 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			expect((await config.current()).limits).toEqual(changed);
 		});
 
-		it("defaults maxIssuesPerProject to 500 and reads a saved one back", async () => {
-			expect((await config.limits.get()).maxIssuesPerProject).toBe(500);
-			const changed = { ...defaults, maxIssuesPerProject: 750 };
+		it("defaults maxIssuesPerWorkspace to 500 and reads a saved one back", async () => {
+			expect((await config.limits.get()).maxIssuesPerWorkspace).toBe(500);
+			const changed = { ...defaults, maxIssuesPerWorkspace: 750 };
 			expect(await config.limits.save(changed)).toEqual({ errors: {} });
-			expect((await config.limits.get()).maxIssuesPerProject).toBe(750);
-			expect((await config.current()).limits.maxIssuesPerProject).toBe(750);
+			expect((await config.limits.get()).maxIssuesPerWorkspace).toBe(750);
+			expect((await config.current()).limits.maxIssuesPerWorkspace).toBe(750);
 		});
 
-		it("refuses maxIssuesPerProject below 1 or above 100,000", () => {
-			for (const maxIssuesPerProject of [0, -1, 100_001])
+		it("refuses maxIssuesPerWorkspace below 1 or above 100,000", () => {
+			for (const maxIssuesPerWorkspace of [0, -1, 100_001])
 				expect(
-					limitsInput.safeParse({ ...defaults, maxIssuesPerProject }).success,
+					limitsInput.safeParse({ ...defaults, maxIssuesPerWorkspace }).success,
 				).toBe(false);
-			for (const maxIssuesPerProject of [1, 500, 100_000])
+			for (const maxIssuesPerWorkspace of [1, 500, 100_000])
 				expect(
-					limitsInput.safeParse({ ...defaults, maxIssuesPerProject }).success,
+					limitsInput.safeParse({ ...defaults, maxIssuesPerWorkspace }).success,
 				).toBe(true);
 		});
 
@@ -260,8 +260,8 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 				limitsInput.safeParse({ ...defaults, unattendedMaxSteps: 0 }).success,
 			).toBe(false);
 			for (const [field, value] of [
-				["maxProjectsPerUser", 0],
-				["maxCollaboratorsPerProject", -1],
+				["maxWorkspacesPerUser", 0],
+				["maxCollaboratorsPerWorkspace", -1],
 			] as const)
 				expect(
 					limitsInput.safeParse({ ...defaults, [field]: value }).success,

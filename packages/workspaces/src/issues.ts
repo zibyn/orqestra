@@ -1,0 +1,820 @@
+import { db } from "@orqestra/db";
+import {
+	agent,
+	attention,
+	conversation,
+	type IssueStatus,
+	issue,
+	issueParticipant,
+	limits,
+	link,
+	message,
+	type RunFailure,
+	user,
+	type WorkspaceMemberKind,
+	workspace,
+	workspaceEvent,
+	workspaceMember,
+} from "@orqestra/db/schema";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	inArray,
+	isNull,
+	type SQL,
+	sql,
+} from "drizzle-orm";
+import { requireMember, requireWriter, WorkspaceError } from "./index.ts";
+import { recordIssueEvent, type Tx } from "./issue-refs.ts";
+
+/** An Issue as stored. */
+export type WorkspaceIssue = typeof issue.$inferSelect;
+
+/** A Participant an Issue may take, and an actor must be a Workspace Member to be one. */
+export type IssueParticipantInput = {
+	actorKind: WorkspaceMemberKind;
+	actorId: string;
+};
+
+export type CreateIssueInput = {
+	title: string;
+	body?: string;
+	status?: IssueStatus;
+	participantIds?: IssueParticipantInput[];
+};
+
+export type UpdateIssueInput = {
+	title?: string;
+	body?: string;
+	status?: IssueStatus;
+};
+
+export type ListIssuesQuery = {
+	status?: IssueStatus;
+	participantKind?: WorkspaceMemberKind;
+	participantId?: string;
+	q?: string;
+	limit?: number;
+	cursor?: string;
+};
+
+/** A Participant as an Issue shows it: who takes part, and how to show them. */
+export type IssueParticipantView = {
+	actorKind: WorkspaceMemberKind;
+	actorId: string;
+	addedByKind: WorkspaceMemberKind;
+	addedById: string;
+	createdAt: Date;
+	name: string | null;
+	email: string | null;
+	description: string | null;
+};
+
+export type IssueSummary = WorkspaceIssue & {
+	participants: IssueParticipantView[];
+	linkCount: number;
+};
+
+/** A Question an Issue's Agent is waiting to have answered, with its suggested answers. */
+export type IssueAgentQuestion = {
+	question: string;
+	suggestions: string[];
+};
+
+/** The read-only summary of an Issue's comment conversation Agent, as the Issue detail carries it. */
+export type IssueAgentSummary = {
+	agentId: string;
+	status: (typeof conversation.$inferSelect)["status"];
+	awaitingReply: boolean;
+	question: IssueAgentQuestion | null;
+	failure: RunFailure | null;
+};
+
+/** The `ask_user` Question an assistant message asked, if any. */
+function askedQuestion(value: unknown): IssueAgentQuestion | null {
+	const content = (value as { content?: unknown } | null)?.content;
+	if (!Array.isArray(content)) return null;
+	let asked: IssueAgentQuestion | null = null;
+	for (const part of content) {
+		if (!part || typeof part !== "object") continue;
+		const call = part as {
+			type?: unknown;
+			name?: unknown;
+			arguments?: unknown;
+		};
+		if (call.type !== "toolCall" || call.name !== "ask_user") continue;
+		const args = (call.arguments ?? {}) as {
+			question?: unknown;
+			suggestions?: unknown;
+		};
+		if (typeof args.question !== "string") continue;
+		asked = {
+			question: args.question,
+			suggestions: Array.isArray(args.suggestions)
+				? args.suggestions.filter(
+						(suggestion): suggestion is string =>
+							typeof suggestion === "string",
+					)
+				: [],
+		};
+	}
+	return asked;
+}
+
+export type IssuePage = {
+	issues: IssueSummary[];
+	next?: string;
+};
+
+const ISSUE_STATUSES = new Set<IssueStatus>([
+	"todo",
+	"doing",
+	"done",
+	"canceled",
+]);
+
+const MAX_TITLE = 200;
+const MAX_BODY = 20_000;
+const DEFAULT_MAX_ISSUES_PER_WORKSPACE = 500;
+const MAX_LIMIT = 100;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AT = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?$/;
+
+/** Whether `text` is a real date and time in years 0001-9999, rather than one Postgres would reject. */
+function validAt(text: string) {
+	const match = AT.exec(text);
+	if (!match) return false;
+	const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
+	if (year < 1 || month < 1 || month > 12) return false;
+	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+	const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+	return (
+		day >= 1 &&
+		day <= days[month - 1] &&
+		hour <= 23 &&
+		minute <= 59 &&
+		second <= 59
+	);
+}
+
+/** `(updated_at, id)` of the last Issue, as Postgres wrote it, kept opaque and microsecond-precise. */
+const encodeCursor = (issue: { at: string; id: string }) =>
+	Buffer.from(JSON.stringify(issue)).toString("base64url");
+
+function decodeCursor(cursor: string | undefined) {
+	if (!cursor) return undefined;
+	try {
+		const parsed: unknown = JSON.parse(
+			Buffer.from(cursor, "base64url").toString(),
+		);
+		if (typeof parsed !== "object" || parsed === null) return undefined;
+		const { at, id } = parsed as { at?: unknown; id?: unknown };
+		return typeof at === "string" &&
+			typeof id === "string" &&
+			UUID.test(id) &&
+			validAt(at)
+			? { at, id }
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function issueTitle(raw: string): string {
+	const title = raw.trim();
+	if (!title)
+		throw new WorkspaceError("The title is required", "title", "required");
+	if (title.length > MAX_TITLE)
+		throw new WorkspaceError(
+			`The title is at most ${MAX_TITLE} characters`,
+			"title",
+			"too_long",
+		);
+	return title;
+}
+
+function issueBody(raw: string): string {
+	if (raw.length > MAX_BODY)
+		throw new WorkspaceError(
+			`The body is at most ${MAX_BODY} characters`,
+			"body",
+			"too_long",
+		);
+	return raw;
+}
+
+function issueStatus(raw: IssueStatus): IssueStatus {
+	if (!ISSUE_STATUSES.has(raw))
+		throw new WorkspaceError(
+			"The status must be todo, doing, done or canceled",
+			"status",
+			"invalid_status",
+		);
+	return raw;
+}
+
+/** Refuses a Participant who is not a Member of the Workspace. */
+async function requireParticipantMember(
+	tx: Tx,
+	workspaceId: string,
+	participant: IssueParticipantInput,
+): Promise<void> {
+	const [row] = await tx
+		.select({ actorId: workspaceMember.actorId })
+		.from(workspaceMember)
+		.where(
+			and(
+				eq(workspaceMember.workspaceId, workspaceId),
+				eq(workspaceMember.actorKind, participant.actorKind),
+				eq(workspaceMember.actorId, participant.actorId),
+			),
+		);
+	if (!row)
+		throw new WorkspaceError(
+			"An Issue Participant must be a Workspace Member",
+			"participantIds",
+			"participant_invalid",
+		);
+}
+
+/** A query runner: the database, or a transaction. */
+type Executor = Pick<Tx, "select">;
+
+/** The Issue, refusing a missing or other-Workspace one as not found. */
+async function requireIssue(
+	tx: Executor,
+	workspaceId: string,
+	issueId: string,
+): Promise<WorkspaceIssue> {
+	const [row] = await tx
+		.select()
+		.from(issue)
+		.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
+	if (!row) throw new WorkspaceError("Issue not found", "issueId", "not_found");
+	return row;
+}
+
+const participantColumns = {
+	actorKind: issueParticipant.actorKind,
+	actorId: issueParticipant.actorId,
+	addedByKind: issueParticipant.addedByKind,
+	addedById: issueParticipant.addedById,
+	createdAt: issueParticipant.createdAt,
+	name: sql<
+		string | null
+	>`coalesce(${user.name}, ${agent.definition}->>'name')`,
+	email: user.email,
+	description: sql<string | null>`${agent.definition}->>'description'`,
+};
+
+/** The Participants of one or more Issues, with the Issue each belongs to. */
+function participantsOf(tx: Executor, issueIds: string[]) {
+	return tx
+		.select({ issueId: issueParticipant.issueId, ...participantColumns })
+		.from(issueParticipant)
+		.leftJoin(
+			user,
+			and(
+				eq(issueParticipant.actorKind, "user"),
+				eq(user.id, issueParticipant.actorId),
+			),
+		)
+		.leftJoin(
+			agent,
+			and(
+				eq(issueParticipant.actorKind, "agent"),
+				eq(agent.id, issueParticipant.actorId),
+			),
+		)
+		.where(inArray(issueParticipant.issueId, issueIds))
+		.orderBy(
+			asc(issueParticipant.issueId),
+			asc(issueParticipant.createdAt),
+			asc(issueParticipant.actorKind),
+			asc(issueParticipant.actorId),
+		);
+}
+
+/**
+ * Adds a Participant inside the caller's transaction, idempotently: an existing Participant is returned and writes no
+ * Event. Only an Owner or Editor may add, and the Participant must be a Workspace Member.
+ */
+export async function addParticipantIn(
+	tx: Tx,
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+	participant: IssueParticipantInput,
+): Promise<typeof issueParticipant.$inferSelect> {
+	await requireWriter(actorKind, actorId, workspaceId);
+	await requireIssue(tx, workspaceId, issueId);
+	await requireParticipantMember(tx, workspaceId, participant);
+	const [existing] = await tx
+		.select()
+		.from(issueParticipant)
+		.where(
+			and(
+				eq(issueParticipant.issueId, issueId),
+				eq(issueParticipant.actorKind, participant.actorKind),
+				eq(issueParticipant.actorId, participant.actorId),
+			),
+		);
+	if (existing) return existing;
+	const [created] = await tx
+		.insert(issueParticipant)
+		.values({
+			issueId,
+			actorKind: participant.actorKind,
+			actorId: participant.actorId,
+			addedByKind: actorKind,
+			addedById: actorId,
+		})
+		.returning();
+	await recordIssueEvent(
+		tx,
+		workspaceId,
+		actorKind,
+		actorId,
+		"issue_participant_added",
+		issueId,
+		{ actorKind: participant.actorKind, actorId: participant.actorId },
+	);
+	return created;
+}
+
+/**
+ * Creates an Issue inside the caller's transaction: its fixed Status, the creator and the requested Participants,
+ * and Activity, so an Issue and its Thread link or Agent Participant commit together.
+ */
+export async function createIssueIn(
+	tx: Tx,
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	input: CreateIssueInput,
+): Promise<WorkspaceIssue> {
+	await requireWriter(actorKind, actorId, workspaceId);
+	const title = issueTitle(input.title);
+	const body = issueBody(input.body ?? "");
+	const status = issueStatus(input.status ?? "todo");
+
+	const [stored] = await tx
+		.select({ max: limits.maxIssuesPerWorkspace })
+		.from(limits);
+	const [{ count }] = await tx
+		.select({ count: sql<number>`count(*)::int` })
+		.from(issue)
+		.where(eq(issue.workspaceId, workspaceId));
+	const max = stored?.max ?? DEFAULT_MAX_ISSUES_PER_WORKSPACE;
+	if (count >= max)
+		throw new WorkspaceError(
+			"This Workspace has reached its Issue limit",
+			"workspace",
+			"limit",
+		);
+
+	const participants: IssueParticipantInput[] = [];
+	const seen = new Set<string>();
+	for (const participant of [
+		{ actorKind, actorId },
+		...(input.participantIds ?? []),
+	]) {
+		const key = `${participant.actorKind}:${participant.actorId}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		await requireParticipantMember(tx, workspaceId, participant);
+		participants.push(participant);
+	}
+
+	// the counter row update locks the Workspace, so concurrent creates take consecutive numbers; a rollback returns it
+	const [counter] = await tx
+		.update(workspace)
+		.set({
+			issueCounter: sql`${workspace.issueCounter} + 1`,
+			// creating an Issue does not touch the Workspace's own updated_at
+			updatedAt: workspace.updatedAt,
+		})
+		.where(eq(workspace.id, workspaceId))
+		.returning({ number: workspace.issueCounter });
+	const [created] = await tx
+		.insert(issue)
+		.values({
+			workspaceId,
+			number: counter.number,
+			title,
+			body,
+			status,
+			createdByKind: actorKind,
+			createdById: actorId,
+		})
+		.returning();
+	await recordIssueEvent(
+		tx,
+		workspaceId,
+		actorKind,
+		actorId,
+		"issue_created",
+		created.id,
+		{
+			title,
+			status,
+		},
+	);
+	for (const participant of participants)
+		await addParticipantIn(
+			tx,
+			actorKind,
+			actorId,
+			workspaceId,
+			created.id,
+			participant,
+		);
+	return created;
+}
+
+/** Creates an Issue as its own transaction. */
+export async function createIssue(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	input: CreateIssueInput,
+): Promise<WorkspaceIssue> {
+	return db.transaction((tx) =>
+		createIssueIn(tx, actorKind, actorId, workspaceId, input),
+	);
+}
+
+/** Adds a Participant to an Issue as its own transaction. */
+export async function addParticipant(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+	participant: IssueParticipantInput,
+): Promise<typeof issueParticipant.$inferSelect> {
+	return db.transaction((tx) =>
+		addParticipantIn(tx, actorKind, actorId, workspaceId, issueId, participant),
+	);
+}
+
+/** The Question the conversation's last assistant message asked, when it asked one. */
+async function lastAskedQuestion(conversationId: string) {
+	const [last] = await db
+		.select({ message: message.message })
+		.from(message)
+		.where(
+			and(
+				eq(message.conversationId, conversationId),
+				eq(message.authorKind, "agent"),
+				sql`${message.message}->>'role' = 'assistant'`,
+			),
+		)
+		.orderBy(desc(message.id))
+		.limit(1);
+	return last ? askedQuestion(last.message) : null;
+}
+
+/** The Issue with its Participants, Activity and Links. */
+export async function getIssue(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+) {
+	await requireMember(actorKind, actorId, workspaceId);
+	const found = await requireIssue(db, workspaceId, issueId);
+	const issueRecordId = found.id;
+	const participants = (await participantsOf(db, [issueRecordId])).map(
+		({ issueId: _issueId, ...participant }) => participant,
+	);
+	const activity = await db
+		.select()
+		.from(workspaceEvent)
+		.where(
+			and(
+				eq(workspaceEvent.workspaceId, workspaceId),
+				eq(workspaceEvent.subjectKind, "issue"),
+				eq(workspaceEvent.subjectId, issueRecordId),
+			),
+		)
+		.orderBy(asc(workspaceEvent.createdAt), asc(workspaceEvent.id));
+	const links = await db
+		.select()
+		.from(link)
+		.where(
+			and(
+				eq(link.workspaceId, workspaceId),
+				eq(link.subjectKind, "issue"),
+				eq(link.subjectId, issueRecordId),
+			),
+		)
+		.orderBy(desc(link.createdAt), desc(link.id));
+	const [conv] = await db
+		.select({
+			id: conversation.id,
+			agentId: conversation.agentId,
+			status: conversation.status,
+			failure: conversation.failure,
+			awaitingReply: conversation.awaitingReply,
+		})
+		.from(conversation)
+		.where(
+			and(
+				eq(conversation.issueId, issueRecordId),
+				eq(conversation.workspaceId, workspaceId),
+				isNull(conversation.parentId),
+			),
+		)
+		.limit(1);
+	const agentSummary: IssueAgentSummary | null = conv?.agentId
+		? {
+				agentId: conv.agentId,
+				status: conv.status,
+				awaitingReply: conv.awaitingReply,
+				question: conv.awaitingReply ? await lastAskedQuestion(conv.id) : null,
+				failure: conv.status === "failed" ? (conv.failure ?? "error") : null,
+			}
+		: null;
+	return {
+		issue: found,
+		agentSummary,
+		participants,
+		activity,
+		links,
+	};
+}
+
+export async function listIssues(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	query: ListIssuesQuery = {},
+): Promise<IssuePage> {
+	await requireMember(actorKind, actorId, workspaceId);
+	const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_LIMIT);
+	const cursor = decodeCursor(query.cursor);
+	const conditions: (SQL | undefined)[] = [
+		eq(issue.workspaceId, workspaceId),
+		query.status ? eq(issue.status, issueStatus(query.status)) : undefined,
+		query.participantKind && query.participantId
+			? sql`exists (
+				select 1 from issue_participant ip
+				where ip.issue_id = ${issue.id}
+					and ip.actor_kind = ${query.participantKind}
+					and ip.actor_id = ${query.participantId}
+			)`
+			: undefined,
+		query.q
+			? sql`(${issue.title} ilike ${`%${query.q}%`} or ${issue.body} ilike ${`%${query.q}%`})`
+			: undefined,
+		cursor
+			? sql`(${issue.updatedAt}, ${issue.id}) < (${cursor.at}::timestamp, ${cursor.id}::uuid)`
+			: undefined,
+	];
+	const rows = await db
+		.select({
+			id: issue.id,
+			workspaceId: issue.workspaceId,
+			number: issue.number,
+			title: issue.title,
+			body: issue.body,
+			status: issue.status,
+			createdByKind: issue.createdByKind,
+			createdById: issue.createdById,
+			createdAt: issue.createdAt,
+			updatedAt: issue.updatedAt,
+			cursorAt: sql<string>`to_char(${issue.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
+		})
+		.from(issue)
+		.where(and(...conditions))
+		.orderBy(desc(issue.updatedAt), desc(issue.id))
+		.limit(limit + 1);
+	const page = rows.slice(0, limit);
+	const last = page.at(-1);
+	// one query for the page's Participants and one for its Link counts, not one each per Issue
+	const ids = page.map((row) => row.id);
+	const participantsByIssue = new Map<string, IssueParticipantView[]>();
+	const linkCountByIssue = new Map<string, number>();
+	if (ids.length) {
+		for (const { issueId, ...participant } of await participantsOf(db, ids)) {
+			const list = participantsByIssue.get(issueId);
+			if (list) list.push(participant);
+			else participantsByIssue.set(issueId, [participant]);
+		}
+		const linkCounts = await db
+			.select({ issueId: link.subjectId, count: sql<number>`count(*)::int` })
+			.from(link)
+			.where(
+				and(
+					eq(link.workspaceId, workspaceId),
+					eq(link.subjectKind, "issue"),
+					inArray(link.subjectId, ids),
+				),
+			)
+			.groupBy(link.subjectId);
+		for (const { issueId, count } of linkCounts)
+			linkCountByIssue.set(issueId, count);
+	}
+	const issues: IssueSummary[] = page.map(
+		({ cursorAt: _cursorAt, ...row }) => ({
+			...row,
+			participants: participantsByIssue.get(row.id) ?? [],
+			linkCount: linkCountByIssue.get(row.id) ?? 0,
+		}),
+	);
+	return {
+		issues,
+		next:
+			rows.length > limit && last
+				? encodeCursor({ at: last.cursorAt, id: last.id })
+				: undefined,
+	};
+}
+
+/** Edits an Issue's title, body or Status. */
+export async function updateIssue(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+	input: UpdateIssueInput,
+): Promise<WorkspaceIssue> {
+	await requireWriter(actorKind, actorId, workspaceId);
+	return db.transaction(async (tx) => {
+		const current = await requireIssue(tx, workspaceId, issueId);
+		const changes: Partial<typeof issue.$inferInsert> = {};
+		if (input.title !== undefined) changes.title = issueTitle(input.title);
+		if (input.body !== undefined) changes.body = issueBody(input.body);
+		if (input.status !== undefined) changes.status = issueStatus(input.status);
+		// nothing to change: the current Issue, rather than an update with an empty SET
+		if (!Object.keys(changes).length) return current;
+		changes.updatedAt = new Date();
+		const [saved] = await tx
+			.update(issue)
+			.set(changes)
+			.where(eq(issue.id, current.id))
+			.returning();
+		if (changes.status !== undefined && changes.status !== current.status)
+			await recordIssueEvent(
+				tx,
+				workspaceId,
+				actorKind,
+				actorId,
+				"status_changed",
+				current.id,
+				{ from: current.status, to: changes.status },
+			);
+		return saved;
+	});
+}
+
+/** Moves an Issue to one of the four fixed Statuses; no Event when it stays put. */
+export async function changeStatus(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+	status: IssueStatus,
+): Promise<WorkspaceIssue> {
+	await requireWriter(actorKind, actorId, workspaceId);
+	return db.transaction(async (tx) => {
+		const current = await requireIssue(tx, workspaceId, issueId);
+		const next = issueStatus(status);
+		if (next === current.status) return current;
+		const [saved] = await tx
+			.update(issue)
+			.set({ status: next, updatedAt: new Date() })
+			.where(eq(issue.id, issueId))
+			.returning();
+		await recordIssueEvent(
+			tx,
+			workspaceId,
+			actorKind,
+			actorId,
+			"status_changed",
+			current.id,
+			{ from: current.status, to: next },
+		);
+		return saved;
+	});
+}
+
+/**
+ * Deletes an Issue the Actor created or owns, with its Participants and Link rows, in one transaction.
+ * Its hidden comment Conversation and comments cascade with it; Usage is untouched and Activity keeps `issue_deleted`.
+ */
+export async function deleteIssue(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+): Promise<void> {
+	const role = await requireMember(actorKind, actorId, workspaceId);
+	await db.transaction(async (tx) => {
+		const current = await requireIssue(tx, workspaceId, issueId);
+		const creator =
+			current.createdByKind === actorKind && current.createdById === actorId;
+		if (role !== "owner" && !creator)
+			throw new WorkspaceError(
+				"Only the creator or the Owner may delete this Issue",
+				"workspace",
+				"forbidden",
+			);
+		const [row] = await tx
+			.select({ state: workspace.state })
+			.from(workspace)
+			.where(eq(workspace.id, workspaceId));
+		if (row?.state !== "active")
+			throw new WorkspaceError(
+				"This Workspace is archived and read-only",
+				"workspace",
+				"archived",
+			);
+		await tx
+			.delete(issueParticipant)
+			.where(eq(issueParticipant.issueId, issueId));
+		await tx
+			.delete(link)
+			.where(
+				and(
+					eq(link.workspaceId, workspaceId),
+					eq(link.subjectKind, "issue"),
+					eq(link.subjectId, current.id),
+				),
+			);
+		// its Inbox rows go too, so no Attention opens a deleted Issue
+		await tx
+			.delete(attention)
+			.where(
+				and(
+					eq(attention.workspaceId, workspaceId),
+					eq(attention.subjectKind, "issue"),
+					eq(attention.subjectId, issueId),
+				),
+			);
+		// its hidden comment Conversation and comments cascade with it
+		await tx.delete(issue).where(eq(issue.id, issueId));
+		await recordIssueEvent(
+			tx,
+			workspaceId,
+			actorKind,
+			actorId,
+			"issue_deleted",
+			current.id,
+			{ title: current.title },
+		);
+	});
+}
+
+/** Removes a Participant idempotently; it changes no Status and stops no Run. */
+export async function removeParticipant(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+	participant: IssueParticipantInput,
+): Promise<void> {
+	await requireWriter(actorKind, actorId, workspaceId);
+	await db.transaction(async (tx) => {
+		await requireIssue(tx, workspaceId, issueId);
+		await requireParticipantMember(tx, workspaceId, participant);
+		const [removed] = await tx
+			.delete(issueParticipant)
+			.where(
+				and(
+					eq(issueParticipant.issueId, issueId),
+					eq(issueParticipant.actorKind, participant.actorKind),
+					eq(issueParticipant.actorId, participant.actorId),
+				),
+			)
+			.returning();
+		if (!removed) return;
+		await recordIssueEvent(
+			tx,
+			workspaceId,
+			actorKind,
+			actorId,
+			"issue_participant_removed",
+			issueId,
+			{ actorKind: participant.actorKind, actorId: participant.actorId },
+		);
+	});
+}
+
+/** The Issue's Participants; any Member may read them. */
+export async function listParticipants(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+) {
+	await requireMember(actorKind, actorId, workspaceId);
+	await requireIssue(db, workspaceId, issueId);
+	return (await participantsOf(db, [issueId])).map(
+		({ issueId: _issueId, ...participant }) => participant,
+	);
+}

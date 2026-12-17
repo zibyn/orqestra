@@ -1,4 +1,4 @@
-/** The Inbox and My Work shapes, and the error texts of Members and Statuses. */
+/** The Inbox and My Work shapes, and the error texts of Members. */
 
 import type { IssueListSummary } from "#/lib/issues";
 import type { ActorKind } from "#/lib/threads";
@@ -14,7 +14,7 @@ export type AttentionReason =
 /** One row of the User's Inbox: what happened, where, and whether it was read. */
 export type AttentionItem = {
 	id: string;
-	projectId: string | null;
+	workspaceId: string | null;
 	reason: AttentionReason;
 	subjectKind: "issue" | "message";
 	subjectId: string;
@@ -22,7 +22,7 @@ export type AttentionItem = {
 	messageId: number | null;
 	/** The Issue the Conversation comments on; null when it is not an Issue comment feed. */
 	issueId: string | null;
-	projectName: string | null;
+	workspaceName: string | null;
 	issueNumber: number | null;
 	issueTitle: string | null;
 	conversationTitle: string | null;
@@ -53,13 +53,12 @@ export const filterInbox = (items: AttentionItem[], group: InboxGroup) =>
 	items.filter((item) => inboxGroupOf(item) === group);
 
 /** The tabs My Work splits its Issues into. */
-export type MyWorkTab = "leading" | "participating" | "created" | "sponsored";
+export type MyWorkTab = "participating" | "created" | "sponsored";
 
 /** How many Issues the User has in each My Work tab, across every page. */
 export type MyWorkCounts = Record<MyWorkTab, number>;
 
 export const myWorkTabs = [
-	{ value: "leading", label: m.my_work_tab_leading },
 	{ value: "participating", label: m.my_work_tab_participating },
 	{ value: "created", label: m.my_work_tab_created },
 	{ value: "sponsored", label: m.my_work_tab_sponsored },
@@ -69,10 +68,10 @@ export const myWorkTabs = [
 export const isMyWorkTab = (value: unknown): value is MyWorkTab =>
 	typeof value === "string" && myWorkTabs.some((tab) => tab.value === value);
 
-/** A My Work Issue: the API's Issue summary plus its Project and the roles that put it there. */
+/** A My Work Issue: the API's Issue summary plus its Workspace and the roles that put it there. */
 export type MyWorkIssue = IssueListSummary & {
 	kind: "issue";
-	projectName: string;
+	workspaceName: string;
 	roles: MyWorkTab[];
 };
 
@@ -81,7 +80,6 @@ export type MyWorkItem = MyWorkIssue;
 /** The loaded My Work Issues per tab, in the API's most-recently-active order. */
 export function groupMyWork(items: MyWorkItem[]) {
 	const groups: Record<MyWorkTab, MyWorkItem[]> = {
-		leading: [],
 		participating: [],
 		created: [],
 		sponsored: [],
@@ -132,22 +130,4 @@ const memberTexts: Record<string, () => string> = {
 export function memberErrorText(error: unknown) {
 	const code = firstErrorCode(error);
 	return (code && memberTexts[code]?.()) || m.member_error_unknown();
-}
-
-const statusTexts: Record<string, () => string> = {
-	status_in_use: m.status_error_in_use,
-	last_status: m.status_error_last,
-	name_taken: m.status_error_name_taken,
-	invalid_type: m.status_error_invalid_type,
-	forbidden: m.status_error_forbidden,
-	archived: m.status_error_archived,
-	not_found: m.status_error_not_found,
-	required: m.status_error_required,
-	too_long: m.status_error_too_long,
-};
-
-/** What to show for a failed Status change: its first field error, translated, or a generic failure. */
-export function statusErrorText(error: unknown) {
-	const code = firstErrorCode(error);
-	return (code && statusTexts[code]?.()) || m.status_error_unknown();
 }

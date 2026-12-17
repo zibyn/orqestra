@@ -7,12 +7,12 @@ const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { sql } = await import("drizzle-orm");
 const { searchConversations } = await import("./index.ts");
-const { createIssue, createProject } = await import("@orqestra/projects");
+const { createIssue, createWorkspace } = await import("@orqestra/workspaces");
 
 const addConversation = async (values: {
 	userId: string;
 	title?: string | null;
-	projectId?: string;
+	workspaceId?: string;
 	issueId?: string;
 	parentId?: string;
 	scheduledTaskId?: string;
@@ -27,7 +27,7 @@ const addConversation = async (values: {
 
 describe.skipIf(!url)("Conversation search (Postgres)", () => {
 	beforeEach(async () => {
-		await db.execute(sql`truncate project, conversation, "user" cascade`);
+		await db.execute(sql`truncate workspace, conversation, "user" cascade`);
 	});
 
 	it("finds the caller's own personal Conversations by title substring", async () => {
@@ -64,8 +64,8 @@ describe.skipIf(!url)("Conversation search (Postgres)", () => {
 	});
 
 	it("excludes Issue comment feeds, Subagents, Firings and other Users' Conversations", async () => {
-		const projectId = await createProject("ada", { name: "Paper" });
-		const issue = await createIssue("user", "ada", projectId, {
+		const workspaceId = await createWorkspace("ada", { name: "Paper" });
+		const issue = await createIssue("user", "ada", workspaceId, {
 			title: "Issue",
 		});
 		const [task] = await db
@@ -96,7 +96,7 @@ describe.skipIf(!url)("Conversation search (Postgres)", () => {
 		await addConversation({
 			userId: "ada",
 			title: "Match issue feed",
-			projectId,
+			workspaceId,
 			issueId: issue.id,
 			updatedAt: new Date("2026-01-03T00:00:00Z"),
 		});

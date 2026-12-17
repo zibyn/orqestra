@@ -3,31 +3,25 @@ import {
 	arr,
 	bool,
 	lit,
-	map,
-	nullable,
 	obj,
 	opt,
 	type Schema,
 	str,
 	union,
-	unknown,
 } from "@earendil-works/pi-schema";
 import type { Conversations } from "@orqestra/conversations";
-import type { ProjectMemberKind, ProjectRole } from "@orqestra/projects";
+import type { WorkspaceRole } from "@orqestra/workspaces";
 import {
 	addLink,
 	addParticipant,
 	createIssue,
 	deleteIssue,
 	getIssue,
-	listIssueTypes,
-	listStatuses,
-	listTypeFields,
 	recordAssignedAttention,
 	removeLink,
 	removeParticipant,
 	updateIssue,
-} from "@orqestra/projects";
+} from "@orqestra/workspaces";
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
@@ -36,11 +30,11 @@ const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 /** The Issue assignment an Agent's Tools reach, as the Conversations service has it. */
 export type IssueAssignments = Pick<Conversations, "setIssueAgent">;
 
-/** Which Agent acts, in which Project, with what role. */
+/** Which Agent acts, in which Workspace, with what role. */
 export type AgentContext = {
-	projectId: string;
+	workspaceId: string;
 	agentId: string;
-	role: ProjectRole;
+	role: WorkspaceRole;
 };
 
 const actor = obj({
@@ -48,109 +42,30 @@ const actor = obj({
 	actorId: str({ description: "The User's id or the Agent's id" }),
 });
 
-const priority = union([lit("low"), lit("normal"), lit("high"), lit("urgent")]);
+const issueStatus = union(
+	[lit("todo"), lit("doing"), lit("done"), lit("canceled")],
+	{ description: "The Issue Status: todo, doing, done or canceled" },
+);
 
-/** The Issue's own fields, as the form accepts them. */
-const issueFields = () => ({
-	typeId: opt(
-		str({ description: "The Issue Type's id; the default Type otherwise" }),
-	),
-	title: opt(str({ minLength: 1, maxLength: 200 })),
-	body: opt(str({ maxLength: 20_000 })),
-	statusId: opt(
-		str({ description: "The Status's id; any Status of this Project" }),
-	),
-	priority: opt(priority),
-	dueAt: opt(
-		nullable(str({ description: "An ISO date and time, or null to clear it" })),
-	),
-	fields: opt(
-		map(unknown(), {
-			description: "Custom Field values keyed by Field key; null clears one",
-		}),
-	),
-});
-
-const due = (dueAt: string | null | undefined): Date | null | undefined => {
-	if (dueAt === undefined || dueAt === null) return dueAt;
-	const date = new Date(dueAt);
-	// the domain raises the same refusal for an unreadable Date
-	return Number.isNaN(date.getTime()) ? new Date(Number.NaN) : date;
-};
-
-const readOnly = (role: ProjectRole) => role === "viewer";
-
-/** The Project's Issue Types, their Fields and its Statuses, read as the given Actor: what the form accepts. */
-function issueSchemaTool(
-	actorKind: ProjectMemberKind,
-	actorId: string,
-	projectId: string,
-): AgentTool {
-	return tool({
-		name: "issue_schema",
-		label: "Issue schema",
-		description:
-			"The Project's Issue Types with the custom Fields each shows, whether they are required and their options, and its Statuses: what the form for creating or updating an Issue accepts.",
-		parameters: obj({}),
-		execute: async () => {
-			const types = await listIssueTypes(actorKind, actorId, projectId);
-			const fields = await Promise.all(
-				types.map((type) =>
-					listTypeFields(actorKind, actorId, projectId, type.id),
-				),
-			);
-			const statuses = await listStatuses(actorKind, actorId, projectId);
-			return {
-				content: text(
-					JSON.stringify(
-						{
-							types: types.map((type, i) => ({
-								id: type.id,
-								name: type.name,
-								icon: type.icon,
-								color: type.color,
-								isDefault: type.isDefault,
-								fields: fields[i].map((field) => ({
-									key: field.key,
-									name: field.name,
-									type: field.type,
-									required: field.required,
-									options: field.options,
-								})),
-							})),
-							statuses: statuses.map((status) => ({
-								id: status.id,
-								name: status.name,
-								type: status.type,
-							})),
-						},
-						null,
-						2,
-					),
-				),
-				details: undefined,
-			};
-		},
-	});
-}
+const readOnly = (role: WorkspaceRole) => role === "viewer";
 
 /**
  * The Issue and Link Tools of an Issue's Agent: reads for every Member, writes for an Owner or Editor.
- * Every write goes through `@orqestra/projects` as the Agent Member, so the domain's own permission and field
- * checks decide, and custom Issue Types and Fields validate as a User's form would.
+ * Every write goes through `@orqestra/workspaces` as the Agent Member, so the domain's own permission and input
+ * checks decide.
  */
 export function issueTools(
 	context: AgentContext,
 	assignments: IssueAssignments,
 	runIssueId: string | undefined,
 ): AgentTool[] {
-	const { projectId, agentId, role } = context;
-	const as = ["agent", agentId, projectId] as const;
+	const { workspaceId, agentId, role } = context;
+	const as = ["agent", agentId, workspaceId] as const;
 	const read = tool({
 		name: "issue_read",
 		label: "Read an Issue",
 		description:
-			"Read one Issue of this Project with its Type, Status, Participants, custom Field values, Links and Activity.",
+			"Read one Issue of this Workspace with its Status, Participants, Links and Activity.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -168,42 +83,38 @@ export function issueTools(
 			};
 		},
 	});
-	const schema = issueSchemaTool("agent", agentId, projectId);
-	if (readOnly(role)) return [read, schema];
+	if (readOnly(role)) return [read];
 
 	const create = tool({
 		name: "issue_create",
 		label: "Create an Issue",
 		description:
-			"Create an Issue in this Project. Read `issue_schema` first for the Types, Fields and Statuses the form accepts. The creator becomes a Participant.",
+			"Create an Issue in this Workspace with a title, optional body and fixed Status (todo, doing, done or canceled). The creator becomes a Participant.",
 		parameters: obj({
-			...issueFields(),
 			title: str({ minLength: 1, maxLength: 200 }),
+			body: opt(str({ maxLength: 20_000 })),
+			status: opt(issueStatus),
 			participantIds: opt(
-				arr(actor, { description: "Project Members to add as Participants" }),
+				arr(actor, { description: "Workspace Members to add as Participants" }),
 			),
 		}),
 		execute: async (_id, input) => {
 			const created = await createIssue(...as, {
-				typeId: input.typeId,
 				title: input.title,
 				body: input.body,
-				statusId: input.statusId,
+				status: input.status,
 				participantIds: input.participantIds,
-				priority: input.priority,
-				dueAt: due(input.dueAt),
-				fields: input.fields,
 			});
 			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
 			for (const participant of input.participantIds ?? [])
 				await recordAssignedAttention(
 					participant,
-					{ projectId, issueId: created.id },
+					{ workspaceId, issueId: created.id },
 					{ actorKind: "agent", actorId: agentId },
 				);
 			return {
 				content: text(
-					`Created the Issue "${created.title}" (${created.id}) with Type ${created.typeId} and Status ${created.statusId}.`,
+					`Created the Issue "${created.title}" (${created.id}) with Status ${created.status}.`,
 				),
 				details: { issueId: created.id },
 			};
@@ -213,9 +124,11 @@ export function issueTools(
 		name: "issue_update",
 		label: "Update an Issue",
 		description:
-			"Change an Issue's Title, Body, Type, Status, priority, due date or custom Fields. `fields` merges: only the keys you pass change, and null clears an optional one. Any Status of this Project is allowed, Review included: there is no transition matrix.",
+			"Change an Issue's Title, Body or fixed Status (todo, doing, done or canceled).",
 		parameters: obj({
-			...issueFields(),
+			title: opt(str({ minLength: 1, maxLength: 200 })),
+			body: opt(str({ maxLength: 20_000 })),
+			status: opt(issueStatus),
 			issueId: opt(
 				str({
 					description: "The Issue's id; this conversation's Issue otherwise",
@@ -226,17 +139,13 @@ export function issueTools(
 			const id = input.issueId || runIssueId;
 			if (!id) throw new Error("This conversation has no Issue.");
 			const saved = await updateIssue(...as, id, {
-				typeId: input.typeId,
 				title: input.title,
 				body: input.body,
-				statusId: input.statusId,
-				priority: input.priority,
-				dueAt: due(input.dueAt),
-				fields: input.fields,
+				status: input.status,
 			});
 			return {
 				content: text(
-					`Updated the Issue "${saved.title}" (${saved.id}); its Status is now ${saved.statusId}.`,
+					`Updated the Issue "${saved.title}" (${saved.id}); its Status is now ${saved.status}.`,
 				),
 				details: undefined,
 			};
@@ -246,7 +155,7 @@ export function issueTools(
 		name: "issue_participant_add",
 		label: "Add an Issue Participant",
 		description:
-			"Add a Project Member to an Issue as a Participant; idempotent.",
+			"Add a Workspace Member to an Issue as a Participant; idempotent.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -266,7 +175,7 @@ export function issueTools(
 			if (input.actorKind === "user")
 				await recordAssignedAttention(
 					{ actorKind: "user", actorId: input.actorId },
-					{ projectId, issueId: id },
+					{ workspaceId, issueId: id },
 					{ actorKind: "agent", actorId: agentId },
 				);
 			return { content: text("Added the Participant."), details: undefined };
@@ -300,14 +209,16 @@ export function issueTools(
 		name: "issue_assign_agent",
 		label: "Assign an Issue to an Agent",
 		description:
-			"Make a Project Agent the Issue's Agent; `wake` posts the Issue's title as a comment and starts a Run.",
+			"Make a Workspace Agent the Issue's Agent; `wake` posts the Issue's title as a comment and starts a Run.",
 		parameters: obj({
 			issueId: opt(
 				str({
 					description: "The Issue's id; this conversation's Issue otherwise",
 				}),
 			),
-			agentId: str({ description: "A pickable Agent Member of this Project" }),
+			agentId: str({
+				description: "A pickable Agent Member of this Workspace",
+			}),
 			wake: opt(bool({ description: "Start the assigned Agent's Run now" })),
 		}),
 		execute: async (_id, input) => {
@@ -329,7 +240,7 @@ export function issueTools(
 		name: "issue_delete",
 		label: "Delete an Issue",
 		description:
-			"Delete an Issue of this Project. Destructive and irreversible: call this only after the User has explicitly confirmed in this conversation, such as by answering an `ask_user`, and then pass `confirm: true`. Never set `confirm` on your own. Its comments cascade; Activity and Usage stay.",
+			"Delete an Issue of this Workspace. Destructive and irreversible: call this only after the User has explicitly confirmed in this conversation, such as by answering an `ask_user`, and then pass `confirm: true`. Never set `confirm` on your own. Its comments cascade; Activity and Usage stay.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -356,7 +267,7 @@ export function issueTools(
 		name: "link_add",
 		label: "Add a Link",
 		description:
-			"Attach a Link to an Issue of this Project. Files go through the message `attach` Tool instead.",
+			"Attach a Link to an Issue of this Workspace. Files go through the message `attach` Tool instead.",
 		parameters: obj({
 			subjectKind: lit("issue"),
 			subjectId: str(),
@@ -383,7 +294,6 @@ export function issueTools(
 	});
 	return [
 		read,
-		schema,
 		create,
 		update,
 		participantAdd,

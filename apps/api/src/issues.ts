@@ -1,65 +1,29 @@
 import { ConversationError, type Conversations } from "@orqestra/conversations";
 import {
-	addIssueRelation,
 	addLink,
 	addParticipant,
-	attachField,
-	createField,
 	createIssue,
-	createIssueTemplate,
-	createIssueType,
-	createStatus,
-	deleteField,
 	deleteIssue,
-	deleteIssueTemplate,
-	deleteIssueType,
-	deleteStatus,
-	detachField,
 	getIssue,
-	listFields,
+	type IssueStatus,
 	listIssues,
-	listIssueTemplates,
-	listIssueTypes,
 	listLinks,
-	listStatuses,
-	listTypeFields,
-	ProjectError,
 	recordAssignedAttention,
-	removeIssueRelation,
 	removeLink,
 	removeParticipant,
-	updateField,
 	updateIssue,
-	updateIssueTemplate,
-	updateIssueType,
-	updateStatus,
-} from "@orqestra/projects";
+	WorkspaceError,
+} from "@orqestra/workspaces";
 import { Elysia } from "elysia";
 import { z } from "zod";
-import { projectErrorStatus } from "./activity.ts";
+import { workspaceErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 
 const idParams = z.object({ id: z.uuid() });
-const typeParams = idParams.extend({ typeId: z.uuid() });
-const fieldParams = idParams.extend({ fieldId: z.uuid() });
-const statusParams = idParams.extend({ statusId: z.uuid() });
 const issueParams = idParams.extend({ issueId: z.uuid() });
-const templateParams = idParams.extend({ templateId: z.uuid() });
-const relationParams = issueParams.extend({ relationId: z.uuid() });
-const relationKind = z.enum(["blocks", "blocked_by", "related"]);
 const actor = z.enum(["user", "agent"]);
-const priority = z.enum(["low", "normal", "high", "urgent"]);
-const fieldType = z.enum([
-	"text",
-	"number",
-	"select",
-	"multi_select",
-	"date",
-	"person",
-	"url",
-	"checkbox",
-]);
+const issueStatus = z.string() as unknown as z.ZodType<IssueStatus>;
 const limit = z.coerce.number().int().positive().max(100).optional();
 const participant = z.object({
 	actorKind: actor,
@@ -67,8 +31,7 @@ const participant = z.object({
 });
 
 const issueQuery = z.object({
-	typeId: z.uuid().optional(),
-	statusId: z.uuid().optional(),
+	status: issueStatus.optional(),
 	participantKind: actor.optional(),
 	participantId: z.string().min(1).optional(),
 	q: z.string().optional(),
@@ -79,38 +42,18 @@ const issueQuery = z.object({
 const issueInput = z.object({
 	// allocated by the server; refused if supplied
 	number: z.never().optional(),
-	typeId: z.uuid().optional(),
-	parentId: z.uuid().optional(),
 	title: z.string().trim().min(1).max(200),
 	body: z.string().max(20_000).optional(),
-	statusId: z.uuid().optional(),
+	status: issueStatus.optional(),
 	participantIds: z.array(participant).max(100).optional(),
-	leadUserId: z.string().min(1).nullable().optional(),
-	priority: priority.optional(),
-	dueAt: z.iso
-		.datetime({ offset: true })
-		.transform((s) => new Date(s))
-		.nullable()
-		.optional(),
-	fields: z.record(z.string(), z.unknown()).optional(),
 });
 
 const issuePatch = z.object({
 	// immutable; refused if supplied
 	number: z.never().optional(),
-	typeId: z.uuid().optional(),
-	parentId: z.uuid().nullable().optional(),
 	title: z.string().trim().min(1).max(200).optional(),
 	body: z.string().max(20_000).optional(),
-	statusId: z.uuid().optional(),
-	leadUserId: z.string().min(1).nullable().optional(),
-	priority: priority.optional(),
-	dueAt: z.iso
-		.datetime({ offset: true })
-		.transform((s) => new Date(s))
-		.nullable()
-		.optional(),
-	fields: z.record(z.string(), z.unknown()).optional(),
+	status: issueStatus.optional(),
 });
 
 const linkInput = z.object({
@@ -118,27 +61,7 @@ const linkInput = z.object({
 	title: z.string().max(200).optional(),
 });
 
-const templateInput = z.object({
-	name: z.string().trim().min(1).max(60),
-	typeId: z.uuid().nullable().optional(),
-	statusId: z.uuid().nullable().optional(),
-	priority: priority.nullable().optional(),
-	fieldValues: z.record(z.string(), z.unknown()).optional(),
-	body: z.string().max(20_000).optional(),
-	position: z.number().int().nonnegative().optional(),
-});
-
-const templatePatch = z.object({
-	name: z.string().trim().min(1).max(60).optional(),
-	typeId: z.uuid().nullable().optional(),
-	statusId: z.uuid().nullable().optional(),
-	priority: priority.nullable().optional(),
-	fieldValues: z.record(z.string(), z.unknown()).optional(),
-	body: z.string().max(20_000).optional(),
-	position: z.number().int().nonnegative().optional(),
-});
-
-/** The Issues, Issue Types, Fields, Statuses and Links of a Project. */
+/** The Issues, Comments, Participants, Assignments and Links of a Workspace. */
 export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 	new Elysia()
 		.use(signedIn)
@@ -156,207 +79,19 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 								: 422,
 					{ errors: { [error.field]: { code: error.code } } },
 				);
-			if (!(error instanceof ProjectError)) return;
-			return status(projectErrorStatus(error), {
+			if (!(error instanceof WorkspaceError)) return;
+			return status(workspaceErrorStatus(error), {
 				errors: { [error.field]: { code: error.code } },
 			});
 		})
 		.get(
-			"/projects/:id/statuses",
-			({ user, params }) => listStatuses("user", user.id, params.id),
-			{ params: idParams },
-		)
-		.post(
-			"/projects/:id/statuses",
-			({ user, params, body }) =>
-				createStatus("user", user.id, params.id, body),
-			{
-				params: idParams,
-				body: z.object({
-					name: z.string().trim().min(1).max(50),
-					type: z.enum(["todo", "active", "done", "canceled"]),
-					position: z.number().int().nonnegative().optional(),
-				}),
-			},
-		)
-		.patch(
-			"/projects/:id/statuses/:statusId",
-			({ user, params, body }) =>
-				updateStatus("user", user.id, params.id, params.statusId, body),
-			{
-				params: statusParams,
-				body: z.object({
-					name: z.string().trim().min(1).max(50).optional(),
-					type: z.enum(["todo", "active", "done", "canceled"]).optional(),
-					position: z.number().int().nonnegative().optional(),
-				}),
-			},
-		)
-		.delete(
-			"/projects/:id/statuses/:statusId",
-			({ user, params }) =>
-				deleteStatus("user", user.id, params.id, params.statusId),
-			{ params: statusParams },
-		)
-		.get(
-			"/projects/:id/issue-types",
-			({ user, params }) => listIssueTypes("user", user.id, params.id),
-			{ params: idParams },
-		)
-		.post(
-			"/projects/:id/issue-types",
-			({ user, params, body }) =>
-				createIssueType("user", user.id, params.id, body),
-			{
-				params: idParams,
-				body: z.object({
-					name: z.string().trim().min(1).max(50),
-					icon: z.string().max(100).nullable().optional(),
-					color: z.string().max(50).nullable().optional(),
-					position: z.number().int().nonnegative().optional(),
-					isDefault: z.boolean().optional(),
-				}),
-			},
-		)
-		.patch(
-			"/projects/:id/issue-types/:typeId",
-			({ user, params, body }) =>
-				updateIssueType("user", user.id, params.id, params.typeId, body),
-			{
-				params: typeParams,
-				body: z.object({
-					name: z.string().trim().min(1).max(50).optional(),
-					icon: z.string().max(100).nullable().optional(),
-					color: z.string().max(50).nullable().optional(),
-					position: z.number().int().nonnegative().optional(),
-					isDefault: z.boolean().optional(),
-				}),
-			},
-		)
-		.delete(
-			"/projects/:id/issue-types/:typeId",
-			({ user, params }) =>
-				deleteIssueType("user", user.id, params.id, params.typeId),
-			{ params: typeParams },
-		)
-		.get(
-			"/projects/:id/issue-types/:typeId/fields",
-			({ user, params }) =>
-				listTypeFields("user", user.id, params.id, params.typeId),
-			{ params: typeParams },
-		)
-		.post(
-			"/projects/:id/issue-types/:typeId/fields",
-			({ user, params, body }) =>
-				attachField("user", user.id, params.id, params.typeId, body.fieldId, {
-					required: body.required,
-					position: body.position,
-				}),
-			{
-				params: typeParams,
-				body: z.object({
-					fieldId: z.uuid(),
-					required: z.boolean().optional(),
-					position: z.number().int().nonnegative().optional(),
-				}),
-			},
-		)
-		.delete(
-			"/projects/:id/issue-types/:typeId/fields/:fieldId",
-			({ user, params }) =>
-				detachField("user", user.id, params.id, params.typeId, params.fieldId),
-			{ params: typeParams.extend({ fieldId: z.uuid() }) },
-		)
-		.get(
-			"/projects/:id/fields",
-			({ user, params }) => listFields("user", user.id, params.id),
-			{ params: idParams },
-		)
-		.post(
-			"/projects/:id/fields",
-			({ user, params, body }) => createField("user", user.id, params.id, body),
-			{
-				params: idParams,
-				body: z.object({
-					key: z.string().trim().min(1).max(40),
-					name: z.string().trim().min(1).max(80),
-					type: fieldType,
-					options: z
-						.array(
-							z.object({
-								id: z.string().min(1),
-								label: z.string().min(1),
-								color: z.string().optional(),
-							}),
-						)
-						.optional(),
-				}),
-			},
-		)
-		.patch(
-			"/projects/:id/fields/:fieldId",
-			({ user, params, body }) =>
-				updateField("user", user.id, params.id, params.fieldId, body),
-			{
-				params: fieldParams,
-				body: z.object({
-					name: z.string().trim().min(1).max(80).optional(),
-					type: fieldType.optional(),
-					options: z
-						.array(
-							z.object({
-								id: z.string().min(1),
-								label: z.string().min(1),
-								color: z.string().optional(),
-							}),
-						)
-						.optional(),
-				}),
-			},
-		)
-		.delete(
-			"/projects/:id/fields/:fieldId",
-			({ user, params }) =>
-				deleteField("user", user.id, params.id, params.fieldId),
-			{ params: fieldParams },
-		)
-		.get(
-			"/projects/:id/issue-templates",
-			({ user, params }) => listIssueTemplates("user", user.id, params.id),
-			{ params: idParams },
-		)
-		.post(
-			"/projects/:id/issue-templates",
-			({ user, params, body }) =>
-				createIssueTemplate("user", user.id, params.id, body),
-			{ params: idParams, body: templateInput },
-		)
-		.patch(
-			"/projects/:id/issue-templates/:templateId",
-			({ user, params, body }) =>
-				updateIssueTemplate(
-					"user",
-					user.id,
-					params.id,
-					params.templateId,
-					body,
-				),
-			{ params: templateParams, body: templatePatch },
-		)
-		.delete(
-			"/projects/:id/issue-templates/:templateId",
-			({ user, params }) =>
-				deleteIssueTemplate("user", user.id, params.id, params.templateId),
-			{ params: templateParams },
-		)
-		.get(
-			"/projects/:id/issues",
+			"/workspaces/:id/issues",
 			({ user, params, query }) =>
 				listIssues("user", user.id, params.id, query),
 			{ params: idParams, query: issueQuery },
 		)
 		.post(
-			"/projects/:id/issues",
+			"/workspaces/:id/issues",
 			async ({ user, params, body }) => {
 				const issue = await createIssue("user", user.id, params.id, body);
 				for (const participant of body.participantIds ?? [])
@@ -368,7 +103,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 					)
 						await recordAssignedAttention(
 							participant,
-							{ projectId: params.id, issueId: issue.id },
+							{ workspaceId: params.id, issueId: issue.id },
 							{ actorKind: "user", actorId: user.id },
 						);
 				return getIssue("user", user.id, params.id, issue.id);
@@ -376,13 +111,13 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: idParams, body: issueInput },
 		)
 		.get(
-			"/projects/:id/issues/:issueId",
+			"/workspaces/:id/issues/:issueId",
 			({ user, params }) =>
 				getIssue("user", user.id, params.id, params.issueId),
 			{ params: issueParams },
 		)
 		.patch(
-			"/projects/:id/issues/:issueId",
+			"/workspaces/:id/issues/:issueId",
 			async ({ user, params, body }) => {
 				await updateIssue("user", user.id, params.id, params.issueId, body);
 				return getIssue("user", user.id, params.id, params.issueId);
@@ -390,7 +125,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: issueParams, body: issuePatch },
 		)
 		.delete(
-			"/projects/:id/issues/:issueId",
+			"/workspaces/:id/issues/:issueId",
 			async ({ user, params }) => {
 				// its hidden Conversation's Run would be left without its row; stop it first
 				await conversations.stopIssueConversation(params.id, params.issueId);
@@ -399,7 +134,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: issueParams },
 		)
 		.post(
-			"/projects/:id/issues/:issueId/participants",
+			"/workspaces/:id/issues/:issueId/participants",
 			async ({ user, params, body }) => {
 				const participant = await addParticipant(
 					"user",
@@ -411,7 +146,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				if (body.actorKind === "user")
 					await recordAssignedAttention(
 						body,
-						{ projectId: params.id, issueId: params.issueId },
+						{ workspaceId: params.id, issueId: params.issueId },
 						{ actorKind: "user", actorId: user.id },
 					);
 				return participant;
@@ -419,7 +154,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: issueParams, body: participant },
 		)
 		.delete(
-			"/projects/:id/issues/:issueId/participants/:actorKind/:actorId",
+			"/workspaces/:id/issues/:issueId/participants/:actorKind/:actorId",
 			({ user, params }) =>
 				removeParticipant("user", user.id, params.id, params.issueId, {
 					actorKind: params.actorKind,
@@ -432,32 +167,8 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				}),
 			},
 		)
-		.post(
-			"/projects/:id/issues/:issueId/relations",
-			({ user, params, body }) =>
-				addIssueRelation("user", user.id, params.id, params.issueId, body),
-			{
-				params: issueParams,
-				body: z.object({
-					relatedIssueId: z.uuid(),
-					kind: relationKind,
-				}),
-			},
-		)
-		.delete(
-			"/projects/:id/issues/:issueId/relations/:relationId",
-			({ user, params }) =>
-				removeIssueRelation(
-					"user",
-					user.id,
-					params.id,
-					params.issueId,
-					params.relationId,
-				),
-			{ params: relationParams },
-		)
 		.get(
-			"/projects/:id/issues/:issueId/comments",
+			"/workspaces/:id/issues/:issueId/comments",
 			({ user, params, query }) =>
 				conversations.listIssueComments(
 					"user",
@@ -475,7 +186,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
-			"/projects/:id/issues/:issueId/comments",
+			"/workspaces/:id/issues/:issueId/comments",
 			({ user, params, body }) =>
 				conversations.sendIssueComment(
 					"user",
@@ -495,7 +206,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
-			"/projects/:id/issues/:issueId/assign",
+			"/workspaces/:id/issues/:issueId/assign",
 			({ user, params, body }) =>
 				conversations.setIssueAgent(
 					"user",
@@ -513,7 +224,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.get(
-			"/projects/:id/links",
+			"/workspaces/:id/links",
 			({ user, params, query }) => listLinks("user", user.id, params.id, query),
 			{
 				params: idParams,
@@ -524,7 +235,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
-			"/projects/:id/links",
+			"/workspaces/:id/links",
 			({ user, params, query, body }) =>
 				addLink("user", user.id, params.id, {
 					subjectKind: query.subjectKind,
@@ -541,13 +252,13 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.delete(
-			"/projects/:id/links/:linkId",
+			"/workspaces/:id/links/:linkId",
 			({ user, params }) =>
 				removeLink("user", user.id, params.id, params.linkId),
 			{ params: idParams.extend({ linkId: z.uuid() }) },
 		)
 		.post(
-			"/projects/:id/issues/:issueId/links",
+			"/workspaces/:id/issues/:issueId/links",
 			({ user, params, body }) =>
 				addLink("user", user.id, params.id, {
 					subjectKind: "issue",

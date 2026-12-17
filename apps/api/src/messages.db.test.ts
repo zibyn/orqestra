@@ -96,7 +96,7 @@ describe.skipIf(!url)(
 
 		beforeEach(async () => {
 			await db.$client.query(
-				'truncate project, conversation, usage, limits, agent, "user" cascade',
+				'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 			);
 			await seedGeneralAgent(db);
 		});
@@ -114,7 +114,7 @@ describe.skipIf(!url)(
 			const view = await call("GET", `/api/conversations/${id}`);
 			expect(view.body).toMatchObject({
 				id,
-				project: null,
+				workspace: null,
 				issueId: null,
 				messages: [],
 			});
@@ -123,14 +123,18 @@ describe.skipIf(!url)(
 				"participants",
 				"issueTitle",
 				"private",
-				"contextProjectId",
+				"contextWorkspaceId",
 				"unreadCount",
 			])
 				expect(gone in (view.body as object)).toBe(false);
 
 			const listed = await call("GET", "/api/conversations");
 			expect(listed.body).toEqual([expect.objectContaining({ id })]);
-			for (const gone of ["projectId", "projectName", "contextProjectName"])
+			for (const gone of [
+				"workspaceId",
+				"workspaceName",
+				"contextWorkspaceName",
+			])
 				expect(gone in (listed.body[0] as object)).toBe(false);
 
 			// the messages route carries no Thread start

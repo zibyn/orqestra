@@ -1421,7 +1421,7 @@ describe("runAgent with memory", () => {
 				prompts.push(prompt(c) + shown(c));
 				return fauxAssistantMessage([
 					fauxToolCall("memory_write", {
-						path: "work/project",
+						path: "work/workspace",
 						description: "Building memory",
 						source: "stated",
 						body: "ticket 37",
@@ -1442,9 +1442,9 @@ describe("runAgent with memory", () => {
 				prompts.push(prompt(c) + shown(c));
 				const { rev } = results(m)[0].details as { rev: string };
 				return fauxAssistantMessage([
-					fauxToolCall("memory_read", { path: "work/project" }),
+					fauxToolCall("memory_read", { path: "work/workspace" }),
 					fauxToolCall("memory_search", { query: "zh" }),
-					fauxToolCall("memory_delete", { path: "work/project", seen: rev }),
+					fauxToolCall("memory_delete", { path: "work/workspace", seen: rev }),
 				]);
 			},
 			fauxAssistantMessage("done"),
@@ -1452,12 +1452,12 @@ describe("runAgent with memory", () => {
 		await runAgent(m.run, memDeps);
 
 		expect(prompts[1]).toBe(prompts[0]);
-		expect(prompts[0]).not.toContain("work/project");
+		expect(prompts[0]).not.toContain("work/workspace");
 		const [write, edit, missed, read, search, del] = results(m);
 		expect(write.isError).toBe(false);
 		expect(write.details).toMatchObject({
 			change: expect.any(String),
-			path: "work/project",
+			path: "work/workspace",
 			after: { body: "ticket 37" },
 		});
 		expect(edit.isError).toBe(false);
@@ -2530,12 +2530,12 @@ describe("runAgent traces", () => {
 	});
 });
 
-describe("runAgent in a Project", () => {
-	const projectOf = (
+describe("runAgent in a Workspace", () => {
+	const workspaceOf = (
 		brief = "",
 		canWrite = true,
 		guidance = "",
-		runMode: NonNullable<RunHandle["project"]>["runMode"] = "ask_sensitive",
+		runMode: NonNullable<RunHandle["workspace"]>["runMode"] = "ask_sensitive",
 	) => {
 		let stored = brief;
 		return {
@@ -2548,13 +2548,13 @@ describe("runAgent in a Project", () => {
 				canWrite,
 				readBrief: async () => stored,
 				updateBrief: async (text) => (stored = text),
-			} satisfies NonNullable<RunHandle["project"]>,
+			} satisfies NonNullable<RunHandle["workspace"]>,
 			stored: () => stored,
 		};
 	};
 
-	it("puts the Project's name and Brief in the prompt of a top-level and a Subagent Run", async () => {
-		const top = projectOf("Goal: reproduce the result.");
+	it("puts the Workspace's name and Brief in the prompt of a top-level and a Subagent Run", async () => {
+		const top = workspaceOf("Goal: reproduce the result.");
 		let topPrompt = "";
 		script([
 			(c) => {
@@ -2565,13 +2565,13 @@ describe("runAgent in a Project", () => {
 		const topRun = memoryRun({
 			transcript: transcript(user("hi")),
 			turn: turn(),
-			project: top.handle,
+			workspace: top.handle,
 		});
 		await runAgent(topRun.run, deps());
 		expect(topPrompt).toContain("Paper");
 		expect(topPrompt).toContain("Goal: reproduce the result.");
 
-		const sub = projectOf("Goal: reproduce the result.");
+		const sub = workspaceOf("Goal: reproduce the result.");
 		let subPrompt = "";
 		script([
 			(c) => {
@@ -2583,15 +2583,41 @@ describe("runAgent in a Project", () => {
 			transcript: transcript(user("dig")),
 			turn: turn(),
 			isSubagent: true,
-			project: sub.handle,
+			workspace: sub.handle,
 		});
 		await runAgent(subRun.run, deps());
 		expect(subPrompt).toContain("Paper");
 		expect(subPrompt).toContain("Goal: reproduce the result.");
 	});
 
-	it("puts the Project guidance and runMode instruction in the prompt", async () => {
-		const project = projectOf(
+	it("tells a Subagent of an Issue comment Conversation its own working directory under the Issue", async () => {
+		const workspace = workspaceOf("Goal.");
+		let prompt = "";
+		script([
+			(c) => {
+				prompt = JSON.stringify(c.messages[0]);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("dig")),
+			turn: turn(),
+			isSubagent: true,
+			workspace: workspace.handle,
+		});
+		Object.assign(m.run, {
+			conversationId: "sub-1",
+			issue: { id: "i1", number: 7, title: "T" },
+		});
+		await runAgent(m.run, deps());
+		expect(prompt).toContain("/workspace/issues/7/subagents/sub-1");
+		expect(prompt).not.toContain(
+			"Your own Issue working directory is /workspace/issues/7;",
+		);
+	});
+
+	it("puts the Workspace guidance and runMode instruction in the prompt", async () => {
+		const workspace = workspaceOf(
 			"Goal: reproduce the result.",
 			true,
 			"Cite primary sources.",
@@ -2608,7 +2634,7 @@ describe("runAgent in a Project", () => {
 			memoryRun({
 				transcript: transcript(user("hi")),
 				turn: turn(),
-				project: project.handle,
+				workspace: workspace.handle,
 			}).run,
 			deps(),
 		);
@@ -2617,13 +2643,13 @@ describe("runAgent in a Project", () => {
 		expect(prompt).toContain("ask_user");
 	});
 
-	it("offers a top-level writer the project_brief Tool, which reads and replaces the Brief whole", async () => {
-		const project = projectOf("Old brief.");
+	it("offers a top-level writer the workspace_brief Tool, which reads and replaces the Brief whole", async () => {
+		const workspace = workspaceOf("Old brief.");
 		const contexts: Context[] = [];
 		script([
-			fauxAssistantMessage(fauxToolCall("project_brief", {})),
+			fauxAssistantMessage(fauxToolCall("workspace_brief", {})),
 			fauxAssistantMessage(
-				fauxToolCall("project_brief", { brief: "New brief." }),
+				fauxToolCall("workspace_brief", { brief: "New brief." }),
 			),
 			(c) => {
 				contexts.push(c);
@@ -2633,7 +2659,7 @@ describe("runAgent in a Project", () => {
 		const m = memoryRun({
 			transcript: transcript(user("update the brief")),
 			turn: turn(),
-			project: project.handle,
+			workspace: workspace.handle,
 		});
 		await runAgent(m.run, deps());
 
@@ -2642,7 +2668,7 @@ describe("runAgent in a Project", () => {
 				| { toolsAdded?: { name: string }[] }
 				| undefined
 		)?.toolsAdded?.map((t) => t.name);
-		expect(offered).toContain("project_brief");
+		expect(offered).toContain("workspace_brief");
 		const results = m.saved.filter(
 			(s): s is ToolResultMessage => s.role === "toolResult",
 		);
@@ -2650,15 +2676,15 @@ describe("runAgent in a Project", () => {
 			r.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 		expect(resultText(results[0] as ToolResultMessage)).toContain("Old brief.");
 		expect(resultText(results[1] as ToolResultMessage)).toContain("New brief.");
-		expect(project.stored()).toBe("New brief.");
+		expect(workspace.stored()).toBe("New brief.");
 	});
 
-	it("never offers project_brief to a Subagent or to a Viewer's Run", async () => {
+	it("never offers workspace_brief to a Subagent or to a Viewer's Run", async () => {
 		for (const options of [
 			{ isSubagent: true, canWrite: true },
 			{ isSubagent: false, canWrite: false },
 		]) {
-			const project = projectOf("Goal.", options.canWrite);
+			const workspace = workspaceOf("Goal.", options.canWrite);
 			let context: Context | undefined;
 			script([
 				(c) => {
@@ -2669,7 +2695,7 @@ describe("runAgent in a Project", () => {
 			const m = memoryRun({
 				transcript: transcript(user("hi")),
 				turn: turn(),
-				project: project.handle,
+				workspace: workspace.handle,
 				...options,
 			});
 			await runAgent(m.run, deps());
@@ -2677,13 +2703,13 @@ describe("runAgent in a Project", () => {
 			const offered = (
 				context?.messages[0] as { toolsAdded?: { name: string }[] } | undefined
 			)?.toolsAdded?.map((t) => t.name);
-			expect(offered).not.toContain("project_brief");
-			// both still get the Project block
+			expect(offered).not.toContain("workspace_brief");
+			// both still get the Workspace block
 			expect(JSON.stringify(context?.messages[0])).toContain("Paper");
 		}
 	});
 
-	it("gives a Project Run no Memory or Recall Tools, while a personal Run still gets them", async () => {
+	it("gives a Workspace Run no Memory or Recall Tools, while a personal Run still gets them", async () => {
 		const memories = await testMemoryService();
 		try {
 			const captured = (): { context: Context | undefined } => {
@@ -2705,18 +2731,18 @@ describe("runAgent in a Project", () => {
 					(c?.messages[0] as { content?: unknown } | undefined)?.content ?? "",
 				);
 
-			const project = projectOf("Goal.");
-			const inProject = captured();
+			const workspace = workspaceOf("Goal.");
+			const inWorkspace = captured();
 			const m = memoryRun({
 				transcript: transcript(user("hi")),
 				turn: turn(),
-				project: project.handle,
+				workspace: workspace.handle,
 				memoryService: memories.service,
 			});
 			await runAgent(m.run, deps());
-			expect(names(inProject.context)).not.toContain("memory_");
-			expect(names(inProject.context)).not.toContain("recall");
-			expect(prompt(inProject.context)).not.toContain("memory_instructions");
+			expect(names(inWorkspace.context)).not.toContain("memory_");
+			expect(names(inWorkspace.context)).not.toContain("recall");
+			expect(prompt(inWorkspace.context)).not.toContain("memory_instructions");
 
 			const personal = captured();
 			const personalRun = memoryRun({
@@ -2733,7 +2759,7 @@ describe("runAgent in a Project", () => {
 	});
 
 	it("gives a Subagent of an Issue comment Conversation no Issue Tools", async () => {
-		const project = projectOf("Goal.");
+		const workspace = workspaceOf("Goal.");
 		let context: Context | undefined;
 		script([
 			(c) => {
@@ -2745,7 +2771,7 @@ describe("runAgent in a Project", () => {
 			transcript: transcript(user("dig")),
 			turn: turn(),
 			isSubagent: true,
-			project: project.handle,
+			workspace: workspace.handle,
 		});
 		// what serve.ts hands a Subagent of an Issue comment Conversation too
 		Object.assign(m.run, {
@@ -2778,7 +2804,7 @@ describe("runAgent in a Project", () => {
 		expect(offered).not.toContain("link_");
 	});
 
-	it("gives a personal Run no Project block", async () => {
+	it("gives a personal Run no Workspace block", async () => {
 		let prompt = "";
 		script([
 			(c) => {
@@ -2788,6 +2814,6 @@ describe("runAgent in a Project", () => {
 		]);
 		const m = memoryRun({ transcript: transcript(user("hi")), turn: turn() });
 		await runAgent(m.run, deps());
-		expect(prompt).not.toContain("<project");
+		expect(prompt).not.toContain("<workspace");
 	});
 });

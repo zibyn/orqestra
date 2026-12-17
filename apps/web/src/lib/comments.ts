@@ -3,8 +3,8 @@
 import {
 	type ActorRef,
 	memberName,
-	type ProjectMember,
 	parseMentions,
+	type WorkspaceMember,
 } from "#/lib/threads";
 
 export type CommentAttachment = { name: string; path: string };
@@ -23,7 +23,7 @@ export type Comment = {
 	createdAt: Date | string;
 };
 
-/** `GET /projects/:id/issues/:issueId/comments`: the Issue's hidden Conversation, its Agent and a page of comments. */
+/** `GET /workspaces/:id/issues/:issueId/comments`: the Issue's hidden Conversation, its Agent and a page of comments. */
 export type CommentPage = {
 	conversationId: string | null;
 	agent: { id: string; name: string } | null;
@@ -141,7 +141,7 @@ export function commentActivity(comment: Comment): {
 }
 
 /** The Actors a comment's text names, for the composer's mention list. */
-export const mentionTargets = (text: string, members: ProjectMember[]) =>
+export const mentionTargets = (text: string, members: WorkspaceMember[]) =>
 	parseMentions(text, members);
 
 /** The mention an answer to a Question carries, so posting it wakes the Issue's Agent. */
@@ -152,7 +152,7 @@ export function questionAnswerMentions(
 }
 
 /** A comment author's display name. */
-export const commentAuthor = (comment: Comment, members: ProjectMember[]) =>
+export const commentAuthor = (comment: Comment, members: WorkspaceMember[]) =>
 	comment.authorKind
 		? memberName(members, comment.authorKind, comment.authorId)
 		: memberName(members, "user", comment.authorId);

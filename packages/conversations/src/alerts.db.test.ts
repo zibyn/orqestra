@@ -45,8 +45,8 @@ const { sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { AGENT_RUNS_QUEUE, runQueue } = await import("./runs.ts");
-const { addAgentMember, createIssue, createProject } = await import(
-	"@orqestra/projects"
+const { addAgentMember, createIssue, createWorkspace } = await import(
+	"@orqestra/workspaces"
 );
 
 const vapid = {
@@ -157,7 +157,7 @@ describe.skipIf(!url)("Alerts (Postgres)", { timeout: 20_000 }, () => {
 		push.refuse.clear();
 		push.refused = 0;
 		await db.execute(
-			sql`truncate project, conversation, scheduled_task, push_subscription cascade`,
+			sql`truncate workspace, conversation, scheduled_task, push_subscription cascade`,
 		);
 		await subscribe(ada, "https://push.example/ada-phone");
 		await subscribe(ada, "https://push.example/ada-laptop");
@@ -180,15 +180,15 @@ describe.skipIf(!url)("Alerts (Postgres)", { timeout: 20_000 }, () => {
 	});
 
 	it("opens the Issue, not the hidden Conversation, for an Issue comment Run", async () => {
-		const projectId = await createProject(ada, { name: "Paper" });
-		await addAgentMember(ada, projectId, { agentId: "faux", role: "editor" });
-		const issue = await createIssue("user", ada, projectId, {
+		const workspaceId = await createWorkspace(ada, { name: "Paper" });
+		await addAgentMember(ada, workspaceId, { agentId: "faux", role: "editor" });
+		const issue = await createIssue("user", ada, workspaceId, {
 			title: "Discuss",
 		});
-		await conversations.setIssueAgent("user", ada, projectId, issue.id, {
+		await conversations.setIssueAgent("user", ada, workspaceId, issue.id, {
 			agentId: "faux",
 		});
-		await conversations.sendIssueComment("user", ada, projectId, issue.id, {
+		await conversations.sendIssueComment("user", ada, workspaceId, issue.id, {
 			text: "@faux go",
 			mentions: [{ actorKind: "agent", actorId: "faux" }],
 		});
@@ -196,7 +196,7 @@ describe.skipIf(!url)("Alerts (Postgres)", { timeout: 20_000 }, () => {
 		expect((await settled())[0]).toEqual({
 			title: "Discuss",
 			status: "completed",
-			url: `/projects/${projectId}/issues/${issue.id}`,
+			url: `/workspaces/${workspaceId}/issues/${issue.id}`,
 		});
 	}, 15_000);
 

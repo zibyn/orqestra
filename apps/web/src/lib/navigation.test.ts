@@ -1,36 +1,36 @@
 import { describe, expect, it } from "vitest";
 import { m } from "#/paraglide/messages";
 import {
-	allProjectJumps,
+	allWorkspaceJumps,
 	navigationActions,
-	projectQuickActions,
+	workspaceQuickActions,
 } from "./navigation";
 
-const project = { id: "project-1", name: "Paper reproduction" };
-const other = { id: "project-2", name: "Writing" };
+const workspace = { id: "workspace-1", name: "Paper reproduction" };
+const other = { id: "workspace-2", name: "Writing" };
 
-describe("allProjectJumps", () => {
-	it("lists one Overview entry per Project with unique ids", () => {
-		const jumps = allProjectJumps([project, other]);
+describe("allWorkspaceJumps", () => {
+	it("lists one Overview entry per Workspace with unique ids", () => {
+		const jumps = allWorkspaceJumps([workspace, other]);
 
 		expect(jumps).toHaveLength(2);
 		expect(
 			jumps.map((jump) => ({
 				id: jump.id,
-				projectId: jump.projectId,
+				workspaceId: jump.workspaceId,
 				label: jump.label,
 				search: jump.search,
 			})),
 		).toEqual([
 			{
-				id: project.id,
-				projectId: project.id,
-				label: project.name,
+				id: workspace.id,
+				workspaceId: workspace.id,
+				label: workspace.name,
 				search: { tab: "overview" },
 			},
 			{
 				id: other.id,
-				projectId: other.id,
+				workspaceId: other.id,
 				label: other.name,
 				search: { tab: "overview" },
 			},
@@ -39,9 +39,9 @@ describe("allProjectJumps", () => {
 	});
 });
 
-describe("projectQuickActions", () => {
-	it("offers New issue and Project settings without per-tab entries", () => {
-		const actions = projectQuickActions(project, { canWrite: true });
+describe("workspaceQuickActions", () => {
+	it("offers New issue and Workspace settings without per-tab entries", () => {
+		const actions = workspaceQuickActions(workspace, { canWrite: true });
 
 		expect(
 			actions.map((action) => ({
@@ -52,23 +52,23 @@ describe("projectQuickActions", () => {
 		).toEqual([
 			{ id: "new-issue", label: m.issue_new(), search: undefined },
 			{
-				id: "project-settings",
-				label: m.command_project_settings(),
+				id: "workspace-settings",
+				label: m.command_workspace_settings(),
 				search: { tab: "settings" },
 			},
 		]);
 		for (const action of actions) {
-			expect(action.keywords).toContain(project.name);
+			expect(action.keywords).toContain(workspace.name);
 			expect(action.keywords).not.toMatch(/brief|chats|files|templates/);
 		}
 	});
 
 	it("leaves out New issue when the User cannot write", () => {
 		expect(
-			projectQuickActions(project, { canWrite: false }).map(
+			workspaceQuickActions(workspace, { canWrite: false }).map(
 				(action) => action.id,
 			),
-		).toEqual(["project-settings"]);
+		).toEqual(["workspace-settings"]);
 	});
 });
 
@@ -85,9 +85,9 @@ describe("navigationActions", () => {
 			{ id: "go-my-work", label: m.my_work_page(), route: "/my-work" },
 			{ id: "go-agents", label: m.agents_page(), route: "/agents" },
 			{
-				id: "go-projects",
-				label: m.sidebar_all_projects(),
-				route: "/projects",
+				id: "go-workspaces",
+				label: m.sidebar_all_workspaces(),
+				route: "/workspaces",
 			},
 			{ id: "go-library", label: m.library_page(), route: "/library" },
 			{ id: "go-tasks", label: m.tasks_page(), route: "/tasks" },

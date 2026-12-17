@@ -133,10 +133,10 @@ export const Route = createFileRoute("/_app/c/$conversationId")({
 		if (error?.status === 404 || error?.status === 422) throw notFound();
 		if (error) throw error;
 		// an Issue's hidden comment Conversation is not a page: its comments live on the Issue
-		if (data.project && data.issueId)
+		if (data.workspace && data.issueId)
 			throw redirect({
-				to: "/projects/$projectId/issues/$issueId",
-				params: { projectId: data.project.id, issueId: data.issueId },
+				to: "/workspaces/$workspaceId/issues/$issueId",
+				params: { workspaceId: data.workspace.id, issueId: data.issueId },
 			});
 		return data;
 	},
@@ -261,19 +261,19 @@ function ConversationView() {
 	const replies = useLiveReplies(conversation.id);
 	// a crashed Run never sends `end`: its reply stops showing with the status
 	const live = conversation.status === "running" ? replies[""] : undefined;
-	// a Thread's destructive controls are the creator's or the Project Owner's; a personal Conversation is its owner's
-	const canWrite = conversation.project
-		? conversation.project.state === "active" &&
-			conversation.project.role !== "viewer" &&
+	// a Thread's destructive controls are the creator's or the Workspace Owner's; a personal Conversation is its owner's
+	const canWrite = conversation.workspace
+		? conversation.workspace.state === "active" &&
+			conversation.workspace.role !== "viewer" &&
 			(conversation.createdBy === user.id ||
-				conversation.project.role === "owner")
+				conversation.workspace.role === "owner")
 		: conversation.createdBy === user.id;
-	// `seen` is a write too: a Viewer and an archived Project may not mark a Thread read, while a personal chat always may
+	// `seen` is a write too: a Viewer and an archived Workspace may not mark a Thread read, while a personal chat always may
 	const canMarkSeen =
-		!conversation.project ||
-		(conversation.project.state === "active" &&
-			conversation.project.role !== "viewer");
-	// the personal Files and readable Projects' Issues and Files this Conversation may reference
+		!conversation.workspace ||
+		(conversation.workspace.state === "active" &&
+			conversation.workspace.role !== "viewer");
+	// the personal Files and readable Workspaces' Issues and Files this Conversation may reference
 	const referenceOptions = useQuery({
 		queryKey: ["reference-options"],
 		queryFn: () => ok(api().api["reference-options"].get()),
@@ -483,13 +483,14 @@ function ConversationView() {
 							</MessageScrollerItem>
 						)}
 					</Thread>
-					{conversation.project && conversation.project.state !== "active" ? (
+					{conversation.workspace &&
+					conversation.workspace.state !== "active" ? (
 						<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
-							{m.project_archived_read_only()}
+							{m.workspace_archived_read_only()}
 						</p>
-					) : conversation.project?.role === "viewer" ? (
+					) : conversation.workspace?.role === "viewer" ? (
 						<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
-							{m.project_viewer_read_only()}
+							{m.workspace_viewer_read_only()}
 						</p>
 					) : conversation.readOnly ? (
 						<p className="mx-auto w-full max-w-3xl px-4 pb-6 text-center text-sm text-muted-foreground">
@@ -497,9 +498,9 @@ function ConversationView() {
 						</p>
 					) : (
 						<>
-							{conversation.project && (
+							{conversation.workspace && (
 								<p className="mx-auto w-full max-w-3xl px-4 pb-2 text-center text-xs text-muted-foreground">
-									{m.project_shared_hint()}
+									{m.workspace_shared_hint()}
 								</p>
 							)}
 							<Composer
@@ -511,7 +512,7 @@ function ConversationView() {
 								// only worth naming when the User had others to pick from
 								manyAgents={agents.filter((a) => a.pickable).length > 1}
 								references={
-									conversation.project ? undefined : referenceOptions.data
+									conversation.workspace ? undefined : referenceOptions.data
 								}
 								initial={
 									lastUser && {
@@ -673,7 +674,7 @@ function Question({
 	suggestions?: string[];
 	answer?: (text: string) => Promise<void>;
 	conversationId?: string;
-	/** The signed-in User may retry: the creator or the Project Owner of an active Project. */
+	/** The signed-in User may retry: the creator or the Workspace Owner of an active Workspace. */
 	canRetry?: boolean;
 }) {
 	const [sending, sendAnswer] = useBusy();
@@ -1131,7 +1132,7 @@ function TimerBar({
 	conversationId: string;
 	note: string;
 	ringsAt: Date;
-	/** A Viewer and an archived Project may not cancel it. */
+	/** A Viewer and an archived Workspace may not cancel it. */
 	canWrite: boolean;
 }) {
 	const router = useRouter();
@@ -1184,7 +1185,7 @@ function SubagentPanel({
 }: {
 	run?: SubagentTranscript;
 	open: boolean;
-	/** Only the creator or the Project Owner may stop it. */
+	/** Only the creator or the Workspace Owner may stop it. */
 	canWrite: boolean;
 	onClose: () => void;
 }) {

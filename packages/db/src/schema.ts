@@ -28,28 +28,28 @@ const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
 /** Why a Run failed: the User's Spending Limit was used up, or anything else. */
 export type RunFailure = "spending_limit" | "error";
 
-/** A Collaborator's role in a Project. */
-export type ProjectRole = "owner" | "editor" | "viewer";
+/** A Collaborator's role in a Workspace. */
+export type WorkspaceRole = "owner" | "editor" | "viewer";
 
-/** Who a Project Member is: a User, or an Agent the Project added. */
-export type ProjectMemberKind = "user" | "agent";
+/** Who a Workspace Member is: a User, or an Agent the Workspace added. */
+export type WorkspaceMemberKind = "user" | "agent";
 
-/** Projects a User may own until an Admin saves another value. */
-export const DEFAULT_MAX_PROJECTS_PER_USER = 20;
+/** Workspaces a User may own until an Admin saves another value. */
+export const DEFAULT_MAX_WORKSPACES_PER_USER = 20;
 
-/** Collaborators a Project may have, including its Owner, until an Admin saves another value. */
-export const DEFAULT_MAX_COLLABORATORS_PER_PROJECT = 20;
+/** Collaborators a Workspace may have, including its Owner, until an Admin saves another value. */
+export const DEFAULT_MAX_COLLABORATORS_PER_WORKSPACE = 20;
 
 // A durable shared scope: its Conversations and Files, a Brief, and its Collaborators; Admins do not read its content
-export const project = pgTable(
-	"project",
+export const workspace = pgTable(
+	"workspace",
 	{
 		id: uuid("id").primaryKey().defaultRandom(),
 		name: text("name").notNull(),
 		description: text("description").default("").notNull(),
-		// Markdown, injected into a Project Conversation's Run (a later ticket)
+		// Markdown, injected into a Workspace Conversation's Run (a later ticket)
 		brief: text("brief").default("").notNull(),
-		// the last Issue Number handed out in this Project; numbers start at 1 and are never reused
+		// the last Issue Number handed out in this Workspace; numbers start at 1 and are never reused
 		issueCounter: integer("issue_counter").default(0).notNull(),
 		// active: read and write; archived: read only; deleting: a purge is under way
 		state: text("state")
@@ -67,32 +67,32 @@ export const project = pgTable(
 	},
 	(table) => [
 		check(
-			"project_state",
+			"workspace_state",
 			sql`${table.state} in ('active', 'archived', 'deleting')`,
 		),
 		check(
-			"project_name_length",
+			"workspace_name_length",
 			sql`char_length(${table.name}) between 1 and 100`,
 		),
 		check(
-			"project_description_length",
+			"workspace_description_length",
 			sql`char_length(${table.description}) <= 500`,
 		),
-		check("project_brief_length", sql`char_length(${table.brief}) <= 20000`),
+		check("workspace_brief_length", sql`char_length(${table.brief}) <= 20000`),
 	],
 );
 
-// A User or Agent in a Project, with one role; exactly one Owner per Project, and only a User may be Owner
-export const projectMember = pgTable(
-	"project_member",
+// A User or Agent in a Workspace, with one role; exactly one Owner per Workspace, and only a User may be Owner
+export const workspaceMember = pgTable(
+	"workspace_member",
 	{
-		projectId: uuid("project_id")
+		workspaceId: uuid("workspace_id")
 			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
+			.references(() => workspace.id, { onDelete: "cascade" }),
 		// the User's Polaris `sub`, or the Agent Definition's id
-		actorKind: text("actor_kind").$type<ProjectMemberKind>().notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
 		actorId: text("actor_id").notNull(),
-		role: text("role").$type<ProjectRole>().notNull(),
+		role: text("role").$type<WorkspaceRole>().notNull(),
 		// the Sponsor of an Agent Member; null for a User
 		sponsorUserId: text("sponsor_user_id"),
 		createdAt: timestamp("created_at", { withTimezone: true })
@@ -100,202 +100,63 @@ export const projectMember = pgTable(
 			.notNull(),
 	},
 	(table) => [
-		primaryKey({ columns: [table.projectId, table.actorKind, table.actorId] }),
+		primaryKey({
+			columns: [table.workspaceId, table.actorKind, table.actorId],
+		}),
 		check(
-			"project_member_actor_kind",
+			"workspace_member_actor_kind",
 			sql`${table.actorKind} in ('user', 'agent')`,
 		),
 		check(
-			"project_member_role",
+			"workspace_member_role",
 			sql`${table.role} in ('owner', 'editor', 'viewer')`,
 		),
-		// an Agent cannot own a Project
+		// an Agent cannot own a Workspace
 		check(
-			"project_member_owner_is_user",
+			"workspace_member_owner_is_user",
 			sql`${table.role} <> 'owner' or ${table.actorKind} = 'user'`,
 		),
 		// an Agent Member always has a Sponsor; a User Member never has one
 		check(
-			"project_member_agent_sponsor",
+			"workspace_member_agent_sponsor",
 			sql`${table.actorKind} <> 'agent' or ${table.sponsorUserId} is not null`,
 		),
 		check(
-			"project_member_user_sponsor",
+			"workspace_member_user_sponsor",
 			sql`${table.actorKind} <> 'user' or ${table.sponsorUserId} is null`,
 		),
-		uniqueIndex("project_member_one_owner")
-			.on(table.projectId)
+		uniqueIndex("workspace_member_one_owner")
+			.on(table.workspaceId)
 			.where(sql`${table.role} = 'owner'`),
-		// the Projects an Actor takes part in
-		index("project_member_actor_idx").on(
+		// the Workspaces an Actor takes part in
+		index("workspace_member_actor_idx").on(
 			table.actorKind,
 			table.actorId,
-			table.projectId,
+			table.workspaceId,
 		),
 	],
 );
 
-/** A Status's semantics: it starts the work, keeps it moving, finishes it, or drops it. */
-export type IssueStatusType = "todo" | "active" | "done" | "canceled";
+/** An Issue's fixed status: it starts the work, keeps it moving, finishes it, or drops it. */
+export type IssueStatus = "todo" | "doing" | "done" | "canceled";
 
-/** An Issue's priority. */
-export type IssuePriority = "low" | "normal" | "high" | "urgent";
-
-/** The controlled types a Project-defined Field may have. */
-export type FieldType =
-	| "text"
-	| "number"
-	| "select"
-	| "multi_select"
-	| "date"
-	| "person"
-	| "url"
-	| "checkbox";
-
-/** A select / multi_select Field's choice. */
-export type FieldOption = { id: string; label: string; color?: string };
-
-// A Project's Issue Statuses, managed by the Project itself
-export const issueStatus = pgTable(
-	"issue_status",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
-			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
-		name: text("name").notNull(),
-		type: text("type").$type<IssueStatusType>().notNull(),
-		position: integer("position").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		unique().on(table.projectId, table.name),
-		check(
-			"issue_status_type",
-			sql`${table.type} in ('todo', 'active', 'done', 'canceled')`,
-		),
-		check(
-			"issue_status_name_length",
-			sql`char_length(${table.name}) between 1 and 50`,
-		),
-		index("issue_status_project_idx").on(table.projectId, table.position),
-	],
-);
-
-// A Project's Issue Types; its default decides the Type of a new Issue
-export const issueType = pgTable(
-	"issue_type",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
-			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
-		name: text("name").notNull(),
-		icon: text("icon"),
-		color: text("color"),
-		position: integer("position").notNull(),
-		isDefault: boolean("is_default").default(false).notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		unique().on(table.projectId, table.name),
-		check(
-			"issue_type_name_length",
-			sql`char_length(${table.name}) between 1 and 50`,
-		),
-		uniqueIndex("issue_type_one_default")
-			.on(table.projectId)
-			.where(sql`${table.isDefault}`),
-	],
-);
-
-// A Project-level custom Field; `key` is the stable slug API and Agent calls use
-export const fieldDefinition = pgTable(
-	"field_definition",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
-			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
-		key: text("key").notNull(),
-		name: text("name").notNull(),
-		type: text("type").$type<FieldType>().notNull(),
-		options: jsonb("options").$type<FieldOption[]>().default([]).notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		unique().on(table.projectId, table.key),
-		check(
-			"field_definition_type",
-			sql`${table.type} in ('text', 'number', 'select', 'multi_select', 'date', 'person', 'url', 'checkbox')`,
-		),
-		check(
-			"field_definition_key_length",
-			sql`char_length(${table.key}) between 1 and 40`,
-		),
-		check(
-			"field_definition_name_length",
-			sql`char_length(${table.name}) between 1 and 80`,
-		),
-		index("field_definition_project_idx").on(table.projectId, table.name),
-	],
-);
-
-// Which Fields an Issue Type shows, which of them are required, and in what order
-export const issueTypeField = pgTable(
-	"issue_type_field",
-	{
-		issueTypeId: uuid("issue_type_id")
-			.notNull()
-			.references(() => issueType.id, { onDelete: "cascade" }),
-		fieldId: uuid("field_id")
-			.notNull()
-			.references(() => fieldDefinition.id, { onDelete: "cascade" }),
-		required: boolean("required").default(false).notNull(),
-		position: integer("position").default(0).notNull(),
-	},
-	(table) => [primaryKey({ columns: [table.issueTypeId, table.fieldId] })],
-);
-
-// A token of work in a Project; its Type decides which custom Fields apply
+// A token of work in a Workspace
 export const issue = pgTable(
 	"issue",
 	{
 		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
+		workspaceId: uuid("workspace_id")
 			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
-		// immutable, unique within its Project, shown as #N; never reused after deletion
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		// immutable, unique within its Workspace, shown as #N; never reused after deletion
 		number: integer("number").notNull(),
-		// the Parent Issue in the same Project; deleting it unparents its direct children
-		parentId: uuid("parent_id").references((): AnyPgColumn => issue.id, {
-			onDelete: "set null",
-		}),
-		// the optional human Lead: a User Member of the Project, not a permission; null when none
-		leadUserId: text("lead_user_id"),
-		// no cascade: a Type in use cannot be deleted
-		typeId: uuid("type_id")
-			.notNull()
-			.references(() => issueType.id),
 		title: text("title").notNull(),
 		body: text("body").default("").notNull(),
-		// no cascade: a Status in use cannot be deleted
-		statusId: uuid("status_id")
-			.notNull()
-			.references(() => issueStatus.id),
-		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
-		createdById: text("created_by_id").notNull(),
-		priority: text("priority")
-			.$type<IssuePriority>()
-			.default("normal")
+		status: text("status").$type<IssueStatus>().default("todo").notNull(),
+		createdByKind: text("created_by_kind")
+			.$type<WorkspaceMemberKind>()
 			.notNull(),
-		dueAt: timestamp("due_at", { withTimezone: true }),
+		createdById: text("created_by_id").notNull(),
 		createdAt: timestamp("created_at", { withTimezone: true })
 			.defaultNow()
 			.notNull(),
@@ -304,33 +165,25 @@ export const issue = pgTable(
 			.notNull(),
 	},
 	(table) => [
-		unique().on(table.projectId, table.number),
+		unique().on(table.workspaceId, table.number),
 		check(
 			"issue_created_by_kind",
 			sql`${table.createdByKind} in ('user', 'agent')`,
 		),
 		check(
-			"issue_priority",
-			sql`${table.priority} in ('low', 'normal', 'high', 'urgent')`,
+			"issue_status",
+			sql`${table.status} in ('todo', 'doing', 'done', 'canceled')`,
 		),
 		check(
 			"issue_title_length",
 			sql`char_length(${table.title}) between 1 and 200`,
 		),
 		check("issue_body_length", sql`char_length(${table.body}) <= 20000`),
-		check("issue_parent_not_self", sql`${table.parentId} <> ${table.id}`),
-		index("issue_parent_idx").on(table.projectId, table.parentId),
-		index("issue_lead_idx").on(table.projectId, table.leadUserId),
-		index("issue_project_idx").on(
-			table.projectId,
-			table.statusId,
+		index("issue_workspace_idx").on(
+			table.workspaceId,
+			table.status,
 			table.updatedAt.desc(),
 			table.id.desc(),
-		),
-		index("issue_type_idx").on(
-			table.projectId,
-			table.typeId,
-			table.updatedAt.desc(),
 		),
 		index("issue_creator_idx").on(
 			table.createdByKind,
@@ -347,9 +200,9 @@ export const issueParticipant = pgTable(
 		issueId: uuid("issue_id")
 			.notNull()
 			.references(() => issue.id, { onDelete: "cascade" }),
-		actorKind: text("actor_kind").$type<ProjectMemberKind>().notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
 		actorId: text("actor_id").notNull(),
-		addedByKind: text("added_by_kind").$type<ProjectMemberKind>().notNull(),
+		addedByKind: text("added_by_kind").$type<WorkspaceMemberKind>().notNull(),
 		addedById: text("added_by_id").notNull(),
 		createdAt: timestamp("created_at", { withTimezone: true })
 			.defaultNow()
@@ -373,69 +226,6 @@ export const issueParticipant = pgTable(
 	],
 );
 
-/** How an Issue Relation is stored: `blocks` is directed blocker -> blocked; `related` is symmetric. */
-export type IssueRelationKind = "blocks" | "related";
-
-// A display-only relation between two Issues of the same Project
-export const issueRelation = pgTable(
-	"issue_relation",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
-			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
-		issueId: uuid("issue_id")
-			.notNull()
-			.references(() => issue.id, { onDelete: "cascade" }),
-		relatedIssueId: uuid("related_issue_id")
-			.notNull()
-			.references(() => issue.id, { onDelete: "cascade" }),
-		kind: text("kind").$type<IssueRelationKind>().notNull(),
-		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
-		createdById: text("created_by_id").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		check("issue_relation_kind", sql`${table.kind} in ('blocks', 'related')`),
-		check(
-			"issue_relation_not_self",
-			sql`${table.issueId} <> ${table.relatedIssueId}`,
-		),
-		check(
-			"issue_relation_related_order",
-			sql`${table.kind} <> 'related' or ${table.issueId} < ${table.relatedIssueId}`,
-		),
-		check(
-			"issue_relation_created_by_kind",
-			sql`${table.createdByKind} in ('user', 'agent')`,
-		),
-		uniqueIndex("issue_relation_pair_unique").on(
-			table.projectId,
-			sql`least(${table.issueId}, ${table.relatedIssueId})`,
-			sql`greatest(${table.issueId}, ${table.relatedIssueId})`,
-		),
-		index("issue_relation_issue_idx").on(table.issueId),
-		index("issue_relation_related_issue_idx").on(table.relatedIssueId),
-	],
-);
-
-// A custom Field's value on an Issue; the service allows only Fields its Type shows
-export const issueFieldValue = pgTable(
-	"issue_field_value",
-	{
-		issueId: uuid("issue_id")
-			.notNull()
-			.references(() => issue.id, { onDelete: "cascade" }),
-		fieldId: uuid("field_id")
-			.notNull()
-			.references(() => fieldDefinition.id, { onDelete: "cascade" }),
-		value: jsonb("value").notNull(),
-	},
-	(table) => [primaryKey({ columns: [table.issueId, table.fieldId] })],
-);
-
 /** Why a User was put in their Inbox. */
 export type AttentionReason =
 	| "mention"
@@ -444,17 +234,13 @@ export type AttentionReason =
 	| "question"
 	| "run_failed";
 
-/** What a Project Event records. */
-export type ProjectEventKind =
+/** What a Workspace Event records. */
+export type WorkspaceEventKind =
 	| "issue_created"
 	| "issue_deleted"
 	| "status_changed"
-	| "issue_lead_changed"
 	| "issue_participant_added"
 	| "issue_participant_removed"
-	| "issue_parent_changed"
-	| "issue_relation_added"
-	| "issue_relation_removed"
 	| "link_added"
 	| "link_removed"
 	| "run_started"
@@ -462,22 +248,13 @@ export type ProjectEventKind =
 	| "member_added"
 	| "member_removed"
 	| "member_role_changed"
-	| "project_update_posted"
-	| "project_update_edited"
-	| "project_update_deleted"
 	| "agent_config_changed";
 
-/** How a Project Update says the Project is doing. */
-export type ProjectUpdateHealth = "on_track" | "at_risk" | "off_track";
-
-/** How a Project Agent Member should approach actions in Runs within this Project; guidance only. */
-export type ProjectAgentRunMode =
+/** How a Workspace Agent Member should approach actions in Runs within this Workspace; guidance only. */
+export type WorkspaceAgentRunMode =
 	| "plan_first"
 	| "ask_sensitive"
 	| "auto_until_review";
-
-/** Who a saved Issue view is for: everyone in the Project, or just its owner. */
-export type ProjectViewScope = "shared" | "personal";
 
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
@@ -486,10 +263,10 @@ export const conversation = pgTable(
 		id: uuid("id").primaryKey().defaultRandom(),
 		// the owner's Polaris `sub`; Polaris owns the User pool, so there is no local user table
 		userId: text("user_id").notNull(),
-		// the User whose latest message started the Run, in a shared Project Conversation; null for a personal one. No foreign key
+		// the User whose latest message started the Run, in a shared Workspace Conversation; null for a personal one. No foreign key
 		actorId: text("actor_id"),
-		// the Project it belongs to, fixed when it starts; null for a personal Conversation. A Subagent copies its parent's
-		projectId: uuid("project_id").references(() => project.id, {
+		// the Workspace it belongs to, fixed when it starts; null for a personal Conversation. A Subagent copies its parent's
+		workspaceId: uuid("workspace_id").references(() => workspace.id, {
 			onDelete: "cascade",
 		}),
 		// the Issue whose hidden comment feed this top-level Conversation is; deleted with the Issue
@@ -554,16 +331,16 @@ export const conversation = pgTable(
 		index("conversation_userId_idx").on(table.userId),
 		index("conversation_scheduledTaskId_idx").on(table.scheduledTaskId),
 		index("conversation_rootId_idx").on(table.rootId),
-		// a Project's top-level list, newest first; Subagents and Firings stay under their parent
-		index("conversation_project_idx")
-			.on(table.projectId, table.updatedAt.desc(), table.id.desc())
+		// a Workspace's top-level list, newest first; Subagents and Firings stay under their parent
+		index("conversation_workspace_idx")
+			.on(table.workspaceId, table.updatedAt.desc(), table.id.desc())
 			.where(
 				sql`${table.parentId} is null and ${table.scheduledTaskId} is null`,
 			),
-		// an Issue's hidden Conversation is a Project Conversation
+		// an Issue's hidden Conversation is a Workspace Conversation
 		check(
-			"conversation_issue_needs_project",
-			sql`${table.issueId} is null or ${table.projectId} is not null`,
+			"conversation_issue_needs_workspace",
+			sql`${table.issueId} is null or ${table.workspaceId} is not null`,
 		),
 		// an Issue's comment Conversation, newest first
 		index("conversation_issue_idx")
@@ -664,7 +441,7 @@ export const message = pgTable(
 			.notNull()
 			.references(() => conversation.id, { onDelete: "cascade" }),
 		// who wrote it; null on messages from before authorship was recorded
-		authorKind: text("author_kind").$type<ProjectMemberKind>(),
+		authorKind: text("author_kind").$type<WorkspaceMemberKind>(),
 		authorId: text("author_id"),
 		// pi's UserMessage / AssistantMessage as-is, including DeepSeek reasoning_content (thinkingSignature)
 		message: jsonb("message").notNull(),
@@ -703,7 +480,7 @@ export const messageMention = pgTable(
 		messageId: bigint("message_id", { mode: "number" })
 			.notNull()
 			.references(() => message.id, { onDelete: "cascade" }),
-		actorKind: text("actor_kind").$type<ProjectMemberKind>().notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
 		actorId: text("actor_id").notNull(),
 	},
 	(table) => [
@@ -720,7 +497,7 @@ export const messageMention = pgTable(
 	],
 );
 
-// An Issue or Project File a private Project Conversation's message references; the Run injects the content
+// An Issue or Workspace File a private Workspace Conversation's message references; the Run injects the content
 export const messageReference = pgTable(
 	"message_reference",
 	{
@@ -748,15 +525,17 @@ export const link = pgTable(
 	"link",
 	{
 		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
+		workspaceId: uuid("workspace_id")
 			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
+			.references(() => workspace.id, { onDelete: "cascade" }),
 		subjectKind: text("subject_kind").$type<"issue">().notNull(),
 		// the Issue's id; no foreign key, since it is the service that checks it
 		subjectId: uuid("subject_id").notNull(),
 		url: text("url").notNull(),
 		title: text("title").default("").notNull(),
-		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
+		createdByKind: text("created_by_kind")
+			.$type<WorkspaceMemberKind>()
+			.notNull(),
 		createdById: text("created_by_id").notNull(),
 		createdAt: timestamp("created_at", { withTimezone: true })
 			.defaultNow()
@@ -774,7 +553,7 @@ export const link = pgTable(
 			table.subjectId,
 			table.createdAt.desc(),
 		),
-		index("link_project_idx").on(table.projectId, table.createdAt.desc()),
+		index("link_workspace_idx").on(table.workspaceId, table.createdAt.desc()),
 	],
 );
 
@@ -785,7 +564,7 @@ export const attention = pgTable(
 		id: uuid("id").primaryKey().defaultRandom(),
 		// the recipient's Polaris `sub`
 		userId: text("user_id").notNull(),
-		projectId: uuid("project_id").references(() => project.id, {
+		workspaceId: uuid("workspace_id").references(() => workspace.id, {
 			onDelete: "cascade",
 		}),
 		reason: text("reason").$type<AttentionReason>().notNull(),
@@ -800,7 +579,7 @@ export const attention = pgTable(
 			{ onDelete: "cascade" },
 		),
 		actorKind: text("actor_kind")
-			.$type<ProjectMemberKind | "system">()
+			.$type<WorkspaceMemberKind | "system">()
 			.notNull(),
 		actorId: text("actor_id").notNull(),
 		readAt: timestamp("read_at", { withTimezone: true }),
@@ -826,8 +605,8 @@ export const attention = pgTable(
 			table.readAt,
 			table.createdAt.desc(),
 		),
-		index("attention_project_idx").on(
-			table.projectId,
+		index("attention_workspace_idx").on(
+			table.workspaceId,
 			table.userId,
 			table.readAt,
 		),
@@ -835,21 +614,21 @@ export const attention = pgTable(
 	],
 );
 
-// A Project's append-only Activity log; messages are not Events
-export const projectEvent = pgTable(
-	"project_event",
+// A Workspace's append-only Activity log; messages are not Events
+export const workspaceEvent = pgTable(
+	"workspace_event",
 	{
 		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
+		workspaceId: uuid("workspace_id")
 			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
+			.references(() => workspace.id, { onDelete: "cascade" }),
 		actorKind: text("actor_kind")
-			.$type<ProjectMemberKind | "system">()
+			.$type<WorkspaceMemberKind | "system">()
 			.notNull(),
 		actorId: text("actor_id").notNull(),
-		kind: text("kind").$type<ProjectEventKind>().notNull(),
+		kind: text("kind").$type<WorkspaceEventKind>().notNull(),
 		subjectKind: text("subject_kind")
-			.$type<"issue" | "link" | "member" | "project_update">()
+			.$type<"issue" | "link" | "member">()
 			.notNull(),
 		subjectId: text("subject_id").notNull(),
 		payload: jsonb("payload").default({}).notNull(),
@@ -859,33 +638,30 @@ export const projectEvent = pgTable(
 	},
 	(table) => [
 		check(
-			"project_event_actor_kind",
+			"workspace_event_actor_kind",
 			sql`${table.actorKind} in ('user', 'agent', 'system')`,
 		),
 		check(
-			"project_event_kind",
+			"workspace_event_kind",
 			sql`${table.kind} in (
-				'issue_created', 'issue_deleted', 'status_changed', 'issue_lead_changed',
+				'issue_created', 'issue_deleted', 'status_changed',
 				'issue_participant_added', 'issue_participant_removed',
-				'issue_parent_changed',
-				'issue_relation_added', 'issue_relation_removed',
 				'link_added', 'link_removed',
 				'run_started', 'run_ended',
 				'member_added', 'member_removed', 'member_role_changed',
-				'project_update_posted', 'project_update_edited', 'project_update_deleted',
 				'agent_config_changed'
 			)`,
 		),
 		check(
-			"project_event_subject_kind",
-			sql`${table.subjectKind} in ('issue', 'link', 'member', 'project_update')`,
+			"workspace_event_subject_kind",
+			sql`${table.subjectKind} in ('issue', 'link', 'member')`,
 		),
-		index("project_event_project_idx").on(
-			table.projectId,
+		index("workspace_event_workspace_idx").on(
+			table.workspaceId,
 			table.createdAt,
 			table.id,
 		),
-		index("project_event_subject_idx").on(
+		index("workspace_event_subject_idx").on(
 			table.subjectKind,
 			table.subjectId,
 			table.createdAt,
@@ -893,52 +669,17 @@ export const projectEvent = pgTable(
 	],
 );
 
-// A Project's status update: health and Markdown, editable and deletable by its creator; separate from an Issue's Status
-export const projectUpdate = pgTable(
-	"project_update",
+// One Agent Member's configuration inside a Workspace: guidance, runMode and an optional Skill subset
+export const workspaceAgentConfig = pgTable(
+	"workspace_agent_config",
 	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
+		workspaceId: uuid("workspace_id")
 			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
-		authorUserId: text("author_user_id").notNull(),
-		health: text("health").$type<ProjectUpdateHealth>().notNull(),
-		body: text("body").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-		updatedAt: timestamp("updated_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		check(
-			"project_update_health",
-			sql`${table.health} in ('on_track', 'at_risk', 'off_track')`,
-		),
-		check(
-			"project_update_body_length",
-			sql`char_length(${table.body}) <= 20000`,
-		),
-		index("project_update_project_idx").on(
-			table.projectId,
-			table.createdAt.desc(),
-			table.id.desc(),
-		),
-	],
-);
-
-// One Agent Member's configuration inside a Project: guidance, runMode and an optional Skill subset
-export const projectAgentConfig = pgTable(
-	"project_agent_config",
-	{
-		projectId: uuid("project_id")
-			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
+			.references(() => workspace.id, { onDelete: "cascade" }),
 		agentId: text("agent_id").notNull(),
 		guidance: text("guidance").default("").notNull(),
 		runMode: text("run_mode")
-			.$type<ProjectAgentRunMode>()
+			.$type<WorkspaceAgentRunMode>()
 			.default("ask_sensitive")
 			.notNull(),
 		// null: inherit every Skill the Agent Definition allows
@@ -949,130 +690,18 @@ export const projectAgentConfig = pgTable(
 			.notNull(),
 	},
 	(table) => [
-		primaryKey({ columns: [table.projectId, table.agentId] }),
+		primaryKey({ columns: [table.workspaceId, table.agentId] }),
 		check(
-			"project_agent_config_guidance_length",
+			"workspace_agent_config_guidance_length",
 			sql`char_length(${table.guidance}) <= 20000`,
 		),
 		check(
-			"project_agent_config_run_mode",
+			"workspace_agent_config_run_mode",
 			sql`${table.runMode} in ('plan_first', 'ask_sensitive', 'auto_until_review')`,
 		),
 		check(
-			"project_agent_config_allowed_skill_ids",
+			"workspace_agent_config_allowed_skill_ids",
 			sql`${table.allowedSkillIds} is null or jsonb_typeof(${table.allowedSkillIds}) = 'array'`,
-		),
-	],
-);
-
-// A named saved view of a Project's Issues: shared with every Member or personal to its owner
-export const projectView = pgTable(
-	"project_view",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
-			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
-		name: text("name").notNull(),
-		scope: text("scope").$type<ProjectViewScope>().notNull(),
-		// the owner of a personal view; null for a shared one
-		ownerUserId: text("owner_user_id"),
-		config: jsonb("config").$type<Record<string, unknown>>().notNull(),
-		position: integer("position").default(0).notNull(),
-		isDefault: boolean("is_default").default(false).notNull(),
-		createdByUserId: text("created_by_user_id").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-		updatedAt: timestamp("updated_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		check(
-			"project_view_name_length",
-			sql`char_length(${table.name}) between 1 and 60`,
-		),
-		check("project_view_scope", sql`${table.scope} in ('shared', 'personal')`),
-		check(
-			"project_view_owner",
-			sql`(${table.scope} = 'personal' and ${table.ownerUserId} is not null) or (${table.scope} = 'shared' and ${table.ownerUserId} is null)`,
-		),
-		check(
-			"project_view_config_object",
-			sql`jsonb_typeof(${table.config}) = 'object'`,
-		),
-		// at most one default per Project for shared views, and one per User for personal ones
-		uniqueIndex("project_view_one_default")
-			.on(table.projectId, table.scope, sql`coalesce(${table.ownerUserId}, '')`)
-			.where(sql`${table.isDefault}`),
-		index("project_view_project_idx").on(
-			table.projectId,
-			table.scope,
-			table.ownerUserId,
-			table.position,
-		),
-	],
-);
-
-// A Project-defined prefill for new Issues: default Type, Status, priority, Field values and body
-export const issueTemplate = pgTable(
-	"issue_template",
-	{
-		id: uuid("id").primaryKey().defaultRandom(),
-		projectId: uuid("project_id")
-			.notNull()
-			.references(() => project.id, { onDelete: "cascade" }),
-		name: text("name").notNull(),
-		// a deleted Type or Status clears the template's reference rather than deleting the template
-		typeId: uuid("type_id").references(() => issueType.id, {
-			onDelete: "set null",
-		}),
-		statusId: uuid("status_id").references(() => issueStatus.id, {
-			onDelete: "set null",
-		}),
-		priority: text("priority").$type<IssuePriority>(),
-		// Field defaults keyed by Field key; keys of deleted Fields are ignored on apply
-		fieldValues: jsonb("field_values")
-			.$type<Record<string, unknown>>()
-			.default({})
-			.notNull(),
-		body: text("body").default("").notNull(),
-		position: integer("position").default(0).notNull(),
-		createdByKind: text("created_by_kind").$type<ProjectMemberKind>().notNull(),
-		createdById: text("created_by_id").notNull(),
-		createdAt: timestamp("created_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-		updatedAt: timestamp("updated_at", { withTimezone: true })
-			.defaultNow()
-			.notNull(),
-	},
-	(table) => [
-		check(
-			"issue_template_name_length",
-			sql`char_length(${table.name}) between 1 and 60`,
-		),
-		check(
-			"issue_template_priority",
-			sql`${table.priority} is null or ${table.priority} in ('low', 'normal', 'high', 'urgent')`,
-		),
-		check(
-			"issue_template_body_length",
-			sql`char_length(${table.body}) <= 20000`,
-		),
-		check(
-			"issue_template_field_values_object",
-			sql`jsonb_typeof(${table.fieldValues}) = 'object'`,
-		),
-		check(
-			"issue_template_created_by_kind",
-			sql`${table.createdByKind} in ('user', 'agent')`,
-		),
-		index("issue_template_project_idx").on(
-			table.projectId,
-			table.position,
-			table.createdAt,
 		),
 	],
 );
@@ -1115,8 +744,8 @@ export const libraryFile = pgTable(
 		id: uuid("id").primaryKey().defaultRandom(),
 		// the owner's Polaris `sub`, as a Conversation's
 		userId: text("user_id").notNull(),
-		// the Project it belongs to, fixed when it enters it; null for a personal File
-		projectId: uuid("project_id").references(() => project.id, {
+		// the Workspace it belongs to, fixed when it enters it; null for a personal File
+		workspaceId: uuid("workspace_id").references(() => workspace.id, {
 			onDelete: "cascade",
 		}),
 		// as uploaded; not unique within a User
@@ -1174,9 +803,9 @@ export const libraryFile = pgTable(
 			.where(sql`${table.scope} in ('pending', 'conversation')`),
 		// the pending sweep
 		index("library_file_scope_created_idx").on(table.scope, table.createdAt),
-		// a Project's Library, newest first
-		index("library_file_project_library_idx")
-			.on(table.projectId, table.createdAt.desc(), table.id.desc())
+		// a Workspace's Library, newest first
+		index("library_file_workspace_library_idx")
+			.on(table.workspaceId, table.createdAt.desc(), table.id.desc())
 			.where(sql`${table.scope} = 'library'`),
 	],
 );
@@ -1464,15 +1093,15 @@ export const limits = pgTable(
 		compactionKeepRecentTokens: integer("compaction_keep_recent_tokens")
 			.default(20000)
 			.notNull(),
-		// Projects a User may own; Collaborators may be this many, including the Owner
-		maxProjectsPerUser: integer("max_projects_per_user")
-			.default(DEFAULT_MAX_PROJECTS_PER_USER)
+		// Workspaces a User may own; Collaborators may be this many, including the Owner
+		maxWorkspacesPerUser: integer("max_workspaces_per_user")
+			.default(DEFAULT_MAX_WORKSPACES_PER_USER)
 			.notNull(),
-		maxCollaboratorsPerProject: integer("max_collaborators_per_project")
-			.default(DEFAULT_MAX_COLLABORATORS_PER_PROJECT)
+		maxCollaboratorsPerWorkspace: integer("max_collaborators_per_workspace")
+			.default(DEFAULT_MAX_COLLABORATORS_PER_WORKSPACE)
 			.notNull(),
-		// Issues a Project may hold, done and canceled included
-		maxIssuesPerProject: integer("max_issues_per_project")
+		// Issues a Workspace may hold, done and canceled included
+		maxIssuesPerWorkspace: integer("max_issues_per_workspace")
 			.default(500)
 			.notNull(),
 	},
@@ -1797,8 +1426,8 @@ export const usage = pgTable(
 		modelId: text("model_id").notNull(),
 		// the top-level Conversation; no foreign key, so deleting the Conversation keeps its Usage
 		conversationId: uuid("conversation_id").notNull(),
-		// the Project the Run worked in; no foreign key, so its Usage outlives it; null for personal Runs
-		projectId: uuid("project_id"),
+		// the Workspace the Run worked in; no foreign key, so its Usage outlives it; null for personal Runs
+		workspaceId: uuid("workspace_id"),
 		// the Issue the Run's context held; no foreign key, so its Usage outlives it
 		issueId: uuid("issue_id"),
 		purpose: text("purpose").$type<UsagePurpose>().notNull(),
@@ -1814,7 +1443,7 @@ export const usage = pgTable(
 	},
 	(table) => [
 		index().on(table.userId, table.createdAt),
-		index("usage_project_idx").on(table.projectId, table.createdAt),
+		index("usage_workspace_idx").on(table.workspaceId, table.createdAt),
 	],
 );
 

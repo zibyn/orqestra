@@ -17,7 +17,7 @@ import {
 /**
  * A Usage summary's query: the range [from, to); the dimension to group by; and filters to drill down:
  * `user` a User's id, `agent` an Agent's id, or empty for the general worker, `model` a Model's `provider/id`,
- * `project` a Project's id.
+ * `workspace` a Workspace's id.
  */
 export type UsageQuery = {
 	from: Date;
@@ -26,7 +26,7 @@ export type UsageQuery = {
 	user?: string;
 	agent?: string;
 	model?: string;
-	project?: string;
+	workspace?: string;
 };
 
 const totals = {
@@ -57,7 +57,7 @@ export async function summarizeUsage(q: UsageQuery) {
 		q.model === undefined
 			? undefined
 			: sql`${usage.provider} || '/' || ${usage.modelId} = ${q.model}`,
-		q.project === undefined ? undefined : eq(usage.projectId, q.project),
+		q.workspace === undefined ? undefined : eq(usage.workspaceId, q.workspace),
 	];
 	const where = and(...filters);
 

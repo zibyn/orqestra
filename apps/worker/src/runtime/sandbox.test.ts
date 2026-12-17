@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { Turn } from "@orqestra/conversations";
+import type { RunHandle, Turn } from "@orqestra/conversations";
 import { memoryRun } from "@orqestra/conversations/testing";
 import type { SandboxClient } from "@orqestra/integrations";
 import { memoryOrrery } from "@orqestra/integrations/testing";
@@ -17,7 +17,59 @@ import {
 	fakeAuthorizationServer,
 	memoryConnections,
 } from "@orqestra/mcp/testing";
-import { sandboxTools } from "./sandbox.ts";
+import { sandboxTools, workdir } from "./sandbox.ts";
+
+describe("workdir", () => {
+	const issue = { number: 7 } as RunHandle["issue"];
+	it("starts an Issue Run in the Issue's directory and its Subagents under it", () => {
+		expect(workdir({ isSubagent: false, conversationId: "c1", issue })).toBe(
+			"/workspace/issues/7",
+		);
+		expect(workdir({ isSubagent: true, conversationId: "c2", issue })).toBe(
+			"/workspace/issues/7/subagents/c2",
+		);
+	});
+	it("keeps non-Issue Conversations at the Workspace root", () => {
+		expect(workdir({ isSubagent: false, conversationId: "c1" })).toBe(
+			"/workspace",
+		);
+		expect(workdir({ isSubagent: true, conversationId: "c2" })).toBe(
+			"/workspace/subagents/c2",
+		);
+	});
+});
+
+describe("bash in a Workspace Issue", () => {
+	it("starts in the Issue's directory, and a Subagent under it", async () => {
+		const o = memoryOrrery();
+		const run = (isSubagent: boolean) => {
+			const m = memoryRun({
+				transcript: { messages: [] },
+				turn: {} as Turn,
+				orrery: o.client,
+				isSubagent,
+			});
+			Object.assign(m.run, {
+				issue: { number: 3 } as RunHandle["issue"],
+			});
+			return m.run;
+		};
+		const bashOf = (runHandle: RunHandle) =>
+			sandboxTools(runHandle, [], { mcpServers: {} }).find(
+				(t) => t.name === "bash",
+			) as AgentTool;
+
+		await bashOf(run(false)).execute("1", { command: "pwd" });
+		await bashOf(run(true)).execute("2", { command: "pwd" });
+
+		expect(o.execs.at(-2)?.argv.at(-1)).toBe(
+			"mkdir -p '/workspace/issues/3' && cd '/workspace/issues/3' || exit 1; pwd",
+		);
+		expect(o.execs.at(-1)?.argv.at(-1)).toBe(
+			"mkdir -p '/workspace/issues/3/subagents/memory' && cd '/workspace/issues/3/subagents/memory' || exit 1; pwd",
+		);
+	});
+});
 
 // bash in a Sandbox kept in memory, signed in to a Git Host whose authorization server answers as GitHub's does for a GitHub App
 let servers = 0;

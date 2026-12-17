@@ -38,9 +38,9 @@ importers:
       '@orqestra/models':
         specifier: workspace:*
         version: link:../../packages/models
-      '@orqestra/projects':
+      '@orqestra/workspaces':
         specifier: workspace:*
-        version: link:../../packages/projects
+        version: link:../../packages/workspaces
       '@orqestra/skills':
         specifier: workspace:*
         version: link:../../packages/skills
@@ -304,9 +304,9 @@ importers:
       '@orqestra/models':
         specifier: workspace:*
         version: link:../../packages/models
-      '@orqestra/projects':
+      '@orqestra/workspaces':
         specifier: workspace:*
-        version: link:../../packages/projects
+        version: link:../../packages/workspaces
       '@orqestra/skills':
         specifier: workspace:*
         version: link:../../packages/skills
@@ -387,9 +387,9 @@ importers:
       '@orqestra/models':
         specifier: workspace:*
         version: link:../models
-      '@orqestra/projects':
+      '@orqestra/workspaces':
         specifier: workspace:*
-        version: link:../projects
+        version: link:../workspaces
       '@orqestra/skills':
         specifier: workspace:*
         version: link:../skills
@@ -616,7 +616,7 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
-  packages/projects:
+  packages/workspaces:
     dependencies:
       '@orqestra/db':
         specifier: workspace:*

@@ -56,7 +56,7 @@ const filesApi = () => api().api.files;
 
 type OriginFilter = "all" | FileOrigin;
 type KindFilter = "all" | FileKind;
-type ProjectOption = {
+type WorkspaceOption = {
 	id: string;
 	name: string;
 	role: "owner" | "editor" | "viewer";
@@ -64,39 +64,40 @@ type ProjectOption = {
 };
 
 /**
- * A Library's Files, searched, filtered, previewed, downloaded and deleted: a Project's, or the User's personal one
- * which may be narrowed to a Project. Renders no page header, so a page or a Project tab places it itself.
+ * A Library's Files, searched, filtered, previewed, downloaded and deleted: a Workspace's, or the User's personal one
+ * which may be narrowed to a Workspace. Renders no page header, so a page or a Workspace tab places it itself.
  */
 export function LibraryFiles({
-	projectId: fixedProjectId,
-	projects,
+	workspaceId: fixedWorkspaceId,
+	workspaces,
 	canDelete = true,
 }: {
-	/** The Project whose Library this is; omitted for the personal one. */
-	projectId?: string;
-	/** The Projects the User takes part in, offered to filter the personal Library by. */
-	projects?: ProjectOption[];
-	/** Whether the User may delete a File here; a Viewer of a Project may not. */
+	/** The Workspace whose Library this is; omitted for the personal one. */
+	workspaceId?: string;
+	/** The Workspaces the User takes part in, offered to filter the personal Library by. */
+	workspaces?: WorkspaceOption[];
+	/** Whether the User may delete a File here; a Viewer of a Workspace may not. */
 	canDelete?: boolean;
 }) {
 	const [search, setSearch] = useState("");
 	const [q, setQ] = useState("");
 	const [origin, setOrigin] = useState<OriginFilter>("all");
 	const [kind, setKind] = useState<KindFilter>("all");
-	const [project, setProject] = useState<string>("all");
+	const [workspace, setWorkspace] = useState<string>("all");
 	const [reload, setReload] = useState(0);
 	const [actionError, setActionError] = useState("");
 	const [busy, setBusy] = useState<string>();
 	const [deleteTarget, setDeleteTarget] = useState<LibraryFile>();
 	const sheet = useSheet<LibraryFile>();
 
-	// a Project's tab or the personal Library, or the personal one narrowed to a Project
-	const projectId = fixedProjectId ?? (project === "all" ? undefined : project);
-	const pickable = !fixedProjectId && !!projects?.length;
-	// deleting is an Owner's or Editor's of an active Project; a narrowed personal Library follows the Project
-	const selected = fixedProjectId
+	// a Workspace's tab or the personal Library, or the personal one narrowed to a Workspace
+	const workspaceId =
+		fixedWorkspaceId ?? (workspace === "all" ? undefined : workspace);
+	const pickable = !fixedWorkspaceId && !!workspaces?.length;
+	// deleting is an Owner's or Editor's of an active Workspace; a narrowed personal Library follows the Workspace
+	const selected = fixedWorkspaceId
 		? undefined
-		: projects?.find((p) => p.id === project);
+		: workspaces?.find((p) => p.id === workspace);
 	const canDeleteFiles = selected
 		? selected.state === "active" && selected.role !== "viewer"
 		: canDelete;
@@ -114,12 +115,12 @@ export function LibraryFiles({
 		q: q || undefined,
 		origin: origin === "all" ? undefined : origin,
 		kind: kind === "all" ? undefined : kind,
-		projectId,
+		workspaceId,
 	});
 
 	// the first page again whenever the search or a filter changes, or a File was deleted
 	const filesQuery = useInfiniteQuery({
-		queryKey: ["library-files", q, origin, kind, projectId, reload],
+		queryKey: ["library-files", q, origin, kind, workspaceId, reload],
 		initialPageParam: undefined as string | undefined,
 		queryFn: ({ pageParam, signal }) =>
 			ok(
@@ -163,13 +164,13 @@ export function LibraryFiles({
 			{ value: "all", label: m.library_kind_all() },
 			...kinds.map((k) => ({ value: k, label: kindLabel(k) })),
 		],
-		project: [
-			{ value: "all", label: m.library_project_all() },
-			...(projects ?? []).map((p) => ({ value: p.id, label: p.name })),
+		workspace: [
+			{ value: "all", label: m.library_workspace_all() },
+			...(workspaces ?? []).map((p) => ({ value: p.id, label: p.name })),
 		],
 	};
 	const narrowed = !!q || origin !== "all" || kind !== "all";
-	const inProject = !!projectId;
+	const inWorkspace = !!workspaceId;
 
 	return (
 		<>
@@ -185,20 +186,20 @@ export function LibraryFiles({
 				/>
 				{pickable && (
 					<Select
-						items={filter.project}
-						value={project}
+						items={filter.workspace}
+						value={workspace}
 						onValueChange={(v) => {
 							if (!v) return;
-							setProject(v);
+							setWorkspace(v);
 							setActionError("");
 						}}
 					>
-						<SelectTrigger aria-label={m.library_project()} className="w-44">
+						<SelectTrigger aria-label={m.library_workspace()} className="w-44">
 							<SelectValue />
 						</SelectTrigger>
 						<SelectContent>
 							<SelectGroup>
-								{filter.project.map((item) => (
+								{filter.workspace.map((item) => (
 									<SelectItem key={item.value} value={item.value}>
 										{item.label}
 									</SelectItem>
@@ -294,11 +295,11 @@ export function LibraryFiles({
 						empty={
 							narrowed
 								? { icon: LibraryIcon, title: m.library_no_match(), hint: "" }
-								: inProject
+								: inWorkspace
 									? {
 											icon: LibraryIcon,
-											title: m.project_files_empty_title(),
-											hint: m.project_files_empty_hint(),
+											title: m.workspace_files_empty_title(),
+											hint: m.workspace_files_empty_hint(),
 										}
 									: {
 											icon: LibraryIcon,

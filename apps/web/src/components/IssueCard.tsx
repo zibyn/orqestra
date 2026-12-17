@@ -1,10 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import {
-	BotIcon,
-	LinkIcon,
-	ListTreeIcon,
-	MoreHorizontalIcon,
-} from "lucide-react";
+import { BotIcon, LinkIcon, MoreHorizontalIcon } from "lucide-react";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -19,78 +14,42 @@ import {
 import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type IssueListSummary,
+	type IssueStatus,
+	issueStatuses,
 	memberLabel,
-	type ProjectMember,
-	type ProjectStatus,
-	priorityLabels,
+	statusLabels,
+	type WorkspaceMember,
 } from "#/lib/issues";
-import type { IssueDisplayProperty } from "#/lib/project-view";
 import { memberName, threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
+import type { IssueDisplayProperty } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-/** A compact sub-issue progress badge: a tree icon and `done/total`. */
-export function SubIssueProgressBadge({
-	done,
-	total,
-}: {
-	done: number;
-	total: number;
-}) {
-	if (total <= 0) return null;
-	return (
-		<Badge
-			variant="outline"
-			title={m.issue_sub_issues_progress({ done, total })}
-		>
-			<ListTreeIcon />
-			<span className="tabular-nums">
-				{done}/{total}
-			</span>
-		</Badge>
-	);
-}
-
-/** The marker a Type shows on a card: its icon, or its first letter in its color. */
-export function TypeMark({ type }: { type: IssueListSummary["type"] }) {
-	return (
-		<span
-			className="flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-medium"
-			style={type.color ? { backgroundColor: type.color } : undefined}
-			title={type.name}
-		>
-			{type.icon ?? type.name.charAt(0)}
-		</span>
-	);
-}
 
 /**
  * One Issue as a card. The fields it shows follow Display options; when the caller may write, its menu moves it
  * to another Status instead of the card carrying a second Status select.
  */
 export function IssueCard({
-	projectId,
+	workspaceId,
 	issue,
 	members,
 	display,
 	highlighted = false,
 	onHighlight,
-	statuses,
 	canWrite = false,
 	busy = false,
 	onMove,
 }: {
-	projectId: string;
+	workspaceId: string;
 	issue: IssueListSummary;
-	members: ProjectMember[];
+	members: WorkspaceMember[];
 	display: IssueDisplayProperty[];
 	highlighted?: boolean;
 	onHighlight?: (issueId: string) => void;
-	statuses?: ProjectStatus[];
 	canWrite?: boolean;
 	busy?: boolean;
-	onMove?: (issueId: string, statusId: string) => void;
+	onMove?: (issueId: string, status: IssueStatus) => void;
 }) {
 	const locale = getLocale();
 	const timeZone = useTimeZone();
@@ -99,8 +58,8 @@ export function IssueCard({
 	return (
 		<div className="group relative">
 			<Link
-				to="/projects/$projectId/issues/$issueId"
-				params={{ projectId, issueId: issue.id }}
+				to="/workspaces/$workspaceId/issues/$issueId"
+				params={{ workspaceId, issueId: issue.id }}
 				search
 				onMouseEnter={() => onHighlight?.(issue.id)}
 				className={cn(
@@ -109,7 +68,6 @@ export function IssueCard({
 				)}
 			>
 				<div className="flex items-start gap-2">
-					<TypeMark type={issue.type} />
 					<span className="min-w-0 flex-1 font-medium">
 						<span className="mr-1.5 font-normal text-muted-foreground tabular-nums">
 							#{issue.number}
@@ -118,17 +76,8 @@ export function IssueCard({
 					</span>
 				</div>
 				<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-					<SubIssueProgressBadge
-						done={issue.subIssueDone}
-						total={issue.subIssueTotal}
-					/>
 					{has("status") && (
-						<Badge variant="outline">{issue.status.name}</Badge>
-					)}
-					{has("priority") && (
-						<Badge variant="ghost" title={m.issue_priority()}>
-							{priorityLabels[issue.priority]()}
-						</Badge>
+						<Badge variant="outline">{statusLabels[issue.status]()}</Badge>
 					)}
 					{has("participants") && shown.length > 0 && (
 						<span className="flex items-center gap-1">
@@ -170,7 +119,7 @@ export function IssueCard({
 					)}
 				</div>
 			</Link>
-			{canWrite && statuses && onMove && (
+			{canWrite && onMove && (
 				<DropdownMenu>
 					<DropdownMenuTrigger
 						render={
@@ -188,15 +137,15 @@ export function IssueCard({
 					<DropdownMenuContent align="end">
 						<DropdownMenuGroup>
 							<DropdownMenuLabel>{m.issue_move_status()}</DropdownMenuLabel>
-							{statuses
-								.filter((status) => status.id !== issue.statusId)
+							{issueStatuses
+								.filter((status) => status !== issue.status)
 								.map((status) => (
 									<DropdownMenuItem
-										key={status.id}
+										key={status}
 										disabled={busy}
-										onClick={() => onMove(issue.id, status.id)}
+										onClick={() => onMove(issue.id, status)}
 									>
-										{status.name}
+										{statusLabels[status]()}
 									</DropdownMenuItem>
 								))}
 						</DropdownMenuGroup>
@@ -208,7 +157,7 @@ export function IssueCard({
 }
 
 /** A compact Member badge for the list and detail headers. */
-export function MemberBadge({ member }: { member: ProjectMember }) {
+export function MemberBadge({ member }: { member: WorkspaceMember }) {
 	return (
 		<Badge variant="outline">
 			{member.actorKind === "agent" && <BotIcon />}

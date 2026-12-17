@@ -1,7 +1,7 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { RunHandle } from "@orqestra/conversations";
 import { messageText } from "@orqestra/conversations/shared";
-import { getIssue, listMembers } from "@orqestra/projects";
+import { getIssue, listMembers } from "@orqestra/workspaces";
 
 /** `s` unable to close a block of the Issue prompt early. */
 const inside = (s: string) =>
@@ -12,7 +12,7 @@ const inside = (s: string) =>
 
 const attribute = (s: string) => inside(s).replaceAll('"', "&quot;");
 
-/** The name of a Project actor, as the Members list shows it. */
+/** The name of a Workspace actor, as the Members list shows it. */
 const nameOf = (
 	members: Awaited<ReturnType<typeof listMembers>>,
 	actorKind: string,
@@ -22,32 +22,20 @@ const nameOf = (
 		(member) => member.actorKind === actorKind && member.actorId === actorId,
 	)?.name ?? actorId;
 
-const valueText = (value: unknown): string => {
-	if (value === null || value === undefined) return "";
-	if (Array.isArray(value)) return value.map(String).join(", ");
-	if (typeof value === "object") {
-		const person = value as { actorKind?: unknown; actorId?: unknown };
-		if (typeof person.actorId === "string")
-			return `${String(person.actorKind)}:${person.actorId}`;
-		return JSON.stringify(value);
-	}
-	return String(value);
-};
-
 /**
- * The Issue comment block of a top-level Project Agent's system prompt: the Issue its comment conversation belongs
- * to, the recent messages and Activity, and the Agent's own place in the Project. Empty for a Subagent. The Brief
+ * The Issue comment block of a top-level Workspace Agent's system prompt: the Issue its comment conversation belongs
+ * to, the recent messages and Activity, and the Agent's own place in the Workspace. Empty for a Subagent. The Brief
  * arrives separately, as the Run started.
  */
-export async function projectThreadPrompt(run: RunHandle): Promise<string> {
-	const { project, thread, agentMember } = run;
+export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
+	const { workspace, thread, agentMember } = run;
 	// only the comment conversation's own top-level Agent: a Subagent's transcript is its own, not the Issue's
-	if (!project || !thread || !agentMember || run.isSubagent) return "";
-	const projectId = project.id;
-	const members = await listMembers(projectId);
+	if (!workspace || !thread || !agentMember || run.isSubagent) return "";
+	const workspaceId = workspace.id;
+	const members = await listMembers(workspaceId);
 	// a link removed while the Run started leaves the Issue out, as a deleted one does
 	const issue = run.issue
-		? await getIssue("agent", agentMember.id, projectId, run.issue.id).catch(
+		? await getIssue("agent", agentMember.id, workspaceId, run.issue.id).catch(
 				() => undefined,
 			)
 		: undefined;
@@ -63,31 +51,15 @@ export async function projectThreadPrompt(run: RunHandle): Promise<string> {
 			const text = messageText(row.message as Message);
 			return `- ${speaker}: ${inside(text).replaceAll("\n", " ")}`;
 		});
-	const fields = issue
-		? issue.fields
-				.map((field) => {
-					const value = valueText(field.value);
-					return value
-						? `- ${field.name}${field.required ? " (required)" : ""}: ${inside(value)}`
-						: undefined;
-				})
-				.filter((line): line is string => !!line)
-		: [];
 	const issueBlock = issue
 		? `\n\n<issue title="${attribute(issue.issue.title)}" id="${issue.issue.id}">
-Type: ${inside(issue.type.name)}
-Status: ${inside(issue.status.name)}
-Priority: ${issue.issue.priority}${
-				issue.issue.dueAt ? `\nDue: ${issue.issue.dueAt.toISOString()}` : ""
-			}
+Status: ${inside(issue.issue.status)}
 Participants: ${
 				issue.participants
 					.map((p) => nameOf(members, p.actorKind, p.actorId))
 					.join(", ") || "none"
 			}
-${issue.issue.body ? `\n<body>\n${inside(issue.issue.body)}\n</body>` : ""}${
-	fields.length ? `\nFields:\n${fields.join("\n")}` : ""
-}
+${issue.issue.body ? `\n<body>\n${inside(issue.issue.body)}\n</body>` : ""}
 Links: ${
 				issue.links.length
 					? issue.links.map((link) => link.url).join(", ")
@@ -110,12 +82,12 @@ ${
 		nameOf(members, "user", agentMember.sponsorUserId) ??
 		agentMember.sponsorUserId;
 	return `\n\n<conversation>
-You are working in the Issue's comment conversation. Every Project Member can read it, and each message records its User or Agent author.${issueBlock}${
+You are working in the Issue's comment conversation. Every Workspace Member can read it, and each message records its User or Agent author.${issueBlock}${
 		messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""
 	}
 </conversation>
 
 <agent name="${attribute(agentMember.name)}" role="${agentMember.role}" sponsor="${attribute(sponsorName)}">
-You are a Project Member of "${inside(project.name)}", not a delegate of any User. Your role in this Project is ${agentMember.role}: it decides what you may do. Your Sponsor is ${inside(sponsorName)}, whose Connections and Spending Limit this Run uses. Do not use your Sponsor's personal Memory.
+You are a Workspace Member of "${inside(workspace.name)}", not a delegate of any User. Your role in this Workspace is ${agentMember.role}: it decides what you may do. Your Sponsor is ${inside(sponsorName)}, whose Connections and Spending Limit this Run uses. Do not use your Sponsor's personal Memory.
 </agent>`;
 }

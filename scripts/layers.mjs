@@ -17,7 +17,7 @@ const LAYERS = {
 	"@orqestra/skills": 2,
 	"@orqestra/tools": 2,
 	"@orqestra/agents": 3,
-	"@orqestra/projects": 3,
+	"@orqestra/workspaces": 3,
 	"@orqestra/conversations": 4,
 	"@orqestra/api": 5,
 	"@orqestra/worker": 5,

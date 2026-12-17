@@ -1,7 +1,7 @@
 import { agentStatusLabels } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
-/** How a Project Agent session stands, as `GET /api/agents/runs` derives it from the Conversation. */
+/** How a Workspace Agent session stands, as `GET /api/agents/runs` derives it from the Conversation. */
 export type AgentRunStatus = "running" | "waiting" | "failed" | "idle";
 
 export const agentRunStatuses: AgentRunStatus[] = [
@@ -28,10 +28,10 @@ export const agentStatusDotClasses: Record<AgentRunStatus, string> = {
 /** One global Agents row, as `GET /api/agents/runs` returns it. */
 export type AgentRun = {
 	id: string;
-	kind: "issue" | "project";
-	projectId: string;
-	projectName: string;
-	projectState: "active" | "archived" | "deleting";
+	kind: "issue" | "workspace";
+	workspaceId: string;
+	workspaceName: string;
+	workspaceState: "active" | "archived" | "deleting";
 	issueId: string | null;
 	issueNumber: number | null;
 	issueTitle: string | null;
@@ -47,9 +47,9 @@ export type AgentRun = {
 
 /** One Agent Member row, as `GET /api/agents/members` returns it. */
 export type AgentMember = {
-	projectId: string;
-	projectName: string;
-	projectState: "active" | "archived" | "deleting";
+	workspaceId: string;
+	workspaceName: string;
+	workspaceState: "active" | "archived" | "deleting";
 	agentId: string;
 	agentName: string;
 	agentDescription: string;
@@ -62,7 +62,7 @@ export type AgentMember = {
 	totalCount: number;
 };
 
-/** What a row names: `#N title` for an Issue comment session, else the private Project chat's title. */
+/** What a row names: `#N title` for an Issue comment session, else the private Workspace chat's title. */
 export const agentRunTitle = (run: AgentRun) =>
 	run.kind === "issue" && run.issueId
 		? `#${run.issueNumber} ${run.issueTitle ?? ""}`.trim()

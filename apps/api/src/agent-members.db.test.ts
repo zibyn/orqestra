@@ -117,7 +117,7 @@ const definition = (
 describe.skipIf(!url)("Agent members through the api", () => {
 	beforeEach(async () => {
 		await db.$client.query(
-			'truncate project, conversation, usage, limits, agent, "user" cascade',
+			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 		);
 		await seedGeneralAgent(db);
 		config = createCapabilities(db, memoryStore().store);
@@ -147,36 +147,37 @@ describe.skipIf(!url)("Agent members through the api", () => {
 
 		const ownerCall = app(owner);
 		const adaCall = app(ada);
-		const paper = (await ownerCall("POST", "/api/projects", { name: "Paper" }))
-			.body.id as string;
-		await ownerCall("POST", `/api/projects/${paper}/members`, {
+		const paper = (
+			await ownerCall("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
+		await ownerCall("POST", `/api/workspaces/${paper}/members`, {
 			kind: "user",
 			email: "ada@x.io",
 			role: "editor",
 		});
-		await ownerCall("POST", `/api/projects/${paper}/members`, {
+		await ownerCall("POST", `/api/workspaces/${paper}/members`, {
 			kind: "agent",
 			agentId: "zeta",
 			role: "editor",
 			sponsorUserId: "ada",
 		});
-		await ownerCall("POST", `/api/projects/${paper}/members`, {
+		await ownerCall("POST", `/api/workspaces/${paper}/members`, {
 			kind: "agent",
 			agentId: "alpha",
 			role: "viewer",
 		});
 		const secret = (
-			await ownerCall("POST", "/api/projects", { name: "Secret" })
+			await ownerCall("POST", "/api/workspaces", { name: "Secret" })
 		).body.id as string;
-		await ownerCall("POST", `/api/projects/${secret}/members`, {
+		await ownerCall("POST", `/api/workspaces/${secret}/members`, {
 			kind: "agent",
 			agentId: "zeta",
 			role: "editor",
 		});
 		const eveCall = app(eve);
-		const eves = (await eveCall("POST", "/api/projects", { name: "Eve's" }))
+		const eves = (await eveCall("POST", "/api/workspaces", { name: "Eve's" }))
 			.body.id as string;
-		await eveCall("POST", `/api/projects/${eves}/members`, {
+		await eveCall("POST", `/api/workspaces/${eves}/members`, {
 			kind: "agent",
 			agentId: "alpha",
 			role: "viewer",
@@ -186,9 +187,9 @@ describe.skipIf(!url)("Agent members through the api", () => {
 		expect(listed.status).toBe(200);
 		expect(listed.body).toEqual([
 			{
-				projectId: paper,
-				projectName: "Paper",
-				projectState: "active",
+				workspaceId: paper,
+				workspaceName: "Paper",
+				workspaceState: "active",
 				agentId: "zeta",
 				agentName: "Alpha Agent",
 				agentDescription: "First by name",
@@ -200,9 +201,9 @@ describe.skipIf(!url)("Agent members through the api", () => {
 				totalCount: 0,
 			},
 			{
-				projectId: paper,
-				projectName: "Paper",
-				projectState: "active",
+				workspaceId: paper,
+				workspaceName: "Paper",
+				workspaceState: "active",
 				agentId: "alpha",
 				agentName: "Zeta Agent",
 				agentDescription: "Second by name",
@@ -224,9 +225,10 @@ describe.skipIf(!url)("Agent members through the api", () => {
 			definition: definition("Ghost Agent", "Will vanish"),
 		});
 		const ownerCall = app(owner);
-		const paper = (await ownerCall("POST", "/api/projects", { name: "Paper" }))
-			.body.id as string;
-		await ownerCall("POST", `/api/projects/${paper}/members`, {
+		const paper = (
+			await ownerCall("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
+		await ownerCall("POST", `/api/workspaces/${paper}/members`, {
 			kind: "agent",
 			agentId: "ghost",
 			role: "viewer",
@@ -237,9 +239,9 @@ describe.skipIf(!url)("Agent members through the api", () => {
 		expect(listed.status).toBe(200);
 		expect(listed.body).toEqual([
 			{
-				projectId: paper,
-				projectName: "Paper",
-				projectState: "active",
+				workspaceId: paper,
+				workspaceName: "Paper",
+				workspaceState: "active",
 				agentId: "ghost",
 				agentName: "ghost",
 				agentDescription: "",
@@ -270,13 +272,14 @@ describe.skipIf(!url)("Agent members through the api", () => {
 			}),
 		).toEqual({ errors: {} });
 		const ownerCall = app(owner);
-		const paper = (await ownerCall("POST", "/api/projects", { name: "Paper" }))
-			.body.id as string;
+		const paper = (
+			await ownerCall("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
 		for (const [agentId, role] of [
 			["zeta", "editor"],
 			["alpha", "viewer"],
 		] as const)
-			await ownerCall("POST", `/api/projects/${paper}/members`, {
+			await ownerCall("POST", `/api/workspaces/${paper}/members`, {
 				kind: "agent",
 				agentId,
 				role,
@@ -285,7 +288,7 @@ describe.skipIf(!url)("Agent members through the api", () => {
 			Array.from({ length: 101 }, (_, index) => ({
 				userId: "owner",
 				actorId: "owner",
-				projectId: paper,
+				workspaceId: paper,
 				agentId: "zeta",
 				title: `idle ${index}`,
 				updatedAt: new Date(Date.UTC(2026, 0, 2, 0, 0, index)),
@@ -294,7 +297,7 @@ describe.skipIf(!url)("Agent members through the api", () => {
 		await db.insert(schema.conversation).values({
 			userId: "owner",
 			actorId: "owner",
-			projectId: paper,
+			workspaceId: paper,
 			agentId: "zeta",
 			title: "older waiting",
 			awaitingReply: true,

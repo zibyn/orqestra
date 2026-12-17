@@ -32,17 +32,12 @@ import {
 	recallTool,
 } from "./memory.ts";
 import {
-	projectBriefTool,
-	projectPrompt,
-	recordRunEnded,
-	recordRunStarted,
-} from "./project.ts";
-import {
 	type SessionGitResolver,
 	sandboxTools,
 	skillsPrompt,
+	workdir,
 } from "./sandbox.ts";
-import { projectThreadPrompt } from "./thread.ts";
+import { workspaceThreadPrompt } from "./thread.ts";
 import { generateTitle } from "./title.ts";
 import type { openToolbox } from "./toolbox.ts";
 import {
@@ -57,6 +52,12 @@ import {
 	subagentTools,
 	timerTools,
 } from "./tools.ts";
+import {
+	recordRunEnded,
+	recordRunStarted,
+	workspaceBriefTool,
+	workspacePrompt,
+} from "./workspace.ts";
 
 /** What the runtime has besides its RunHandle, which it reaches Models, the Sandbox, Skill files, Attachments and Connections through. */
 export type RuntimeDeps = {
@@ -72,7 +73,7 @@ export type RuntimeDeps = {
 		| "limits"
 	>;
 	openToolbox: typeof openToolbox;
-	/** The Issue assignment a Project Agent's Tools reach; none disables the Issue Tools. */
+	/** The Issue assignment a Workspace Agent's Tools reach; none disables the Issue Tools. */
 	threads?: IssueAssignments;
 	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
 	governor?: ToolGovernor;
@@ -363,8 +364,8 @@ async function reply(
 		: [];
 	// a Subagent only reads; none when the User turned memory off
 	const memory = run.memory;
-	// only the top-level Agent may change the Brief, and only while its User may write the Project
-	const project = run.project;
+	// only the top-level Agent may change the Brief, and only while its User may write the Workspace
+	const workspace = run.workspace;
 	try {
 		// the Run's start and end belong to the Thread's Activity; a failure to write it does not fail the reply
 		await recordRunStarted(run).catch((error) =>
@@ -434,16 +435,16 @@ async function reply(
 		// only an Unattended top-level Run may end without a report: nobody asked it anything
 		const quiet = run.unattended && !sub ? quietTool() : undefined;
 		// an Issue's own Agent is told its Conversation and, when linked, its Issue
-		const threadBlock = await projectThreadPrompt(run);
+		const threadBlock = await workspaceThreadPrompt(run);
 		// an Integration posts the Agent's final answer as the app itself: the Agent must not post replies into that thread, for every Integration
 		const integrationBlock = run.integration
 			? "\n\nThis Conversation is an Integration session: Orqestra posts your final answer back into the Integration's thread as the app itself, so write your reply as your final answer. Do not post replies or messages into that thread yourself with any tool; use tools for the work itself, such as repository or pull request operations."
 			: "";
 		// its Issue Tools go only to that top-level Agent, and only as far as its Member role allows
 		const context =
-			run.project && run.agentMember && !run.isSubagent
+			run.workspace && run.agentMember && !run.isSubagent
 				? {
-						projectId: run.project.id,
+						workspaceId: run.workspace.id,
 						agentId: run.agentMember.id,
 						role: run.agentMember.role,
 					}
@@ -453,9 +454,11 @@ async function reply(
 			: [];
 		// the Brief is the Agent's to change only as far as its own role allows; a Viewer gets no Brief Tool
 		const brief =
-			project &&
+			workspace &&
 			!sub &&
-			(run.agentMember ? run.agentMember.role !== "viewer" : project.canWrite);
+			(run.agentMember
+				? run.agentMember.role !== "viewer"
+				: workspace.canWrite);
 		const agent = new Agent({
 			initialState: {
 				systemPrompt:
@@ -463,10 +466,11 @@ async function reply(
 					skillsPrompt(skills) +
 					(memoryTools ? memoryInstructions(sub) : "") +
 					previousReportPrompt(run.previousReport) +
-					(run.project
-						? projectPrompt(run.project.name, run.project.brief, {
-								guidance: run.project.guidance,
-								runMode: run.project.runMode,
+					(run.workspace
+						? workspacePrompt(run.workspace.name, run.workspace.brief, {
+								guidance: run.workspace.guidance,
+								runMode: run.workspace.runMode,
+								...(run.issue ? { workdir: workdir(run), subagent: sub } : {}),
 							})
 						: "") +
 					threadBlock +
@@ -478,7 +482,7 @@ async function reply(
 					...toolbox.tools,
 					...sandbox,
 					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
-					...(brief ? [projectBriefTool(project)] : []),
+					...(brief ? [workspaceBriefTool(workspace)] : []),
 					...agentTools,
 					...(run.subagents
 						? subagentTools(config, run.subagents, (id) => carriers.get(id))

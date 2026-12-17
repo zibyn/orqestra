@@ -18,111 +18,71 @@ _Avoid_: Superuser, owner
 A User allowed to sign in to Orqestra who is not an Admin.
 _Avoid_: Normal user, regular user
 
-**Project**:
-A durable shared space where Members and Agents work together: it owns its Members, Issues, Status definitions, Files, a Brief, Activity, Attention and Usage. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. Project Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Routed by id, not name, and removable only after it is archived.
-_Avoid_: Workspace, Space (the domain term is Project), Folder, Team, Organization
+**Workspace**:
+A durable shared space where Members and Agents work together: it owns its Members, Issues, Files, a Brief, Activity, Attention, Usage and one persistent Sandbox. Its Issues are lightweight, with no Issue Types or custom Fields. Every Issue has one comment conversation. Every Member reads its Issues and their comments; an Owner or Editor may write, and a Viewer may not. The Issues page's layout, grouping, filters and display options are URL parameters and local presentation, not a Workspace object. Workspace Issue comment Conversations and their Subagents share the Workspace's Sandbox (`workspace.sandbox_id`, created lazily on first use), so files, clones and experiment outputs persist between Runs and Conversations; deleting an Issue Conversation never deletes it, archiving keeps it, and deleting the Workspace deletes it. A Workspace Run starts in `/workspace/issues/<number>`, with its Subagents under it, while `/workspace` stays the shared root. Any Member, Viewer included, can browse its Sandbox files read-only in the Workspace tab and through the API: paths are confined under `/workspace`; when no Sandbox has started yet the view shows an empty not-started state and creates no Sandbox, and opening the tab creates none either; text previews are capped at 100,000 bytes with a truncation notice, and binary or non-UTF-8 files are refused. Workspace Runs use no personal Memory or Recall, since what the Agent learned from one User would be read by the others. Personal Conversations and Integration Sessions keep their own Sandbox and are not bound to a Workspace. Routed by id, not name, and removable only after it is archived.
+_Avoid_: Space, Folder, Team, Organization
 
 **Shared Context**:
-What a Project keeps for everyone to work from, as opposed to one person's Memory: the Brief, Files, Issue comments and Issues. Project Runs read it; they never read a User's personal Memory.
-_Avoid_: Project memory (Phase C), knowledge base
+What a Workspace keeps for everyone to work from, as opposed to one person's Memory: the Brief, Files, Issue comments and Issues. Workspace Runs read it; they never read a User's personal Memory.
+_Avoid_: Shared memory, knowledge base
 
-**Project Brief**:
-A Project's Markdown description of what it is: goals, scope, conventions, and where it stands. An Owner or Editor edits it, and the Agent of an Issue comment conversation may read or replace it whole with the `project_brief` tool; last writer wins. Every Project Run starts with the Brief as it stood then, in its system prompt; an edit applies from the next Run. It differs from an Agent Definition's `instructions`, which say how to work rather than what the Project is, and from an Issue's body, which says what one piece of work is.
-_Avoid_: Project memory, system prompt, description (the Project's short `description` is separate)
+**Workspace Brief**:
+A Workspace's Markdown description of what it is: goals, scope, conventions, and where it stands. An Owner or Editor edits it, and the Agent of an Issue comment conversation may read or replace it whole with the `workspace_brief` tool; last writer wins. Every Workspace Run starts with the Brief as it stood then, in its system prompt; an edit applies from the next Run. It differs from an Agent Definition's `instructions`, which say how to work rather than what the Workspace is, and from an Issue's body, which says what one piece of work is.
+_Avoid_: system prompt, description (the Workspace's short `description` is separate)
 
-**Project Update**:
-A Project's status note: a health (`on_track`, `at_risk` or `off_track`) and a Markdown body saying how the Project is doing. An Owner or Editor posts one as themselves, every Member reads them newest first, and posting records `project_update_posted` Activity. Its creator may edit its health or body, and its creator or the Project Owner may delete it, while they may still write to the Project; editing records `project_update_edited` and deleting records `project_update_deleted` Activity, and a deleted Update's Activity stays. Deleting the Project deletes its Updates. It differs from an Issue Status, which says where one Issue stands and can be changed at will, and from the Project Brief, which says what the Project is rather than how it is going; the Project Overview shows the latest Update and its history.
-_Avoid_: Issue Status, Project Brief, report
-
-**Project View**:
-A named saved configuration of a Project's Issues page: the layout (list or board), grouping, ordering, filters (Type, Status, Status types, priority, person, search text and visible properties), and its position in the view list. A shared View belongs to the Project and every Member can pick it; an Owner or Editor creates, renames, reorders, deletes and sets its default, and at most one shared View is default per Project. A personal View belongs to one User and only they see and manage it; any Member, a Viewer included, may save one, and their personal default overrides the shared default for them without changing other Users. Each View list has at most one default; an archived Project keeps Views readable but refuses changes. The built-in All, Active, My items and My agents views are computed in the web rather than stored, and the URL keeps working with the older view parameters.
-_Avoid_: Filter, saved search, bookmark, dashboard
-
-**Project Member**:
-A User or an Agent in a Project, with one of three roles: Owner, Editor or Viewer. A Project has exactly one Owner, always a User and enforced by the database; Editor and Viewer may be a User or an Agent. The same role has the same permissions whether its holder is a User or an Agent: an Editor creates Issues, writes, adds Participants, changes Status and comments, and a Viewer reads without writing. The Owner adds and removes Members, changes roles and transfers ownership. Admins have no content access to a Project unless they are Members.
+**Workspace Member**:
+A User or an Agent in a Workspace, with one of three roles: Owner, Editor or Viewer. A Workspace has exactly one Owner, always a User and enforced by the database; Editor and Viewer may be a User or an Agent. The same role has the same permissions whether its holder is a User or an Agent: an Editor creates Issues, writes, adds Participants, changes Status and comments, and a Viewer reads without writing. The Owner adds and removes Members, changes roles and transfers ownership. Admins have no content access to a Workspace unless they are Members.
 _Avoid_: Collaborator (the v1 term), participant (a Participant is an Issue's)
 
-**Project Owner**:
-The one Project Member with role Owner, always a User. They add and remove Members, change roles, transfer ownership, and archive or delete the Project. Status definitions are managed by Owners or Editors.
+**Workspace Owner**:
+The one Workspace Member with role Owner, always a User. They add and remove Members, change roles, transfer ownership, and archive or delete the Workspace.
 _Avoid_: Admin, owner (unqualified), creator
 
 **Agent Member**:
-An Agent that is a Project Member: it has its own Agent Definition id, identity and role, can be a Participant in Issues, and appears in messages, Issue comments and Activity as itself. An Owner or Editor adds it to a Project and names its Sponsor. It runs with its own Project role, not as another User's delegate.
+An Agent that is a Workspace Member: it has its own Agent Definition id, identity and role, can be a Participant in Issues, and appears in messages, Issue comments and Activity as itself. An Owner or Editor adds it to a Workspace and names its Sponsor. It runs with its own Workspace role, not as another User's delegate.
 _Avoid_: Bot, delegate, worker
 
 **Sponsor**:
-The User behind an Agent Member: the Agent's Runs use this User's Spending Limit and external Connections, while the Agent keeps its own identity. An Agent Member has exactly one Sponsor per Project, and the Sponsor must be an Owner or Editor of that Project. A Sponsor is not the Agent's superior; it is only where resources and billing come from.
-_Avoid_: Owner (the Project's), delegate, parent
+The User behind an Agent Member: the Agent's Runs use this User's Spending Limit and external Connections, while the Agent keeps its own identity. An Agent Member has exactly one Sponsor per Workspace, and the Sponsor must be an Owner or Editor of that Workspace. A Sponsor is not the Agent's superior; it is only where resources and billing come from.
+_Avoid_: Owner (the Workspace's), delegate, parent
 
-**Project Agent Config**:
-What an Agent Member is told about how to work in one Project, set per Project and Agent Member by an Owner or Editor and readable by every Member; an archived Project is read-only, and removing the Agent Member removes its config. It holds Markdown guidance (at most 20,000 characters), a `runMode` and an optional allowed Skill subset: `null` inherits every Skill the Agent Definition allows, while a list narrows Runs in that Project to those Skills. `runMode` is `plan_first` (plan with the existing Question tool before changing anything), `ask_sensitive` (the default: ask before sensitive or irreversible actions) or `auto_until_review` (work autonomously with a Question only when blocked, then present the result for review). Saving records `agent_config_changed` Activity and applies from the next Run; each Project-scoped Run reloads the config and appends its guidance and `runMode` instruction to the system prompt after the Project Brief, Subagents inheriting their parent Run's Project context. `runMode` is guidance only: it asks the Agent to use the existing Question/ask_user path, with no server-side Tool gate, and personal and Incognito Conversations are unaffected.
-_Avoid_: Agent profile, persona, permissions (the Project role decides those)
+**Workspace Agent Config**:
+What an Agent Member is told about how to work in one Workspace, set per Workspace and Agent Member by an Owner or Editor and readable by every Member; an archived Workspace is read-only, and removing the Agent Member removes its config. It holds Markdown guidance (at most 20,000 characters), a `runMode` and an optional allowed Skill subset: `null` inherits every Skill the Agent Definition allows, while a list narrows Runs in that Workspace to those Skills. `runMode` is `plan_first` (plan with the existing Question tool before changing anything), `ask_sensitive` (the default: ask before sensitive or irreversible actions) or `auto_until_review` (work autonomously with a Question only when blocked, then present the result for review). Saving records `agent_config_changed` Activity and applies from the next Run; each Workspace-scoped Run reloads the config and appends its guidance and `runMode` instruction to the system prompt after the Workspace Brief, Subagents inheriting their parent Run's Workspace context. `runMode` is guidance only: it asks the Agent to use the existing Question/ask_user path, with no server-side Tool gate, and personal and Incognito Conversations are unaffected.
+_Avoid_: Agent profile, persona, permissions (the Workspace role decides those)
 
 **Issue**:
-An optional contract in a Project: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, an Issue Type, a Status, an optional Issue Lead, Participants, a priority, an optional due time, custom Field Values, an optional Parent Issue with its own Sub-issues, display-only Issue Relations to other Issues in the same Project, Links, Activity, and one comment conversation. The Issue Type decides which custom fields the form shows and which are required. It is created on its own or from a personal Conversation that references it. Any Project Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Project for life and never moves; its Parent Issue is in the same Project and the tree nests at most eight levels deep. Its creator or the Project Owner may delete it; deleting it leaves its direct Sub-issues alive and unparented, and deletes its comment conversation. Any Owner or Editor may move it to any Status; a Project can define a `Review` Status and use a comment for sign-off, with no Review object or policy.
-_Avoid_: Task (unless it is an Issue Type's name), ticket, card
-
-**Issue Lead**:
-The one optional User Member responsible for an Issue's outcome and acceptance. A Lead must be a User Member of the Issue's Project, never an Agent, and being Lead is not a permission: their Project role still decides what they may do. An Owner or Editor sets or clears it, recording `issue_lead_changed` Activity with the previous and next Lead; setting it writes the User an `assigned` Attention, reusing an unread one already on the Issue. Removing the User from the Project clears their Leads on its Issues. A Lead need not be a Participant, and being a Participant does not make someone the Lead.
-_Avoid_: Assignee, owner (the Project's), Assign to Agent
+An optional contract in a Workspace: an Issue Number, a title, a Markdown body stating the goal, scope and acceptance criteria, a fixed Status (`todo`, `doing`, `done` or `canceled`), a creator, Participants, Links, Activity, and one comment conversation. It has no Issue Type, custom Fields, Template, View, Relation, Parent/Sub-issue, Lead, priority, due time or custom Status. It is created on its own or from a personal Conversation that references it. Any Workspace Member may read it and its comments; an Owner or Editor may create it, write it and comment; a Viewer may not write. It belongs to one Workspace for life and never moves. Its creator or the Workspace Owner may delete it, which also deletes its comment conversation. Any Owner or Editor may move it to any of the four fixed Statuses; the change is recorded in Activity.
+_Avoid_: Task (a task is an Issue; splitting work is a convention), ticket, card
 
 **Issue Number**:
-The immutable integer a Project assigns to each Issue when it is created, unique within that Project and shown as `#N`. Numbers start at 1 per Project; a Project keeps a counter incremented in the same transaction as the Issue, so a failed or rolled-back creation consumes none, and deleting an Issue never reuses its number. Issues created before numbers existed were numbered in creation order. Routes and copied links stay UUID-based, with no project key prefix.
+The immutable integer a Workspace assigns to each Issue when it is created, unique within that Workspace and shown as `#N`. Numbers start at 1 per Workspace; a Workspace keeps a counter incremented in the same transaction as the Issue, so a failed or rolled-back creation consumes none, and deleting an Issue never reuses its number. Issues created before numbers existed were numbered in creation order. Routes and copied links stay UUID-based, with no workspace key prefix.
 _Avoid_: Key (a prefix like `PROJ-12`), id
 
-**Parent Issue**:
-An Issue that another Issue is a direct Sub-issue of, in the same Project. An Issue has at most one Parent Issue; setting, changing or removing it is recorded in Activity as `issue_parent_changed`. A Parent Issue may itself be a Sub-issue, up to eight levels of nesting in total with the root at level 1, and has at most 100 direct Sub-issues. Deleting a Parent Issue leaves its direct Sub-issues alive and unparented.
-_Avoid_: Epic, umbrella
-
-**Sub-issue**:
-An Issue whose Parent Issue is another Issue in the same Project. A new Sub-issue inherits its Parent Issue's Issue Type and priority when they are not given, takes the Project's default Status and the creator as Participant, and keeps its own Issue Number. A Parent Issue shows its direct Sub-issues ordered by number and progress counting those whose Status type is `done`; deleting the Parent Issue unparents its direct Sub-issues rather than deleting them.
-_Avoid_: Subtask, child task
-
-**Issue Relation**:
-A display-only link between two Issues of the same Project, seen from each Issue as `blocks`, `blocked_by` or `related`. Storage is normalized: `blocks` is directed blocker → blocked, a client's `blocked_by` is stored as the reverse `blocks`, and `related` is symmetric and stored once with the Issue id pair in canonical order. An Issue pair has at most one relation in any direction or kind; an Issue cannot relate to itself or to another Project's Issue. Owners and Editors add and remove relations, all Members read them from both sides, and adding or removing writes `issue_relation_added` or `issue_relation_removed` Activity on the Issue whose endpoint acted. Deleting either Issue cascades its relation rows. Relations are display-only: they never change a Status, block writes or change permissions.
-_Avoid_: Dependency, Link (a Link is a titled URL, pull request or document), Parent Issue (that is hierarchy)
-
-**Issue Type**:
-A Project-defined form type for Issues: a name, icon and color, an order, and whether it is the default. Every Project starts with Task (default), Bug and Feature, whose default names are seeded from the creator's language (`en`: Task, Bug, Feature; `zh`: 任务, 缺陷, 功能); existing Projects keep their names. It may add custom types. A type decides which Field Definitions it shows and which are required; an Issue can change type, and fields not on the new type stay stored but hidden. Deleting a type in use is refused.
-_Avoid_: Status, workflow, template, category
-
-**Issue Template**:
-A Project-defined prefill for new Issues: a name, an optional Issue Type, Status and priority, Field Values keyed by Field key, a Markdown body and a position. Any Member reads templates; an Owner or Editor creates, edits, reorders and deletes them, and an archived Project refuses changes. Choosing one in the new Issue form fills the matching Type, Status, priority, Fields and body, which the author may still change; applying goes through normal Issue validation, so required Fields are never skipped. Deleting a referenced Issue Type or Status clears that reference, and Field defaults for deleted Fields or Fields not on the chosen Type are ignored.
-_Avoid_: Form, preset
-
-**Field Definition**:
-One Project-level custom field: a stable `key`, a name, a controlled type (`text`, `number`, `select`, `multi_select`, `date`, `person`, `url` or `checkbox`) and, for the select types, its options. It is attached to Issue Types through `issue_type_field`, with required and position. Its type cannot change once values exist, and it cannot be deleted while values exist.
-_Avoid_: Property (Notion's arbitrary property model), column, attribute
-
-**Field Value**:
-One Issue's value for one Field Definition, validated by the field's type: text, number, option id(s), ISO date, a Project Member for `person`, a URL, or a boolean. Required means the Issue Type requires it on create and update.
-_Avoid_: metadata, custom data
-
 **Participant**:
-A Project Member attached to an Issue, either a User or an Agent. An Issue may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Project role still decides what its holder may do. Any Owner or Editor may add or remove one. An Agent Participant acts as itself and shows its Sponsor; a Participant is not the Issue's Lead, and the Lead need not be a Participant.
+A Workspace Member attached to an Issue, either a User or an Agent. An Issue may have several or none; Participants appear in My Work and Attention. Being a Participant is not a permission: the Workspace role still decides what its holder may do. Any Owner or Editor may add or remove one. An Agent Participant acts as itself and shows its Sponsor; a Participant need not be the Issue's creator.
 
 **Assign to Agent**:
 An action on an Issue that makes an Agent Member a Participant, ensures that Agent answers in the Issue's comment conversation, and optionally wakes it. It is a composite of existing objects, not a separate domain object. Removing the Agent Member later sets the comment conversation's `agent_id` to null, so it stops running until assigned again.
 _Avoid_: Assignee (the v2 term), owner, delegate
 
 **Issue Status**:
-One Status a Project defines for its Issues: a name, a type (`todo`, `active`, `done` or `canceled`) and a position. Every Project starts with Todo, Doing and Done, whose default names are seeded from the creator's language (`en`: Todo, Doing, Done; `zh`: 待办, 进行中, 已完成); existing Projects keep their names. It may add, rename, reorder or delete Statuses. Status is a field of an Issue, not a fixed state machine: any Owner or Editor may change it, and the change is recorded in Activity. Board columns are Statuses. A Project may define a `Review` Status; sign-off is a normal Status change plus a comment, with no Review object or policy.
-_Avoid_: State (a fixed state machine), workflow stage, column
+The fixed Status of an Issue: one of `todo`, `doing`, `done` or `canceled`, shown as To do, Doing, Done and Canceled (`zh`: 待办, 进行中, 完成, 已取消). Every Issue starts as `todo`. Statuses are not Workspace-defined: there is no per-Workspace Status table, no custom Status such as `Review`, and no `active` value. Any Owner or Editor may change an Issue's Status directly among the four values, and the change is recorded in Activity. Board columns, List grouping and Status filters use the four fixed values.
+_Avoid_: State, workflow stage, column, custom Status, Review
 
 **Issue Comment**:
-A message in an Issue's comment conversation: a linear feed of top-level comments and one-level replies, with @mentions, Attachments and the assigned Agent's replies. Every Project Member may read it; an Owner or Editor may write one, and a Viewer may not. Every comment records its author (User or Agent); a reply cannot be replied to, and a deleted parent leaves its replies as top-level comments. Mentioning the Agent or asking it wakes its Run; a comment that does not wake it is read by the Agent's next Run. An Issue's Run uses no personal Memory or Recall. Deleting the Issue deletes its comment conversation.
+A message in an Issue's comment conversation: a linear feed of top-level comments and one-level replies, with @mentions, Attachments and the assigned Agent's replies. Every Workspace Member may read it; an Owner or Editor may write one, and a Viewer may not. Every comment records its author (User or Agent); a reply cannot be replied to, and a deleted parent leaves its replies as top-level comments. Mentioning the Agent or asking it wakes its Run; a comment that does not wake it is read by the Agent's next Run. An Issue's Run uses no personal Memory or Recall. Deleting the Issue deletes its comment conversation.
 _Avoid_: Thread, discussion, chat, message (a comment is a message in the Issue's conversation)
 
 **Activity**:
-An immutable Project event: an Issue created, deleted, its Status, Lead or Parent Issue changed, an Issue Relation added or removed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, an Agent Member's Project Agent Config changed, or a Project Update posted. Comments are not Activities; they are messages in an Issue's comment conversation. The Project Activity feed and each object's Activity are views of the same append-only log.
+An immutable Workspace event: an Issue created or deleted, its Status changed, a Participant added or removed, a Link added or removed, a Run started or ended, a Member added, removed or their role changed, or an Agent Member's Workspace Agent Config changed. Issue Types and custom Fields are not objects, so they record none. Comments are not Activities; they are messages in an Issue's comment conversation. The Workspace Activity feed and each object's Activity are views of the same append-only log.
 _Avoid_: Comment, log, message, Issue Activity
 
 **Link**:
-A URL attached to exactly one Issue, optionally titled. It carries no version, lineage or metadata; those stay in the source system (Git/CI/release, MLflow/W&B/DVC, DOI/Zenodo). The same URL attached to a second object is a second Link. Files are not Links: a file is an Attachment in a message (or a Project File).
+A URL attached to exactly one Issue, optionally titled. It carries no version, lineage or metadata; those stay in the source system (Git/CI/release, MLflow/W&B/DVC, DOI/Zenodo). The same URL attached to a second object is a second Link. Files are not Links: a file is an Attachment in a message (or a Workspace File).
 _Avoid_: Artifact, evidence store, versioned link
 
 **Attention**:
-A per-User entry in the Inbox that something in a Project needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue or set as its Lead by someone else, a Question or a failed Run. Setting yourself as Lead or adding yourself as a Participant records no `assigned` Attention for you. It records the Project, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
+A per-User entry in the Inbox that something in a Workspace needs their eyes: a mention, a reply in an Issue comment conversation they authored, being added to an Issue as a Participant by someone else, a Question or a failed Run. Adding yourself as a Participant records no `assigned` Attention for you. It records the Workspace, a reason and a subject (Issue or message), and the actor; `conversationId`/`messageId` are navigation context. The actor's kind says who did it; the reason does not repeat it. It can be marked read. Agents have no Attention; mentioning an Agent wakes it instead. Personal Conversations keep their own Unread and Alert.
 _Avoid_: Alert (that is a personal Conversation's), Notification (that is a Subagent's result), Inbox (that is a Conversation's Run input; the UI's Inbox page lists Attention)
 
 **Identity Provider**:
@@ -148,8 +108,8 @@ The input that hands a finished Subagent's work, or how a Background Call ended,
 _Avoid_: Callback, event, result message
 
 **Alert**:
-What Orqestra sends to a User's browser, once they have turned Alerts on there, when work needs their attention or has a result for them: a top-level Conversation's Run ended other than by the User stopping it, an Agent asked a Question, a Firing failed, a Scheduled Task was paused or finished on its own, or a Project Issue added them, an Issue changed Status, or a Run failed. A Run that completes with no reply the User has not seen, such as an Unattended Run with nothing to report, sends none. It names the Issue or Scheduled Task and how it stands, never what the Agent wrote, and opening it shows that Issue, or the Scheduled Task when no Conversation came of it. A browser already showing that Issue shows no Alert. A Subagent finishing, a Background Call ending or a Timer ringing sends none of its own; the Run they lead to does. A Scheduled Task can be set not to alert when it completes, but its failures and Questions always alert.
-_Avoid_: Notification (that is a Subagent's or Background Call's result), Attention (that is a Project Inbox entry), push, notice, message
+What Orqestra sends to a User's browser, once they have turned Alerts on there, when work needs their attention or has a result for them: a top-level Conversation's Run ended other than by the User stopping it, an Agent asked a Question, a Firing failed, a Scheduled Task was paused or finished on its own, or a Workspace Issue added them, an Issue changed Status, or a Run failed. A Run that completes with no reply the User has not seen, such as an Unattended Run with nothing to report, sends none. It names the Issue or Scheduled Task and how it stands, never what the Agent wrote, and opening it shows that Issue, or the Scheduled Task when no Conversation came of it. A browser already showing that Issue shows no Alert. A Subagent finishing, a Background Call ending or a Timer ringing sends none of its own; the Run they lead to does. A Scheduled Task can be set not to alert when it completes, but its failures and Questions always alert.
+_Avoid_: Notification (that is a Subagent's or Background Call's result), Attention (that is a Workspace Inbox entry), push, notice, message
 
 **Unread**:
 How a top-level Conversation stands once a Run has ended with a reply the User has not seen, until they open it. A Run the User stopped, or an Unattended Run that ended with nothing to report, leaves it as it was, and a Subagent's Conversation is never unread itself. An Issue has no Unread of its own: its attention is its Activity and its Status.
@@ -177,7 +137,7 @@ _Avoid_: Trigger, occurrence, scheduled run, execution
 
 **Inbox**:
 Where every input to a Conversation waits, a User message that wakes the Agent, a Notification, a Timer's note or further instructions to a Subagent, until its Run delivers them between two steps, in the order they arrived. An Issue comment that does not wake the Agent is not an input; it is written to the Issue's comment conversation for the next Run to read. The UI's Inbox page lists Attention; this Inbox is a Conversation's input queue.
-_Avoid_: Queue, mailbox, pending messages, Attention (the Project Inbox page)
+_Avoid_: Queue, mailbox, pending messages, Attention (the Workspace Inbox page)
 
 **Wake**:
 What an input does when it arrives in the Inbox of a Conversation that has no Run going: it starts one. Every input wakes its Conversation, except an Issue comment that does not wake the Agent (not an input), the Notification of a Subagent that was stopped or a Background Call that was cancelled, which waits for the next one. An Issue comment that mentions `@agent`, or the first comment on an Issue that has an Agent, is an input and wakes it. A stopped Subagent, or a Background Call the User cancelled, still wakes an Agent that waits for its own Subagents or Background Calls when it is the last of them to end, so it can sum up; one that arrives while the Agent waits on a Question waits for the answer.
@@ -212,7 +172,7 @@ A folder of know-how in the Agent Skills format, added by an Admin by upload or 
 _Avoid_: Plugin, prompt, template, Tool
 
 **Sandbox**:
-The isolated machine where an Agent reads its Skills, runs their scripts and works on files, served by the Sandbox Provider. A Conversation gets one the first time its Agent needs it, whenever a Sandbox Provider is configured, with or without Skills; it sleeps when idle and wakes with its files intact, until the Conversation is deleted. A Subagent works in the Sandbox of its top-level Conversation, from a folder of its own under `/workspace/subagents/` where its commands and relative paths start, naming in its result the files it leaves; so files pass between the Agents of one tree, each told only of the Skills its own Agent Definition allows, though the files of every one written there stay. Reading and running in it are Tools, served by the Sandbox Provider.
+The isolated machine where an Agent reads its Skills, runs their scripts and works on files, served by the Sandbox Provider; it is a runtime term, not a user-facing object. A personal or Integration Session Conversation gets one the first time its Agent needs it, stored in `conversation.sandbox_id`, and keeps it until that Conversation is deleted; it sleeps when idle and wakes with its files intact. A Workspace instead owns one persistent Sandbox (`workspace.sandbox_id`) shared by all its Issue comment Conversations and their Subagents, so work accumulates across Conversations; archiving or deleting an Issue Conversation keeps it, and only deleting the Workspace deletes it. A non-Issue Run starts at `/workspace` and its Subagents under `/workspace/subagents/<conversationId>`; a Workspace Issue Run starts at `/workspace/issues/<number>` and its Subagents under `/workspace/issues/<number>/subagents/<conversationId>`, with `/workspace` shared and reachable, and the prompt tells the Agent that `/workspace` is shared and persistent and that important outputs must be committed/pushed or attached. A Subagent works in its top-level Conversation's Sandbox, naming in its result the files it leaves; so files pass between the Agents of one tree, each told only of the Skills its own Agent Definition allows, though the files of every one written there stay. Reading and running in it are Tools, served by the Sandbox Provider.
 _Avoid_: Container, VM, workspace, code interpreter
 
 **Sandbox Provider**:
@@ -236,7 +196,7 @@ One piece of work handed to Orqestra's app in an Integration Installation's work
 _Avoid_: Linear thread, Linear task, session
 
 **Search**:
-The Tool that queries the web and returns matching pages.
+The Tool that queries the web and returns matching pages. The command menu's Workspace search separately finds a User's Workspaces and Issues by name, title or `#N` number; Issues have no Type or Field to match.
 _Avoid_: Web search, lookup
 
 **Scrape**:
@@ -276,7 +236,7 @@ The most a User may spend on Model requests in a calendar month, reset at the st
 _Avoid_: Quota, budget, balance, credit
 
 **Conversation**:
-An ordered series of messages, the substrate of a personal conversation or an Issue comment conversation. An Issue's Conversation is its hidden comment feed and belongs to its Project. A personal Conversation is owned by and visible only to its User; its messages may reference Issues and Files the User can read, from their own Library or from Projects they are Members of. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
+An ordered series of messages, the substrate of a personal conversation or an Issue comment conversation. An Issue's Conversation is its hidden comment feed and belongs to its Workspace. A personal Conversation is owned by and visible only to its User; its messages may reference Issues and Files the User can read, from their own Library or from Workspaces they are Members of. A Subagent's Conversation is nested under the one that started it and is seen only through it; one started by a Firing records which Scheduled Task started it, one opened from an Integration Installation which Integration Session it is, and otherwise is like any other.
 _Avoid_: Session, chat
 
 **File**:
@@ -300,7 +260,7 @@ What replaces a Conversation's earlier Turns with a summary once it nears its Mo
 _Avoid_: Handoff note, Memory, truncation
 
 **Run**:
-The work of producing one Turn's reply: a queued job a worker picks up, which streams the reply, saves it and can be stopped, or retried once it has failed. A Conversation has at most one Run at a time; inputs that arrive meanwhile are delivered between its steps, and it ends only once none are left. A Project Run records Activity on the Issue its comment conversation belongs to; it does not move an Issue's Status by itself. Each Subagent runs in Runs of its own, and the User stopping a Conversation stops its Subagents too and cancels its Timer and its Background Calls; a Run that fails cancels no Background Call.
+The work of producing one Turn's reply: a queued job a worker picks up, which streams the reply, saves it and can be stopped, or retried once it has failed. A Conversation has at most one Run at a time; inputs that arrive meanwhile are delivered between its steps, and it ends only once none are left. A Workspace Run records Activity on the Issue its comment conversation belongs to; it does not move an Issue's Status by itself. Each Subagent runs in Runs of its own, and the User stopping a Conversation stops its Subagents too and cancels its Timer and its Background Calls; a Run that fails cancels no Background Call.
 _Avoid_: Job, task, generation
 
 **Unattended Run**:

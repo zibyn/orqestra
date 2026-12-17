@@ -1,5 +1,5 @@
 import { XIcon } from "lucide-react";
-import { type InitialIssueParent, IssueForm } from "#/components/IssueForm";
+import { IssueForm } from "#/components/IssueForm";
 import { Button } from "#/components/ui/button";
 import {
 	Dialog,
@@ -9,45 +9,23 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "#/components/ui/dialog";
-import type {
-	IssueListSummary,
-	IssueTemplate,
-	IssueType,
-	ProjectMember,
-	ProjectStatus,
-	TypeFields,
-} from "#/lib/issues";
+import type { WorkspaceMember } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
-/** The compact centered Create issue modal: borderless title, Markdown description, property pills and Fields. */
+/** The compact centered Create issue modal: borderless title, Markdown description and property pills. */
 export function NewIssueDialog({
 	open,
 	onOpenChange,
-	projectId,
-	types,
-	statuses,
-	typeFields,
+	workspaceId,
 	members,
-	issues,
 	currentUserId,
-	templates = [],
-	initialParent,
-	stayOpenOnCreate,
 	onCreated,
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	projectId: string;
-	types: IssueType[];
-	statuses: ProjectStatus[];
-	typeFields: TypeFields;
-	members: ProjectMember[];
-	/** The Project's loaded Issues, for the Parent picker. */
-	issues: IssueListSummary[];
+	workspaceId: string;
+	members: WorkspaceMember[];
 	currentUserId: string;
-	templates?: IssueTemplate[];
-	initialParent?: InitialIssueParent;
-	stayOpenOnCreate?: boolean;
 	onCreated: (issueId: string) => void;
 }) {
 	return (
@@ -59,7 +37,7 @@ export function NewIssueDialog({
 			>
 				<DialogHeader className="flex-row items-center justify-between gap-2">
 					<DialogTitle className="text-sm font-medium text-muted-foreground">
-						{initialParent ? m.issue_sub_issue_new() : m.issue_new()}
+						{m.issue_new()}
 					</DialogTitle>
 					<DialogDescription className="sr-only">
 						{m.issue_create_hint()}
@@ -78,16 +56,9 @@ export function NewIssueDialog({
 					</DialogClose>
 				</DialogHeader>
 				<IssueForm
-					projectId={projectId}
-					types={types}
-					statuses={statuses}
-					typeFields={typeFields}
+					workspaceId={workspaceId}
 					members={members}
-					issues={issues}
 					currentUserId={currentUserId}
-					templates={templates}
-					initialParent={initialParent}
-					stayOpenOnCreate={stayOpenOnCreate}
 					onCreated={onCreated}
 				/>
 			</DialogContent>

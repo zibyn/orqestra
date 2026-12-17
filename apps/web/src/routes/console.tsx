@@ -77,7 +77,7 @@ type NavItem = {
 		| "/console/parse"
 		| "/console/linear"
 		| "/console/limits"
-		| "/console/projects"
+		| "/console/workspaces"
 		| "/console/users"
 		| "/console/usage";
 	label: () => string;
@@ -122,9 +122,13 @@ const nav: { label: () => string; items: NavItem[] }[] = [
 		items: [{ to: "/console/limits", label: m.limits, icon: GaugeIcon }],
 	},
 	{
-		label: m.projects,
+		label: m.workspaces,
 		items: [
-			{ to: "/console/projects", label: m.projects, icon: FolderKanbanIcon },
+			{
+				to: "/console/workspaces",
+				label: m.workspaces,
+				icon: FolderKanbanIcon,
+			},
 		],
 	},
 	{

@@ -1,0 +1,1069 @@
+import { beforeEach, describe, expect, it } from "vitest";
+
+// Needs a migrated, throwaway Postgres: TEST_DATABASE_URL is wiped before every test
+const url = process.env.TEST_DATABASE_URL;
+if (url) process.env.DATABASE_URL = url;
+const { db } = await import("@orqestra/db");
+const schema = await import("@orqestra/db/schema");
+const { eq, sql } = await import("drizzle-orm");
+const {
+	archiveWorkspace,
+	createWorkspace,
+	addAgentMember,
+	addUserMember,
+	listActivity,
+	listIssues,
+	removeParticipant,
+	addParticipant,
+	updateIssue,
+	deleteIssue,
+} = await import("./index.ts");
+const { changeStatus } = await import("./index.ts");
+
+const limitIssuesTo = (maxIssuesPerWorkspace: number) =>
+	db.execute(
+		sql`insert into limits (id, max_scheduled_tasks_per_user, min_firing_interval, timer_rings_per_user_message,
+			unattended_max_steps, unattended_max_duration, max_subagent_depth, spending_limit, reset_time_zone,
+			max_workspaces_per_user, max_collaborators_per_workspace, max_issues_per_workspace)
+			values (1, 10, 3600, 10, 50, 1800, 2, '{"mode":"unlimited"}', 'UTC', 20, 20, ${maxIssuesPerWorkspace})`,
+	);
+const { createIssue, createIssueIn, getIssue, listParticipants } = await import(
+	"./issues.ts"
+);
+
+/** A User who has signed in at least once, as the email lookup reads them. */
+const addUser = (id: string, email: string | null) =>
+	db
+		.insert(schema.user)
+		.values({ id, name: id, email, lastActiveAt: new Date() });
+
+/** An Agent Definition as the console stores it: the name and description a Member list shows live in its JSON. */
+const addAgent = (id: string, name: string) =>
+	db.insert(schema.agent).values({
+		id,
+		definition: {
+			id,
+			name,
+			description: "",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: [],
+		},
+	});
+
+describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
+	beforeEach(async () => {
+		await db.execute(sql`truncate workspace, limits, agent, "user" cascade`);
+	});
+
+	it("uses a fixed Status and moves through the four fixed values", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Fixed",
+		});
+		expect(issue.status).toBe("todo");
+		expect(issue).not.toHaveProperty("statusId");
+		expect(issue).not.toHaveProperty("priority");
+		expect(issue).not.toHaveProperty("dueAt");
+		expect(issue).not.toHaveProperty("leadUserId");
+		await expect(
+			createIssue("user", "owner", workspaceId, {
+				title: "Bad",
+				status: "active" as never,
+			}),
+		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+
+		expect(
+			(await changeStatus("user", "owner", workspaceId, issue.id, "doing"))
+				.status,
+		).toBe("doing");
+		await expect(
+			changeStatus("user", "owner", workspaceId, issue.id, "bogus" as never),
+		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+		await changeStatus("user", "owner", workspaceId, issue.id, "done");
+		const canceled = await changeStatus(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			"canceled",
+		);
+		expect(canceled.status).toBe("canceled");
+
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
+		expect(detail.issue.status).toBe("canceled");
+		expect(detail).not.toHaveProperty("status");
+		expect(detail).not.toHaveProperty("lead");
+		expect(
+			detail.activity
+				.filter((event) => event.kind === "status_changed")
+				.map((event) => event.payload),
+		).toEqual([
+			{ from: "todo", to: "doing" },
+			{ from: "doing", to: "done" },
+			{ from: "done", to: "canceled" },
+		]);
+	});
+
+	it("creates an Issue with the fixed todo Status and makes the creator a Participant", async () => {
+		await addUser("owner", "owner@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: " Ship it ",
+		});
+
+		expect(issue).toEqual(
+			expect.objectContaining({
+				workspaceId,
+				title: "Ship it",
+				body: "",
+				status: "todo",
+				createdByKind: "user",
+				createdById: "owner",
+			}),
+		);
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
+		expect(detail).not.toHaveProperty("type");
+		expect(detail).not.toHaveProperty("fields");
+		expect(detail.issue.status).toBe("todo");
+		expect(detail.participants).toEqual([
+			expect.objectContaining({
+				actorKind: "user",
+				actorId: "owner",
+				name: "owner",
+			}),
+		]);
+		expect(detail.activity.map((event) => event.kind)).toEqual([
+			"issue_created",
+			"issue_participant_added",
+		]);
+	});
+
+	it("numbers Issues sequentially from 1 within a Workspace and exposes number everywhere", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const first = await createIssue("user", "owner", workspaceId, {
+			title: "First",
+		});
+		const second = await createIssue("user", "owner", workspaceId, {
+			title: "Second",
+		});
+
+		expect(first.number).toBe(1);
+		expect(second.number).toBe(2);
+		expect(
+			(await getIssue("user", "owner", workspaceId, first.id)).issue.number,
+		).toBe(1);
+		expect(
+			Object.fromEntries(
+				(await listIssues("user", "owner", workspaceId)).issues.map((row) => [
+					row.title,
+					row.number,
+				]),
+			),
+		).toEqual({ First: 1, Second: 2 });
+	});
+
+	it("allocates distinct consecutive numbers to concurrent creates", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const created = await Promise.all(
+			Array.from({ length: 8 }, (_, index) =>
+				createIssue("user", "owner", workspaceId, { title: `Issue ${index}` }),
+			),
+		);
+		expect(created.map((issue) => issue.number).sort((a, b) => a - b)).toEqual([
+			1, 2, 3, 4, 5, 6, 7, 8,
+		]);
+	});
+
+	it("numbers independently per Workspace and never reuses a deleted number", async () => {
+		const paper = await createWorkspace("owner", { name: "Paper" });
+		const other = await createWorkspace("owner", { name: "Other" });
+		const first = await createIssue("user", "owner", paper, { title: "First" });
+		const second = await createIssue("user", "owner", paper, {
+			title: "Second",
+		});
+		const otherFirst = await createIssue("user", "owner", other, {
+			title: "Other first",
+		});
+
+		expect([first.number, second.number, otherFirst.number]).toEqual([1, 2, 1]);
+
+		await deleteIssue("user", "owner", paper, second.id);
+		const third = await createIssue("user", "owner", paper, { title: "Third" });
+		expect(third.number).toBe(3);
+	});
+
+	it("keeps the number immutable when an Issue is updated", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Original",
+		});
+		const updated = await updateIssue("user", "owner", workspaceId, issue.id, {
+			title: "Renamed",
+		});
+		expect(updated.title).toBe("Renamed");
+		expect(updated.number).toBe(1);
+		expect(
+			(await getIssue("user", "owner", workspaceId, issue.id)).issue.number,
+		).toBe(1);
+	});
+
+	it("consumes no number when a create fails or rolls back", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const first = await createIssue("user", "owner", workspaceId, {
+			title: "First",
+		});
+		await expect(
+			createIssue("user", "owner", workspaceId, { title: "" }),
+		).rejects.toMatchObject({ field: "title", code: "required" });
+		await expect(
+			db.transaction(async (tx) => {
+				await createIssueIn(tx, "user", "owner", workspaceId, {
+					title: "Rolled back",
+				});
+				throw new Error("boom");
+			}),
+		).rejects.toThrow("boom");
+
+		const second = await createIssue("user", "owner", workspaceId, {
+			title: "Second",
+		});
+		expect(first.number).toBe(1);
+		expect(second.number).toBe(2);
+	});
+
+	it("lets an Agent Editor create an Issue exactly as a User Editor does", async () => {
+		await addAgent("helper", "Helper");
+		await addUser("editor", "editor@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		await addUserMember("owner", workspaceId, {
+			email: "editor@x.io",
+			role: "editor",
+		});
+
+		const byAgent = await createIssue("agent", "helper", workspaceId, {
+			title: "From the Agent",
+		});
+		const byUser = await createIssue("user", "editor", workspaceId, {
+			title: "From the User",
+		});
+
+		expect(byAgent).toEqual(
+			expect.objectContaining({
+				createdByKind: "agent",
+				createdById: "helper",
+			}),
+		);
+		expect(byUser).toEqual(
+			expect.objectContaining({ createdByKind: "user", createdById: "editor" }),
+		);
+	});
+
+	it("refuses a Viewer, a non-Member and an archived Workspace", async () => {
+		await addUser("viewer", "viewer@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+
+		await expect(
+			createIssue("user", "viewer", workspaceId, { title: "Nope" }),
+		).rejects.toMatchObject({ field: "workspace", code: "forbidden" });
+		await expect(
+			createIssue("user", "eve", workspaceId, { title: "Nope" }),
+		).rejects.toMatchObject({ field: "workspace", code: "not_found" });
+
+		await db
+			.update(schema.workspace)
+			.set({ state: "archived" })
+			.where(sql`${schema.workspace.id} = ${workspaceId}`);
+		await expect(
+			createIssue("user", "owner", workspaceId, { title: "Nope" }),
+		).rejects.toMatchObject({ field: "workspace", code: "archived" });
+	});
+
+	it("adds the requested Participants, each a Workspace Member", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "viewer",
+		});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "With people",
+			participantIds: [
+				{ actorKind: "user", actorId: "ada" },
+				{ actorKind: "agent", actorId: "helper" },
+			],
+		});
+
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
+		expect(
+			detail.participants.map((p) => [p.actorKind, p.actorId, p.name]),
+		).toEqual([
+			["agent", "helper", "Helper"],
+			["user", "ada", "ada"],
+			["user", "owner", "owner"],
+		]);
+
+		await expect(
+			createIssue("user", "owner", workspaceId, {
+				title: "Nope",
+				participantIds: [{ actorKind: "user", actorId: "eve" }],
+			}),
+		).rejects.toMatchObject({
+			field: "participantIds",
+			code: "participant_invalid",
+		});
+	});
+
+	it("enforces maxIssuesPerWorkspace over every Issue", async () => {
+		await limitIssuesTo(1);
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await createIssue("user", "owner", workspaceId, { title: "One" });
+
+		await expect(
+			createIssue("user", "owner", workspaceId, { title: "Two" }),
+		).rejects.toMatchObject({ field: "workspace", code: "limit" });
+	});
+
+	it("lists for any Member, newest updated first, with fixed Status on every row", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const older = await createIssue("user", "owner", workspaceId, {
+			title: "Older",
+		});
+		const newer = await createIssue("user", "owner", workspaceId, {
+			title: "Newer",
+			status: "done",
+		});
+		await db
+			.update(schema.issue)
+			.set({ updatedAt: new Date("2026-01-01T00:00:00Z") })
+			.where(eq(schema.issue.id, older.id));
+		await db
+			.update(schema.issue)
+			.set({ updatedAt: new Date("2026-02-01T00:00:00Z") })
+			.where(eq(schema.issue.id, newer.id));
+
+		const page = await listIssues("user", "owner", workspaceId);
+		expect(page.issues.map((row) => row.title)).toEqual(["Newer", "Older"]);
+		expect(page.issues[0]).not.toHaveProperty("type");
+		expect(page.issues[0].status).toBe("done");
+		expect(page.next).toBeUndefined();
+
+		await expect(listIssues("user", "eve", workspaceId)).rejects.toMatchObject({
+			field: "workspace",
+			code: "not_found",
+		});
+	});
+
+	it("returns each row's Participants and Link count in the page query", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "viewer",
+		});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+
+		// no Participant and no Link
+		const alone = await createIssue("user", "owner", workspaceId, {
+			title: "Alone",
+		});
+		await removeParticipant("user", "owner", workspaceId, alone.id, {
+			actorKind: "user",
+			actorId: "owner",
+		});
+		// several Participants and Links
+		const shared = await createIssue("user", "owner", workspaceId, {
+			title: "Shared",
+			participantIds: [
+				{ actorKind: "user", actorId: "ada" },
+				{ actorKind: "agent", actorId: "helper" },
+			],
+		});
+		await db.insert(schema.link).values([
+			{
+				workspaceId,
+				subjectKind: "issue",
+				subjectId: shared.id,
+				url: "https://example.com/pull/1",
+				createdByKind: "user",
+				createdById: "owner",
+			},
+			{
+				workspaceId,
+				subjectKind: "issue",
+				subjectId: shared.id,
+				url: "https://example.com/pull/2",
+				createdByKind: "user",
+				createdById: "owner",
+			},
+		]);
+		await createIssue("user", "owner", workspaceId, { title: "Solo" });
+
+		const page = await listIssues("user", "owner", workspaceId);
+		const rows = new Map(page.issues.map((row) => [row.title, row]));
+
+		expect(rows.get("Alone")).toEqual(
+			expect.objectContaining({ participants: [], linkCount: 0 }),
+		);
+		expect(
+			rows
+				.get("Shared")
+				?.participants.map((p) => [p.actorKind, p.actorId, p.name]),
+		).toEqual([
+			["agent", "helper", "Helper"],
+			["user", "ada", "ada"],
+			["user", "owner", "owner"],
+		]);
+		expect(rows.get("Shared")?.linkCount).toBe(2);
+		// the same actor shape the detail returns
+		expect(rows.get("Shared")?.participants).toEqual(
+			(await getIssue("user", "owner", workspaceId, shared.id)).participants,
+		);
+		expect(
+			rows.get("Solo")?.participants.map((p) => [p.actorKind, p.actorId]),
+		).toEqual([["user", "owner"]]);
+		expect(rows.get("Solo")?.linkCount).toBe(0);
+	});
+
+	it("filters by Status, Participant and title/body search", async () => {
+		await addUser("ada", "ada@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "viewer",
+		});
+		const withAda = await createIssue("user", "owner", workspaceId, {
+			title: "Needs a needle",
+			body: "body text",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		await createIssue("user", "owner", workspaceId, {
+			title: "Other",
+			body: "nothing here",
+			status: "doing",
+		});
+
+		const byStatus = await listIssues("user", "owner", workspaceId, {
+			status: "doing",
+		});
+		expect(byStatus.issues.map((row) => row.title)).toEqual(["Other"]);
+		await expect(
+			listIssues("user", "owner", workspaceId, { status: "active" as never }),
+		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+		const byParticipant = await listIssues("user", "owner", workspaceId, {
+			participantKind: "user",
+			participantId: "ada",
+		});
+		expect(byParticipant.issues.map((row) => row.id)).toEqual([withAda.id]);
+		const byQuery = await listIssues("user", "owner", workspaceId, {
+			q: "needle",
+		});
+		expect(byQuery.issues.map((row) => row.id)).toEqual([withAda.id]);
+		const byBody = await listIssues("user", "owner", workspaceId, {
+			q: "body text",
+		});
+		expect(byBody.issues.map((row) => row.id)).toEqual([withAda.id]);
+	});
+
+	it("pages with a stable cursor", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const created = [];
+		for (let i = 0; i < 3; i++)
+			created.push(
+				await createIssue("user", "owner", workspaceId, {
+					title: `Issue ${i}`,
+				}),
+			);
+		for (let i = 0; i < created.length; i++)
+			await db
+				.update(schema.issue)
+				.set({ updatedAt: new Date(`2026-0${i + 1}-01T00:00:00Z`) })
+				.where(eq(schema.issue.id, created[i].id));
+
+		const first = await listIssues("user", "owner", workspaceId, { limit: 2 });
+		expect(first.issues.map((row) => row.title)).toEqual([
+			"Issue 2",
+			"Issue 1",
+		]);
+		expect(first.next).toBeTruthy();
+		const second = await listIssues("user", "owner", workspaceId, {
+			limit: 2,
+			cursor: first.next,
+		});
+		expect(second.issues.map((row) => row.title)).toEqual(["Issue 0"]);
+		expect(second.next).toBeUndefined();
+	});
+
+	it("edits the title, body and status and moves updated_at", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Before",
+		});
+		const before = new Date("2026-01-01T00:00:00Z");
+		await db
+			.update(schema.issue)
+			.set({ updatedAt: before })
+			.where(eq(schema.issue.id, issue.id));
+
+		const updated = await updateIssue("user", "owner", workspaceId, issue.id, {
+			title: " After ",
+			body: "Body",
+			status: "doing",
+		});
+
+		expect(updated).toEqual(
+			expect.objectContaining({
+				title: "After",
+				body: "Body",
+				status: "doing",
+			}),
+		);
+		expect(updated.updatedAt.getTime()).toBeGreaterThan(before.getTime());
+		await expect(
+			updateIssue("user", "owner", workspaceId, issue.id, {
+				status: "active" as never,
+			}),
+		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+
+		await expect(
+			updateIssue("user", "eve", workspaceId, issue.id, { title: "Nope" }),
+		).rejects.toMatchObject({ field: "workspace", code: "not_found" });
+		await expect(
+			updateIssue(
+				"user",
+				"owner",
+				workspaceId,
+				"00000000-0000-0000-0000-000000000000",
+				{
+					title: "Nope",
+				},
+			),
+		).rejects.toMatchObject({ field: "issueId", code: "not_found" });
+	});
+
+	it("writes status_changed only when the Status actually moves", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Moving",
+		});
+
+		await updateIssue("user", "owner", workspaceId, issue.id, {
+			status: "doing",
+		});
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
+		expect(detail.issue.status).toBe("doing");
+		expect(
+			detail.activity.filter((event) => event.kind === "status_changed"),
+		).toHaveLength(1);
+		expect(
+			detail.activity.find((event) => event.kind === "status_changed")?.payload,
+		).toEqual({ from: "todo", to: "doing" });
+
+		await updateIssue("user", "owner", workspaceId, issue.id, {
+			status: "doing",
+		});
+		expect(
+			(await getIssue("user", "owner", workspaceId, issue.id)).activity.filter(
+				(event) => event.kind === "status_changed",
+			),
+		).toHaveLength(1);
+	});
+
+	it("moves an Issue with changeStatus for a User or Agent Editor", async () => {
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Needs sign-off",
+		});
+
+		const moved = await changeStatus(
+			"agent",
+			"helper",
+			workspaceId,
+			issue.id,
+			"doing",
+		);
+		expect(moved.status).toBe("doing");
+		expect(
+			(await getIssue("agent", "helper", workspaceId, issue.id)).activity.map(
+				(event) => event.kind,
+			),
+		).toEqual(["issue_created", "issue_participant_added", "status_changed"]);
+	});
+
+	it("deletes Participants and Link rows, and its hidden comment Conversation with its comments", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Doomed",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		// its hidden comment Conversation and the comments in it
+		const [chat] = await db
+			.insert(schema.conversation)
+			.values({ userId: "owner", workspaceId, issueId: issue.id })
+			.returning({ id: schema.conversation.id });
+		await db.insert(schema.message).values({
+			conversationId: chat.id,
+			authorKind: "user",
+			authorId: "owner",
+			message: { role: "user", content: "hi", timestamp: 0 },
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+		});
+		await db.insert(schema.link).values({
+			workspaceId,
+			subjectKind: "issue",
+			subjectId: issue.id,
+			url: "https://example.com/pull/1",
+			createdByKind: "user",
+			createdById: "owner",
+		});
+		// assigning Ada wrote an Inbox row that points at the Issue
+		await db.insert(schema.attention).values({
+			userId: "ada",
+			workspaceId,
+			reason: "assigned",
+			subjectKind: "issue",
+			subjectId: issue.id,
+			actorKind: "user",
+			actorId: "owner",
+		});
+
+		await deleteIssue("user", "owner", workspaceId, issue.id);
+
+		expect(
+			await db.select().from(schema.issue).where(eq(schema.issue.id, issue.id)),
+		).toEqual([]);
+		expect(
+			await db
+				.select()
+				.from(schema.issueParticipant)
+				.where(eq(schema.issueParticipant.issueId, issue.id)),
+		).toEqual([]);
+		expect(
+			await db
+				.select()
+				.from(schema.link)
+				.where(eq(schema.link.subjectId, issue.id)),
+		).toEqual([]);
+		// its Inbox rows go with it, so no row opens a deleted Issue
+		expect(
+			await db
+				.select()
+				.from(schema.attention)
+				.where(eq(schema.attention.subjectId, issue.id)),
+		).toEqual([]);
+		// its hidden Conversation and comments cascade with it
+		expect(
+			await db
+				.select()
+				.from(schema.conversation)
+				.where(eq(schema.conversation.id, chat.id)),
+		).toEqual([]);
+		expect(
+			await db
+				.select()
+				.from(schema.message)
+				.where(eq(schema.message.conversationId, chat.id)),
+		).toEqual([]);
+		expect(
+			(
+				await listActivity("user", "owner", workspaceId, {
+					subjectKind: "issue",
+					subjectId: issue.id,
+				})
+			).events.map((event) => event.kind),
+		).toContain("issue_deleted");
+	});
+
+	it("lets the Owner or the creator delete, refusing every other Editor", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const byOwner = await createIssue("user", "owner", workspaceId, {
+			title: "Owner's",
+		});
+		const byEditor = await createIssue("user", "ada", workspaceId, {
+			title: "Editor's",
+		});
+		const byAgent = await createIssue("agent", "helper", workspaceId, {
+			title: "Agent's",
+		});
+
+		await expect(
+			deleteIssue("user", "ada", workspaceId, byOwner.id),
+		).rejects.toMatchObject({ field: "workspace", code: "forbidden" });
+		await expect(
+			deleteIssue("user", "eve", workspaceId, byOwner.id),
+		).rejects.toMatchObject({ field: "workspace", code: "not_found" });
+
+		await deleteIssue("user", "owner", workspaceId, byEditor.id);
+		await deleteIssue("agent", "helper", workspaceId, byAgent.id);
+		expect(
+			(await listIssues("user", "owner", workspaceId)).issues.map(
+				(issue) => issue.id,
+			),
+		).toEqual([byOwner.id]);
+
+		await db
+			.update(schema.workspace)
+			.set({ state: "archived" })
+			.where(eq(schema.workspace.id, workspaceId));
+		await expect(
+			deleteIssue("user", "owner", workspaceId, byOwner.id),
+		).rejects.toMatchObject({ field: "workspace", code: "archived" });
+	});
+
+	it("adds Participants idempotently and removes them without touching the Status", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "viewer",
+		});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Shared",
+		});
+
+		await addParticipant("user", "owner", workspaceId, issue.id, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+		await addParticipant("user", "owner", workspaceId, issue.id, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+		expect(
+			(await listParticipants("user", "owner", workspaceId, issue.id)).map(
+				(p) => [p.actorKind, p.actorId, p.name],
+			),
+		).toEqual([
+			["user", "owner", "owner"],
+			["user", "ada", "ada"],
+		]);
+		expect(
+			(await getIssue("user", "owner", workspaceId, issue.id)).activity.filter(
+				(event) => event.kind === "issue_participant_added",
+			),
+		).toHaveLength(2);
+
+		const statusBefore = (
+			await getIssue("user", "owner", workspaceId, issue.id)
+		).issue.status;
+		await removeParticipant("user", "owner", workspaceId, issue.id, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+		await removeParticipant("user", "owner", workspaceId, issue.id, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
+		expect(detail.issue.status).toBe(statusBefore);
+		expect(detail.participants.map((p) => [p.actorKind, p.actorId])).toEqual([
+			["user", "owner"],
+		]);
+		expect(
+			detail.activity.filter(
+				(event) => event.kind === "issue_participant_removed",
+			),
+		).toHaveLength(1);
+
+		await expect(
+			addParticipant("user", "owner", workspaceId, issue.id, {
+				actorKind: "user",
+				actorId: "eve",
+			}),
+		).rejects.toMatchObject({
+			field: "participantIds",
+			code: "participant_invalid",
+		});
+		await expect(
+			addParticipant("user", "ada", workspaceId, issue.id, {
+				actorKind: "agent",
+				actorId: "helper",
+			}),
+		).rejects.toMatchObject({ field: "workspace", code: "forbidden" });
+	});
+
+	it("summarizes the Issue's Agent conversation on the Issue detail", async () => {
+		await addUser("owner", "owner@x.io");
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Wait",
+		});
+
+		expect(
+			(await getIssue("user", "owner", workspaceId, issue.id)).agentSummary,
+		).toBeNull();
+
+		await db.insert(schema.conversation).values({
+			userId: "owner",
+			actorId: "owner",
+			workspaceId,
+			issueId: issue.id,
+			agentId: "helper",
+			status: "running",
+			awaitingReply: false,
+		});
+
+		expect(
+			(await getIssue("user", "owner", workspaceId, issue.id)).agentSummary,
+		).toEqual({
+			agentId: "helper",
+			status: "running",
+			awaitingReply: false,
+			question: null,
+			failure: null,
+		});
+	});
+
+	it("reads the awaited Question and suggestions from the last assistant message", async () => {
+		await addUser("owner", "owner@x.io");
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Ask",
+		});
+		const [conv] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "owner",
+				actorId: "owner",
+				workspaceId,
+				issueId: issue.id,
+				agentId: "helper",
+				awaitingReply: true,
+			})
+			.returning({ id: schema.conversation.id });
+		const assistant = (content: unknown[]) =>
+			db.insert(schema.message).values({
+				conversationId: conv.id,
+				authorKind: "agent",
+				authorId: "helper",
+				message: { role: "assistant", content },
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			});
+		const askUser = (args: Record<string, unknown>) => ({
+			type: "toolCall",
+			id: "call",
+			name: "ask_user",
+			arguments: args,
+		});
+		const summary = async () =>
+			(await getIssue("user", "owner", workspaceId, issue.id)).agentSummary;
+
+		await assistant([
+			askUser({
+				question: "Which route?",
+				suggestions: ["East", "West"],
+			}),
+		]);
+		// only the last assistant message's Question counts
+		await assistant([
+			{ type: "text", text: "Let me ask." },
+			askUser({ question: "Which pi?", suggestions: ["Header", "Footer"] }),
+		]);
+		expect((await summary())?.question).toEqual({
+			question: "Which pi?",
+			suggestions: ["Header", "Footer"],
+		});
+
+		await db
+			.update(schema.conversation)
+			.set({ awaitingReply: false })
+			.where(eq(schema.conversation.id, conv.id));
+		expect((await summary())?.question).toBeNull();
+
+		await db
+			.update(schema.conversation)
+			.set({ awaitingReply: true })
+			.where(eq(schema.conversation.id, conv.id));
+		await assistant([askUser({ question: "No suggestions?" })]);
+		expect((await summary())?.question).toEqual({
+			question: "No suggestions?",
+			suggestions: [],
+		});
+
+		await assistant([{ type: "text", text: "Never mind." }]);
+		expect((await summary())?.question).toBeNull();
+	});
+
+	it("reports a failed Run's reason to every Member, including on an archived Workspace", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addAgent("helper", "Helper");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "viewer",
+		});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Fail",
+		});
+		const [conv] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "owner",
+				actorId: "owner",
+				workspaceId,
+				issueId: issue.id,
+				agentId: "helper",
+				status: "failed",
+				failure: "spending_limit",
+			})
+			.returning({ id: schema.conversation.id });
+
+		expect(
+			(await getIssue("user", "ada", workspaceId, issue.id)).agentSummary,
+		).toEqual({
+			agentId: "helper",
+			status: "failed",
+			awaitingReply: false,
+			question: null,
+			failure: "spending_limit",
+		});
+		await expect(
+			getIssue("user", "stranger", workspaceId, issue.id),
+		).rejects.toMatchObject({ code: "not_found" });
+
+		await db
+			.update(schema.conversation)
+			.set({ failure: null })
+			.where(eq(schema.conversation.id, conv.id));
+		expect(
+			(await getIssue("user", "owner", workspaceId, issue.id)).agentSummary,
+		).toMatchObject({ status: "failed", failure: "error" });
+
+		await archiveWorkspace("owner", workspaceId);
+		expect(
+			(await getIssue("user", "ada", workspaceId, issue.id)).agentSummary,
+		).toMatchObject({ agentId: "helper", status: "failed" });
+	});
+
+	it("keeps an Issue to number, title, body, status, Participants and Links, with no Type or custom Fields", async () => {
+		await addUser("owner", "owner@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Lean",
+			body: "Only the essentials",
+			status: "doing",
+		});
+		expect(issue).not.toHaveProperty("typeId");
+		expect(issue).not.toHaveProperty("fields");
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
+		expect(detail).not.toHaveProperty("type");
+		expect(detail).not.toHaveProperty("fields");
+		const page = await listIssues("user", "owner", workspaceId);
+		expect(page.issues[0]).not.toHaveProperty("type");
+		expect(page.issues[0]).not.toHaveProperty("typeId");
+	});
+
+	it("keeps Issues flat: no parent, sub-issue or relation data, and no inheritance", async () => {
+		await addUser("owner", "owner@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const other = await createIssue("user", "owner", workspaceId, {
+			title: "Other",
+			status: "done",
+		});
+
+		const child = await createIssue("user", "owner", workspaceId, {
+			title: "Flat",
+			parentId: other.id,
+		} as never);
+		expect(child).not.toHaveProperty("parentId");
+		expect(child).not.toHaveProperty("typeId");
+		expect(child.status).toBe("todo");
+		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
+			expect(child).not.toHaveProperty(key);
+
+		const detail = await getIssue("user", "owner", workspaceId, child.id);
+		expect(detail).not.toHaveProperty("parent");
+		expect(detail).not.toHaveProperty("subIssues");
+		expect(detail).not.toHaveProperty("progress");
+		expect(detail).not.toHaveProperty("relations");
+		expect(detail.issue).not.toHaveProperty("parentId");
+
+		const updated = await updateIssue("user", "owner", workspaceId, child.id, {
+			title: "Flat updated",
+			parentId: other.id,
+		} as never);
+		expect(updated).not.toHaveProperty("parentId");
+		expect(updated.title).toBe("Flat updated");
+
+		const rows = (await listIssues("user", "owner", workspaceId)).issues;
+		for (const row of rows) {
+			expect(row).not.toHaveProperty("parentId");
+			expect(row).not.toHaveProperty("subIssueTotal");
+			expect(row).not.toHaveProperty("subIssueDone");
+		}
+
+		await deleteIssue("user", "owner", workspaceId, other.id);
+		expect(
+			(await listIssues("user", "owner", workspaceId)).issues.map(
+				(row) => row.id,
+			),
+		).toEqual([child.id]);
+	});
+});

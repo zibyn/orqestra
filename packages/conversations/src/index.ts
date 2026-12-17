@@ -20,10 +20,10 @@ import {
 	libraryFile,
 	message,
 	messageMention,
-	project,
-	projectMember,
 	subagent,
 	timer,
+	workspace,
+	workspaceMember,
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
 import { orrery as orreryClient } from "@orqestra/integrations/orrery";
@@ -45,21 +45,6 @@ import {
 	resolveThinking,
 	type ThinkingLevel,
 } from "@orqestra/models";
-import {
-	finishPurge,
-	getProject,
-	getProjectAgentConfig,
-	ProjectError,
-	type ProjectMemberKind,
-	projectAccessChannel,
-	projectRole,
-	readableProject,
-	recordMentionAttention,
-	recordReplyAttention,
-	requireMember,
-	requireWriter,
-	writableProject,
-} from "@orqestra/projects";
 import { skillInstructions } from "@orqestra/skills";
 import {
 	invokedSkill,
@@ -67,6 +52,21 @@ import {
 	skillBlock,
 } from "@orqestra/skills/shared";
 import { mcpServerOf, mcpToolRef, type ToolRef } from "@orqestra/tools/shared";
+import {
+	finishPurge,
+	getWorkspace,
+	getWorkspaceAgentConfig,
+	readableWorkspace,
+	recordMentionAttention,
+	recordReplyAttention,
+	requireMember,
+	requireWriter,
+	WorkspaceError,
+	type WorkspaceMemberKind,
+	workspaceAccessChannel,
+	workspaceRole,
+	writableWorkspace,
+} from "@orqestra/workspaces";
 import {
 	and,
 	asc,
@@ -122,6 +122,10 @@ import {
 	stopSubagents,
 } from "./runs.ts";
 import {
+	listWorkspaceFiles as listWorkspaceFilesOf,
+	readWorkspaceFile as readWorkspaceFileOf,
+} from "./sandbox.ts";
+import {
 	type RunHandler,
 	requeue,
 	type ServeOptions,
@@ -168,12 +172,21 @@ export type {
 export type { ConversationEvent, Ended } from "./runs.ts";
 export {
 	BudgetExceeded,
-	enqueueProjectPurge,
+	enqueueWorkspacePurge,
 	MAX_SUBAGENTS,
 	MAX_SUBAGENTS_PER_USER_MESSAGE,
 	queueInput,
 } from "./runs.ts";
-export { ensureSandbox } from "./sandbox.ts";
+export {
+	ensureSandbox,
+	listWorkspaceFiles,
+	MAX_WORKSPACE_FILE_BYTES,
+	readWorkspaceFile,
+	WORKSPACE_ROOT,
+	type WorkspaceDirectoryResult,
+	type WorkspaceFileEntry,
+	type WorkspaceTextFileResult,
+} from "./sandbox.ts";
 export type { SearchConversation } from "./search.ts";
 export { searchConversations } from "./search.ts";
 export {
@@ -220,13 +233,13 @@ export { listUsers, rememberUser, setSpendingLimit } from "./users.ts";
 // The only module that reads and writes Conversations, their Inbox, messages, Subagents and compactions.
 // The User's side takes the signed-in user's id everywhere: nobody else, Admins included, can see a Conversation.
 
-/** Read access to a Conversation: its own User's, or a Project Conversation's the User may read. */
+/** Read access to a Conversation: its own User's, or a Workspace Conversation's the User may read. */
 const readable = (userId: string) =>
 	or(
-		and(isNull(conversation.projectId), eq(conversation.userId, userId)),
+		and(isNull(conversation.workspaceId), eq(conversation.userId, userId)),
 		and(
-			isNotNull(conversation.projectId),
-			readableProject("user", userId, conversation.projectId),
+			isNotNull(conversation.workspaceId),
+			readableWorkspace("user", userId, conversation.workspaceId),
 		),
 	) ?? sql`false`;
 
@@ -237,14 +250,14 @@ const owned = (userId: string, id: string) =>
 
 /**
  * Throws what the api answers when the User may read but not write this Conversation: not_found when they cannot read
- * it, archived when its Project is not active, forbidden when they are a Viewer.
+ * it, archived when its Workspace is not active, forbidden when they are a Viewer.
  */
 async function writableConversationOrThrow(
 	userId: string,
-	conv: { projectId: string | null },
+	conv: { workspaceId: string | null },
 ) {
-	if (!conv.projectId) return;
-	await writableProjectOrThrow(userId, conv.projectId);
+	if (!conv.workspaceId) return;
+	await writableWorkspaceOrThrow(userId, conv.workspaceId);
 }
 
 /**
@@ -258,13 +271,13 @@ async function writableConversation(userId: string, id: string) {
 	return conv;
 }
 
-/** Refuses a Project Conversation's destructive action to anyone but its creator or the Project's Owner. */
+/** Refuses a Workspace Conversation's destructive action to anyone but its creator or the Workspace's Owner. */
 async function requireCreatorOrOwner(
 	userId: string,
-	conv: { userId: string; projectId: string | null },
+	conv: { userId: string; workspaceId: string | null },
 ) {
-	if (!conv.projectId || conv.userId === userId) return;
-	if ((await projectRole("user", userId, conv.projectId)) !== "owner")
+	if (!conv.workspaceId || conv.userId === userId) return;
+	if ((await workspaceRole("user", userId, conv.workspaceId)) !== "owner")
 		throw new ConversationError(
 			"Only the Owner may do this to another Collaborator's Conversation",
 			"id",
@@ -307,9 +320,9 @@ type Read = Pick<
 	| "unread"
 	| "awaitingReply"
 > & {
-	/** The User whose Conversation it is: a shared Project Conversation keeps its creator. */
+	/** The User whose Conversation it is: a shared Workspace Conversation keeps its creator. */
 	createdBy: string;
-	projectId: string | null;
+	workspaceId: string | null;
 	issueId: string | null;
 	messages: Shown[];
 	pending: Shown[];
@@ -342,50 +355,54 @@ const ownedSubagent = async (userId: string, id: string) => {
 		.select({
 			parentId: conversation.parentId,
 			number: subagent.number,
-			projectId: conversation.projectId,
+			workspaceId: conversation.workspaceId,
 			ownerId: conversation.userId,
 		})
 		.from(subagent)
-		// a Subagent's Conversation carries its parent's User and Project
+		// a Subagent's Conversation carries its parent's User and Workspace
 		.innerJoin(conversation, eq(conversation.id, subagent.conversationId))
 		.where(and(eq(subagent.conversationId, id), readable(userId)));
 	return row as
 		| {
 				parentId: string;
 				number: number;
-				projectId: string | null;
+				workspaceId: string | null;
 				ownerId: string;
 		  }
 		| undefined;
 };
 
 /**
- * Throws what the api answers when the User may not write in the Project: not_found when they are not a Collaborator,
+ * Throws what the api answers when the User may not write in the Workspace: not_found when they are not a Collaborator,
  * archived when it is not active, forbidden otherwise (a Viewer).
  */
-async function writableProjectOrThrow(userId: string, projectId: string) {
+async function writableWorkspaceOrThrow(userId: string, workspaceId: string) {
 	const [row] = await db
-		.select({ id: project.id })
-		.from(project)
+		.select({ id: workspace.id })
+		.from(workspace)
 		.where(
 			and(
-				eq(project.id, projectId),
-				writableProject("user", userId, project.id),
+				eq(workspace.id, workspaceId),
+				writableWorkspace("user", userId, workspace.id),
 			),
 		);
 	if (row) return;
-	const seen = await getProject(userId, projectId);
+	const seen = await getWorkspace(userId, workspaceId);
 	if (!seen)
-		throw new ConversationError("Project not found", "projectId", "not_found");
+		throw new ConversationError(
+			"Workspace not found",
+			"workspaceId",
+			"not_found",
+		);
 	if (seen.state !== "active")
 		throw new ConversationError(
-			"This Project is archived",
-			"projectId",
+			"This Workspace is archived",
+			"workspaceId",
 			"archived",
 		);
 	throw new ConversationError(
-		"You may not write in this Project",
-		"projectId",
+		"You may not write in this Workspace",
+		"workspaceId",
 		"forbidden",
 	);
 }
@@ -470,12 +487,16 @@ export function createConversations({
 		cfg: Snapshots,
 		agent: Pick<AgentDefinition, "id" | "skills">,
 		text: string,
-		scope?: { userId: string; projectId: string },
+		scope?: { userId: string; workspaceId: string },
 	) {
 		const invoked = invokedSkill(text);
 		if (!invoked) return text;
 		if (scope)
-			agent = await projectScopedAgent(scope.userId, scope.projectId, agent);
+			agent = await workspaceScopedAgent(
+				scope.userId,
+				scope.workspaceId,
+				agent,
+			);
 		const { name, args } = invoked;
 		const skill = turnSkills(cfg, agent).find((s) => s.name === name);
 		const md = skill
@@ -494,20 +515,20 @@ export function createConversations({
 		);
 	}
 
-	/** The Agent with its Skills narrowed to the subset its Project Agent Config allows, before `/skill:` expands them. */
-	async function projectScopedAgent(
+	/** The Agent with its Skills narrowed to the subset its Workspace Agent Config allows, before `/skill:` expands them. */
+	async function workspaceScopedAgent(
 		userId: string,
-		projectId: string,
+		workspaceId: string,
 		agent: Pick<AgentDefinition, "id" | "skills">,
 	): Promise<Pick<AgentDefinition, "id" | "skills">> {
-		const agentConfig = await getProjectAgentConfig(
+		const agentConfig = await getWorkspaceAgentConfig(
 			userId,
-			projectId,
+			workspaceId,
 			agent.id,
 		).catch((error) => {
 			// the Agent Member was removed since: the Conversation keeps the Definition's Skills
 			if (
-				error instanceof ProjectError &&
+				error instanceof WorkspaceError &&
 				error.field === "agentId" &&
 				error.code === "not_found"
 			)
@@ -586,7 +607,7 @@ export function createConversations({
 	}
 
 	/** Stops the Run of an Issue's hidden comment Conversation, if it has one; the Issue's deletion calls this first. */
-	async function stopIssueConversation(projectId: string, issueId: string) {
+	async function stopIssueConversation(workspaceId: string, issueId: string) {
 		const [conv] = await db
 			.select({
 				id: conversation.id,
@@ -597,7 +618,7 @@ export function createConversations({
 			.where(
 				and(
 					eq(conversation.issueId, issueId),
-					eq(conversation.projectId, projectId),
+					eq(conversation.workspaceId, workspaceId),
 					isNull(conversation.parentId),
 				),
 			)
@@ -605,8 +626,8 @@ export function createConversations({
 		if (conv) await stopConversation(conv);
 	}
 
-	/** Stops every top-level Conversation of the Project, as a User's Stop would, with no user check. */
-	async function stopProject(projectId: string) {
+	/** Stops every top-level Conversation of the Workspace, as a User's Stop would, with no user check. */
+	async function stopWorkspace(workspaceId: string) {
 		const rows = await db
 			.select({
 				id: conversation.id,
@@ -616,7 +637,7 @@ export function createConversations({
 			.from(conversation)
 			.where(
 				and(
-					eq(conversation.projectId, projectId),
+					eq(conversation.workspaceId, workspaceId),
 					isNull(conversation.parentId),
 				),
 			);
@@ -676,31 +697,31 @@ export function createConversations({
 	}
 
 	/**
-	 * The worker's permanent purge of a deleted Project, idempotent so an interrupted run is taken up again:
-	 * stops what still runs, deletes each top-level Project Conversation through the Conversation deletion path, then
-	 * the Project's remaining Library objects and rows, its Sandbox and finally its Collaborator and Project rows.
+	 * The worker's permanent purge of a deleted Workspace, idempotent so an interrupted run is taken up again:
+	 * stops what still runs, deletes each top-level Workspace Conversation through the Conversation deletion path, then
+	 * the Workspace's remaining Library objects and rows, its Sandbox and finally its Collaborator and Workspace rows.
 	 * Usage has no foreign key and is kept. A missing Conversation, File or object on a retry is not an error.
 	 */
-	async function purgeProject(projectId: string) {
-		// a Conversation or File that lands while a pass runs would be removed by the Project row's cascade with its Sandbox
+	async function purgeWorkspace(workspaceId: string) {
+		// a Conversation or File that lands while a pass runs would be removed by the Workspace row's cascade with its Sandbox
 		// or objects uncollected, so passes repeat until one finds none; the bounded loop fails the job, which retries
 		let pass = 0;
 		for (; pass < 5; pass++) {
-			await stopProject(projectId);
+			await stopWorkspace(workspaceId);
 			const tops = await db
 				.select({ id: conversation.id })
 				.from(conversation)
 				.where(
 					and(
-						eq(conversation.projectId, projectId),
+						eq(conversation.workspaceId, workspaceId),
 						isNull(conversation.parentId),
 					),
 				);
-			// what the Conversations' deletion left: the Project's Library Files, and any that landed meanwhile
+			// what the Conversations' deletion left: the Workspace's Library Files, and any that landed meanwhile
 			const files = await db
 				.select({ id: libraryFile.id, key: libraryFile.key })
 				.from(libraryFile)
-				.where(eq(libraryFile.projectId, projectId));
+				.where(eq(libraryFile.workspaceId, workspaceId));
 			if (!tops.length && !files.length) break;
 			for (const conv of tops) await deleteConversation(conv.id);
 			if (files.length) {
@@ -717,27 +738,27 @@ export function createConversations({
 		}
 		if (pass === 5)
 			throw new Error(
-				`Project ${projectId} still has Conversations or Files after 5 purge passes`,
+				`Workspace ${workspaceId} still has Conversations or Files after 5 purge passes`,
 			);
-		// Phase A creates no Project Sandbox, but one set is deleted with the Project
+		// Phase A creates no Workspace Sandbox, but one set is deleted with the Workspace
 		const [row] = await db
-			.select({ sandboxId: project.sandboxId })
-			.from(project)
-			.where(eq(project.id, projectId));
+			.select({ sandboxId: workspace.sandboxId })
+			.from(workspace)
+			.where(eq(workspace.id, workspaceId));
 		if (row?.sandboxId) await deleteSandboxes([row.sandboxId]);
-		await finishPurge(projectId);
+		await finishPurge(workspaceId);
 	}
 
-	/** The Agent Member's Sponsor: the User a Project Run acts and pays for. */
-	async function agentSponsor(projectId: string, agentId: string) {
+	/** The Agent Member's Sponsor: the User a Workspace Run acts and pays for. */
+	async function agentSponsor(workspaceId: string, agentId: string) {
 		const [member] = await db
-			.select({ sponsorUserId: projectMember.sponsorUserId })
-			.from(projectMember)
+			.select({ sponsorUserId: workspaceMember.sponsorUserId })
+			.from(workspaceMember)
 			.where(
 				and(
-					eq(projectMember.projectId, projectId),
-					eq(projectMember.actorKind, "agent"),
-					eq(projectMember.actorId, agentId),
+					eq(workspaceMember.workspaceId, workspaceId),
+					eq(workspaceMember.actorKind, "agent"),
+					eq(workspaceMember.actorId, agentId),
 				),
 			);
 		return member?.sponsorUserId ?? undefined;
@@ -747,7 +768,7 @@ export function createConversations({
 	 * Detaches an Agent Member from every Issue comment Conversation it was the Agent of: stops their Runs and
 	 * Subagents and sets their `agent_id` null; the Conversations and comments stay.
 	 */
-	async function detachAgent(projectId: string, agentId: string) {
+	async function detachAgent(workspaceId: string, agentId: string) {
 		const conversations = await db
 			.select({
 				id: conversation.id,
@@ -757,7 +778,7 @@ export function createConversations({
 			.from(conversation)
 			.where(
 				and(
-					eq(conversation.projectId, projectId),
+					eq(conversation.workspaceId, workspaceId),
 					eq(conversation.agentId, agentId),
 					isNull(conversation.parentId),
 				),
@@ -790,7 +811,7 @@ export function createConversations({
 		/** The Issues and Files this message brings in; only a personal Conversation may carry them. */
 		references?: ReferenceInput;
 		/** Who the comment names; the sender resolves the names. */
-		mentions?: { actorKind: ProjectMemberKind; actorId: string }[];
+		mentions?: { actorKind: WorkspaceMemberKind; actorId: string }[];
 		/** Ask the Issue's Agent to reply; false (the default) is a comment that does not wake one. */
 		wakeAgent?: boolean;
 		/** Starts an Incognito Conversation; an existing one keeps what it started as. */
@@ -840,22 +861,22 @@ export function createConversations({
 		existing: typeof conversation.$inferSelect,
 		cfg: Snapshots,
 	) {
-		const projectId = existing.projectId as string;
+		const workspaceId = existing.workspaceId as string;
 		const mentions = input.mentions ?? [];
 		for (const mention of mentions) {
 			const [member] = await db
-				.select({ actorId: projectMember.actorId })
-				.from(projectMember)
+				.select({ actorId: workspaceMember.actorId })
+				.from(workspaceMember)
 				.where(
 					and(
-						eq(projectMember.projectId, projectId),
-						eq(projectMember.actorKind, mention.actorKind),
-						eq(projectMember.actorId, mention.actorId),
+						eq(workspaceMember.workspaceId, workspaceId),
+						eq(workspaceMember.actorKind, mention.actorKind),
+						eq(workspaceMember.actorId, mention.actorId),
 					),
 				);
 			if (!member)
 				throw new ConversationError(
-					"This Actor is not a Member of the Project",
+					"This Actor is not a Member of the Workspace",
 					"mentions",
 					"participant_invalid",
 				);
@@ -897,7 +918,7 @@ export function createConversations({
 					cfg,
 					turn.agent,
 					input.text,
-					agentId ? { userId, projectId } : undefined,
+					agentId ? { userId, workspaceId } : undefined,
 				)
 			: input.text;
 		const attached = await sendAttachments(
@@ -989,7 +1010,7 @@ export function createConversations({
 					await recordMentionAttention(
 						mention.actorId,
 						{
-							projectId,
+							workspaceId,
 							conversationId: result.id,
 							messageId: result.messageId,
 						},
@@ -997,7 +1018,7 @@ export function createConversations({
 					);
 			await recordReplyAttention(
 				{
-					projectId,
+					workspaceId,
 					conversationId: result.id,
 					messageId: result.messageId,
 				},
@@ -1012,26 +1033,26 @@ export function createConversations({
 	 */
 	async function ensureIssueConversation(
 		userId: string,
-		projectId: string,
+		workspaceId: string,
 		issueId: string,
 	) {
 		// a Viewer reads but does not create; a non-Member reads as missing
-		await writableProjectOrThrow(userId, projectId);
+		await writableWorkspaceOrThrow(userId, workspaceId);
 		return db.transaction(async (tx) => {
 			const [found] = await tx
 				.select({ id: issue.id })
 				.from(issue)
-				.where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)))
+				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)))
 				.for("update");
 			if (!found)
-				throw new ProjectError("Issue not found", "issueId", "not_found");
+				throw new WorkspaceError("Issue not found", "issueId", "not_found");
 			const [existing] = await tx
 				.select({ id: conversation.id })
 				.from(conversation)
 				.where(
 					and(
 						eq(conversation.issueId, issueId),
-						eq(conversation.projectId, projectId),
+						eq(conversation.workspaceId, workspaceId),
 						isNull(conversation.parentId),
 					),
 				)
@@ -1039,7 +1060,7 @@ export function createConversations({
 			if (existing) return existing.id;
 			const [{ id }] = await tx
 				.insert(conversation)
-				.values({ userId, actorId: userId, projectId, issueId })
+				.values({ userId, actorId: userId, workspaceId, issueId })
 				.returning({ id: conversation.id });
 			return id;
 		});
@@ -1050,13 +1071,13 @@ export function createConversations({
 	 * Reading an Issue with no comments creates nothing and returns an empty page.
 	 */
 	async function listIssueComments(
-		actorKind: ProjectMemberKind,
+		actorKind: WorkspaceMemberKind,
 		actorId: string,
-		projectId: string,
+		workspaceId: string,
 		issueId: string,
 		query: { cursor?: string; limit?: number } = {},
 	) {
-		await requireMember(actorKind, actorId, projectId);
+		await requireMember(actorKind, actorId, workspaceId);
 		const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
 		const [conv] = await db
 			.select({
@@ -1069,7 +1090,7 @@ export function createConversations({
 			.where(
 				and(
 					eq(conversation.issueId, issueId),
-					eq(conversation.projectId, projectId),
+					eq(conversation.workspaceId, workspaceId),
 					isNull(conversation.parentId),
 				),
 			)
@@ -1119,7 +1140,7 @@ export function createConversations({
 			: [];
 		const mentionsOf = new Map<
 			number,
-			{ actorKind: ProjectMemberKind; actorId: string }[]
+			{ actorKind: WorkspaceMemberKind; actorId: string }[]
 		>();
 		for (const mention of mentions) {
 			const list = mentionsOf.get(mention.messageId) ?? [];
@@ -1159,18 +1180,18 @@ export function createConversations({
 	 * down; naming the assigned Agent wakes it, and a comment without it waits for the next Run.
 	 */
 	async function sendIssueComment(
-		actorKind: ProjectMemberKind,
+		actorKind: WorkspaceMemberKind,
 		actorId: string,
-		projectId: string,
+		workspaceId: string,
 		issueId: string,
 		input: {
 			text: string;
 			replyToId?: number;
-			mentions?: { actorKind: ProjectMemberKind; actorId: string }[];
+			mentions?: { actorKind: WorkspaceMemberKind; actorId: string }[];
 			attachments?: string[];
 		},
 	) {
-		await requireWriter(actorKind, actorId, projectId);
+		await requireWriter(actorKind, actorId, workspaceId);
 		// an Agent's replies are written by its Runs, not through here
 		if (actorKind !== "user")
 			throw new ConversationError(
@@ -1180,7 +1201,7 @@ export function createConversations({
 			);
 		const conversationId = await ensureIssueConversation(
 			actorId,
-			projectId,
+			workspaceId,
 			issueId,
 		);
 		const conv = await db.query.conversation.findFirst({
@@ -1245,32 +1266,32 @@ export function createConversations({
 	 * author. With `wake`, posts the Issue title as the assigning Actor's comment and starts a Run.
 	 */
 	async function setIssueAgent(
-		actorKind: ProjectMemberKind,
+		actorKind: WorkspaceMemberKind,
 		actorId: string,
-		projectId: string,
+		workspaceId: string,
 		issueId: string,
 		input: { agentId: string; wake?: boolean },
 	) {
-		await requireWriter(actorKind, actorId, projectId);
+		await requireWriter(actorKind, actorId, workspaceId);
 		const [found] = await db
 			.select({ id: issue.id, title: issue.title })
 			.from(issue)
-			.where(and(eq(issue.id, issueId), eq(issue.projectId, projectId)));
+			.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
 		if (!found)
-			throw new ProjectError("Issue not found", "issueId", "not_found");
+			throw new WorkspaceError("Issue not found", "issueId", "not_found");
 		const [member] = await db
-			.select({ sponsorUserId: projectMember.sponsorUserId })
-			.from(projectMember)
+			.select({ sponsorUserId: workspaceMember.sponsorUserId })
+			.from(workspaceMember)
 			.where(
 				and(
-					eq(projectMember.projectId, projectId),
-					eq(projectMember.actorKind, "agent"),
-					eq(projectMember.actorId, input.agentId),
+					eq(workspaceMember.workspaceId, workspaceId),
+					eq(workspaceMember.actorKind, "agent"),
+					eq(workspaceMember.actorId, input.agentId),
 				),
 			);
 		if (!member)
-			throw new ProjectError(
-				"This Agent is not a Member of the Project",
+			throw new WorkspaceError(
+				"This Agent is not a Member of the Workspace",
 				"agentId",
 				"agent_not_pickable",
 			);
@@ -1292,10 +1313,10 @@ export function createConversations({
 		const userId =
 			actorKind === "user"
 				? actorId
-				: ((await agentSponsor(projectId, actorId)) ?? actorId);
+				: ((await agentSponsor(workspaceId, actorId)) ?? actorId);
 		const conversationId = await ensureIssueConversation(
 			userId,
-			projectId,
+			workspaceId,
 			issueId,
 		);
 		const wake = input.wake ?? false;
@@ -1381,7 +1402,7 @@ export function createConversations({
 					skillFiles,
 					mcp,
 					memoryService,
-					purgeProject,
+					purgeWorkspace,
 				},
 				handler,
 				options,
@@ -1396,6 +1417,32 @@ export function createConversations({
 		/** The User's Library, newest first; optionally searched by name and filtered by origin and kind. */
 		listFiles: (userId: string, query?: Parameters<typeof listFilesOf>[1]) =>
 			listFilesOf(userId, query),
+
+		/**
+		 * Lists a directory under /workspace in the Workspace's Sandbox, read-only. Answers `not_started` without a
+		 * configured Sandbox Provider or Sandbox; creates none. The caller checks Member access.
+		 */
+		async listWorkspaceFiles(workspaceId: string, path?: string) {
+			const provider = (await config()).sandboxProvider;
+			return listWorkspaceFilesOf(
+				workspaceId,
+				provider ? orrery(provider) : undefined,
+				path,
+			);
+		},
+
+		/**
+		 * Reads a UTF-8 text file under /workspace in the Workspace's Sandbox, read-only, capped and refusing binary.
+		 * Answers `not_started` without a configured Sandbox Provider or Sandbox; creates none. The caller checks Member access.
+		 */
+		async readWorkspaceFile(workspaceId: string, path: string) {
+			const provider = (await config()).sandboxProvider;
+			return readWorkspaceFileOf(
+				workspaceId,
+				provider ? orrery(provider) : undefined,
+				path,
+			);
+		},
 
 		/** A Library File of the User, streamed from object storage; undefined when it is not theirs or not `library`. */
 		openLibraryFile: (userId: string, id: string) =>
@@ -1432,13 +1479,13 @@ export function createConversations({
 			}));
 		},
 
-		/** An Agent Member's Project config plus the read-only preview of its Agent Definition; Members only. */
-		async projectAgentConfig(
+		/** An Agent Member's Workspace config plus the read-only preview of its Agent Definition; Members only. */
+		async workspaceAgentConfig(
 			userId: string,
-			projectId: string,
+			workspaceId: string,
 			agentId: string,
 		) {
-			const base = await getProjectAgentConfig(userId, projectId, agentId);
+			const base = await getWorkspaceAgentConfig(userId, workspaceId, agentId);
 			const cfg = await config();
 			const definition = cfg.agents.find((a) => a.id === agentId);
 			if (!definition) return { ...base, definition: null };
@@ -1471,17 +1518,17 @@ export function createConversations({
 			};
 		},
 
-		/** The User's visible top-level Project Agent sessions, newest first; read-only. */
+		/** The User's visible top-level Workspace Agent sessions, newest first; read-only. */
 		async listAgentRuns(userId: string, query: ListAgentRunsQuery = {}) {
 			const cfg = await config();
 			const names = new Map(cfg.agents.map((a) => [a.id, a.name]));
 			return listAgentRunsOf(userId, query, (id) => names.get(id) ?? id);
 		},
 
-		/** All of the User's visible Project Agent sessions, summarized per Project and Agent; read-only. */
+		/** All of the User's visible Workspace Agent sessions, summarized per Workspace and Agent; read-only. */
 		summarizeAgentRuns: (userId: string) => summarizeAgentRunsOf(userId),
 
-		/** The personal Files and readable Projects' Issues and Files a Conversation may reference. */
+		/** The personal Files and readable Workspaces' Issues and Files a Conversation may reference. */
 		referenceOptions: (userId: string) => referenceOptionsOf(userId),
 
 		list: (userId: string) =>
@@ -1492,7 +1539,7 @@ export function createConversations({
 				// A Subagent's Conversation shows only within its parent, a Firing's under its Scheduled Task.
 				.where(
 					and(
-						isNull(conversation.projectId),
+						isNull(conversation.workspaceId),
 						eq(conversation.userId, userId),
 						isNull(conversation.parentId),
 						isNull(conversation.scheduledTaskId),
@@ -1515,7 +1562,7 @@ export function createConversations({
 			} = await db.execute<Read>(sql`
 				select ${conversation.id}, ${conversation.agentId} "agentId", ${conversation.title}, ${conversation.status}, ${conversation.failure},
 					${conversation.userId} "createdBy",
-					${conversation.incognito}, ${conversation.unread}, ${conversation.awaitingReply} "awaitingReply", ${conversation.projectId} "projectId",
+					${conversation.incognito}, ${conversation.unread}, ${conversation.awaitingReply} "awaitingReply", ${conversation.workspaceId} "workspaceId",
 					${conversation.issueId} "issueId",
 					(select coalesce(json_agg(json_build_object('id', ${message.id}, 'message', ${message.message}, 'model', ${message.model},
 						'thinkingLevel', ${message.thinkingLevel}, 'subagentId', ${message.subagentId}, 'backgroundCallId', ${message.backgroundCallId},
@@ -1549,10 +1596,12 @@ export function createConversations({
 				subagents,
 				timer: set,
 				calls,
-				projectId,
+				workspaceId,
 				...conv
 			} = read;
-			const owner = projectId ? await getProject(userId, projectId) : undefined;
+			const owner = workspaceId
+				? await getWorkspace(userId, workspaceId)
+				: undefined;
 			const cfg = await config();
 			return {
 				id: conv.id,
@@ -1565,11 +1614,11 @@ export function createConversations({
 				incognito: conv.incognito,
 				unread: conv.unread,
 				awaitingReply: conv.awaitingReply,
-				/** The Project an Issue comment Conversation belongs to, its User's role and whether it is read-only; null otherwise. */
-				project:
-					owner && projectId
+				/** The Workspace an Issue comment Conversation belongs to, its User's role and whether it is read-only; null otherwise. */
+				workspace:
+					owner && workspaceId
 						? {
-								id: projectId,
+								id: workspaceId,
 								name: owner.name,
 								role: owner.role,
 								state: owner.state,
@@ -1668,7 +1717,7 @@ export function createConversations({
 				);
 			if (existing) await writableConversationOrThrow(userId, existing);
 			// an Issue's hidden comment Conversation has its own send rules: comments, mentions and waking its Agent
-			if (existing?.projectId) {
+			if (existing?.workspaceId) {
 				if (input.references)
 					throw new ConversationError(
 						"Issue comments do not reference Issues and Files",
@@ -1918,10 +1967,10 @@ export function createConversations({
 		},
 
 		/**
-		 * Stops every top-level Conversation of the Project as a User's Stop would, without the User checks an archive has
+		 * Stops every top-level Conversation of the Workspace as a User's Stop would, without the User checks an archive has
 		 * already made: their Runs, Subagents, Background Calls and Timers. Nothing to stop is not an error.
 		 */
-		stopProject,
+		stopWorkspace,
 
 		/**
 		 * Deletes an MCP Server at an Admin's request: cancels its Background Calls while it can still be asked, ending them failed,
@@ -1984,7 +2033,7 @@ export function createConversations({
 			return deleteConversation(id);
 		},
 
-		purgeProject,
+		purgeWorkspace,
 
 		/**
 		 * An Attachment of the user's Conversation, a Subagent's included, by name, streamed from object storage:
@@ -2083,7 +2132,7 @@ export function createConversations({
 			await writableConversationOrThrow(userId, row);
 			await requireCreatorOrOwner(userId, {
 				userId: row.ownerId,
-				projectId: row.projectId,
+				workspaceId: row.workspaceId,
 			});
 			await stopSubagents(row.parentId, cancelStopped(config, mcp), [
 				row.number,
@@ -2099,8 +2148,8 @@ export function createConversations({
 		async subscribe(userId: string, id: string, signal: AbortSignal) {
 			const conv = await owned(userId, id);
 			if (!conv) return undefined;
-			// a removed Collaborator learns of it on the Project's access channel, not on every delta
-			const projectId = conv.projectId;
+			// a removed Collaborator learns of it on the Workspace's access channel, not on every delta
+			const workspaceId = conv.workspaceId;
 			// shortcut: one Postgres connection per open stream; move to a shared LISTEN connection if streams pile up
 			const client = new pg.Client({
 				connectionString: process.env.DATABASE_URL,
@@ -2108,8 +2157,8 @@ export function createConversations({
 			await client.connect();
 			// the id is a uuid read back from the database, safe to quote as an identifier
 			await client.query(`LISTEN "${conversationChannel(id)}"`);
-			if (projectId)
-				await client.query(`LISTEN "${projectAccessChannel(projectId)}"`);
+			if (workspaceId)
+				await client.query(`LISTEN "${workspaceAccessChannel(workspaceId)}"`);
 			const encoder = new TextEncoder();
 			let ping: ReturnType<typeof setInterval>;
 			return new ReadableStream<Uint8Array>({
@@ -2124,8 +2173,11 @@ export function createConversations({
 						} catch {} // already closed
 					};
 					client.on("notification", (n) => {
-						// the Conversation may have lost this reader: re-check it, not only the Project
-						if (projectId && n.channel === projectAccessChannel(projectId)) {
+						// the Conversation may have lost this reader: re-check it, not only the Workspace
+						if (
+							workspaceId &&
+							n.channel === workspaceAccessChannel(workspaceId)
+						) {
 							void owned(userId, id).then(
 								(conv) => {
 									if (!conv) close();

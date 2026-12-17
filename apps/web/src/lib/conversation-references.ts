@@ -3,7 +3,7 @@ import { m } from "#/paraglide/messages";
 /** The kind of thing a personal Conversation's message references. */
 export type ReferenceKind = "issue" | "file";
 
-/** An Issue or Project File a message references, as its JSON carries it for the chips. */
+/** An Issue or Workspace File a message references, as its JSON carries it for the chips. */
 export type Reference = {
 	subjectKind: ReferenceKind;
 	subjectId: string;

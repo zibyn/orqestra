@@ -6,8 +6,8 @@ if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { memoryStore } = await import("@orqestra/db/store");
-const { addAgentMember, archiveProject, createProject, markDeleting } =
-	await import("@orqestra/projects");
+const { addAgentMember, archiveWorkspace, createWorkspace, markDeleting } =
+	await import("@orqestra/workspaces");
 const { createConversations } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 
@@ -26,22 +26,22 @@ const conversations = createConversations({
 describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 	beforeEach(async () => {
 		await db.execute(
-			`truncate project, conversation, usage, limits, "user" cascade`,
+			`truncate workspace, conversation, usage, limits, "user" cascade`,
 		);
 	});
 
-	async function project() {
-		const projectId = await createProject("owner", { name: "Paper" });
-		await addAgentMember("owner", projectId, {
+	async function workspace() {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
 			agentId: "faux",
 			role: "editor",
 		});
-		return projectId;
+		return workspaceId;
 	}
 
-	/** A top-level Project Agent session; its issueId stays null, which the read model allows. */
+	/** A top-level Workspace Agent session; its issueId stays null, which the read model allows. */
 	async function session(
-		projectId: string,
+		workspaceId: string,
 		values: Partial<typeof schema.conversation.$inferInsert>,
 	) {
 		const [row] = await db
@@ -49,7 +49,7 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 			.values({
 				userId: "owner",
 				actorId: "owner",
-				projectId,
+				workspaceId,
 				agentId: "faux",
 				...values,
 			})
@@ -58,23 +58,23 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 	}
 
 	it("maps existing state to running, waiting, failed and idle and filters by status", async () => {
-		const projectId = await project();
-		const running = await session(projectId, {
+		const workspaceId = await workspace();
+		const running = await session(workspaceId, {
 			title: "running",
 			status: "running",
 		});
-		const waiting = await session(projectId, {
+		const waiting = await session(workspaceId, {
 			title: "waiting",
 			awaitingReply: true,
 		});
-		const failed = await session(projectId, {
+		const failed = await session(workspaceId, {
 			title: "failed",
 			status: "failed",
 			failure: "spending_limit",
 		});
-		const idle = await session(projectId, { title: "idle" });
+		const idle = await session(workspaceId, { title: "idle" });
 
-		const page = await conversations.listAgentRuns("owner", { projectId });
+		const page = await conversations.listAgentRuns("owner", { workspaceId });
 		expect(
 			page.items.map((row) => ({
 				id: row.id,
@@ -119,7 +119,7 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 			["idle", idle],
 		] as const) {
 			const filtered = await conversations.listAgentRuns("owner", {
-				projectId,
+				workspaceId,
 				status,
 			});
 			expect(filtered.items.map((row) => row.id)).toEqual([id]);
@@ -127,28 +127,28 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 	});
 
 	it("pages newest first with a limit and opaque cursor", async () => {
-		const projectId = await project();
-		const oldest = await session(projectId, {
+		const workspaceId = await workspace();
+		const oldest = await session(workspaceId, {
 			title: "oldest",
 			updatedAt: new Date("2026-01-01T10:00:00Z"),
 		});
-		const middle = await session(projectId, {
+		const middle = await session(workspaceId, {
 			title: "middle",
 			updatedAt: new Date("2026-01-01T11:00:00Z"),
 		});
-		const newest = await session(projectId, {
+		const newest = await session(workspaceId, {
 			title: "newest",
 			updatedAt: new Date("2026-01-01T12:00:00Z"),
 		});
 
 		const first = await conversations.listAgentRuns("owner", {
-			projectId,
+			workspaceId,
 			limit: 2,
 		});
 		expect(first.items.map((row) => row.id)).toEqual([newest, middle]);
 		expect(typeof first.next).toBe("string");
 		const second = await conversations.listAgentRuns("owner", {
-			projectId,
+			workspaceId,
 			limit: 2,
 			cursor: first.next,
 		});
@@ -156,49 +156,49 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 		expect(second.next).toBeUndefined();
 	});
 
-	it("summarizes sessions per Project and Agent with waiting > failed > running > idle and active/total counts", async () => {
-		const projectId = await project();
-		await session(projectId, { agentId: "faux", status: "running" });
-		await session(projectId, { agentId: "faux", awaitingReply: true });
-		await session(projectId, {
+	it("summarizes sessions per Workspace and Agent with waiting > failed > running > idle and active/total counts", async () => {
+		const workspaceId = await workspace();
+		await session(workspaceId, { agentId: "faux", status: "running" });
+		await session(workspaceId, { agentId: "faux", awaitingReply: true });
+		await session(workspaceId, {
 			agentId: "faux",
 			status: "failed",
 			failure: "spending_limit",
 		});
-		await session(projectId, { agentId: "faux" });
-		await session(projectId, { agentId: "other", status: "failed" });
-		await session(projectId, { agentId: "other", status: "running" });
-		await session(projectId, { agentId: "scout", status: "running" });
-		await session(projectId, { agentId: "scout" });
-		await session(projectId, { agentId: "quiet" });
+		await session(workspaceId, { agentId: "faux" });
+		await session(workspaceId, { agentId: "other", status: "failed" });
+		await session(workspaceId, { agentId: "other", status: "running" });
+		await session(workspaceId, { agentId: "scout", status: "running" });
+		await session(workspaceId, { agentId: "scout" });
+		await session(workspaceId, { agentId: "quiet" });
 
 		const summaries = await conversations.summarizeAgentRuns("owner");
 
 		expect(summaries).toEqual(
 			expect.arrayContaining([
 				{
-					projectId,
+					workspaceId,
 					agentId: "faux",
 					status: "waiting",
 					activeCount: 3,
 					totalCount: 4,
 				},
 				{
-					projectId,
+					workspaceId,
 					agentId: "other",
 					status: "failed",
 					activeCount: 2,
 					totalCount: 2,
 				},
 				{
-					projectId,
+					workspaceId,
 					agentId: "scout",
 					status: "running",
 					activeCount: 1,
 					totalCount: 2,
 				},
 				{
-					projectId,
+					workspaceId,
 					agentId: "quiet",
 					status: "idle",
 					activeCount: 0,
@@ -208,8 +208,8 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 		);
 	});
 
-	it("aggregates only top-level Project Agent sessions the caller may see", async () => {
-		const paper = await project();
+	it("aggregates only top-level Workspace Agent sessions the caller may see", async () => {
+		const paper = await workspace();
 		const parent = await session(paper, { title: "idle parent" });
 		await session(paper, {
 			title: "waiting session",
@@ -220,24 +220,24 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 			parentId: parent,
 			status: "running",
 		});
-		const secret = await createProject("eve", { name: "Secret" });
+		const secret = await createWorkspace("eve", { name: "Secret" });
 		await session(secret, {
 			title: "not a member",
 			userId: "eve",
 			actorId: "eve",
 			status: "failed",
 		});
-		const doomed = await project();
-		await archiveProject("owner", doomed);
+		const doomed = await workspace();
+		await archiveWorkspace("owner", doomed);
 		await markDeleting("owner", doomed);
 		await session(doomed, {
-			title: "deleting project",
+			title: "deleting workspace",
 			status: "running",
 		});
 
 		expect(await conversations.summarizeAgentRuns("owner")).toEqual([
 			{
-				projectId: paper,
+				workspaceId: paper,
 				agentId: "faux",
 				status: "waiting",
 				activeCount: 1,
@@ -247,18 +247,18 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 	});
 
 	it("counts and prioritizes beyond the first 100 sessions", async () => {
-		const projectId = await project();
+		const workspaceId = await workspace();
 		await db.insert(schema.conversation).values(
 			Array.from({ length: 101 }, (_, index) => ({
 				userId: "owner",
 				actorId: "owner",
-				projectId,
+				workspaceId,
 				agentId: "faux",
 				title: `idle ${index}`,
 				updatedAt: new Date(Date.UTC(2026, 0, 2, 0, 0, index)),
 			})),
 		);
-		await session(projectId, {
+		await session(workspaceId, {
 			title: "older waiting",
 			awaitingReply: true,
 			updatedAt: new Date("2026-01-01T00:00:00Z"),
@@ -266,7 +266,7 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 
 		expect(await conversations.summarizeAgentRuns("owner")).toEqual([
 			{
-				projectId,
+				workspaceId,
 				agentId: "faux",
 				status: "waiting",
 				activeCount: 1,
@@ -274,7 +274,7 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 			},
 		]);
 		const page = await conversations.listAgentRuns("owner", {
-			projectId,
+			workspaceId,
 			limit: 100,
 		});
 		expect(page.items).toHaveLength(100);

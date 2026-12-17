@@ -1,8 +1,8 @@
 import type { Db } from "@orqestra/db";
 import { live } from "@orqestra/db/live";
 import {
-	DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
-	DEFAULT_MAX_PROJECTS_PER_USER,
+	DEFAULT_MAX_COLLABORATORS_PER_WORKSPACE,
+	DEFAULT_MAX_WORKSPACES_PER_USER,
 	limits,
 } from "@orqestra/db/schema";
 import { z } from "zod";
@@ -23,12 +23,12 @@ export interface Limits {
 	unattendedMaxDuration: number;
 	/** 1 to 3. */
 	maxSubagentDepth: number;
-	/** Projects a User may own. */
-	maxProjectsPerUser: number;
-	/** Collaborators a Project may have, including its Owner. */
-	maxCollaboratorsPerProject: number;
-	/** Issues a Project may hold, done and canceled included. */
-	maxIssuesPerProject: number;
+	/** Workspaces a User may own. */
+	maxWorkspacesPerUser: number;
+	/** Collaborators a Workspace may have, including its Owner. */
+	maxCollaboratorsPerWorkspace: number;
+	/** Issues a Workspace may hold, done and canceled included. */
+	maxIssuesPerWorkspace: number;
 	/** The default Spending Limit, every User's unless they have their own. */
 	spendingLimit: SpendingLimit;
 	/** The IANA time zone whose calendar months Spending Limits cover. */
@@ -49,9 +49,9 @@ export const DEFAULT_LIMITS: Limits = {
 	unattendedMaxSteps: 50,
 	unattendedMaxDuration: 30 * 60,
 	maxSubagentDepth: 2,
-	maxProjectsPerUser: DEFAULT_MAX_PROJECTS_PER_USER,
-	maxCollaboratorsPerProject: DEFAULT_MAX_COLLABORATORS_PER_PROJECT,
-	maxIssuesPerProject: 500,
+	maxWorkspacesPerUser: DEFAULT_MAX_WORKSPACES_PER_USER,
+	maxCollaboratorsPerWorkspace: DEFAULT_MAX_COLLABORATORS_PER_WORKSPACE,
+	maxIssuesPerWorkspace: 500,
 	spendingLimit: { mode: "unlimited" },
 	resetTimeZone: "UTC",
 	backgroundCallMaxDuration: 24 * 60 * 60,
@@ -70,10 +70,10 @@ export const limitsInput = z.object({
 	/** Seconds. */
 	unattendedMaxDuration: count,
 	maxSubagentDepth: z.number().int().min(1).max(3),
-	maxProjectsPerUser: count,
-	maxCollaboratorsPerProject: count,
-	/** Issues a Project may hold, done and canceled included; 1 to 100,000. */
-	maxIssuesPerProject: z.number().int().min(1).max(100_000),
+	maxWorkspacesPerUser: count,
+	maxCollaboratorsPerWorkspace: count,
+	/** Issues a Workspace may hold, done and canceled included; 1 to 100,000. */
+	maxIssuesPerWorkspace: z.number().int().min(1).max(100_000),
 	/** Every User's, unless the User has their own. */
 	spendingLimit,
 	/** Where a calendar month of Spending Limits begins and ends. */

@@ -59,11 +59,21 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
-/** Where an Agent's relative paths and commands start: a Subagent's own folder, so the Agents of one tree do not write over one another's files by default. */
+/**
+ * Where an Agent's relative paths and commands start: a Workspace Issue's own folder, `/workspace/issues/<number>`, and
+ * a Subagent's own folder under it, so the Agents of one tree do not write over one another's files by default; a
+ * non-Issue Conversation keeps the Workspace root and `/workspace/subagents/`.
+ */
 export const workdir = (
-	run: Pick<RunHandle, "isSubagent" | "conversationId">,
+	run: Pick<RunHandle, "isSubagent" | "conversationId" | "issue">,
 ) =>
-	run.isSubagent ? `/workspace/subagents/${run.conversationId}` : "/workspace";
+	run.issue
+		? run.isSubagent
+			? `/workspace/issues/${run.issue.number}/subagents/${run.conversationId}`
+			: `/workspace/issues/${run.issue.number}`
+		: run.isSubagent
+			? `/workspace/subagents/${run.conversationId}`
+			: "/workspace";
 
 /** Under SKILLS_DIR: each written Skill's version, by name. */
 const VERSIONS = ".versions.json";
@@ -418,9 +428,9 @@ export function sandboxTools(
 					return runCommand(
 						client,
 						id,
-						run.isSubagent
-							? `mkdir -p ${quote(dir)} && cd ${quote(dir)} || exit 1; ${command}`
-							: command,
+						dir === "/workspace"
+							? command
+							: `mkdir -p ${quote(dir)} && cd ${quote(dir)} || exit 1; ${command}`,
 						{ signal, timeout, ...git },
 					).catch((error) => {
 						if (missingSecret(error)) {

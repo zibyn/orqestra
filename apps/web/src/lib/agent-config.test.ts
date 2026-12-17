@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-	type ProjectAgentDefinitionPreview,
-	projectAgentConfigInput,
+	type WorkspaceAgentDefinitionPreview,
+	workspaceAgentConfigInput,
 } from "./agent-config";
 
-const preview: ProjectAgentDefinitionPreview = {
+const preview: WorkspaceAgentDefinitionPreview = {
 	instructions: "You are a careful assistant.",
 	allowedSkills: ["pdf", "doc"],
 	skills: [{ name: "pdf", description: "PDFs" }],
@@ -12,9 +12,9 @@ const preview: ProjectAgentDefinitionPreview = {
 	mcpServers: [],
 };
 
-describe("projectAgentConfigInput", () => {
+describe("workspaceAgentConfigInput", () => {
 	it("preserves the stored allowedSkillIds when the Agent Definition cannot be read", () => {
-		const input = projectAgentConfigInput(
+		const input = workspaceAgentConfigInput(
 			{
 				guidance: "Cite primary sources.",
 				runMode: "plan_first",
@@ -31,7 +31,7 @@ describe("projectAgentConfigInput", () => {
 
 	it("sends the selected Skill subset or inheritance when the preview is available", () => {
 		expect(
-			projectAgentConfigInput(
+			workspaceAgentConfigInput(
 				{
 					guidance: "",
 					runMode: "ask_sensitive",
@@ -46,7 +46,7 @@ describe("projectAgentConfigInput", () => {
 			allowedSkillIds: ["pdf"],
 		});
 		expect(
-			projectAgentConfigInput(
+			workspaceAgentConfigInput(
 				{
 					guidance: "",
 					runMode: "ask_sensitive",
