@@ -57,6 +57,8 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		await db.execute(sql`truncate workspace, limits, agent, "user" cascade`);
 	});
 
+	// Legacy four-Status assumption pinned for ticket 01: todo, doing, done and canceled. Ticket 06 maps
+	// todo/doing to open and done/canceled to closed while keeping each original value in history.
 	it("uses a fixed Status and moves through the four fixed values", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		const issue = await createIssue("user", "owner", workspaceId, {

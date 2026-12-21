@@ -205,6 +205,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(listed.body.issues[0]).not.toHaveProperty("typeId");
 	});
 
+	// Legacy four-Status assumption pinned for ticket 01; ticket 06 replaces it with open/closed.
 	it("uses fixed Issue Statuses and has no Status or Template endpoints", async () => {
 		await addUser(ada);
 		const call = app(ada);
@@ -327,6 +328,8 @@ describe.skipIf(!url)("Issues through the api", () => {
 			);
 	});
 
+	// Legacy single-assignee assumption pinned for ticket 01; tickets 02 and 03 give each Agent its own
+	// execution Conversation while reassigning still keeps existing comments and their authors.
 	it("adds Issue Participants, links URLs, and assigns an Agent with a Thread", async () => {
 		await addUser(ada);
 		await addUser(bob);
@@ -848,6 +851,16 @@ describe.skipIf(!url)("Issues through the api", () => {
 			authorKind: "user",
 			authorId: "ada",
 			attachments: [expect.objectContaining({ name: "report.txt" })],
+		});
+
+		// an archived Workspace keeps its comments readable and refuses new ones
+		expect(
+			(await call("POST", `/api/workspaces/${workspaceId}/archive`)).status,
+		).toBe(200);
+		expect((await app(bob)("GET", comments)).status).toBe(200);
+		expect(await call("POST", comments, { text: "after archive" })).toEqual({
+			status: 409,
+			body: { errors: { workspace: { code: "archived" } } },
 		});
 	}, 15_000);
 

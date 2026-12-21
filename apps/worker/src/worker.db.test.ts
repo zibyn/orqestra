@@ -738,6 +738,7 @@ describe.skipIf(!url)(
 					.map((content) => (content.type === "text" ? content.text : ""))
 					.join("");
 
+			// Legacy four-Status assumption pinned for ticket 01; ticket 06 maps it to open/closed.
 			it("creates and updates an Issue with title, body and the fixed Statuses", async () => {
 				const { workspaceId, threadId } = await fixture();
 

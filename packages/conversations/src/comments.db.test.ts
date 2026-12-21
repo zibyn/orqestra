@@ -12,8 +12,13 @@ const { and, eq, isNull, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
-const { addAgentMember, addUserMember, createIssue, createWorkspace } =
-	await import("@orqestra/workspaces");
+const {
+	addAgentMember,
+	addUserMember,
+	archiveWorkspace,
+	createIssue,
+	createWorkspace,
+} = await import("@orqestra/workspaces");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const agent = (id: string, pickable = true): AgentDefinition => ({
@@ -319,6 +324,56 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		).rejects.toMatchObject({ code: "not_found" });
 	});
 
+	it("keeps an archived Workspace's Issue comments readable and refuses writes", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Archived",
+		});
+		await conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
+			agentId: "plain",
+		});
+		const comment = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issue.id,
+			{ text: "before archive" },
+		);
+		await archiveWorkspace("owner", workspaceId);
+
+		const page = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			workspaceId,
+			issue.id,
+		);
+		expect(page).toMatchObject({
+			conversationId: comment.conversationId,
+			agent: { id: "plain", name: "plain" },
+			comments: [
+				expect.objectContaining({
+					id: comment.id,
+					authorKind: "user",
+					authorId: "ada",
+					text: "before archive",
+				}),
+			],
+		});
+		await expect(
+			conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
+				text: "nope",
+			}),
+		).rejects.toMatchObject({ code: "archived" });
+		await expect(
+			conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
+				agentId: "plain",
+			}),
+		).rejects.toMatchObject({ code: "archived" });
+		await expect(
+			conversations.ensureIssueConversation("ada", workspaceId, issue.id),
+		).rejects.toMatchObject({ code: "archived" });
+	});
+
 	it("refuses a reply to a reply and pages newest-first", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
@@ -388,6 +443,9 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		expect(rest.comments.map((c) => c.id)).toEqual([root.id]);
 	});
 
+	// Legacy single-assignee assumption pinned for ticket 01: reassigning replaces the one Agent on the shared
+	// comment Conversation. Tickets 02 and 03 replace it with one execution Conversation per Agent while the
+	// reassignment still keeps existing comments and their authors.
 	it("assigns an Agent to the hidden conversation and reassigns it", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {

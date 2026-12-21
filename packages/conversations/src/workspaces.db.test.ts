@@ -1150,6 +1150,70 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		expect(byId[workspace]).toBe(false);
 	});
 
+	// Preserved behavior (ticket 01): personal Conversations keep Memory and Recall, while a Workspace Issue
+	// comment Run reads neither the Sponsor's personal Memory nor their past personal Conversations.
+	it("gives a Workspace Issue comment Run no personal Memory or Recall, while a personal Run keeps both", async () => {
+		const seen = new Map<string, { memory: boolean; recall: string[] }>();
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			const recalled = await run.recall.search("kiwi");
+			seen.set(run.conversationId, {
+				memory: !!run.memory,
+				recall: recalled.map((row) => row.conversationId),
+			});
+			if (run.memory) await run.memory.close();
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		// a past personal Conversation the personal Run may recall
+		const [past] = await db
+			.insert(schema.conversation)
+			.values({ userId: "owner", agentId: "plain" })
+			.returning({ id: schema.conversation.id });
+		await db.insert(schema.message).values({
+			conversationId: past.id,
+			message: { role: "user", content: "kiwi", timestamp: 0 },
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+		});
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Shared",
+		});
+		await conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
+			agentId: "plain",
+		});
+		const { conversationId: issueConversation } =
+			await conversations.sendIssueComment(
+				"user",
+				"owner",
+				workspaceId,
+				issue.id,
+				{
+					text: "@plain go",
+					mentions: [{ actorKind: "agent", actorId: "plain" }],
+				},
+			);
+		await waitFor(() => conversations.get("owner", issueConversation), idle(2));
+		const personal = await conversations.send("owner", {
+			agentId: "plain",
+			text: "hi",
+		});
+		await waitFor(() => conversations.get("owner", personal), idle(2));
+
+		expect(seen.get(issueConversation)).toEqual({
+			memory: false,
+			recall: [],
+		});
+		expect(seen.get(personal)).toEqual({
+			memory: true,
+			recall: [past.id],
+		});
+	});
+
 	it("gives each Run the Brief as it started, and a fresh read the stored one", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		await addAgentMember("owner", workspaceId, {
