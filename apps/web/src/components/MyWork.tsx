@@ -111,18 +111,9 @@ export function WorkRow({
 				? m.run_failed_spending_limit()
 				: m.run_failed()
 			: "";
-	return (
-		<Item
-			render={
-				<Link
-					to="/workspaces/$workspaceId/issues/$issueId"
-					params={{ workspaceId: item.workspaceId, issueId: item.issueId }}
-					hash={workItemHash(item)}
-					onClick={onOpen}
-				/>
-			}
-			className="items-start px-4 py-3 hover:bg-accent"
-		>
+	const className = "items-start px-4 py-3 hover:bg-accent";
+	const content = (
+		<>
 			<span
 				aria-hidden="true"
 				className={cn(
@@ -139,11 +130,16 @@ export function WorkRow({
 					)}
 				</ItemTitle>
 				<ItemDescription className="truncate">
-					<span className="tabular-nums text-muted-foreground">
-						#{item.issueNumber}
-					</span>{" "}
-					{item.issueTitle}
-					<span className="text-muted-foreground"> · {item.workspaceName}</span>
+					{item.issueNumber !== null && item.issueTitle !== null && (
+						<>
+							<span className="tabular-nums text-muted-foreground">
+								#{item.issueNumber}
+							</span>{" "}
+							{item.issueTitle}
+							<span className="text-muted-foreground"> · </span>
+						</>
+					)}
+					<span className="text-muted-foreground">{item.workspaceName}</span>
 				</ItemDescription>
 				{failure && <span className="text-xs text-destructive">{failure}</span>}
 				{item.kind === "draft" && (
@@ -155,8 +151,40 @@ export function WorkRow({
 			<time className="shrink-0 text-xs text-muted-foreground">
 				{threadTime(item.updatedAt, locale, timeZone)}
 			</time>
-		</Item>
+		</>
 	);
+	if (item.issueId)
+		return (
+			<Item
+				render={
+					<Link
+						to="/workspaces/$workspaceId/issues/$issueId"
+						params={{ workspaceId: item.workspaceId, issueId: item.issueId }}
+						hash={workItemHash(item)}
+						onClick={onOpen}
+					/>
+				}
+				className={className}
+			>
+				{content}
+			</Item>
+		);
+	if (item.conversationId)
+		return (
+			<Item
+				render={
+					<Link
+						to="/c/$conversationId"
+						params={{ conversationId: item.conversationId }}
+						onClick={onOpen}
+					/>
+				}
+				className={className}
+			>
+				{content}
+			</Item>
+		);
+	return <Item className={className}>{content}</Item>;
 }
 
 const sectionMeta: {

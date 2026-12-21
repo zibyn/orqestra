@@ -119,6 +119,12 @@ export function LibraryFiles({
 				: current.filter((item) => item.id !== file.id),
 		);
 
+	// a selection belongs to the Workspace it was picked in, so it never follows a filter change
+	// biome-ignore lint/correctness/useExhaustiveDependencies: clear selection whenever the Workspace scope changes
+	useEffect(() => {
+		setSelectedFiles([]);
+	}, [workspaceId]);
+
 	// typing waits until the User pauses, so a search is one request, not one per keystroke
 	useEffect(() => {
 		const id = setTimeout(() => {

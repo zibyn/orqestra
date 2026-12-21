@@ -2,15 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
 	type Comment,
 	commentActivity,
-	commentKind,
 	commentStatus,
 	groupComments,
-	latestQuestionId,
+	hasStoppableExecutions,
 	mentionTargets,
 	questionAnswer,
-	questionAnswerMentions,
-	questionSource,
-	questionState,
 	questionStates,
 	replyTarget,
 } from "./comments";
@@ -76,6 +72,25 @@ describe("commentStatus", () => {
 	});
 });
 
+describe("hasStoppableExecutions", () => {
+	const execution = (
+		status: "idle" | "running" | "failed",
+		awaitingReply = false,
+		stopped = false,
+	) => ({ status, awaitingReply, stopped });
+
+	it("offers Stop all only for running, waiting or failed executions", () => {
+		expect(hasStoppableExecutions([])).toBe(false);
+		expect(hasStoppableExecutions([execution("idle")])).toBe(false);
+		expect(hasStoppableExecutions([execution("running")])).toBe(true);
+		expect(hasStoppableExecutions([execution("failed")])).toBe(true);
+		expect(hasStoppableExecutions([execution("idle", true)])).toBe(true);
+		expect(hasStoppableExecutions([execution("running", false, true)])).toBe(
+			false,
+		);
+	});
+});
+
 describe("commentActivity", () => {
 	it("reads an ask_user Question and the other tool calls from an Agent comment", () => {
 		const agent: Comment = {
@@ -121,50 +136,6 @@ describe("commentActivity", () => {
 
 	it("produces no activity for a User comment", () => {
 		expect(commentActivity(comment(3))).toEqual({ tools: [] });
-	});
-});
-
-describe("questionState", () => {
-	const asked = (id: number, question: string): Comment => ({
-		...comment(id),
-		authorKind: "agent",
-		authorId: "plain",
-		message: {
-			role: "assistant",
-			content: [
-				{
-					type: "toolCall",
-					name: "ask_user",
-					arguments: { question },
-				},
-			],
-		},
-	});
-
-	it("waits only for the latest Question while the Agent awaits a reply", () => {
-		const older = asked(1, "Older?");
-		const latest = asked(3, "Latest?");
-		const plain = comment(4);
-		expect(latestQuestionId([plain, latest, comment(2), older])).toBe(3);
-		expect(latestQuestionId([comment(1)])).toBeNull();
-		expect(questionState(latest, 3, true)).toBe("waiting");
-		expect(questionState(latest, 3, false)).toBe("answered");
-		expect(questionState(older, 3, true)).toBe("answered");
-		expect(questionState(plain, 3, true)).toBeNull();
-		expect(questionState(comment(5), 5, true)).toBeNull();
-	});
-});
-
-describe("questionAnswerMentions", () => {
-	it("mentions the Issue's Agent so answering its Question wakes it", () => {
-		expect(questionAnswerMentions("plain")).toEqual([
-			{ actorKind: "agent", actorId: "plain" },
-		]);
-	});
-
-	it("carries no mention when the Issue has no Agent", () => {
-		expect(questionAnswerMentions(null)).toEqual([]);
-		expect(questionAnswerMentions(undefined)).toEqual([]);
 	});
 });
 
@@ -246,10 +217,6 @@ describe("multi-executor question targeting", () => {
 		const states = questionStates([a, b], executions);
 		expect(states.get(1)).toBe("waiting");
 		expect(states.get(2)).toBe("waiting");
-		expect(questionSource(b)).toEqual({
-			conversationId: "conv-b",
-			messageId: 42,
-		});
 		// only the latest question of one execution answers older ones
 		const newerA = asked(3, "plain", "conv-a", 43, "A again?");
 		const next = questionStates([a, b, newerA], executions);
@@ -309,54 +276,5 @@ describe("multi-executor question targeting", () => {
 		const states = questionStates([a, b], [], questions);
 		expect(states.get(1)).toBe("waiting");
 		expect(states.get(2)).toBe("answered");
-	});
-
-	it("classifies deliveries, questions, directed Agent messages and replies distinctly", () => {
-		const base = comment(1);
-		const delivery: Comment = {
-			...base,
-			authorKind: "agent",
-			authorId: "plain",
-			deliverable: { id: "d", deliveryKey: "k" },
-		};
-		const directed: Comment = {
-			...base,
-			authorKind: "agent",
-			authorId: "plain",
-			agentMessage: {
-				id: "m",
-				kind: "ask",
-				fromAgentId: "plain",
-				toAgentId: "other",
-				requestId: "m",
-				status: "delivered",
-			},
-		};
-		const question = {
-			...base,
-			authorKind: "agent" as const,
-			authorId: "plain",
-			message: {
-				role: "assistant",
-				content: [
-					{
-						type: "toolCall",
-						name: "ask_user",
-						arguments: { question: "Which?" },
-					},
-				],
-			},
-		};
-		const reply: Comment = {
-			...base,
-			authorKind: "agent",
-			authorId: "plain",
-			message: { role: "assistant", content: "Done" },
-		};
-		expect(commentKind(delivery)).toBe("delivery");
-		expect(commentKind(directed)).toBe("agent_message");
-		expect(commentKind(question)).toBe("question");
-		expect(commentKind(reply)).toBe("agent_reply");
-		expect(commentKind(base)).toBe("comment");
 	});
 });

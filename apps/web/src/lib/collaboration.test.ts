@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type WorkItem, workItemHash, workSections } from "./collaboration";
+import { type WorkItem, workItemHash } from "./collaboration";
 
 const workItem = (
 	id: string,
@@ -87,25 +87,5 @@ describe("workItemHash", () => {
 				}),
 			),
 		).toBeUndefined();
-	});
-});
-
-describe("workSections", () => {
-	it("groups work into needs me, in progress and recent deliveries without repeating a source", () => {
-		const items = [
-			workItem("q1", "question", ["needs_me"]),
-			workItem("e1", "execution", ["in_progress"]),
-			workItem("d1", "delivery", ["needs_me", "delivery"]),
-			workItem("d2", "delivery", ["delivery"]),
-			workItem("draft", "draft", ["needs_me"]),
-		];
-		const sections = workSections(items);
-		expect(sections.needs_me.map((item) => item.id)).toEqual([
-			"q1",
-			"d1",
-			"draft",
-		]);
-		expect(sections.in_progress.map((item) => item.id)).toEqual(["e1"]);
-		expect(sections.delivery.map((item) => item.id)).toEqual(["d1", "d2"]);
 	});
 });

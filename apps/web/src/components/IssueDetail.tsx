@@ -50,8 +50,11 @@ import {
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
+	canTriggerIssueWork,
 	type IssueDetail,
 	issueErrorText,
+	issueHashTarget,
+	shouldStopOnTakeOver,
 	type WorkspaceMember,
 } from "#/lib/issues";
 import { memberName } from "#/lib/threads";
@@ -101,6 +104,7 @@ export function IssueDetailView({
 	const navigate = useNavigate();
 	const hash = useRouterState({ select: (state) => state.location.hash });
 	const issue = detail.issue;
+	const canTrigger = canTriggerIssueWork(issue, canWrite);
 	const overlayRef = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState(false);
@@ -288,21 +292,15 @@ export function IssueDetailView({
 	// a Workbench, Inbox or old deep link opens at its exact Question, delivery or execution;
 	// #issue-question and a withdrawn/answered Question still enter the question area
 	useEffect(() => {
-		if (!hash) return;
-		let id = hash.slice(1);
-		try {
-			id = decodeURIComponent(id);
-		} catch {
-			// a malformed fragment is treated as a plain id
-		}
-		const target = document.getElementById(id);
-		if (target) {
-			target.scrollIntoView({ block: "start" });
-			target.focus({ preventScroll: true });
+		const target = issueHashTarget(hash);
+		if (!target) return;
+		const element = document.getElementById(target.id);
+		if (element) {
+			element.scrollIntoView({ block: "start" });
+			element.focus({ preventScroll: true });
 			return;
 		}
-		if (hash !== "#issue-question" && !hash.startsWith("#issue-question-"))
-			return;
+		if (!target.questionFallback) return;
 		const section = document.getElementById("issue-discussion");
 		section?.scrollIntoView({ block: "start" });
 		section
@@ -433,19 +431,22 @@ export function IssueDetailView({
 		}
 	}
 
-	// taking over stops the selected execution root and its descendants through the existing stop entry
+	// taking over stops the selected current execution root and its descendants through the existing stop entry;
+	// a historical delivery's execution is already gone, so it opens the handoff directly
 	async function takeOver(conversationId: string) {
-		if (!canWrite) return;
+		if (!canTrigger) return;
 		setTakeOverError("");
 		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspace.id })
-					.issues({ issueId: issue.id })
-					.executions({ conversationId })
-					.stop.post(),
-			);
-			await router.invalidate();
+			if (shouldStopOnTakeOver(detail.executions, conversationId)) {
+				await ok(
+					api()
+						.api.workspaces({ id: workspace.id })
+						.issues({ issueId: issue.id })
+						.executions({ conversationId })
+						.stop.post(),
+				);
+				await router.invalidate();
+			}
 			setHandoffOpen(true);
 		} catch (e) {
 			setTakeOverError(issueErrorText(e));
@@ -569,7 +570,7 @@ export function IssueDetailView({
 							>
 								<ChevronDownIcon />
 							</Button>
-							{canWrite && issue.status === "open" && (
+							{canTrigger && (
 								<Button
 									variant="outline"
 									size="sm"
@@ -803,6 +804,7 @@ export function IssueDetailView({
 							deliverables={comments.deliverables ?? []}
 							members={members}
 							canWrite={canWrite}
+							canTrigger={canTrigger}
 							onContinue={() => setHandoffOpen(true)}
 							onTakeOver={(deliverable) =>
 								void takeOver(deliverable.conversationId)
@@ -821,8 +823,10 @@ export function IssueDetailView({
 							onAnswer={(text, comment) =>
 								void answerQuestion(text, { comment })
 							}
-							onTakeOverExecution={(conversationId) =>
-								void takeOver(conversationId)
+							onTakeOverExecution={
+								canTrigger
+									? (conversationId) => void takeOver(conversationId)
+									: undefined
 							}
 							answering={answering}
 						/>
@@ -843,7 +847,7 @@ export function IssueDetailView({
 					/>
 				</div>
 			</article>
-			{canWrite && (
+			{canTrigger && (
 				<HandoffDialog
 					open={handoffOpen}
 					onOpenChange={setHandoffOpen}

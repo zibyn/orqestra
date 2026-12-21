@@ -125,24 +125,17 @@ export function commentStatus(
 	return "idle";
 }
 
-/** The id of the newest loaded Agent comment that asked a Question, if any. */
-export function latestQuestionId(comments: Comment[]): number | null {
-	let latest: number | null = null;
-	for (const comment of comments) {
-		if (!commentActivity(comment).question) continue;
-		if (latest === null || comment.id > latest) latest = comment.id;
-	}
-	return latest;
-}
-
-/** A Question comment's state: waiting while the Agent awaits a reply to the latest one, else answered. */
-export function questionState(
-	comment: Comment,
-	latestId: number | null,
-	awaitingReply: boolean,
-): "waiting" | "answered" | null {
-	if (!commentActivity(comment).question) return null;
-	return comment.id === latestId && awaitingReply ? "waiting" : "answered";
+/** Whether an Issue has any execution running, waiting or failed that Stop all should stop. */
+export function hasStoppableExecutions(
+	executions: (Pick<IssueExecutionSummary, "status" | "awaitingReply"> & {
+		stopped?: boolean;
+	})[],
+): boolean {
+	return executions.some(
+		(execution) =>
+			!execution.stopped &&
+			(execution.status !== "idle" || execution.awaitingReply),
+	);
 }
 
 /**
@@ -222,17 +215,6 @@ export function questionAnswer(comment: Comment): {
 	};
 }
 
-/** The execution source a public comment came from, for locating its Question by id. */
-export function questionSource(comment: Comment): {
-	conversationId: string | null;
-	messageId: number | null;
-} {
-	return {
-		conversationId: comment.sourceConversationId ?? null,
-		messageId: comment.sourceMessageId ?? null,
-	};
-}
-
 /**
  * What an Agent comment's raw pi message carries: the tools it ran and the Question it asked, if any. A User's
  * comment has none.
@@ -278,33 +260,9 @@ export function commentActivity(comment: Comment): {
 	return question ? { tools, question } : { tools };
 }
 
-/** What a public comment is, so final deliveries, questions, directed messages and replies read distinctly. */
-export type CommentKind =
-	| "delivery"
-	| "question"
-	| "agent_message"
-	| "agent_reply"
-	| "comment";
-
-export function commentKind(comment: Comment): CommentKind {
-	if (comment.deliverable) return "delivery";
-	if (comment.agentMessage) return "agent_message";
-	if (comment.authorKind === "agent" && commentActivity(comment).question)
-		return "question";
-	if (comment.authorKind === "agent") return "agent_reply";
-	return "comment";
-}
-
 /** The Actors a comment's text names, for the composer's mention list. */
 export const mentionTargets = (text: string, members: WorkspaceMember[]) =>
 	parseMentions(text, members);
-
-/** The mention an answer to a Question carries, so posting it wakes that Agent's execution. */
-export function questionAnswerMentions(
-	agentId: string | null | undefined,
-): ActorRef[] {
-	return agentId ? [{ actorKind: "agent", actorId: agentId }] : [];
-}
 
 /** A comment author's display name. */
 export const commentAuthor = (comment: Comment, members: WorkspaceMember[]) =>

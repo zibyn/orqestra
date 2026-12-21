@@ -118,6 +118,7 @@ import {
 	referenceLabel,
 } from "#/lib/conversation-references";
 import { fileSize } from "#/lib/format";
+import { canHandOffConversation } from "#/lib/handoff";
 import { dateInZone, useCron, useNextFirings } from "#/lib/next-firing";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
@@ -281,6 +282,8 @@ function ConversationView() {
 		!conversation.workspace ||
 		(conversation.workspace.state === "active" &&
 			conversation.workspace.role !== "viewer");
+	// a Workspace Conversation's messages are not personal snippets the handoff API accepts
+	const messageHandOff = canWrite && canHandOffConversation(conversation);
 	// the personal Files and readable Workspaces' Issues and Files this Conversation may reference
 	const referenceOptions = useQuery({
 		queryKey: ["reference-options"],
@@ -345,7 +348,7 @@ function ConversationView() {
 		id: number;
 		message: { role?: string; content?: unknown; attachments?: unknown };
 	}) => {
-		if (conversation.incognito) return;
+		if (!canHandOffConversation(conversation)) return;
 		const message = row.message as PiMessage;
 		const full = messageText(message);
 		const selection =
@@ -435,7 +438,7 @@ function ConversationView() {
 										message={row.message}
 										origin={row.origin}
 										onHandOff={
-											canWrite && !conversation.incognito
+											messageHandOff
 												? () =>
 														startHandoff({ id: row.id, message: row.message })
 												: undefined
@@ -445,7 +448,7 @@ function ConversationView() {
 									<AgentReply
 										message={row.message}
 										onHandOff={
-											canWrite && !conversation.incognito
+											messageHandOff
 												? () =>
 														startHandoff({ id: row.id, message: row.message })
 												: undefined

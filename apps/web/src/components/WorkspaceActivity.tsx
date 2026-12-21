@@ -120,27 +120,29 @@ export function WorkspaceActivity({
 			{groups.length ? (
 				groups.map(([issueId, rows]) => {
 					const issue = issues.find((item) => item.id === issueId);
+					const headingClass =
+						"flex flex-wrap items-center gap-2 text-sm font-medium";
 					return (
 						<div key={issueId} className="flex flex-col gap-2">
-							<Link
-								to="/workspaces/$workspaceId/issues/$issueId"
-								params={{ workspaceId, issueId }}
-								className="flex flex-wrap items-center gap-2 text-sm font-medium hover:underline"
-							>
-								{issue ? (
-									<>
-										<span className="tabular-nums text-muted-foreground">
-											#{issue.number}
-										</span>
-										<span>{issue.title}</span>
-										<Badge variant="outline">
-											{statusLabels[issue.status]()}
-										</Badge>
-									</>
-								) : (
-									activitySubjectTitle(rows[0], members, issues)
-								)}
-							</Link>
+							{issue ? (
+								<Link
+									to="/workspaces/$workspaceId/issues/$issueId"
+									params={{ workspaceId, issueId }}
+									className={`${headingClass} hover:underline`}
+								>
+									<span className="tabular-nums text-muted-foreground">
+										#{issue.number}
+									</span>
+									<span>{issue.title}</span>
+									<Badge variant="outline">
+										{statusLabels[issue.status]()}
+									</Badge>
+								</Link>
+							) : (
+								<div className={headingClass}>
+									{activitySubjectTitle(rows[0], members, issues)}
+								</div>
+							)}
 							<ItemGroup className="gap-0 rounded-xl border">
 								{rows.map((event, index) => (
 									<Fragment key={event.id}>

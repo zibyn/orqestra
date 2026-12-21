@@ -47,7 +47,20 @@ export type HandoffBody = {
 
 export type HandoffBuild =
 	| { ok: true; body: HandoffBody }
-	| { ok: false; field: "targets" | "instruction" | "title" };
+	| { ok: false; field: "targets" | "instruction" | "title" | "issue" };
+
+/** Whether this Conversation's messages may be handed off: only a personal, non-Incognito Conversation. */
+export function canHandOffConversation(conversation: {
+	workspace: unknown;
+	incognito: boolean;
+	purpose: string;
+}): boolean {
+	return (
+		!conversation.workspace &&
+		!conversation.incognito &&
+		conversation.purpose === "conversation"
+	);
+}
 
 /** Adds or removes one explicit recipient, never duplicating it. */
 export function toggleAgent(selected: string[], agentId: string): string[] {
@@ -76,8 +89,9 @@ export function buildHandoff(draft: HandoffDraft): HandoffBuild {
 		}))
 		.filter((link) => link.url);
 	let body: HandoffBody;
-	const issueId = draft.issueId?.trim();
-	if (issueId) {
+	if (draft.issueId !== undefined && draft.issueId !== null) {
+		const issueId = draft.issueId.trim();
+		if (!issueId) return { ok: false, field: "issue" };
 		body = { issueId, instruction, agentIds };
 	} else {
 		const title = draft.issueTitle?.trim() ?? "";

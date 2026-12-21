@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { m } from "#/paraglide/messages";
 import {
+	canTriggerIssueWork,
 	issueAgentStatus,
-	issueExecutionsStatus,
+	issueHashTarget,
 	issueStatusChangeText,
+	shouldStopOnTakeOver,
 	statusValueLabel,
 } from "./issues";
 
@@ -30,31 +32,66 @@ describe("issueAgentStatus", () => {
 	});
 });
 
-describe("issueExecutionsStatus", () => {
-	const execution = (
-		status: "idle" | "running" | "failed",
-		awaitingReply = false,
-	) => ({
-		agentId: "a",
-		conversationId: "c",
-		status,
-		awaitingReply,
-		question: null,
-		failure: null,
+describe("issueHashTarget", () => {
+	it("uses the router's hash as the element id without stripping or decoding again", () => {
+		expect(issueHashTarget("issue-delivery-66")).toEqual({
+			id: "issue-delivery-66",
+			questionFallback: false,
+		});
+		expect(issueHashTarget("issue-execution-conv-1")).toEqual({
+			id: "issue-execution-conv-1",
+			questionFallback: false,
+		});
+		expect(issueHashTarget("issue-delivery-50%25")).toEqual({
+			id: "issue-delivery-50%25",
+			questionFallback: false,
+		});
+		expect(issueHashTarget("")).toBeNull();
 	});
 
-	it("summarizes several executions with running, then waiting, then failed, else idle", () => {
-		expect(issueExecutionsStatus([])).toBe("idle");
-		expect(issueExecutionsStatus([execution("idle")])).toBe("idle");
+	it("falls back to the question area for the question hash and its variants", () => {
+		expect(issueHashTarget("issue-question")).toEqual({
+			id: "issue-question",
+			questionFallback: true,
+		});
+		expect(issueHashTarget("issue-question-55")).toEqual({
+			id: "issue-question-55",
+			questionFallback: true,
+		});
+		expect(issueHashTarget("issue-question-pending")).toEqual({
+			id: "issue-question-pending",
+			questionFallback: true,
+		});
+	});
+});
+
+describe("canTriggerIssueWork", () => {
+	it("allows starting or handing off work only on an open Issue for a Writer", () => {
+		expect(canTriggerIssueWork({ status: "open" }, true)).toBe(true);
+		expect(canTriggerIssueWork({ status: "closed" }, true)).toBe(false);
+		expect(canTriggerIssueWork({ status: "open" }, false)).toBe(false);
+	});
+});
+
+describe("shouldStopOnTakeOver", () => {
+	const execution = (conversationId: string, stopped = false) => ({
+		conversationId,
+		stopped,
+	});
+
+	it("stops only a current execution, skipping historical or already stopped ones", () => {
 		expect(
-			issueExecutionsStatus([execution("failed"), execution("idle")]),
-		).toBe("failed");
-		expect(
-			issueExecutionsStatus([execution("failed"), execution("idle", true)]),
-		).toBe("waiting");
-		expect(
-			issueExecutionsStatus([execution("idle", true), execution("running")]),
-		).toBe("running");
+			shouldStopOnTakeOver(
+				[execution("conv-1"), execution("conv-2")],
+				"conv-1",
+			),
+		).toBe(true);
+		expect(shouldStopOnTakeOver([execution("conv-1")], "historical")).toBe(
+			false,
+		);
+		expect(shouldStopOnTakeOver([execution("conv-1", true)], "conv-1")).toBe(
+			false,
+		);
 	});
 });
 

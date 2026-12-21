@@ -661,10 +661,11 @@ export type WorkItem = {
 	workspaceId: string;
 	workspaceName: string;
 	workspaceState: "active" | "archived";
-	issueId: string;
-	issueNumber: number;
-	issueTitle: string;
-	issueStatus: IssueStatus;
+	/** Null for Attention from a Workspace Conversation that is not about an Issue. */
+	issueId: string | null;
+	issueNumber: number | null;
+	issueTitle: string | null;
+	issueStatus: IssueStatus | null;
 	agentId: string | null;
 	agentName: string | null;
 	conversationId: string | null;
@@ -701,10 +702,10 @@ type RawWorkRow = {
 	workspace_id: string;
 	workspace_name: string;
 	workspace_state: "active" | "archived";
-	issue_id: string;
-	issue_number: number;
-	issue_title: string;
-	issue_status: IssueStatus;
+	issue_id: string | null;
+	issue_number: number | null;
+	issue_title: string | null;
+	issue_status: IssueStatus | null;
 	agent_id: string | null;
 	agent_name: string | null;
 	conversation_id: string | null;
@@ -1075,7 +1076,7 @@ export async function listWork(
 				a.created_at as sort_at
 			from attention a
 			join workspace w on w.id = a.workspace_id
-			join issue i on i.id = coalesce(
+			left join issue i on i.id = coalesce(
 				case when a.subject_kind = 'issue' then a.subject_id::uuid end,
 				(select c.issue_id from conversation c where c.id = a.conversation_id)
 			)

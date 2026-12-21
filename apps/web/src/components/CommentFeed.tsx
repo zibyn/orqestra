@@ -64,6 +64,7 @@ import {
 	commentAuthor,
 	commentStatus,
 	groupComments,
+	hasStoppableExecutions,
 	type IssueDeliverable,
 	mentionTargets,
 	questionStates,
@@ -543,19 +544,18 @@ export function IssueTimeline({
 				<h2 className="text-sm font-medium text-muted-foreground">
 					{m.issue_activity()}
 				</h2>
-				{canWrite &&
-					page.executions.some((execution) => !execution.stopped) && (
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={stopping !== null}
-							onClick={() => void stopAll()}
-						>
-							{stopping === "all" && <Spinner data-icon="inline-start" />}
-							{m.comment_stop_all()}
-						</Button>
-					)}
+				{canWrite && hasStoppableExecutions(page.executions) && (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={stopping !== null}
+						onClick={() => void stopAll()}
+					>
+						{stopping === "all" && <Spinner data-icon="inline-start" />}
+						{m.comment_stop_all()}
+					</Button>
+				)}
 			</div>
 			{next && (
 				<div className="flex flex-col items-center gap-2">
@@ -790,6 +790,7 @@ export function DeliverableList({
 	deliverables,
 	members,
 	canWrite,
+	canTrigger,
 	onContinue,
 	onTakeOver,
 }: {
@@ -799,6 +800,8 @@ export function DeliverableList({
 	deliverables: IssueDeliverable[];
 	members: WorkspaceMember[];
 	canWrite: boolean;
+	/** Whether the Issue is open for continuing or taking over its deliverables. */
+	canTrigger: boolean;
 	onContinue: () => void;
 	onTakeOver: (deliverable: IssueDeliverable) => void;
 }) {
@@ -942,22 +945,26 @@ export function DeliverableList({
 											{m.deliverable_mark_reviewed()}
 										</Button>
 									)}
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										onClick={onContinue}
-									>
-										{m.deliverable_continue()}
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										onClick={() => onTakeOver(deliverable)}
-									>
-										{m.deliverable_take_over()}
-									</Button>
+									{canTrigger && (
+										<>
+											<Button
+												type="button"
+												variant="ghost"
+												size="sm"
+												onClick={onContinue}
+											>
+												{m.deliverable_continue()}
+											</Button>
+											<Button
+												type="button"
+												variant="ghost"
+												size="sm"
+												onClick={() => onTakeOver(deliverable)}
+											>
+												{m.deliverable_take_over()}
+											</Button>
+										</>
+									)}
 								</div>
 							)}
 						</article>
