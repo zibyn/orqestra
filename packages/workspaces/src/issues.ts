@@ -83,12 +83,13 @@ export type IssueAgentQuestion = {
 	suggestions: string[];
 };
 
-/** The read-only summary of an Issue's comment conversation Agent, as the Issue detail carries it. */
-export type IssueAgentSummary = {
+/** One Agent's execution root on an Issue, keyed by Agent and Conversation. */
+export type IssueExecutionSummary = {
 	agentId: string;
+	conversationId: string;
 	status: (typeof conversation.$inferSelect)["status"];
 	awaitingReply: boolean;
-	question: IssueAgentQuestion | null;
+	question: (IssueAgentQuestion & { messageId: number }) | null;
 	failure: RunFailure | null;
 };
 
@@ -461,10 +462,10 @@ export async function addParticipant(
 	);
 }
 
-/** The Question the conversation's last assistant message asked, when it asked one. */
+/** The Question the conversation's last assistant message asked, with its message id as source id. */
 async function lastAskedQuestion(conversationId: string) {
 	const [last] = await db
-		.select({ message: message.message })
+		.select({ id: message.id, message: message.message })
 		.from(message)
 		.where(
 			and(
@@ -475,7 +476,9 @@ async function lastAskedQuestion(conversationId: string) {
 		)
 		.orderBy(desc(message.id))
 		.limit(1);
-	return last ? askedQuestion(last.message) : null;
+	if (!last) return null;
+	const asked = askedQuestion(last.message);
+	return asked ? { ...asked, messageId: last.id } : null;
 }
 
 /** The Issue with its Participants, Activity and Links. */
@@ -532,7 +535,7 @@ export async function getIssue(
 			),
 		)
 		.orderBy(desc(link.createdAt), desc(link.id));
-	const [conv] = await db
+	const roots = await db
 		.select({
 			id: conversation.id,
 			agentId: conversation.agentId,
@@ -550,20 +553,26 @@ export async function getIssue(
 				isNull(conversation.revokedAt),
 			),
 		)
-		.orderBy(desc(conversation.updatedAt), desc(conversation.createdAt))
-		.limit(1);
-	const agentSummary: IssueAgentSummary | null = conv?.agentId
-		? {
-				agentId: conv.agentId,
-				status: conv.status,
-				awaitingReply: conv.awaitingReply,
-				question: conv.awaitingReply ? await lastAskedQuestion(conv.id) : null,
-				failure: conv.status === "failed" ? (conv.failure ?? "error") : null,
-			}
-		: null;
+		.orderBy(
+			desc(conversation.updatedAt),
+			desc(conversation.createdAt),
+			desc(conversation.id),
+		);
+	const executions: IssueExecutionSummary[] = [];
+	for (const root of roots) {
+		if (!root.agentId) continue;
+		executions.push({
+			agentId: root.agentId,
+			conversationId: root.id,
+			status: root.status,
+			awaitingReply: root.awaitingReply,
+			question: root.awaitingReply ? await lastAskedQuestion(root.id) : null,
+			failure: root.status === "failed" ? (root.failure ?? "error") : null,
+		});
+	}
 	return {
 		issue: found,
-		agentSummary,
+		executions,
 		participants,
 		activity,
 		links,

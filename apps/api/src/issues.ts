@@ -61,13 +61,50 @@ const linkInput = z.object({
 	title: z.string().max(200).optional(),
 });
 
+const handoffBody = z.object({
+	submissionId: z.string().trim().min(1).max(200),
+	issueId: z.uuid().optional(),
+	issue: z
+		.object({
+			title: z.string().trim().min(1).max(200),
+			body: z.string().max(20_000).optional(),
+			status: issueStatus.optional(),
+			participantIds: z.array(participant).max(100).optional(),
+		})
+		.optional(),
+	instruction: z.string().trim().min(1).max(20_000),
+	agentIds: z.array(z.string().min(1)).min(1).max(16),
+	mentions: z.array(participant).max(100).optional(),
+	fileIds: z.array(z.uuid()).max(20).optional(),
+	snippets: z
+		.array(
+			z.object({
+				conversationId: z.uuid(),
+				messageId: z.number().int().positive(),
+				text: z.string().min(1).max(20_000),
+			}),
+		)
+		.max(20)
+		.optional(),
+	sandboxPaths: z.array(z.string().min(1)).max(20).optional(),
+	links: z
+		.array(
+			z.object({
+				url: z.string().trim().min(1),
+				title: z.string().max(200).optional(),
+			}),
+		)
+		.max(20)
+		.optional(),
+});
+
 /** The Issues, Comments, Participants, Assignments and Links of a Workspace. */
 export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 	new Elysia()
 		.use(signedIn)
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
-			// assigning a Run (setIssueAgent) speaks in Conversations' errors too
+			// Issue execution and handoff speak in Conversations' errors too
 			if (error instanceof ConversationError)
 				return status(
 					error.code === "not_found"
@@ -204,22 +241,34 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
-			"/workspaces/:id/issues/:issueId/assign",
+			"/workspaces/:id/handoffs",
 			({ user, params, body }) =>
-				conversations.setIssueAgent(
-					"user",
-					user.id,
-					params.id,
-					params.issueId,
-					body,
-				),
-			{
-				params: issueParams,
-				body: z.object({
-					agentId: z.string().min(1),
-					wake: z.boolean().optional(),
+				conversations.handoff("user", user.id, params.id, body),
+			{ params: idParams, body: handoffBody },
+		)
+		.post(
+			"/workspaces/:id/handoff",
+			({ user, params, body }) =>
+				conversations.handoff("user", user.id, params.id, body),
+			{ params: idParams, body: handoffBody },
+		)
+		.post(
+			"/workspaces/:id/issues/:issueId/handoffs",
+			({ user, params, body }) =>
+				conversations.handoff("user", user.id, params.id, {
+					...body,
+					issueId: params.issueId,
 				}),
-			},
+			{ params: issueParams, body: handoffBody },
+		)
+		.post(
+			"/workspaces/:id/issues/:issueId/handoff",
+			({ user, params, body }) =>
+				conversations.handoff("user", user.id, params.id, {
+					...body,
+					issueId: params.issueId,
+				}),
+			{ params: issueParams, body: handoffBody },
 		)
 		.get(
 			"/workspaces/:id/links",

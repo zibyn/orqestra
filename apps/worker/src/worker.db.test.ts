@@ -695,7 +695,7 @@ describe.skipIf(!url)(
 
 				expect(prompt).toContain("shared persistent Sandbox");
 				expect(prompt).toContain("other Members and Runs");
-				expect(prompt).toContain("/workspace/issues/1");
+				expect(prompt).toContain(`/workspace/issues/1/agents/${threadId}`);
 				expect(prompt).toContain("Commit and push");
 				const [saved] = await db
 					.select({ sandboxId: workspace.sandboxId })
@@ -716,10 +716,11 @@ describe.skipIf(!url)(
 				const created = orrery.execs
 					.slice(execsBefore)
 					.map((e) => e.argv.at(-1));
+				const rootDir = `/workspace/issues/1/agents/${threadId}`;
 				expect(created).toEqual(
 					expect.arrayContaining([
-						"mkdir -p '/workspace/issues/1' && cd '/workspace/issues/1' || exit 1; pwd",
-						`mkdir -p '/workspace/issues/1/subagents/${subId}' && cd '/workspace/issues/1/subagents/${subId}' || exit 1; pwd`,
+						`mkdir -p '${rootDir}' && cd '${rootDir}' || exit 1; pwd`,
+						`mkdir -p '${rootDir}/subagents/${subId}' && cd '${rootDir}/subagents/${subId}' || exit 1; pwd`,
 					]),
 				);
 				const execCalls = orrery.calls
@@ -734,6 +735,154 @@ describe.skipIf(!url)(
 						.filter((c) => c.startsWith("createSandbox ")),
 				).toHaveLength(1);
 			});
+
+			it("hands one Issue to two Agents with their own roots, workdirs, configs, Sponsors and billing", async () => {
+				await db
+					.insert(user)
+					.values([
+						{ id: userId, name: "Ada", lastActiveAt: new Date() },
+						{
+							id: "u2",
+							name: "Bob",
+							email: "bob@example.com",
+							lastActiveAt: new Date(),
+						},
+					])
+					.onConflictDoNothing();
+				const workspaceId = await workspaces.createWorkspace(userId, {
+					name: "Paper",
+				});
+				await workspaces.addUserMember(userId, workspaceId, {
+					email: "bob@example.com",
+					role: "editor",
+				});
+				await workspaces.addAgentMember(userId, workspaceId, {
+					agentId: "faux",
+					role: "editor",
+					sponsorUserId: userId,
+				});
+				await workspaces.addAgentMember(userId, workspaceId, {
+					agentId: "small",
+					role: "viewer",
+					sponsorUserId: "u2",
+				});
+				await workspaces.updateWorkspaceAgentConfig(
+					userId,
+					workspaceId,
+					"faux",
+					{ guidance: "Guidance A" },
+				);
+				await workspaces.updateWorkspaceAgentConfig(
+					userId,
+					workspaceId,
+					"small",
+					{ guidance: "Guidance B" },
+				);
+				const issue = await workspaces.createIssue(
+					"user",
+					userId,
+					workspaceId,
+					{
+						title: "Pricing review",
+					},
+				);
+				const prompts: string[] = [];
+				script({
+					parent: [
+						(context) => {
+							prompts.push(
+								String(
+									(context.messages[0] as { content?: unknown } | undefined)
+										?.content ?? "",
+								),
+							);
+							return fauxAssistantMessage("A ok");
+						},
+						(context) => {
+							prompts.push(
+								String(
+									(context.messages[0] as { content?: unknown } | undefined)
+										?.content ?? "",
+								),
+							);
+							return fauxAssistantMessage("B ok");
+						},
+					],
+				});
+				const handed = await conversations.handoff(
+					"user",
+					userId,
+					workspaceId,
+					{
+						submissionId: "two-agents-worker",
+						issueId: issue.id,
+						instruction: "Compare the pricing model",
+						agentIds: ["faux", "small"],
+					},
+				);
+				const ids = handed.executions.map((e) => e.conversationId);
+				const sponsorOf = new Map(
+					handed.executions.map((e) => [
+						e.conversationId,
+						e.agentId === "faux" ? userId : "u2",
+					]),
+				);
+				await waitFor(
+					() =>
+						Promise.all(
+							handed.executions.map((e) =>
+								conversations.get(
+									sponsorOf.get(e.conversationId) as string,
+									e.conversationId,
+								),
+							),
+						),
+					(views) =>
+						views.every(
+							(v) =>
+								v?.status === "idle" &&
+								v.messages.some((m) => m.message.role === "assistant"),
+						),
+				);
+				const dirOf = (id: string) => `/workspace/issues/1/agents/${id}`;
+				const promptFor = (id: string) =>
+					prompts.find((p) => p.includes(dirOf(id))) ?? "";
+				for (const execution of handed.executions) {
+					const prompt = promptFor(execution.conversationId);
+					expect(prompt).toContain("Compare the pricing model");
+					for (const other of handed.executions)
+						if (other.agentId !== execution.agentId)
+							expect(prompt).not.toContain(dirOf(other.conversationId));
+				}
+				const fauxPrompt = promptFor(
+					handed.executions.find((e) => e.agentId === "faux")
+						?.conversationId as string,
+				);
+				const smallPrompt = promptFor(
+					handed.executions.find((e) => e.agentId === "small")
+						?.conversationId as string,
+				);
+				expect(fauxPrompt).toContain("Guidance A");
+				expect(fauxPrompt).toContain("Ada");
+				expect(fauxPrompt).toContain('role="editor"');
+				expect(smallPrompt).toContain("Guidance B");
+				expect(smallPrompt).toContain("Bob");
+				expect(smallPrompt).toContain('role="viewer"');
+				const billed = await db
+					.select({
+						conversationId: usage.conversationId,
+						userId: usage.userId,
+					})
+					.from(usage)
+					.where(eq(usage.workspaceId, workspaceId));
+				expect(new Set(billed.map((row) => row.conversationId))).toEqual(
+					new Set(ids),
+				);
+				for (const row of billed)
+					expect(row.userId).toBe(
+						sponsorOf.get(row.conversationId as string) as string,
+					);
+			}, 20_000);
 
 			const offeredTo = async (role: "editor" | "viewer") => {
 				const { threadId } = await fixture({ role });

@@ -62,9 +62,8 @@ import {
 	commentAuthor,
 	commentStatus,
 	groupComments,
-	latestQuestionId,
 	mentionTargets,
-	questionState,
+	questionStates,
 	replyTarget,
 } from "#/lib/comments";
 import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
@@ -179,8 +178,8 @@ function CommentItem({
 	locale,
 	conversationId,
 	onReply,
-	latestQuestion,
-	awaitingReply,
+	questionStatus,
+	isAnchorQuestion,
 	answering,
 	canWrite,
 	onAnswer,
@@ -190,8 +189,8 @@ function CommentItem({
 	locale: string;
 	conversationId: string | null;
 	onReply: (replyToId: number) => void;
-	latestQuestion: number | null;
-	awaitingReply: boolean;
+	questionStatus: "waiting" | "answered" | null;
+	isAnchorQuestion: boolean;
 	answering: string | null;
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
@@ -201,11 +200,6 @@ function CommentItem({
 	const time = threadTime(comment.createdAt, locale, timeZone);
 	const agent = comment.authorKind === "agent";
 	const activity = agent ? commentActivity(comment) : undefined;
-	const questionStatus = activity?.question
-		? questionState(comment, latestQuestion, awaitingReply)
-		: null;
-	const isLatestQuestion =
-		!!activity?.question && comment.id === latestQuestion;
 	const replyText = agent ? messageText(comment.message) : "";
 	const mentionNames = comment.mentions
 		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
@@ -230,7 +224,7 @@ function CommentItem({
 						{replyText && <MessageResponse>{replyText}</MessageResponse>}
 						{activity?.question && (
 							<AgentQuestionCard
-								id={isLatestQuestion ? "issue-question" : undefined}
+								id={isAnchorQuestion ? "issue-question" : undefined}
 								question={activity.question.question}
 								suggestions={activity.question.suggestions ?? []}
 								status={questionStatus}
@@ -336,7 +330,7 @@ export function IssueTimeline({
 	activity: IssueEvent[];
 	members: WorkspaceMember[];
 	canWrite: boolean;
-	onAnswer: (text: string) => void;
+	onAnswer: (text: string, comment: Comment) => void;
 	answering?: string | null;
 	answerError?: string;
 }) {
@@ -357,8 +351,16 @@ export function IssueTimeline({
 		threads.map((thread) => thread.comment),
 		activity,
 	);
-	const status = commentStatus(page);
-	const latestQuestion = latestQuestionId(comments);
+	const states = questionStates(comments, page.executions);
+	const questionComments = comments.filter(
+		(comment) => commentActivity(comment).question,
+	);
+	const anchorQuestionId =
+		[...questionComments]
+			.sort((a, b) => b.id - a.id)
+			.find((comment) => states.get(comment.id) === "waiting")?.id ??
+		[...questionComments].sort((a, b) => b.id - a.id)[0]?.id ??
+		null;
 
 	// a page from the loader keeps the history loaded so far; the Issue's key remounts this for another Issue
 	useEffect(() => {
@@ -367,7 +369,7 @@ export function IssueTimeline({
 		setNext(page.next);
 	}, [page]);
 
-	// the live Run: a reply landing reloads the feed, and a failure with it
+	// the shared feed receives every execution's public events, so one subscription follows all of them
 	useEffect(() => {
 		if (!page.conversationId) return;
 		const source = new EventSource(
@@ -478,11 +480,11 @@ export function IssueTimeline({
 								locale={locale}
 								conversationId={page.conversationId}
 								onReply={setReplyToId}
-								latestQuestion={latestQuestion}
-								awaitingReply={page.awaitingReply}
+								questionStatus={states.get(item.comment.id) ?? null}
+								isAnchorQuestion={item.comment.id === anchorQuestionId}
 								answering={answering}
 								canWrite={canWrite}
-								onAnswer={onAnswer}
+								onAnswer={(text) => onAnswer(text, item.comment)}
 							/>
 							{threadById.get(item.comment.id)?.replies.length ? (
 								<div className="ml-6 flex flex-col gap-4 border-l pl-4">
@@ -494,11 +496,11 @@ export function IssueTimeline({
 											locale={locale}
 											conversationId={page.conversationId}
 											onReply={setReplyToId}
-											latestQuestion={latestQuestion}
-											awaitingReply={page.awaitingReply}
+											questionStatus={states.get(reply.id) ?? null}
+											isAnchorQuestion={reply.id === anchorQuestionId}
 											answering={answering}
 											canWrite={canWrite}
-											onAnswer={onAnswer}
+											onAnswer={(text) => onAnswer(text, reply)}
 										/>
 									))}
 								</div>
@@ -507,25 +509,44 @@ export function IssueTimeline({
 					),
 				)}
 			</MessageGroup>
-			{(status === "working" || status === "waiting") && (
-				<p className="flex items-center gap-2 text-sm text-muted-foreground">
-					{status === "working" ? (
-						<>
-							<Spinner className="text-signal" />
-							{m.comment_agent_working({
-								name: page.agent?.name ?? m.comment_agent_none(),
-							})}
-						</>
-					) : (
-						<>
+			{page.executions.map((execution) => {
+				const name =
+					execution.name ??
+					memberName(members, "agent", execution.agentId) ??
+					execution.agentId;
+				const status = commentStatus(execution);
+				if (execution.status === "failed")
+					return (
+						<p
+							key={execution.conversationId}
+							className="flex items-center gap-2 text-sm text-destructive"
+						>
 							<BotIcon className="size-4" />
-							{m.comment_agent_waiting({
-								name: page.agent?.name ?? m.comment_agent_none(),
-							})}
-						</>
-					)}
-				</p>
-			)}
+							{m.comment_executions_failed({ name })}
+						</p>
+					);
+				if (status === "working")
+					return (
+						<p
+							key={execution.conversationId}
+							className="flex items-center gap-2 text-sm text-muted-foreground"
+						>
+							<Spinner className="text-signal" />
+							{m.comment_executions_working({ name })}
+						</p>
+					);
+				if (status === "waiting")
+					return (
+						<p
+							key={execution.conversationId}
+							className="flex items-center gap-2 text-sm text-muted-foreground"
+						>
+							<BotIcon className="size-4" />
+							{m.comment_executions_waiting({ name })}
+						</p>
+					);
+				return null;
+			})}
 			{answerError && (
 				<Alert variant="destructive">
 					<AlertDescription>{answerError}</AlertDescription>

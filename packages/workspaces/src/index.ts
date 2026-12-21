@@ -52,7 +52,7 @@ export {
 export { listActivity, recordEvent } from "./events.ts";
 export type {
 	IssueAgentQuestion,
-	IssueAgentSummary,
+	IssueExecutionSummary,
 } from "./issues.ts";
 export {
 	addParticipant,

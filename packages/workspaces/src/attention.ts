@@ -314,7 +314,7 @@ export type IssueAttentionContext = {
 	issueId: string;
 };
 
-/** Notifies a User added as an Issue Participant; an Agent Participant is woken instead, not Inboxed. */
+/** Notifies a User added as an Issue Participant; an Agent Participant is not Inboxed and adding one starts nothing. */
 export async function recordAssignedAttention(
 	participant: { actorKind: WorkspaceMemberKind; actorId: string },
 	context: IssueAttentionContext,

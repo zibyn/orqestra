@@ -853,29 +853,35 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		});
 
 		expect(
-			(await getIssue("user", "owner", workspaceId, issue.id)).agentSummary,
-		).toBeNull();
+			(await getIssue("user", "owner", workspaceId, issue.id)).executions,
+		).toEqual([]);
 
-		await db.insert(schema.conversation).values({
-			userId: "owner",
-			actorId: "owner",
-			workspaceId,
-			issueId: issue.id,
-			agentId: "helper",
-			purpose: "issue_execution",
-			status: "running",
-			awaitingReply: false,
-		});
+		const [created] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "owner",
+				actorId: "owner",
+				workspaceId,
+				issueId: issue.id,
+				agentId: "helper",
+				purpose: "issue_execution",
+				status: "running",
+				awaitingReply: false,
+			})
+			.returning({ id: schema.conversation.id });
 
 		expect(
-			(await getIssue("user", "owner", workspaceId, issue.id)).agentSummary,
-		).toEqual({
-			agentId: "helper",
-			status: "running",
-			awaitingReply: false,
-			question: null,
-			failure: null,
-		});
+			(await getIssue("user", "owner", workspaceId, issue.id)).executions,
+		).toEqual([
+			{
+				agentId: "helper",
+				conversationId: created.id,
+				status: "running",
+				awaitingReply: false,
+				question: null,
+				failure: null,
+			},
+		]);
 	});
 
 	it("reads the awaited Question and suggestions from the last assistant message", async () => {
@@ -917,7 +923,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			arguments: args,
 		});
 		const summary = async () =>
-			(await getIssue("user", "owner", workspaceId, issue.id)).agentSummary;
+			(await getIssue("user", "owner", workspaceId, issue.id)).executions[0];
 
 		await assistant([
 			askUser({
@@ -933,6 +939,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		expect((await summary())?.question).toEqual({
 			question: "Which pi?",
 			suggestions: ["Header", "Footer"],
+			messageId: expect.any(Number),
 		});
 
 		await db
@@ -949,6 +956,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		expect((await summary())?.question).toEqual({
 			question: "No suggestions?",
 			suggestions: [],
+			messageId: expect.any(Number),
 		});
 
 		await assistant([{ type: "text", text: "Never mind." }]);
@@ -986,14 +994,17 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			.returning({ id: schema.conversation.id });
 
 		expect(
-			(await getIssue("user", "ada", workspaceId, issue.id)).agentSummary,
-		).toEqual({
-			agentId: "helper",
-			status: "failed",
-			awaitingReply: false,
-			question: null,
-			failure: "spending_limit",
-		});
+			(await getIssue("user", "ada", workspaceId, issue.id)).executions,
+		).toEqual([
+			{
+				agentId: "helper",
+				conversationId: conv.id,
+				status: "failed",
+				awaitingReply: false,
+				question: null,
+				failure: "spending_limit",
+			},
+		]);
 		await expect(
 			getIssue("user", "stranger", workspaceId, issue.id),
 		).rejects.toMatchObject({ code: "not_found" });
@@ -1003,14 +1014,14 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			.set({ failure: null })
 			.where(eq(schema.conversation.id, conv.id));
 		expect(
-			(await getIssue("user", "owner", workspaceId, issue.id)).agentSummary,
+			(await getIssue("user", "owner", workspaceId, issue.id)).executions[0],
 		).toMatchObject({ status: "failed", failure: "error" });
 
 		await archiveWorkspace("owner", workspaceId);
 		// archiving invalidates the execution root for good
 		expect(
-			(await getIssue("user", "ada", workspaceId, issue.id)).agentSummary,
-		).toBeNull();
+			(await getIssue("user", "ada", workspaceId, issue.id)).executions,
+		).toEqual([]);
 	});
 
 	it("keeps an Issue to number, title, body, status, Participants and Links, with no Type or custom Fields", async () => {

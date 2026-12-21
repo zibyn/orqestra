@@ -593,7 +593,10 @@ function WorkspaceView() {
 
 							<TabsContent value="workspace" className="w-full">
 								{tab === "workspace" && (
-									<WorkspaceFiles workspaceId={workspace.id} />
+									<WorkspaceFiles
+										workspaceId={workspace.id}
+										canHandOff={canWrite}
+									/>
 								)}
 							</TabsContent>
 

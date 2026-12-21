@@ -344,7 +344,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 					issue.id,
 				),
 			(page) =>
-				page.awaitingReply &&
+				page.executions.some((e) => e.awaitingReply) &&
 				page.comments.some((c) => c.authorKind === "agent"),
 		);
 		const question = waiting.comments.find((c) => c.authorKind === "agent");
@@ -399,7 +399,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		expect(answered.comments.filter((c) => c.text === "Starter")).toHaveLength(
 			1,
 		);
-		expect(answered.awaitingReply).toBe(false);
+		expect(answered.executions.every((e) => !e.awaitingReply)).toBe(true);
 
 		// the old shared comment root cannot run or retry
 		await expect(
@@ -465,7 +465,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 					issue.id,
 				),
 			(page) =>
-				page.awaitingReply &&
+				page.executions.some((e) => e.awaitingReply) &&
 				page.comments.some((c) =>
 					JSON.stringify(c.message).includes("First question?"),
 				),
@@ -486,7 +486,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 					issue.id,
 				),
 			(page) =>
-				page.awaitingReply &&
+				page.executions.some((e) => e.awaitingReply) &&
 				page.comments.some((c) =>
 					JSON.stringify(c.message).includes("Second question?"),
 				),
@@ -687,7 +687,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			workspaceId,
 			issue.id,
 		);
-		expect(page.agent).toBeNull();
+		expect(page.executions).toEqual([]);
 		expect(page.comments.map((c) => c.text)).toContain("history stays");
 		await addAgentMember("owner", workspaceId, {
 			agentId: "plain",
@@ -699,7 +699,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			workspaceId,
 			issue.id,
 		);
-		expect(page.agent).toBeNull();
+		expect(page.executions).toEqual([]);
 		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 			text: "@plain are you back?",
 			mentions: [{ actorKind: "agent", actorId: "plain" }],
@@ -748,8 +748,8 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 					workspaceId,
 					sponsoredIssue.id,
 				)
-			).agent,
-		).toBeNull();
+			).executions,
+		).toEqual([]);
 		const revokedSponsor = await db
 			.select({ revokedAt: schema.conversation.revokedAt })
 			.from(schema.conversation)
@@ -768,8 +768,8 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 					workspaceId,
 					sponsoredIssue.id,
 				)
-			).agent,
-		).toBeNull();
+			).executions,
+		).toEqual([]);
 
 		// archiving invalidates executions; unarchiving does not bring them back
 		const archiveIssue = await createIssue("user", "owner", workspaceId, {
@@ -791,8 +791,8 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 					workspaceId,
 					archiveIssue.id,
 				)
-			).agent,
-		).toBeNull();
+			).executions,
+		).toEqual([]);
 		const archivedRow = await db
 			.select({ revokedAt: schema.conversation.revokedAt })
 			.from(schema.conversation)
@@ -807,8 +807,8 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 					workspaceId,
 					archiveIssue.id,
 				)
-			).agent,
-		).toBeNull();
+			).executions,
+		).toEqual([]);
 	}, 15_000);
 
 	it("mirrors only content-free events to the shared comment stream, never model deltas", async () => {

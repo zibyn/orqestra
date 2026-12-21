@@ -14,15 +14,21 @@ import {
 	conversation,
 	type InputOrigin,
 	type IntegrationKind,
+	type IssueStatus,
 	inbox,
 	integrationSession,
 	issue,
+	issueHandoff,
+	issueParticipant,
 	libraryFile,
+	limits,
+	link,
 	message,
 	messageMention,
 	subagent,
 	timer,
 	workspace,
+	workspaceEvent,
 	workspaceMember,
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
@@ -126,6 +132,7 @@ import {
 import {
 	listWorkspaceFiles as listWorkspaceFilesOf,
 	readWorkspaceFile as readWorkspaceFileOf,
+	resolveWorkspaceFilePaths,
 } from "./sandbox.ts";
 import {
 	type RunHandler,
@@ -144,6 +151,7 @@ import {
 	sendAttachments,
 	storeAttachment,
 	sweepPendingFiles,
+	uploadPath,
 } from "./uploads.ts";
 
 export type {
@@ -456,6 +464,103 @@ const listed = {
 };
 
 /** What of the capabilities Conversations use. */
+/** The `ask_user` Question a message asked, with the message's id as its source id. */
+function askedQuestionOf(value: unknown): {
+	question: string;
+	suggestions: string[];
+} | null {
+	const content = (value as { content?: unknown } | null)?.content;
+	if (!Array.isArray(content)) return null;
+	let asked: { question: string; suggestions: string[] } | null = null;
+	for (const part of content) {
+		if (!part || typeof part !== "object") continue;
+		const call = part as {
+			type?: unknown;
+			name?: unknown;
+			arguments?: unknown;
+		};
+		if (call.type !== "toolCall" || call.name !== "ask_user") continue;
+		const args = (call.arguments ?? {}) as {
+			question?: unknown;
+			suggestions?: unknown;
+		};
+		if (typeof args.question !== "string") continue;
+		asked = {
+			question: args.question,
+			suggestions: Array.isArray(args.suggestions)
+				? args.suggestions.filter(
+						(suggestion): suggestion is string =>
+							typeof suggestion === "string",
+					)
+				: [],
+		};
+	}
+	return asked;
+}
+
+/** `name`, or `stem (n).ext` with the first n not taken. */
+function freeFileName(name: string, taken: Set<string>) {
+	if (!taken.has(name)) return name;
+	const dot = name.lastIndexOf(".");
+	const stem = dot > 0 ? name.slice(0, dot) : name;
+	const ext = dot > 0 ? name.slice(dot) : "";
+	for (let n = 1; ; n++) {
+		const candidate = `${stem} (${n})${ext}`;
+		if (!taken.has(candidate)) return candidate;
+	}
+}
+
+/** What one handoff submission asks for. */
+export type HandoffInput = {
+	/** Stable id of the submission; retrying it replays the first result. */
+	submissionId: string;
+	/** An existing Issue, or a new one created in the same transaction. */
+	issueId?: string;
+	issue?: {
+		title: string;
+		body?: string;
+		status?: IssueStatus;
+		participantIds?: { actorKind: WorkspaceMemberKind; actorId: string }[];
+	};
+	/** The human-visible instruction and next step. */
+	instruction: string;
+	/** Explicit Agent recipients; each receives the instruction once. */
+	agentIds: string[];
+	/** Effective mentions recorded on the instruction; they do not add recipients. */
+	mentions?: { actorKind: WorkspaceMemberKind; actorId: string }[];
+	/** Selected Library files: this Workspace's stay in place, personal ones are copied in. */
+	fileIds?: string[];
+	/** Selected snippets from personal conversations, copied into the instruction. */
+	snippets?: { conversationId: string; messageId: number; text: string }[];
+	/** Selected files in this Workspace's Sandbox, restricted under /workspace. */
+	sandboxPaths?: string[];
+	/** External URLs attached as Links; they grant no access. */
+	links?: { url: string; title?: string }[];
+};
+
+/** The stable result of one handoff submission. */
+export type HandoffResult = {
+	issueId: string;
+	commentConversationId: string;
+	commentId: number | null;
+	executions: { agentId: string; conversationId: string }[];
+};
+
+/** One Agent's execution root summary for an Issue, keyed by Agent and Conversation. */
+export type IssueExecutionSummary = {
+	agentId: string;
+	name: string;
+	conversationId: string;
+	status: "idle" | "running" | "failed";
+	awaitingReply: boolean;
+	question: {
+		question: string;
+		suggestions: string[];
+		messageId: number;
+	} | null;
+	failure: "spending_limit" | "error" | null;
+};
+
 export interface ConversationCapabilities {
 	/** Every capability's snapshot, side by side: `snapshots(...)` of their lives. */
 	current: () => Promise<Snapshots>;
@@ -1322,7 +1427,42 @@ export function createConversations({
 	) {
 		await requireMember(actorKind, actorId, workspaceId);
 		const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
-		const executions = await revokeInvalidExecutions(workspaceId, issueId);
+		const active = await revokeInvalidExecutions(workspaceId, issueId);
+		const cfg = await config();
+		const executions = await Promise.all(
+			active
+				.filter((row) => row.agentId)
+				.map(async (row): Promise<IssueExecutionSummary> => {
+					let question: IssueExecutionSummary["question"] = null;
+					if (row.awaitingReply) {
+						const [last] = await db
+							.select({ id: message.id, message: message.message })
+							.from(message)
+							.where(
+								and(
+									eq(message.conversationId, row.id),
+									eq(message.authorKind, "agent"),
+									sql`${message.message}->>'role' = 'assistant'`,
+								),
+							)
+							.orderBy(desc(message.id))
+							.limit(1);
+						const asked = last ? askedQuestionOf(last.message) : null;
+						if (asked) question = { ...asked, messageId: last.id };
+					}
+					return {
+						agentId: row.agentId as string,
+						name:
+							cfg.agents.find((a) => a.id === row.agentId)?.name ??
+							(row.agentId as string),
+						conversationId: row.id,
+						status: row.status,
+						awaitingReply: row.awaitingReply,
+						question,
+						failure: row.status === "failed" ? (row.failure ?? "error") : null,
+					};
+				}),
+		);
 		const [conv] = await db
 			.select({ id: conversation.id })
 			.from(conversation)
@@ -1337,9 +1477,7 @@ export function createConversations({
 		if (!conv)
 			return {
 				conversationId: null,
-				agent: null,
-				status: "idle",
-				awaitingReply: false,
+				executions,
 				comments: [],
 				next: undefined,
 			};
@@ -1352,6 +1490,7 @@ export function createConversations({
 				message: message.message,
 				replyToId: message.replyToId,
 				sourceConversationId: message.sourceConversationId,
+				sourceMessageId: message.sourceMessageId,
 				createdAt: message.createdAt,
 			})
 			.from(message)
@@ -1387,21 +1526,9 @@ export function createConversations({
 			list.push({ actorKind: mention.actorKind, actorId: mention.actorId });
 			mentionsOf.set(mention.messageId, list);
 		}
-		const cfg = await config();
-		const execution = executions[0];
-		const agent = execution?.agentId
-			? {
-					id: execution.agentId,
-					name:
-						cfg.agents.find((a) => a.id === execution.agentId)?.name ??
-						execution.agentId,
-				}
-			: null;
 		return {
 			conversationId: conv.id,
-			agent,
-			status: execution?.status ?? "idle",
-			awaitingReply: execution?.awaitingReply ?? false,
+			executions,
 			comments: page.map((row) => ({
 				id: row.id,
 				authorKind: row.authorKind,
@@ -1412,6 +1539,7 @@ export function createConversations({
 				attachments: commentAttachments(row.message),
 				replyToId: row.replyToId,
 				sourceConversationId: row.sourceConversationId ?? null,
+				sourceMessageId: row.sourceMessageId ?? null,
 				createdAt: row.createdAt,
 			})),
 			next: rows.length > limit ? String(page[page.length - 1].id) : undefined,
@@ -1973,6 +2101,791 @@ export function createConversations({
 		};
 	}
 
+	/**
+	 * Hands one human instruction to one or more explicit Agent recipients on an existing or new Issue: creates the
+	 * shared instruction once, gives each Agent its execution root and directed wake input, attaches only selected
+	 * materials, and validates everything before starting any Run. Retrying a submission id returns the first result.
+	 */
+	async function handoff(
+		actorKind: WorkspaceMemberKind,
+		actorId: string,
+		workspaceId: string,
+		input: HandoffInput,
+	): Promise<HandoffResult> {
+		await requireWriter(actorKind, actorId, workspaceId);
+		const submissionId = input.submissionId?.trim();
+		if (!submissionId)
+			throw new ConversationError(
+				"A submission id is required",
+				"submissionId",
+				"required",
+			);
+		if (submissionId.length > 200)
+			throw new ConversationError(
+				"The submission id is too long",
+				"submissionId",
+				"too_long",
+			);
+		const instruction = input.instruction?.trim() ?? "";
+		if (!instruction)
+			throw new ConversationError(
+				"An instruction is required",
+				"instruction",
+				"required",
+			);
+		if (instruction.length > 20_000)
+			throw new ConversationError(
+				"The instruction is too long",
+				"instruction",
+				"too_long",
+			);
+		if (input.issueId && input.issue)
+			throw new ConversationError(
+				"Choose an existing Issue or a new one, not both",
+				"issueId",
+				"invalid",
+			);
+		if (!input.issueId && !input.issue)
+			throw new ConversationError(
+				"An Issue is required",
+				"issueId",
+				"required",
+			);
+		if (input.issue) {
+			if (!input.issue.title?.trim())
+				throw new ConversationError(
+					"The title is required",
+					"title",
+					"required",
+				);
+			if (input.issue.title.trim().length > 200)
+				throw new ConversationError(
+					"The title is at most 200 characters",
+					"title",
+					"too_long",
+				);
+			if ((input.issue.body ?? "").length > 20_000)
+				throw new ConversationError(
+					"The body is at most 20000 characters",
+					"body",
+					"too_long",
+				);
+			if (
+				input.issue.status !== undefined &&
+				!["todo", "doing", "done", "canceled"].includes(input.issue.status)
+			)
+				throw new WorkspaceError(
+					"The status must be todo, doing, done or canceled",
+					"status",
+					"invalid_status",
+				);
+		}
+		const agentIds = [
+			...new Set((input.agentIds ?? []).map((id) => id.trim()).filter(Boolean)),
+		];
+		if (!agentIds.length)
+			throw new ConversationError(
+				"At least one Agent is required",
+				"agentIds",
+				"required",
+			);
+		if (agentIds.length > 16)
+			throw new ConversationError(
+				"At most 16 Agents may receive one handoff",
+				"agentIds",
+				"too_many",
+			);
+		const cfg = await config();
+		const submitterUserId =
+			actorKind === "user"
+				? actorId
+				: ((await agentSponsor(workspaceId, actorId)) ?? actorId);
+		const mentions = input.mentions ?? [];
+		for (const mention of mentions) {
+			const [member] = await db
+				.select({ actorId: workspaceMember.actorId })
+				.from(workspaceMember)
+				.where(
+					and(
+						eq(workspaceMember.workspaceId, workspaceId),
+						eq(workspaceMember.actorKind, mention.actorKind),
+						eq(workspaceMember.actorId, mention.actorId),
+					),
+				);
+			if (!member)
+				throw new ConversationError(
+					"This Actor is not a Member of the Workspace",
+					"mentions",
+					"participant_invalid",
+				);
+		}
+		const issueParticipants = [
+			...new Map(
+				(input.issue?.participantIds ?? []).map((participant) => [
+					`${participant.actorKind}:${participant.actorId}`,
+					participant,
+				]),
+			).values(),
+		];
+		for (const participant of issueParticipants) {
+			const [member] = await db
+				.select({ actorId: workspaceMember.actorId })
+				.from(workspaceMember)
+				.where(
+					and(
+						eq(workspaceMember.workspaceId, workspaceId),
+						eq(workspaceMember.actorKind, participant.actorKind),
+						eq(workspaceMember.actorId, participant.actorId),
+					),
+				);
+			if (!member)
+				throw new WorkspaceError(
+					"An Issue Participant must be a Workspace Member",
+					"participantIds",
+					"participant_invalid",
+				);
+		}
+		// preflight every target before anything is written, so one bad recipient starts none
+		const sponsors = new Map<string, string>();
+		const turns = new Map<
+			string,
+			NonNullable<ReturnType<typeof resolveTurn>>
+		>();
+		for (const agentId of agentIds) {
+			const [member] = await db
+				.select({ sponsorUserId: workspaceMember.sponsorUserId })
+				.from(workspaceMember)
+				.where(
+					and(
+						eq(workspaceMember.workspaceId, workspaceId),
+						eq(workspaceMember.actorKind, "agent"),
+						eq(workspaceMember.actorId, agentId),
+					),
+				);
+			if (!member?.sponsorUserId)
+				throw new ConversationError(
+					"This Agent is not a Member of the Workspace",
+					"agentIds",
+					"agent_not_pickable",
+				);
+			const turn = resolveTurn(cfg, agentId);
+			if (!turn)
+				throw new ConversationError(
+					"This Agent is offline",
+					"agentIds",
+					"agent_offline",
+				);
+			if (!turn.agent.pickable)
+				throw new ConversationError(
+					"This Agent cannot be picked",
+					"agentIds",
+					"agent_not_pickable",
+				);
+			const [sponsor] = await db
+				.select({ role: workspaceMember.role })
+				.from(workspaceMember)
+				.where(
+					and(
+						eq(workspaceMember.workspaceId, workspaceId),
+						eq(workspaceMember.actorKind, "user"),
+						eq(workspaceMember.actorId, member.sponsorUserId),
+					),
+				);
+			if (!sponsor || sponsor.role === "viewer")
+				throw new ConversationError(
+					"This Agent has no valid Sponsor",
+					"agentIds",
+					"agent_offline",
+				);
+			if ((await spendingLimitStatus(member.sponsorUserId))?.reached)
+				throw new ConversationError(
+					SPENDING_LIMIT_USED_UP,
+					"text",
+					"spending_limit_reached",
+				);
+			sponsors.set(agentId, member.sponsorUserId);
+			turns.set(agentId, turn);
+		}
+		// selected private snippets must be owned, non-incognito, and actually part of the named message
+		const snippets: {
+			conversationId: string;
+			messageId: number;
+			text: string;
+		}[] = [];
+		for (const snippet of input.snippets ?? []) {
+			const text = snippet.text ?? "";
+			if (!text.trim() || text.length > 20_000)
+				throw new ConversationError(
+					"A selected snippet must be non-empty and at most 20000 characters",
+					"snippets",
+					"invalid",
+				);
+			if (!Number.isInteger(snippet.messageId) || snippet.messageId <= 0)
+				throw new ConversationError(
+					"Select a message from the conversation",
+					"snippets",
+					"invalid",
+				);
+			const [source] = await db
+				.select({
+					id: conversation.id,
+					userId: conversation.userId,
+					workspaceId: conversation.workspaceId,
+					parentId: conversation.parentId,
+					incognito: conversation.incognito,
+					purpose: conversation.purpose,
+				})
+				.from(conversation)
+				.where(eq(conversation.id, snippet.conversationId));
+			if (!source)
+				throw new ConversationError(
+					"Conversation not found",
+					"snippets",
+					"not_found",
+				);
+			if (source.incognito)
+				throw new ConversationError(
+					"Incognito content cannot be shared",
+					"snippets",
+					"incognito",
+				);
+			if (
+				source.userId !== submitterUserId ||
+				source.workspaceId !== null ||
+				source.parentId !== null ||
+				source.purpose !== "conversation"
+			)
+				throw new ConversationError(
+					"Conversation not found",
+					"snippets",
+					"not_found",
+				);
+			const [sourceMessage] = await db
+				.select({ id: message.id, message: message.message })
+				.from(message)
+				.where(
+					and(
+						eq(message.id, snippet.messageId),
+						eq(message.conversationId, source.id),
+					),
+				);
+			if (!sourceMessage)
+				throw new ConversationError(
+					"Source message not found",
+					"snippets",
+					"not_found",
+				);
+			if (!messageText(sourceMessage.message as Message).includes(text))
+				throw new ConversationError(
+					"Only the selected text may be copied",
+					"snippets",
+					"not_selected",
+				);
+			snippets.push({
+				conversationId: source.id,
+				messageId: sourceMessage.id,
+				text,
+			});
+		}
+		// links are plain references; validate them, granting nothing
+		const links: { url: string; title: string }[] = [];
+		for (const item of input.links ?? []) {
+			const url = item.url?.trim() ?? "";
+			let parsed: URL;
+			try {
+				parsed = new URL(url);
+			} catch {
+				throw new WorkspaceError(
+					"The URL is not valid",
+					"links",
+					"invalid_link",
+				);
+			}
+			if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+				throw new WorkspaceError(
+					"The URL must be http or https",
+					"links",
+					"invalid_link",
+				);
+			if ((item.title ?? "").length > 200)
+				throw new WorkspaceError(
+					"The title is at most 200 characters",
+					"links",
+					"too_long",
+				);
+			links.push({ url, title: item.title ?? "" });
+		}
+		const sandboxPaths = input.sandboxPaths?.length
+			? await resolveWorkspaceFilePaths(
+					workspaceId,
+					cfg.sandboxProvider ? orrery(cfg.sandboxProvider) : undefined,
+					input.sandboxPaths,
+				)
+			: [];
+		const lockKey = `${workspaceId}:${actorKind}:${actorId}:${submissionId}`;
+		const copiedKeys: string[] = [];
+		let committed = false;
+		try {
+			const result = await db.transaction(async (tx) => {
+				await tx.execute(
+					sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+				);
+				const [prior] = await tx
+					.select({ result: issueHandoff.result })
+					.from(issueHandoff)
+					.where(
+						and(
+							eq(issueHandoff.workspaceId, workspaceId),
+							eq(issueHandoff.actorKind, actorKind),
+							eq(issueHandoff.actorId, actorId),
+							eq(issueHandoff.submissionId, submissionId),
+						),
+					);
+				if (prior) return { replay: prior.result as HandoffResult };
+				let issueRecord: typeof issue.$inferSelect;
+				if (input.issueId) {
+					const [found] = await tx
+						.select()
+						.from(issue)
+						.where(
+							and(
+								eq(issue.id, input.issueId),
+								eq(issue.workspaceId, workspaceId),
+							),
+						)
+						.for("update");
+					if (!found)
+						throw new WorkspaceError("Issue not found", "issueId", "not_found");
+					issueRecord = found;
+				} else {
+					const newTitle = (input.issue?.title ?? "").trim();
+					const newBody = input.issue?.body ?? "";
+					const newStatus = input.issue?.status ?? "todo";
+					const [stored] = await tx
+						.select({ max: limits.maxIssuesPerWorkspace })
+						.from(limits);
+					const [{ count }] = await tx
+						.select({ count: sql<number>`count(*)::int` })
+						.from(issue)
+						.where(eq(issue.workspaceId, workspaceId));
+					if (count >= (stored?.max ?? 500))
+						throw new WorkspaceError(
+							"This Workspace has reached its Issue limit",
+							"workspace",
+							"limit",
+						);
+					const [counter] = await tx
+						.update(workspace)
+						.set({
+							issueCounter: sql`${workspace.issueCounter} + 1`,
+							updatedAt: workspace.updatedAt,
+						})
+						.where(eq(workspace.id, workspaceId))
+						.returning({ number: workspace.issueCounter });
+					const [created] = await tx
+						.insert(issue)
+						.values({
+							workspaceId,
+							number: counter.number,
+							title: newTitle,
+							body: newBody,
+							status: newStatus,
+							createdByKind: actorKind,
+							createdById: actorId,
+						})
+						.returning();
+					await tx.insert(workspaceEvent).values({
+						workspaceId,
+						actorKind,
+						actorId,
+						kind: "issue_created",
+						subjectKind: "issue",
+						subjectId: created.id,
+						payload: { title: newTitle, status: newStatus },
+						createdAt: sql`clock_timestamp()`,
+					});
+					issueRecord = created;
+				}
+				const issueId = issueRecord.id;
+				const addParticipant = async (participant: {
+					actorKind: WorkspaceMemberKind;
+					actorId: string;
+				}) => {
+					const inserted = await tx
+						.insert(issueParticipant)
+						.values({
+							issueId,
+							actorKind: participant.actorKind,
+							actorId: participant.actorId,
+							addedByKind: actorKind,
+							addedById: actorId,
+						})
+						.onConflictDoNothing()
+						.returning({ actorId: issueParticipant.actorId });
+					if (inserted.length)
+						await tx.insert(workspaceEvent).values({
+							workspaceId,
+							actorKind,
+							actorId,
+							kind: "issue_participant_added",
+							subjectKind: "issue",
+							subjectId: issueId,
+							payload: participant,
+							createdAt: sql`clock_timestamp()`,
+						});
+				};
+				if (!input.issueId) {
+					await addParticipant({ actorKind, actorId });
+					for (const participant of issueParticipants)
+						await addParticipant(participant);
+				}
+				for (const agentId of agentIds)
+					await addParticipant({ actorKind: "agent", actorId: agentId });
+
+				const sharedId = await ensureSharedCommentsIn(
+					tx,
+					submitterUserId,
+					actorId,
+					workspaceId,
+					issueId,
+				);
+				// validate and attach selected Library files; personal ones are copied into this Workspace
+				const fileIds = [...new Set(input.fileIds ?? [])];
+				const taken = new Set(
+					(
+						await tx
+							.select({ name: attachment.name })
+							.from(attachment)
+							.where(eq(attachment.conversationId, sharedId))
+					).map((row) => row.name),
+				);
+				const attachments: { name: string; path: string; fileId: string }[] =
+					[];
+				const attachmentRows: {
+					fileId: string;
+					name: string;
+				}[] = [];
+				for (const fileId of fileIds) {
+					const [file] = await tx
+						.select()
+						.from(libraryFile)
+						.where(eq(libraryFile.id, fileId))
+						.for("update");
+					if (!file)
+						throw new ConversationError(
+							"File not found",
+							"fileIds",
+							"not_found",
+						);
+					if (file.scope === "conversation")
+						throw new ConversationError(
+							"Incognito files cannot be handed off",
+							"fileIds",
+							"incognito",
+						);
+					if (file.scope !== "library")
+						throw new ConversationError(
+							"File not found",
+							"fileIds",
+							"not_found",
+						);
+					let targetFileId = file.id;
+					if (file.workspaceId !== null && file.workspaceId !== workspaceId)
+						throw new ConversationError(
+							"File not found",
+							"fileIds",
+							"not_found",
+						);
+					if (file.workspaceId === null) {
+						if (file.userId !== submitterUserId)
+							throw new ConversationError(
+								"File not found",
+								"fileIds",
+								"not_found",
+							);
+						const object = await store.get(file.key);
+						if (!object)
+							throw new ConversationError(
+								"File not found",
+								"fileIds",
+								"not_found",
+							);
+						const newId = crypto.randomUUID();
+						const key = `files/${newId}`;
+						await store.put(key, object.body);
+						copiedKeys.push(key);
+						await tx.insert(libraryFile).values({
+							id: newId,
+							userId: submitterUserId,
+							workspaceId,
+							name: file.name,
+							size: file.size,
+							key,
+							origin: file.origin,
+							scope: "library",
+							sourceConversationId: file.sourceConversationId,
+						});
+						targetFileId = newId;
+					}
+					const name = freeFileName(file.name, taken);
+					taken.add(name);
+					attachmentRows.push({ fileId: targetFileId, name });
+					attachments.push({
+						name,
+						path: uploadPath(name, sharedId),
+						fileId: targetFileId,
+					});
+				}
+				// the one public instruction, with the selected material and its provenance
+				const firstTurn = turns.get(agentIds[0]) as NonNullable<
+					ReturnType<typeof resolveTurn>
+				>;
+				let content = instruction;
+				for (const snippet of snippets)
+					content += `\n\nSelected from an earlier conversation:\n${snippet.text}`;
+				if (sandboxPaths.length)
+					content += `\n\nSelected workspace files:\n${sandboxPaths
+						.map((path) => `- ${path}`)
+						.join("\n")}`;
+				if (links.length)
+					content += `\n\nLinks:\n${links
+						.map((item) => `- ${item.url}`)
+						.join("\n")}`;
+				if (attachments.length)
+					content += cfg.sandboxProvider
+						? `\n\nAttached files, in your Sandbox:\n${attachments
+								.map((item) => `- ${item.path}`)
+								.join("\n")}`
+						: `\n\nAttached files:\n${attachments
+								.map((item) => `- ${item.name}`)
+								.join("\n")}`;
+				const metadata = {
+					submissionId,
+					targets: agentIds,
+					...(snippets.length
+						? {
+								snippets: snippets.map((s) => ({
+									conversationId: s.conversationId,
+									messageId: s.messageId,
+								})),
+							}
+						: {}),
+					...(attachmentRows.length
+						? {
+								files: fileIds.map((fileId, i) => ({
+									sourceId: fileId,
+									fileId: attachmentRows[i]?.fileId,
+								})),
+							}
+						: {}),
+					...(sandboxPaths.length ? { sandboxPaths } : {}),
+				};
+				const messageValue = {
+					role: "user" as const,
+					content,
+					...(attachments.length ? { attachments } : {}),
+					handoff: metadata,
+					timestamp: Date.now(),
+				};
+				const [instructionRow] = await tx
+					.insert(message)
+					.values({
+						conversationId: sharedId,
+						authorKind: actorKind,
+						authorId: actorId,
+						message: messageValue,
+						model: modelRef(firstTurn.model),
+						thinkingLevel: firstTurn.thinking,
+					})
+					.returning({ id: message.id });
+				if (attachmentRows.length)
+					await tx.insert(attachment).values(
+						attachmentRows.map((row) => ({
+							conversationId: sharedId,
+							fileId: row.fileId,
+							name: row.name,
+							messageId: instructionRow.id,
+						})),
+					);
+				if (mentions.length)
+					await tx
+						.insert(messageMention)
+						.values(
+							mentions.map((mention) => ({
+								messageId: instructionRow.id,
+								actorKind: mention.actorKind,
+								actorId: mention.actorId,
+							})),
+						)
+						.onConflictDoNothing();
+				if (links.length) {
+					const insertedLinks = await tx
+						.insert(link)
+						.values(
+							links.map((item) => ({
+								workspaceId,
+								subjectKind: "issue" as const,
+								subjectId: issueId,
+								url: item.url,
+								title: item.title,
+								createdByKind: actorKind,
+								createdById: actorId,
+							})),
+						)
+						.returning({ id: link.id });
+					for (const row of insertedLinks)
+						await tx.insert(workspaceEvent).values({
+							workspaceId,
+							actorKind,
+							actorId,
+							kind: "link_added",
+							subjectKind: "link",
+							subjectId: row.id,
+							payload: { subjectKind: "issue", subjectId: issueId },
+							createdAt: sql`clock_timestamp()`,
+						});
+				}
+				const executions: { agentId: string; conversationId: string }[] = [];
+				const invalid: ExecutionRow[] = [];
+				for (const agentId of agentIds) {
+					const sponsorUserId = sponsors.get(agentId) as string;
+					const turn = turns.get(agentId) as NonNullable<
+						ReturnType<typeof resolveTurn>
+					>;
+					const [existingRoot] = await tx
+						.select(executionColumns)
+						.from(conversation)
+						.where(
+							and(
+								eq(conversation.workspaceId, workspaceId),
+								eq(conversation.issueId, issueId),
+								eq(conversation.purpose, "issue_execution"),
+								eq(conversation.agentId, agentId),
+								isNull(conversation.parentId),
+								isNull(conversation.revokedAt),
+							),
+						)
+						.for("update");
+					let conversationId: string;
+					if (existingRoot) {
+						const allowed = await executionAllowed(tx, existingRoot);
+						if (allowed.allowed) conversationId = existingRoot.id;
+						else {
+							await tx
+								.update(conversation)
+								.set({ revokedAt: new Date() })
+								.where(eq(conversation.id, existingRoot.id));
+							invalid.push(existingRoot);
+							const [inserted] = await tx
+								.insert(conversation)
+								.values({
+									userId: sponsorUserId,
+									actorId: actorKind === "user" ? actorId : sponsorUserId,
+									workspaceId,
+									issueId,
+									agentId,
+									purpose: "issue_execution",
+								})
+								.returning({ id: conversation.id });
+							conversationId = inserted.id;
+						}
+					} else {
+						const [inserted] = await tx
+							.insert(conversation)
+							.values({
+								userId: sponsorUserId,
+								actorId: actorKind === "user" ? actorId : sponsorUserId,
+								workspaceId,
+								issueId,
+								agentId,
+								purpose: "issue_execution",
+							})
+							.returning({ id: conversation.id });
+						conversationId = inserted.id;
+					}
+					await tx
+						.update(conversation)
+						.set({
+							actorId: actorKind === "user" ? actorId : sponsorUserId,
+							userId: sponsorUserId,
+							subagentsSinceUser: 0,
+							timerRingsSinceUser: 0,
+							awaitingReply: false,
+							unattended: false,
+						})
+						.where(eq(conversation.id, conversationId));
+					await tx.insert(inbox).values({
+						conversationId,
+						message: {
+							...messageValue,
+							_threadAuthor: {
+								actorKind,
+								actorId,
+								mentions,
+							},
+						},
+						model: modelRef(turn.model),
+						thinkingLevel: turn.thinking,
+						wake: true,
+					});
+					executions.push({ agentId, conversationId });
+				}
+				const result: HandoffResult = {
+					issueId,
+					commentConversationId: sharedId,
+					commentId: instructionRow.id,
+					executions,
+				};
+				await tx.insert(issueHandoff).values({
+					workspaceId,
+					issueId,
+					submissionId,
+					actorKind,
+					actorId,
+					commentConversationId: sharedId,
+					instructionMessageId: instructionRow.id,
+					result,
+				});
+				return {
+					fresh: {
+						result,
+						invalid,
+						attachmentNames: attachmentRows.map((row) => row.name),
+						sharedId,
+					},
+				};
+			});
+			if ("replay" in result && result.replay) return result.replay;
+			committed = true;
+			for (const row of result.fresh.invalid) await stopConversation(row);
+			if (result.fresh.attachmentNames.length)
+				await sendAttachments(
+					{ store, orrery },
+					result.fresh.sharedId,
+					result.fresh.attachmentNames,
+					{ sandboxProvider: cfg.sandboxProvider, parse: false },
+				);
+			for (const mention of mentions)
+				if (mention.actorKind === "user")
+					await recordMentionAttention(
+						mention.actorId,
+						{
+							workspaceId,
+							conversationId: result.fresh.sharedId,
+							messageId: result.fresh.result.commentId as number,
+						},
+						{ actorKind, actorId },
+					);
+			await saved(result.fresh.sharedId);
+			for (const execution of result.fresh.result.executions)
+				await ensureRun(execution.conversationId);
+			return result.fresh.result;
+		} catch (error) {
+			if (!committed && copiedKeys.length) await deleteKeys(store, copiedKeys);
+			throw error;
+		}
+	}
+
 	return {
 		/** Works on queued Runs in this process, each by `handler`, until the returned function is called. */
 		serveRuns: (handler: RunHandler, options?: ServeOptions) =>
@@ -2134,6 +3047,7 @@ export function createConversations({
 		listIssueComments,
 		sendIssueComment,
 		setIssueAgent,
+		handoff,
 		stopIssueConversation,
 
 		async get(userId: string, id: string) {

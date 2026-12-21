@@ -59,11 +59,15 @@ export type IssueEvent = {
 export type IssueAgentQuestion = {
 	question: string;
 	suggestions: string[];
+	/** The execution message id the Question came from, when the server provides it. */
+	messageId?: number;
 };
 
-/** The read-only summary of an Issue's comment conversation Agent, as the Issue detail API returns it. */
-export type IssueAgentSummary = {
+/** One Agent's execution root on an Issue, keyed by Agent and Conversation. */
+export type IssueExecutionSummary = {
 	agentId: string;
+	name?: string;
+	conversationId: string;
 	status: "idle" | "running" | "failed";
 	awaitingReply: boolean;
 	question: IssueAgentQuestion | null;
@@ -72,7 +76,7 @@ export type IssueAgentSummary = {
 
 export type IssueDetail = {
 	issue: IssueRecord;
-	agentSummary: IssueAgentSummary | null;
+	executions: IssueExecutionSummary[];
 	participants: IssueParticipant[];
 	activity: IssueEvent[];
 	links: IssueLink[];
@@ -110,6 +114,18 @@ export const agentStatusLabels: Record<IssueAgentStatus, () => string> = {
 	waiting: m.issue_agent_status_waiting,
 	failed: m.issue_agent_status_failed,
 };
+
+/** Several executions' status: running first, then waiting, then failed, else idle. */
+export function issueExecutionsStatus(
+	executions: Pick<IssueExecutionSummary, "status" | "awaitingReply">[],
+): IssueAgentStatus {
+	if (executions.some((execution) => execution.status === "running"))
+		return "running";
+	if (executions.some((execution) => execution.awaitingReply)) return "waiting";
+	if (executions.some((execution) => execution.status === "failed"))
+		return "failed";
+	return "idle";
+}
 
 const texts: Record<string, () => string> = {
 	required: m.issue_error_required,

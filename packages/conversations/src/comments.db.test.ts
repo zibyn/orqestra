@@ -127,7 +127,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			),
 		).toMatchObject({
 			conversationId: null,
-			agent: null,
+			executions: [],
 			comments: [],
 		});
 		expect(
@@ -350,8 +350,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		// archiving invalidates the execution root; the shared comments stay readable
 		expect(page).toMatchObject({
 			conversationId: comment.conversationId,
-			agent: null,
-			status: "idle",
+			executions: [],
 			comments: [
 				expect.objectContaining({
 					id: comment.id,
@@ -474,7 +473,13 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			issue.id,
 		);
 		expect(page.conversationId).toBe(comment.conversationId);
-		expect(page.agent).toEqual({ id: "plain", name: "plain" });
+		expect(page.executions).toEqual([
+			expect.objectContaining({
+				agentId: "plain",
+				name: "plain",
+				conversationId: assigned.conversationId,
+			}),
+		]);
 
 		// assigning another Agent keeps the first execution root and existing comments
 		const reassigned = await conversations.setIssueAgent(
@@ -492,7 +497,10 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			workspaceId,
 			issue.id,
 		);
-		expect(page.agent).toEqual({ id: "other", name: "other" });
+		expect(page.executions.map((e) => e.agentId).sort()).toEqual([
+			"other",
+			"plain",
+		]);
 		expect(page.comments).toEqual([
 			expect.objectContaining({ authorKind: "user", authorId: "ada" }),
 		]);
@@ -738,7 +746,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			workspaceId,
 			issue.id,
 		);
-		expect(page.agent).toBeNull();
+		expect(page.executions).toEqual([]);
 		expect(page.comments).toHaveLength(1);
 		expect(await conversations.detachAgent(workspaceId, "plain")).toBe(0);
 	});

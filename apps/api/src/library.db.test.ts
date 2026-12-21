@@ -432,13 +432,18 @@ describe.skipIf(skip)("the Library's api", () => {
 		const issue = await createIssue("user", "u1", workspaceId, {
 			title: "Files",
 		});
-		const { conversationId } = await conversations.setIssueAgent(
-			"user",
-			"u1",
-			workspaceId,
-			issue.id,
-			{ agentId: "a" },
-		);
+		const [root] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "u1",
+				actorId: "u1",
+				workspaceId,
+				issueId: issue.id,
+				agentId: "a",
+				purpose: "issue_execution",
+			})
+			.returning({ id: schema.conversation.id });
+		const conversationId = root.id;
 		const personal = await makeFile({ name: "personal.txt" });
 		await db.insert(schema.attachment).values({
 			conversationId,

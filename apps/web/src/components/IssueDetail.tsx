@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentQuestionCard, IssueTimeline } from "#/components/CommentFeed";
+import { HandoffDialog } from "#/components/IssueForm";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -28,9 +29,10 @@ import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { api, ok } from "#/lib/api";
 import {
+	type Comment,
 	type CommentPage,
 	commentActivity,
-	questionAnswerMentions,
+	questionAnswer,
 } from "#/lib/comments";
 import {
 	editorDraft,
@@ -40,7 +42,6 @@ import {
 } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
-	issueAgentStatus,
 	issueErrorText,
 	type WorkspaceMember,
 } from "#/lib/issues";
@@ -103,8 +104,7 @@ export function IssueDetailView({
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
-	const [agentBusy, setAgentBusy] = useState(false);
-	const [agentError, setAgentError] = useState("");
+	const [handoffOpen, setHandoffOpen] = useState(false);
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
 	const draftRef = useRef(draft);
@@ -114,22 +114,18 @@ export function IssueDetailView({
 	const timerRef = useRef<number | undefined>(undefined);
 	const saveRef = useRef<() => Promise<void>>(async () => {});
 
-	const agentSummary = detail.agentSummary;
-	const agentStatus = agentSummary
-		? issueAgentStatus(agentSummary)
-		: issueAgentStatus(comments);
-	const waitingQuestion = agentSummary?.awaitingReply
-		? agentSummary.question
-		: null;
-	const questionInTimeline =
-		!!waitingQuestion &&
-		comments.comments.some(
-			(comment) =>
-				commentActivity(comment).question?.question ===
-				waitingQuestion.question,
+	// Questions the loaded page does not hold still answer through their Agent's execution root
+	const fallbackQuestions = detail.executions
+		.filter((execution) => execution.awaitingReply && execution.question)
+		.filter(
+			(execution) =>
+				!comments.comments.some(
+					(comment) =>
+						commentActivity(comment).question?.question ===
+							execution.question?.question &&
+						comment.sourceConversationId === execution.conversationId,
+				),
 		);
-	const fallbackQuestion =
-		waitingQuestion && !questionInTimeline ? waitingQuestion : null;
 
 	const updateDraft = useCallback((next: IssueDraft) => {
 		draftRef.current = next;
@@ -363,11 +359,22 @@ export function IssueDetailView({
 		}
 	}
 
-	// an answer goes through the same comment endpoint as the discussion composer
-	async function answerQuestion(text: string) {
+	// an answer goes through the same comment endpoint, bound to its Question's source id and Agent
+	async function answerQuestion(
+		text: string,
+		target: { comment?: Comment; agentId?: string },
+	) {
 		if (!canWrite || answering !== null) return;
 		setAnswering(text);
 		setAnswerError("");
+		const answer = target.comment
+			? questionAnswer(target.comment)
+			: {
+					replyToId: undefined,
+					mentions: target.agentId
+						? [{ actorKind: "agent" as const, actorId: target.agentId }]
+						: [],
+				};
 		try {
 			await ok(
 				api()
@@ -375,9 +382,8 @@ export function IssueDetailView({
 					.issues({ issueId: issue.id })
 					.comments.post({
 						text,
-						mentions: questionAnswerMentions(
-							detail.agentSummary?.agentId ?? comments.agent?.id,
-						),
+						replyToId: answer.replyToId,
+						mentions: answer.mentions,
 					}),
 			);
 			await router.invalidate();
@@ -427,24 +433,6 @@ export function IssueDetailView({
 			setPeopleError(issueErrorText(e));
 		} finally {
 			setPeopleBusy(false);
-		}
-	}
-
-	async function assignAgent(agentId: string, wake: boolean) {
-		setAgentBusy(true);
-		setAgentError("");
-		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspace.id })
-					.issues({ issueId: issue.id })
-					.assign.post({ agentId, wake }),
-			);
-			await router.invalidate();
-		} catch (e) {
-			setAgentError(issueErrorText(e));
-		} finally {
-			setAgentBusy(false);
 		}
 	}
 
@@ -523,6 +511,15 @@ export function IssueDetailView({
 							>
 								<ChevronDownIcon />
 							</Button>
+							{canWrite && (
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => setHandoffOpen(true)}
+								>
+									{m.handoff_action()}
+								</Button>
+							)}
 							<Button variant="ghost" size="sm" onClick={() => void copyLink()}>
 								{copied ? (
 									<CheckIcon data-icon="inline-start" />
@@ -655,17 +652,22 @@ export function IssueDetailView({
 							</Empty>
 						)}
 
-						{fallbackQuestion && (
+						{fallbackQuestions.map((execution, index) => (
 							<AgentQuestionCard
-								id="issue-question"
-								question={fallbackQuestion.question}
-								suggestions={fallbackQuestion.suggestions}
+								key={execution.conversationId}
+								id={index === 0 ? "issue-question" : undefined}
+								question={execution.question?.question ?? ""}
+								suggestions={execution.question?.suggestions ?? []}
 								status="waiting"
 								answering={answering}
 								canWrite={canWrite}
-								onAnswer={(text) => void answerQuestion(text)}
+								onAnswer={(text) =>
+									void answerQuestion(text, {
+										agentId: execution.agentId,
+									})
+								}
 							/>
-						)}
+						))}
 
 						<IssueTimeline
 							key={issue.id}
@@ -676,7 +678,9 @@ export function IssueDetailView({
 							members={members}
 							canWrite={canWrite}
 							answerError={answerError}
-							onAnswer={(text) => void answerQuestion(text)}
+							onAnswer={(text, comment) =>
+								void answerQuestion(text, { comment })
+							}
 							answering={answering}
 						/>
 					</main>
@@ -684,22 +688,27 @@ export function IssueDetailView({
 					<IssueProperties
 						detail={detail}
 						members={members}
-						agent={comments.agent}
 						canWrite={canWrite}
 						draft={draft}
 						onChange={(patch) => commit(patch, "immediate")}
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
-						agentStatus={agentStatus}
-						agentBusy={agentBusy}
-						agentError={agentError}
 						peopleBusy={peopleBusy}
 						peopleError={peopleError}
 						onAddParticipant={(member) => void addParticipant(member)}
 						onRemoveParticipant={(person) => void removeParticipant(person)}
-						onAssignAgent={(agentId, wake) => void assignAgent(agentId, wake)}
+						onHandOff={() => setHandoffOpen(true)}
 					/>
 				</div>
 			</article>
+			{canWrite && (
+				<HandoffDialog
+					open={handoffOpen}
+					onOpenChange={setHandoffOpen}
+					workspaceId={workspace.id}
+					issueId={issue.id}
+					onDone={() => void router.invalidate()}
+				/>
+			)}
 		</div>
 	);
 }

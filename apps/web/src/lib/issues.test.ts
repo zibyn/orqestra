@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { issueAgentStatus } from "./issues";
+import { issueAgentStatus, issueExecutionsStatus } from "./issues";
 
 describe("issueAgentStatus", () => {
 	it("summarizes the conversation as running, waiting, failed or idle", () => {
@@ -21,5 +21,33 @@ describe("issueAgentStatus", () => {
 		expect(issueAgentStatus({ status: "failed", awaitingReply: true })).toBe(
 			"failed",
 		);
+	});
+});
+
+describe("issueExecutionsStatus", () => {
+	const execution = (
+		status: "idle" | "running" | "failed",
+		awaitingReply = false,
+	) => ({
+		agentId: "a",
+		conversationId: "c",
+		status,
+		awaitingReply,
+		question: null,
+		failure: null,
+	});
+
+	it("summarizes several executions with running, then waiting, then failed, else idle", () => {
+		expect(issueExecutionsStatus([])).toBe("idle");
+		expect(issueExecutionsStatus([execution("idle")])).toBe("idle");
+		expect(
+			issueExecutionsStatus([execution("failed"), execution("idle")]),
+		).toBe("failed");
+		expect(
+			issueExecutionsStatus([execution("failed"), execution("idle", true)]),
+		).toBe("waiting");
+		expect(
+			issueExecutionsStatus([execution("idle", true), execution("running")]),
+		).toBe("running");
 	});
 });

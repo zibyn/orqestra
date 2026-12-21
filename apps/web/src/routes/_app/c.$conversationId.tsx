@@ -18,6 +18,7 @@ import {
 	notFound,
 	redirect,
 	useHydrated,
+	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
 import {
@@ -50,6 +51,7 @@ import { MessageResponse } from "#/components/ai-elements/message";
 import { Reasoning } from "#/components/ai-elements/reasoning";
 import { type Choice, Composer } from "#/components/Composer";
 import { FormSheet, useSheet } from "#/components/ConsolePage";
+import { HandoffDialog } from "#/components/IssueForm";
 import { TaskForm } from "#/components/TaskForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
@@ -255,9 +257,15 @@ const memoryKind = (message: object) =>
 
 function ConversationView() {
 	const conversation = Route.useLoaderData();
-	const { agents } = app.useLoaderData();
+	const { agents, workspaces } = app.useLoaderData();
 	const { user } = app.useRouteContext();
 	const router = useRouter();
+	const navigate = useNavigate();
+	const [handoff, setHandoff] = useState<{
+		messageId: number;
+		text: string;
+		files: { id: string; name: string }[];
+	} | null>(null);
 	const replies = useLiveReplies(conversation.id);
 	// a crashed Run never sends `end`: its reply stops showing with the status
 	const live = conversation.status === "running" ? replies[""] : undefined;
@@ -333,6 +341,35 @@ function ConversationView() {
 		await router.invalidate();
 	};
 
+	const startHandoff = (row: {
+		id: number;
+		message: { role?: string; content?: unknown; attachments?: unknown };
+	}) => {
+		if (conversation.incognito) return;
+		const message = row.message as PiMessage;
+		const full = messageText(message);
+		const selection =
+			typeof window !== "undefined"
+				? (window.getSelection()?.toString().trim() ?? "")
+				: "";
+		const text = selection && full.includes(selection) ? selection : full;
+		const raw = (
+			row.message as { attachments?: { name?: string; fileId?: string }[] }
+		).attachments;
+		const files = (raw ?? [])
+			.filter(
+				(attachment): attachment is { name: string; fileId: string } =>
+					typeof attachment?.fileId === "string" &&
+					typeof attachment?.name === "string",
+			)
+			.map((attachment) => ({
+				id: attachment.fileId,
+				name: attachment.name,
+			}));
+		if (!text.trim() && !files.length) return;
+		setHandoff({ messageId: row.id, text, files });
+	};
+
 	// opening it, or a reply landing while it is open, is seeing it
 	useEffect(() => {
 		if (conversation.unread && canMarkSeen)
@@ -394,10 +431,25 @@ function ConversationView() {
 										text={messageText(row.message)}
 									/>
 								) : row.message.role === "user" ? (
-									<UserMessage message={row.message} origin={row.origin} />
+									<UserMessage
+										message={row.message}
+										origin={row.origin}
+										onHandOff={
+											canWrite && !conversation.incognito
+												? () =>
+														startHandoff({ id: row.id, message: row.message })
+												: undefined
+										}
+									/>
 								) : row.message.role === "assistant" ? (
 									<AgentReply
 										message={row.message}
+										onHandOff={
+											canWrite && !conversation.incognito
+												? () =>
+														startHandoff({ id: row.id, message: row.message })
+												: undefined
+										}
 										results={results}
 										conversationId={conversation.id}
 										// the drafting Turn's Agent, Model and thinking; Incognito as this Conversation is
@@ -541,6 +593,39 @@ function ConversationView() {
 					open={!!panel?.open}
 					canWrite={canWrite}
 					onClose={() => setPanel((p) => p && { ...p, open: false })}
+				/>
+				<HandoffDialog
+					open={!!handoff}
+					onOpenChange={(open) => {
+						if (!open) setHandoff(null);
+					}}
+					workspaces={workspaces.map((workspace) => ({
+						id: workspace.id,
+						name: workspace.name,
+						state: workspace.state,
+						myRole: workspace.role,
+					}))}
+					material={{
+						private: true,
+						files: handoff?.files,
+						snippets: handoff?.text.trim()
+							? [
+									{
+										conversationId: conversation.id,
+										messageId: handoff.messageId,
+										text: handoff.text,
+									},
+								]
+							: [],
+					}}
+					onDone={({ issueId, workspaceId }) => {
+						setHandoff(null);
+						void navigate({
+							to: "/workspaces/$workspaceId/issues/$issueId",
+							params: { workspaceId, issueId },
+							search: true,
+						});
+					}}
 				/>
 				<FormSheet
 					open={draftSheet.open}
@@ -1398,12 +1483,15 @@ function UserMessage({
 	message,
 	origin,
 	queued,
+	onHandOff,
 }: {
 	message: PiMessage;
 	/** Sent from elsewhere on the User's behalf: Linear's is marked. */
 	origin?: string | null;
 	/** Still in the inbox. */
 	queued?: boolean;
+	/** Offers this message's text and files to a handoff; hidden for Incognito. */
+	onHandOff?: () => void;
 }) {
 	const { attachments } = message as {
 		attachments?: { name: string; path: string }[];
@@ -1451,11 +1539,23 @@ function UserMessage({
 						))}
 					</AttachmentGroup>
 				)}
-				{(queued || origin === "linear") && (
-					<MessageFooter>
+				{(queued || origin === "linear" || onHandOff) && (
+					<MessageFooter className="flex-wrap gap-2">
 						{[origin === "linear" && m.from_linear(), queued && m.queued()]
 							.filter(Boolean)
 							.join(" · ")}
+						{onHandOff && (
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								onMouseDown={(event) => event.preventDefault()}
+								onClick={onHandOff}
+							>
+								<BotIcon data-icon="inline-start" />
+								{m.handoff_action()}
+							</Button>
+						)}
 					</MessageFooter>
 				)}
 			</MessageContent>
@@ -1470,9 +1570,12 @@ function AgentReply({
 	answer,
 	openDraft,
 	canRetry,
+	onHandOff,
 }: {
 	message: AssistantMessage;
 	results: Results;
+	/** Offers this reply's text and files to a handoff; hidden for Incognito. */
+	onHandOff?: () => void;
 	/** Opens a Task Draft's drawer; only the top-level Agent drafts. */
 	openDraft?: (draft: Drafted) => void;
 	/** Whose Sandbox the files it attached are in; older Subagents kept in a Tool result have none. */
@@ -1570,6 +1673,20 @@ function AgentReply({
 							{message.errorMessage ?? m.run_failed()}
 						</AlertDescription>
 					</Alert>
+				)}
+				{onHandOff && (
+					<MessageFooter className="px-0">
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							onMouseDown={(event) => event.preventDefault()}
+							onClick={onHandOff}
+						>
+							<BotIcon data-icon="inline-start" />
+							{m.handoff_action()}
+						</Button>
+					</MessageFooter>
 				)}
 			</MessageContent>
 		</Message>

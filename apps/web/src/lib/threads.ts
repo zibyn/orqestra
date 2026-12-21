@@ -67,12 +67,34 @@ export function parseMentions(
 	text: string,
 	members: WorkspaceMember[],
 ): ActorRef[] {
-	const lowered = text.toLowerCase();
-	return members
-		.filter((member) => {
+	// code fences, inline code and blockquotes are quotations, not effective mentions
+	const effective = text
+		.replace(/```[\s\S]*?```/g, " ")
+		.replace(/`[^`]*`/g, " ")
+		.split("\n")
+		.map((line) => (/^\s*>/.test(line) ? "" : line))
+		.join("\n");
+	let remaining = effective;
+	const mentioned = new Set<string>();
+	const named = members
+		.filter((member): member is WorkspaceMember & { name: string } => {
 			const name = member.name ?? member.email;
-			return !!name && lowered.includes(`@${name.toLowerCase()}`);
+			return !!name;
 		})
+		.map((member) => ({ member, name: member.name ?? member.email ?? "" }))
+		.sort((a, b) => b.name.length - a.name.length);
+	for (const { member, name } of named) {
+		const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const pattern = new RegExp(
+			`(^|[^\\p{L}\\p{N}_])@${escaped}(?![\\p{L}\\p{N}_])`,
+			"giu",
+		);
+		if (!pattern.test(remaining)) continue;
+		mentioned.add(`${member.actorKind}:${member.actorId}`);
+		remaining = remaining.replace(pattern, "$1 ");
+	}
+	return members
+		.filter((member) => mentioned.has(`${member.actorKind}:${member.actorId}`))
 		.map((member) => ({
 			actorKind: member.actorKind,
 			actorId: member.actorId,

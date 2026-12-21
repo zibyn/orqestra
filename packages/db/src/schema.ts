@@ -193,6 +193,57 @@ export const issue = pgTable(
 	],
 );
 
+// One human handoff submission to one or more Agents, kept so retrying the same submission creates nothing twice
+export const issueHandoff = pgTable(
+	"issue_handoff",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		// the client's stable id for one submission, unique per Workspace and submitter
+		submissionId: text("submission_id").notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+		// the shared comment Conversation and public instruction the handoff wrote
+		commentConversationId: uuid("comment_conversation_id").references(
+			() => conversation.id,
+			{ onDelete: "set null" },
+		),
+		instructionMessageId: bigint("instruction_message_id", {
+			mode: "number",
+		}).references(() => message.id, { onDelete: "set null" }),
+		// the stable answer of the submission, so a retry returns it without side effects
+		result: jsonb("result")
+			.$type<{
+				issueId: string;
+				commentConversationId: string;
+				commentId: number | null;
+				executions: { agentId: string; conversationId: string }[];
+			}>()
+			.notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_handoff_submission_unique").on(
+			table.workspaceId,
+			table.actorKind,
+			table.actorId,
+			table.submissionId,
+		),
+		check(
+			"issue_handoff_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		index("issue_handoff_issue_idx").on(table.issueId, table.createdAt),
+	],
+);
+
 // Who takes part in an Issue's contract, apart from the authors of its comment Conversation
 export const issueParticipant = pgTable(
 	"issue_participant",

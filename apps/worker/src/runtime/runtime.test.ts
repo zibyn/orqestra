@@ -2607,12 +2607,15 @@ describe("runAgent in a Workspace", () => {
 		});
 		Object.assign(m.run, {
 			conversationId: "sub-1",
+			rootConversationId: "root-1",
 			issue: { id: "i1", number: 7, title: "T" },
 		});
 		await runAgent(m.run, deps());
-		expect(prompt).toContain("/workspace/issues/7/subagents/sub-1");
+		expect(prompt).toContain(
+			"/workspace/issues/7/agents/root-1/subagents/sub-1",
+		);
 		expect(prompt).not.toContain(
-			"Your own Issue working directory is /workspace/issues/7;",
+			"Your own Issue working directory is /workspace/issues/7/agents/root-1;",
 		);
 	});
 

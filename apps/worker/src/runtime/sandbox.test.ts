@@ -21,13 +21,31 @@ import { sandboxTools, workdir } from "./sandbox.ts";
 
 describe("workdir", () => {
 	const issue = { number: 7 } as RunHandle["issue"];
-	it("starts an Issue Run in the Issue's directory and its Subagents under it", () => {
-		expect(workdir({ isSubagent: false, conversationId: "c1", issue })).toBe(
-			"/workspace/issues/7",
-		);
-		expect(workdir({ isSubagent: true, conversationId: "c2", issue })).toBe(
-			"/workspace/issues/7/subagents/c2",
-		);
+	it("gives each Issue execution root its own directory and its Subagents a folder under it", () => {
+		expect(
+			workdir({
+				isSubagent: false,
+				conversationId: "c1",
+				rootConversationId: "c1",
+				issue,
+			}),
+		).toBe("/workspace/issues/7/agents/c1");
+		expect(
+			workdir({
+				isSubagent: false,
+				conversationId: "c9",
+				rootConversationId: "c9",
+				issue,
+			}),
+		).toBe("/workspace/issues/7/agents/c9");
+		expect(
+			workdir({
+				isSubagent: true,
+				conversationId: "c2",
+				rootConversationId: "c1",
+				issue,
+			}),
+		).toBe("/workspace/issues/7/agents/c1/subagents/c2");
 	});
 	it("keeps non-Issue Conversations at the Workspace root", () => {
 		expect(workdir({ isSubagent: false, conversationId: "c1" })).toBe(
@@ -63,10 +81,10 @@ describe("bash in a Workspace Issue", () => {
 		await bashOf(run(true)).execute("2", { command: "pwd" });
 
 		expect(o.execs.at(-2)?.argv.at(-1)).toBe(
-			"mkdir -p '/workspace/issues/3' && cd '/workspace/issues/3' || exit 1; pwd",
+			"mkdir -p '/workspace/issues/3/agents/memory' && cd '/workspace/issues/3/agents/memory' || exit 1; pwd",
 		);
 		expect(o.execs.at(-1)?.argv.at(-1)).toBe(
-			"mkdir -p '/workspace/issues/3/subagents/memory' && cd '/workspace/issues/3/subagents/memory' || exit 1; pwd",
+			"mkdir -p '/workspace/issues/3/agents/memory-root/subagents/memory' && cd '/workspace/issues/3/agents/memory-root/subagents/memory' || exit 1; pwd",
 		);
 	});
 });

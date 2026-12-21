@@ -452,9 +452,11 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		const agentCommentIssue = (
 			await call("POST", issues, { title: "Agent comment" })
 		).body.issue.id as string;
-		await call("POST", `${issues}/${agentCommentIssue}/assign`, {
-			agentId: "faux",
-			wake: true,
+		await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+			submissionId: "inbox-roles-faux",
+			issueId: agentCommentIssue,
+			instruction: "work",
+			agentIds: ["faux"],
 		});
 		await waitFor(
 			async () =>
@@ -465,9 +467,12 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 						comment.authorKind === "agent",
 				),
 		);
-		// reassigning replaces the conversation's Agent; the old Agent's comment still counts as its work
-		await call("POST", `${issues}/${agentCommentIssue}/assign`, {
-			agentId: "other",
+		// adding another Agent keeps the old Agent's comment as its work
+		await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+			submissionId: "inbox-roles-other",
+			issueId: agentCommentIssue,
+			instruction: "also",
+			agentIds: ["other"],
 		});
 
 		const work = await app(bob)("GET", "/api/my-work");
@@ -533,16 +538,31 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		});
 		const issues = `/api/workspaces/${workspaceId}/issues`;
 
-		// sponsored only through the Issue comment conversation's Agent, with no Agent comment yet
+		// sponsored through the Issue's execution root for bob's Agent
 		const conversationAgentIssue = (
 			await call("POST", issues, { title: "Conversation Agent" })
 		).body.issue.id as string;
 		const assigned = await call(
 			"POST",
-			`${issues}/${conversationAgentIssue}/assign`,
-			{ agentId: "faux", wake: false },
+			`/api/workspaces/${workspaceId}/handoffs`,
+			{
+				submissionId: "inbox-roles-conversation",
+				issueId: conversationAgentIssue,
+				instruction: "work",
+				agentIds: ["faux"],
+			},
 		);
 		expect(assigned.status).toBe(200);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"ada",
+					workspaceId,
+					conversationAgentIssue,
+				),
+			(page) => page.comments.some((c) => c.authorKind === "agent"),
+		);
 
 		const participantIssue = (
 			await call("POST", issues, { title: "Participant only" })
@@ -557,9 +577,11 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		const commentAgentIssue = (
 			await call("POST", issues, { title: "Comment Agent" })
 		).body.issue.id as string;
-		await call("POST", `${issues}/${commentAgentIssue}/assign`, {
-			agentId: "faux",
-			wake: true,
+		await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+			submissionId: "inbox-roles-comment-faux",
+			issueId: commentAgentIssue,
+			instruction: "work",
+			agentIds: ["faux"],
 		});
 		await waitFor(
 			async () =>
@@ -570,9 +592,12 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 						comment.authorKind === "agent",
 				),
 		);
-		// the Issue's current Agent is no longer the sponsored one; its comment still counts
-		await call("POST", `${issues}/${commentAgentIssue}/assign`, {
-			agentId: "other",
+		// adding another Agent keeps the sponsored Agent's comment as its work
+		await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+			submissionId: "inbox-roles-comment-other",
+			issueId: commentAgentIssue,
+			instruction: "also",
+			agentIds: ["other"],
 		});
 
 		const expected = {

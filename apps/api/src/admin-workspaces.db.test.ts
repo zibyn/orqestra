@@ -319,22 +319,17 @@ describe.skipIf(!url)("Admin Workspaces through the api", () => {
 		const issueId = (
 			await call("POST", `/api/workspaces/${id}/issues`, { title: "Work" })
 		).body.issue.id as string;
-		const assigned = await call(
-			"POST",
-			`/api/workspaces/${id}/issues/${issueId}/assign`,
-			{
-				agentId: "faux",
-			},
-		);
-		const conversationId = assigned.body.conversationId as string;
 		hang = true;
 		begun = new Promise<void>((resolve) => {
 			markBegun = resolve;
 		});
-		await call("POST", `/api/workspaces/${id}/issues/${issueId}/comments`, {
-			text: "hi",
-			mentions: [{ actorKind: "agent", actorId: "faux" }],
+		const handed = await call("POST", `/api/workspaces/${id}/handoffs`, {
+			submissionId: "admin-archive-running",
+			issueId,
+			instruction: "hi",
+			agentIds: ["faux"],
 		});
+		const conversationId = handed.body.executions[0].conversationId as string;
 		await begun;
 		expect(
 			(await call("GET", `/api/conversations/${conversationId}`)).body.status,

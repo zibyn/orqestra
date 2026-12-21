@@ -581,26 +581,21 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				title: "Work",
 			})
 		).body.issue.id as string;
-		const assigned = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
-			{
-				agentId: "faux",
-			},
-		);
-		const id = assigned.body.conversationId as string;
 		hang = true;
 		begun = new Promise<void>((resolve) => {
 			markBegun = resolve;
 		});
-		await call(
+		const handed = await call(
 			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/comments`,
+			`/api/workspaces/${workspaceId}/handoffs`,
 			{
-				text: "hi",
-				mentions: [{ actorKind: "agent", actorId: "faux" }],
+				submissionId: "archive-running",
+				issueId,
+				instruction: "hi",
+				agentIds: ["faux"],
 			},
 		);
+		const id = handed.body.executions[0].conversationId as string;
 		// the worker really has the Run, not merely a queued job
 		await begun;
 		expect((await call("GET", `/api/conversations/${id}`)).body.status).toBe(
