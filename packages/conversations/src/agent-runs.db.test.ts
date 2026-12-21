@@ -323,4 +323,24 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 			}),
 		]);
 	});
+
+	it("never returns a title for an Issue execution session", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Public issue title",
+		});
+		const id = await session(workspaceId, {
+			issueId: issue.id,
+			purpose: "issue_execution",
+			humanEnabled: true,
+			title: "Private instruction summary",
+		});
+
+		const page = await conversations.listAgentRuns("owner", { workspaceId });
+		expect(page.items.find((row) => row.id === id)).toMatchObject({
+			issueId: issue.id,
+			issueTitle: "Public issue title",
+			title: null,
+		});
+	});
 });

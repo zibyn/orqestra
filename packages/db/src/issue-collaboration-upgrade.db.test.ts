@@ -372,14 +372,13 @@ describe.skipIf(!url)(
 					name: "pricing-draft.csv",
 					message_id: null,
 				},
-				{
-					id: w.attachments.chart,
-					conversation_id: w.conversations.done,
-					file_id: w.files.chart,
-					name: "chart.png",
-					message_id: w.messages.attachResult,
-				},
 			]);
+			const leaked = await client.query(
+				`select a.id from attachment a join conversation c on c.id = a.conversation_id
+				 where a.file_id = $1 and c.purpose = 'issue_comments'`,
+				[w.files.chart],
+			);
+			expect(leaked.rows).toEqual([]);
 			const filesRows = await client.query(
 				`select id, name, key, origin, scope from library_file
 				 where workspace_id = $1 order by created_at, id`,

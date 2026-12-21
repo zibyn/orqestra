@@ -2794,7 +2794,8 @@ describe("runAgent in a Workspace", () => {
 			throw new Error("a Subagent reaches no Issue Tool");
 		};
 		const threads = {
-			setIssueAgent: unused,
+			listIssueAgentRecipients: unused,
+			sendIssueAgentMessage: unused,
 		} as unknown as IssueAssignments;
 
 		await runAgent(m.run, { ...deps(), threads });

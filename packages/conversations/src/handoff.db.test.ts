@@ -21,6 +21,7 @@ const {
 	createIssue,
 	createWorkspace,
 	getIssue,
+	listAttention,
 	updateMemberRole,
 } = await import("@orqestra/workspaces");
 
@@ -278,6 +279,11 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			"other",
 			"plain",
 		]);
+		expect(
+			(await listAttention("viewer", { reason: "assigned" })).items.map(
+				(item) => item.subjectId,
+			),
+		).toContain(created.issueId);
 		await waitFor(
 			() =>
 				conversations.listIssueComments(
@@ -805,6 +811,107 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			page.comments.filter((c) => c.text === "Start together"),
 		).toHaveLength(1);
 		expect(runs).toBe(2);
+	}, 20_000);
+
+	it("replays a committed handoff by waking Runs and retrying Attachments into the Sandbox", async () => {
+		const workspaceId = await workspace();
+		const personal = await db
+			.insert(schema.conversation)
+			.values({ userId: "owner", actorId: "owner" })
+			.returning({ id: schema.conversation.id });
+		const fileId = crypto.randomUUID();
+		const key = `files/${fileId}`;
+		await storage.store.put(key, new Blob(["handoff material"]).stream());
+		await db.insert(schema.libraryFile).values({
+			id: fileId,
+			userId: "owner",
+			workspaceId: null,
+			name: "notes.txt",
+			size: 16,
+			key,
+			origin: "upload",
+			scope: "library",
+			sourceConversationId: personal[0].id,
+		});
+		const memory = memoryOrrery();
+		let writes = 0;
+		const flaky = ((_provider: unknown) => {
+			const client = memory.client;
+			return {
+				...client,
+				writeFile: async (...args: Parameters<typeof client.writeFile>) => {
+					writes++;
+					if (writes === 1) throw new Error("sandbox write failed");
+					return client.writeFile(...args);
+				},
+			};
+		}) as never;
+		const sandboxed = createConversations({
+			capabilities: {
+				...noMcpServerDeletes,
+				current: async () =>
+					({
+						...config,
+						sandboxProvider: {
+							url: "http://o",
+							token: "t",
+							cpu: 1,
+							memory: 2 ** 30,
+						},
+					}) as unknown as Snapshots,
+				skillFiles: async () => [],
+			},
+			store: storage.store,
+			orrery: flaky,
+		});
+		const prompts: string[] = [];
+		stopWorker = await sandboxed.serveRuns(async (run) => {
+			prompts.push(promptOf(run));
+			await run.save(fauxAssistantMessage("started"));
+			await run.finish();
+		});
+		const input = {
+			submissionId: "replay-after-commit",
+			issue: { title: "Replay commit" },
+			instruction: "Start with notes",
+			agentIds: ["plain"],
+			fileIds: [fileId],
+		};
+		await expect(
+			sandboxed.handoff("user", "owner", workspaceId, input),
+		).rejects.toThrow("sandbox write failed");
+		expect(writes).toBe(1);
+		expect(prompts).toEqual([]);
+
+		const replayed = await sandboxed.handoff(
+			"user",
+			"owner",
+			workspaceId,
+			input,
+		);
+		expect(writes).toBe(2);
+		await waitFor(
+			() => Promise.resolve(prompts),
+			(value) => value.length === 1,
+		);
+		expect(prompts[0]).toContain(
+			`/workspace/uploads/${replayed.commentConversationId}/notes.txt`,
+		);
+		expect(
+			await db
+				.select({ id: schema.issue.id })
+				.from(schema.issue)
+				.where(eq(schema.issue.workspaceId, workspaceId)),
+		).toHaveLength(1);
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			replayed.issueId,
+		);
+		expect(
+			page.comments.filter((c) => c.text.includes("Start with notes")),
+		).toHaveLength(1);
 	}, 20_000);
 
 	it("revokes only the execution whose Sponsor lost write access and keeps the other working", async () => {

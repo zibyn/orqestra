@@ -531,13 +531,22 @@ describe.skipIf(!url)(
 						title,
 					},
 				);
-				const { conversationId } = await conversations.setIssueAgent(
+				// hand off once through the public service, then stop it so the test's ask comment is the first Run
+				await stopWorker?.();
+				const handed = await conversations.handoff(
 					"user",
 					userId,
 					workspaceId,
-					issue.id,
-					{ agentId: "faux" },
+					{
+						submissionId: crypto.randomUUID(),
+						issueId: issue.id,
+						instruction: "Start",
+						agentIds: ["faux"],
+					},
 				);
+				const conversationId = handed.executions[0].conversationId;
+				await conversations.stop(userId, conversationId);
+				await start();
 				return { workspaceId, issueId: issue.id, threadId: conversationId };
 			};
 
@@ -1557,6 +1566,90 @@ describe.skipIf(!url)(
 					still.executions.find((e) => e.conversationId === threadId)
 						?.awaitingReply,
 				).toBe(true);
+			});
+
+			it("does not title an Issue execution transcript", async () => {
+				const { threadId } = await fixture();
+				script({ parent: [fauxAssistantMessage("done")] });
+				await ask(threadId);
+				await new Promise((resolve) => setTimeout(resolve, 400));
+				expect((await conversations.get(userId, threadId))?.title).toBeNull();
+				expect(
+					(
+						await db
+							.select({ purpose: usage.purpose })
+							.from(usage)
+							.where(eq(usage.conversationId, threadId))
+					).map((row) => row.purpose),
+				).not.toContain("title");
+			});
+
+			it("shows another Agent the body of a public Question in its prompt", async () => {
+				await sponsor();
+				const workspaceId = await workspaces.createWorkspace(userId, {
+					name: "Paper",
+				});
+				for (const agentId of ["faux", "reviewer"]) {
+					await workspaces.addAgentMember(userId, workspaceId, {
+						agentId,
+						role: "editor",
+					});
+				}
+				const issue = await workspaces.createIssue(
+					"user",
+					userId,
+					workspaceId,
+					{ title: "Ask then review" },
+				);
+				let prompt = "";
+				script({
+					parent: [
+						fauxAssistantMessage(
+							fauxToolCall("ask_user", {
+								question: "Which pricing tier should we charge?",
+							}),
+						),
+						(context) => {
+							prompt = promptOf(context);
+							return fauxAssistantMessage("seen");
+						},
+					],
+				});
+				await conversations.handoff("user", userId, workspaceId, {
+					submissionId: "question-for-reviewer",
+					issueId: issue.id,
+					instruction: "Ask",
+					agentIds: ["faux"],
+				});
+				await waitFor(
+					() =>
+						conversations.listIssueComments(
+							"user",
+							userId,
+							workspaceId,
+							issue.id,
+						),
+					(page) =>
+						page.questions.some((question) => question.status === "pending"),
+				);
+				await conversations.handoff("user", userId, workspaceId, {
+					submissionId: "review-question",
+					issueId: issue.id,
+					instruction: "Review the question",
+					agentIds: ["reviewer"],
+				});
+				await waitFor(
+					() =>
+						conversations.listIssueComments(
+							"user",
+							userId,
+							workspaceId,
+							issue.id,
+						),
+					(page) => page.comments.some((comment) => comment.text === "seen"),
+				);
+				expect(prompt).toContain("<public-comments>");
+				expect(prompt).toContain("Which pricing tier should we charge?");
 			});
 		});
 

@@ -166,7 +166,7 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 		).toBe(true);
 		expect(runStarts).toBe(startsAfterClose);
 
-		// an @agent comment, a handoff and an Agent assignment cannot trigger execution
+		// an @agent comment and a handoff cannot trigger execution
 		await expect(
 			conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 				text: "@plain please look",
@@ -179,12 +179,6 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 				issueId: issue.id,
 				instruction: "More work",
 				agentIds: ["plain"],
-			}),
-		).rejects.toMatchObject({ field: "status", code: "issue_closed" });
-		await expect(
-			conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
-				agentId: "plain",
-				wake: true,
 			}),
 		).rejects.toMatchObject({ field: "status", code: "issue_closed" });
 		await expect(
@@ -210,7 +204,10 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 				conversationId: other,
 				text: "late direct message",
 			}),
-		).rejects.toMatchObject({ field: "status", code: "issue_closed" });
+		).rejects.toMatchObject({
+			field: "conversationId",
+			code: "not_executable",
+		});
 
 		const unchanged = await conversations.listIssueComments(
 			"user",
