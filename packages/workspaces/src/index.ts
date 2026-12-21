@@ -70,6 +70,7 @@ export {
 	getIssue,
 	listIssues,
 	removeParticipant,
+	requireIssueDeletion,
 	updateIssue,
 } from "./issues.ts";
 export {

@@ -11,6 +11,7 @@ import {
 	recordAssignedAttention,
 	removeLink,
 	removeParticipant,
+	requireIssueDeletion,
 	updateIssue,
 	WorkspaceError,
 } from "@orqestra/workspaces";
@@ -98,6 +99,22 @@ const handoffBody = z.object({
 		.optional(),
 });
 
+/**
+ * The Issue detail after Conversations settles lapsed execution authority through its own revocation path:
+ * each invalid root's Run, Timer, Background Call and Subagents stop before the hidden root is left out.
+ */
+async function issueDetail(
+	conversations: Conversations,
+	userId: string,
+	workspaceId: string,
+	issueId: string,
+) {
+	await conversations.listIssueComments("user", userId, workspaceId, issueId, {
+		limit: 1,
+	});
+	return getIssue("user", userId, workspaceId, issueId);
+}
+
 /** The Issues, Comments, Participants, Handoffs and Links of a Workspace. */
 export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 	new Elysia()
@@ -156,20 +173,24 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		.get(
 			"/workspaces/:id/issues/:issueId",
 			({ user, params }) =>
-				getIssue("user", user.id, params.id, params.issueId),
+				issueDetail(conversations, user.id, params.id, params.issueId),
 			{ params: issueParams },
 		)
 		.patch(
 			"/workspaces/:id/issues/:issueId",
 			async ({ user, params, body }) => {
 				await updateIssue("user", user.id, params.id, params.issueId, body);
-				return getIssue("user", user.id, params.id, params.issueId);
+				return issueDetail(conversations, user.id, params.id, params.issueId);
 			},
 			{ params: issueParams, body: issuePatch },
 		)
 		.delete(
 			"/workspaces/:id/issues/:issueId",
 			async ({ user, params }) => {
+				// check permission before stopping work, so a refused delete changes nothing; then let
+				// Conversations stop its Runs, Timers, Background Calls and Subagents before the rows go
+				await requireIssueDeletion("user", user.id, params.id, params.issueId);
+				await conversations.stopIssueConversation(params.id, params.issueId);
 				return deleteIssue("user", user.id, params.id, params.issueId);
 			},
 			{ params: issueParams },
@@ -307,22 +328,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: idParams, body: handoffBody },
 		)
 		.post(
-			"/workspaces/:id/handoff",
-			({ user, params, body }) =>
-				conversations.handoff("user", user.id, params.id, body),
-			{ params: idParams, body: handoffBody },
-		)
-		.post(
 			"/workspaces/:id/issues/:issueId/handoffs",
-			({ user, params, body }) =>
-				conversations.handoff("user", user.id, params.id, {
-					...body,
-					issueId: params.issueId,
-				}),
-			{ params: issueParams, body: handoffBody },
-		)
-		.post(
-			"/workspaces/:id/issues/:issueId/handoff",
 			({ user, params, body }) =>
 				conversations.handoff("user", user.id, params.id, {
 					...body,
