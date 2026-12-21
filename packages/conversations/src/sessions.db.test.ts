@@ -900,6 +900,7 @@ describe.skipIf(!url)("WeCom group sessions through the adapter", () => {
 			},
 			"group:chat-1:zhangsan",
 			{ type: "response", body: "Done from Uma." },
+			fetch,
 		);
 		expect(wecom.pushed.at(-1)).toEqual({
 			chatid: "chat-1",

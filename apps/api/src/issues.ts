@@ -190,7 +190,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				// check permission before stopping work, so a refused delete changes nothing; then let
 				// Conversations stop its Runs, Timers, Background Calls and Subagents before the rows go
 				await requireIssueDeletion("user", user.id, params.id, params.issueId);
-				await conversations.stopIssueConversation(params.id, params.issueId);
+				await conversations.stopIssueWork(params.id, params.issueId);
 				return deleteIssue("user", user.id, params.id, params.issueId);
 			},
 			{ params: issueParams },

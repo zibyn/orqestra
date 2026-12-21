@@ -20,6 +20,7 @@ import {
 	recordAssignedAttention,
 	removeLink,
 	removeParticipant,
+	requireIssueDeletion,
 	updateIssue,
 } from "@orqestra/workspaces";
 
@@ -30,7 +31,7 @@ const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 /** The Issue collaboration operations an Agent's Tools reach, as the Conversations service has it. */
 export type IssueAssignments = Pick<
 	Conversations,
-	"listIssueAgentRecipients" | "sendIssueAgentMessage"
+	"listIssueAgentRecipients" | "sendIssueAgentMessage" | "stopIssueWork"
 >;
 
 /** Which Agent acts, in which Workspace, with what role, and from which execution conversation. */
@@ -223,6 +224,9 @@ export function issueTools(
 				throw new Error(
 					"Not deleted: ask the User in this conversation whether to delete the Issue, and call again with confirm: true only after they say yes.",
 				);
+			// permission first, so a refused delete stops nothing, then stop the roots and their work
+			await requireIssueDeletion("agent", agentId, workspaceId, id);
+			await assignments.stopIssueWork(workspaceId, id);
 			await deleteIssue(...as, id);
 			return { content: text("Deleted the Issue."), details: undefined };
 		},

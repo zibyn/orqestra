@@ -1013,6 +1013,13 @@ export function createConversations({
 		return true;
 	}
 
+	/** Stops every active execution root of an Issue after the caller has checked who may do it. */
+	async function stopIssueWork(workspaceId: string, issueId: string) {
+		const rows = await activeIssueExecutions(workspaceId, issueId);
+		for (const row of rows) await stopConversation(row);
+		return rows.length;
+	}
+
 	/** Stops every active execution root of an Issue at a Writer's request. */
 	async function stopIssueExecutions(
 		userId: string,
@@ -1020,9 +1027,7 @@ export function createConversations({
 		issueId: string,
 	) {
 		await requireWriter("user", userId, workspaceId);
-		const rows = await activeIssueExecutions(workspaceId, issueId);
-		for (const row of rows) await stopConversation(row);
-		return rows.length;
+		return stopIssueWork(workspaceId, issueId);
 	}
 
 	/** Stops every top-level Conversation of the Workspace, as a User's Stop would, with no user check. */
@@ -4285,6 +4290,7 @@ export function createConversations({
 		sendIssueAgentMessage,
 		stopIssueExecution,
 		stopIssueExecutions,
+		stopIssueWork,
 
 		async get(userId: string, id: string) {
 			// one statement, so one snapshot: a write across tables shows whole or not at all, such as a Background Call's end and its Notification
