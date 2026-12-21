@@ -123,6 +123,38 @@ export function issueStatusChangeText(payload: unknown): string | null {
 	});
 }
 
+/** Where an Issue page's router hash points: an element id, and whether it falls back to the question area. */
+export function issueHashTarget(hash: string): {
+	id: string;
+	questionFallback: boolean;
+} | null {
+	if (!hash) return null;
+	return {
+		id: hash,
+		questionFallback:
+			hash === "issue-question" || hash.startsWith("issue-question-"),
+	};
+}
+
+/** Whether the Issue allows starting or handing off work: a Writer on an open Issue only. */
+export function canTriggerIssueWork(
+	issue: Pick<IssueRecord, "status">,
+	canWrite: boolean,
+): boolean {
+	return canWrite && issue.status === "open";
+}
+
+/** Whether taking over this execution should stop it first: only a current, running execution. */
+export function shouldStopOnTakeOver(
+	executions: Pick<IssueExecutionSummary, "conversationId" | "stopped">[],
+	conversationId: string,
+): boolean {
+	return executions.some(
+		(execution) =>
+			execution.conversationId === conversationId && !execution.stopped,
+	);
+}
+
 /** How one Agent execution on an Issue currently stands. */
 export type IssueAgentStatus = "idle" | "running" | "waiting" | "failed";
 
@@ -142,18 +174,6 @@ export const agentStatusLabels: Record<IssueAgentStatus, () => string> = {
 	waiting: m.issue_agent_status_waiting,
 	failed: m.issue_agent_status_failed,
 };
-
-/** Several executions' status: running first, then waiting, then failed, else idle. */
-export function issueExecutionsStatus(
-	executions: Pick<IssueExecutionSummary, "status" | "awaitingReply">[],
-): IssueAgentStatus {
-	if (executions.some((execution) => execution.status === "running"))
-		return "running";
-	if (executions.some((execution) => execution.awaitingReply)) return "waiting";
-	if (executions.some((execution) => execution.status === "failed"))
-		return "failed";
-	return "idle";
-}
 
 const texts: Record<string, () => string> = {
 	required: m.issue_error_required,

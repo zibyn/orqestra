@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { m } from "#/paraglide/messages";
 import {
 	buildHandoff,
+	canHandOffConversation,
 	handoffErrorText,
 	handoffPrivateVisibility,
 	handoffVisibility,
@@ -14,6 +15,39 @@ describe("toggleAgent", () => {
 		expect(toggleAgent(["plain"], "other")).toEqual(["plain", "other"]);
 		expect(toggleAgent(["plain", "other"], "plain")).toEqual(["other"]);
 		expect(toggleAgent(["plain"], "plain")).toEqual([]);
+	});
+});
+
+describe("canHandOffConversation", () => {
+	it("offers handoff only for a personal top-level Conversation that is not Incognito", () => {
+		expect(
+			canHandOffConversation({
+				workspace: null,
+				incognito: false,
+				purpose: "conversation",
+			}),
+		).toBe(true);
+		expect(
+			canHandOffConversation({
+				workspace: { id: "w1" },
+				incognito: false,
+				purpose: "conversation",
+			}),
+		).toBe(false);
+		expect(
+			canHandOffConversation({
+				workspace: null,
+				incognito: true,
+				purpose: "conversation",
+			}),
+		).toBe(false);
+		expect(
+			canHandOffConversation({
+				workspace: null,
+				incognito: false,
+				purpose: "issue_comments",
+			}),
+		).toBe(false);
 	});
 });
 
@@ -112,6 +146,15 @@ describe("buildHandoff", () => {
 				agentIds: ["plain"],
 			}),
 		).toEqual({ ok: false, field: "title" });
+	});
+
+	it("refuses an existing Issue target when no Issue was chosen", () => {
+		expect(
+			buildHandoff({ issueId: "", instruction: "go", agentIds: ["plain"] }),
+		).toEqual({ ok: false, field: "issue" });
+		expect(
+			buildHandoff({ issueId: "  ", instruction: "go", agentIds: ["plain"] }),
+		).toEqual({ ok: false, field: "issue" });
 	});
 });
 

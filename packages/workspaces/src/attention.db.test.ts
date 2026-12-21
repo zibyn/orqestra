@@ -941,6 +941,75 @@ describe.skipIf(!url)("Workspace Work aggregation (Postgres)", () => {
 			(await listWork("ada", { unread: true })).items.map((item) => item.id),
 		).not.toContain(question.id);
 	});
+	it("keeps mention and reply Attention from a Workspace Conversation without an Issue", async () => {
+		await addUser("owner", "owner@x.io");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const conversation = await newConversation("owner", workspaceId, null, {
+			title: "Team chat",
+		});
+		const ownerMessage = await say(conversation, "user", "owner");
+		const adaMessage = await say(conversation, "user", "ada");
+		await recordMentionAttention(
+			"ada",
+			{ workspaceId, conversationId: conversation, messageId: ownerMessage },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		await recordReplyAttention(
+			{ workspaceId, conversationId: conversation, messageId: adaMessage },
+			{ actorKind: "user", actorId: "ada" },
+		);
+
+		const mention = (await listWork("ada")).items.find(
+			(item) => item.kind === "mention",
+		);
+		expect(mention).toEqual(
+			expect.objectContaining({
+				kind: "mention",
+				workspaceId,
+				workspaceName: "Paper",
+				issueId: null,
+				issueNumber: null,
+				issueTitle: null,
+				issueStatus: null,
+				conversationId: conversation,
+				messageId: ownerMessage,
+				hash: undefined,
+				actorName: "owner",
+				unread: true,
+				categories: ["needs_me"],
+			}),
+		);
+		const reply = (await listWork("owner")).items.find(
+			(item) => item.kind === "reply",
+		);
+		expect(reply).toEqual(
+			expect.objectContaining({
+				kind: "reply",
+				workspaceId,
+				issueId: null,
+				issueNumber: null,
+				issueTitle: null,
+				issueStatus: null,
+				conversationId: conversation,
+				messageId: adaMessage,
+				hash: undefined,
+				actorName: "ada",
+				unread: true,
+				categories: [],
+			}),
+		);
+		expect(
+			(await listWork("ada", { scope: "workspace", workspaceId })).items.find(
+				(item) => item.kind === "mention",
+			)?.conversationId,
+		).toBe(conversation);
+	});
+
 	it("aggregates failures, pending review, recent deliveries and unhanded drafts with the workspace scope", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		const otherWorkspace = await createWorkspace("owner", { name: "Other" });

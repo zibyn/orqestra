@@ -32,10 +32,11 @@ export type WorkItem = {
 	workspaceId: string;
 	workspaceName: string;
 	workspaceState: "active" | "archived";
-	issueId: string;
-	issueNumber: number;
-	issueTitle: string;
-	issueStatus: "open" | "closed";
+	/** Null for Attention from a Workspace Conversation that is not about an Issue. */
+	issueId: string | null;
+	issueNumber: number | null;
+	issueTitle: string | null;
+	issueStatus: "open" | "closed" | null;
 	agentId: string | null;
 	agentName: string | null;
 	conversationId: string | null;
@@ -83,27 +84,6 @@ export function workItemHash(
 		default:
 			return undefined;
 	}
-}
-
-/** Split the Work query's items into the Workbench's three sections, keeping order and no repeats. */
-export function workSections(items: WorkItem[]) {
-	const sections: Record<WorkCategory, WorkItem[]> = {
-		needs_me: [],
-		in_progress: [],
-		delivery: [],
-	};
-	const seen: Record<WorkCategory, Set<string>> = {
-		needs_me: new Set(),
-		in_progress: new Set(),
-		delivery: new Set(),
-	};
-	for (const item of items)
-		for (const category of item.categories) {
-			if (seen[category].has(item.id)) continue;
-			seen[category].add(item.id);
-			sections[category].push(item);
-		}
-	return sections;
 }
 
 export const attentionReasonLabels: Record<AttentionReason, () => string> = {

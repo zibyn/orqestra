@@ -361,11 +361,12 @@ export function IssueForm({
 													size="icon-xs"
 													className="rounded-full text-muted-foreground hover:text-foreground"
 													aria-label={m.issue_participants_remove({ name })}
-													onClick={() =>
+													onClick={() => {
+														resetSubmission();
 														formField.handleChange(
 															participantKeys.filter((item) => item !== key),
-														)
-													}
+														);
+													}}
 												>
 													<XIcon />
 												</Button>
@@ -412,15 +413,16 @@ export function IssueForm({
 																key={key}
 																checked={participantKeys.includes(key)}
 																closeOnClick={false}
-																onCheckedChange={(checked) =>
+																onCheckedChange={(checked) => {
+																	resetSubmission();
 																	formField.handleChange(
 																		checked === true
 																			? [...participantKeys, key]
 																			: participantKeys.filter(
 																					(item) => item !== key,
 																				),
-																	)
-																}
+																	);
+																}}
 															>
 																{member.actorKind === "agent" && <BotIcon />}
 																{memberLabel(member)}
@@ -691,7 +693,9 @@ export function HandoffDialog({
 						? m.handoff_need_instruction()
 						: built.field === "title"
 							? m.handoff_need_title()
-							: m.handoff_error_required(),
+							: built.field === "issue"
+								? m.handoff_need_issue()
+								: m.handoff_error_required(),
 			);
 			return;
 		}
