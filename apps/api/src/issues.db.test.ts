@@ -15,8 +15,16 @@ import {
 } from "@orqestra/conversations";
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
-import { conversation, message } from "@orqestra/db/schema";
+import {
+	backgroundCall,
+	conversation,
+	inbox,
+	message,
+	subagent,
+	timer,
+} from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
+import { fakeMcpServer } from "@orqestra/mcp/testing";
 import { eq } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
@@ -43,10 +51,14 @@ const config = {
 	skills: {},
 	tools: {},
 	mcpServers: {},
+	allMcpServers: {},
 	limits: { ...DEFAULT_LIMITS },
 } as unknown as Snapshots;
+type Fetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
+let mcpFetch: Fetch = (input, init) => fetch(input, init);
 const conversations = createConversations({
 	store: memoryStore().store,
+	fetch: (input, init) => mcpFetch(input, init),
 	capabilities: {
 		...noMcpServerDeletes,
 		current: async () => config,
@@ -139,6 +151,9 @@ describe.skipIf(!url)("Issues through the api", () => {
 			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 		);
 		await seedGeneralAgent(db);
+		config.mcpServers = {};
+		config.allMcpServers = {};
+		mcpFetch = (input, init) => fetch(input, init);
 	});
 
 	it("has no Issue Type or Field endpoints and creates Issues without Type or Fields", async () => {
@@ -761,6 +776,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 					awaitingReply: false,
 					question: null,
 					failure: null,
+					stopped: false,
 				},
 				{
 					agentId: "other",
@@ -769,6 +785,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 					awaitingReply: false,
 					question: null,
 					failure: null,
+					stopped: false,
 				},
 			]),
 		);
@@ -816,6 +833,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 				messageId: expect.any(Number),
 			},
 			failure: null,
+			stopped: false,
 		});
 		const otherSummary = (await call("GET", detailUrl)).body.executions.find(
 			(e: { agentId: string }) => e.agentId === "other",
@@ -841,8 +859,117 @@ describe.skipIf(!url)("Issues through the api", () => {
 			awaitingReply: false,
 			question: null,
 			failure: "spending_limit",
+			stopped: false,
 		});
 	});
+
+	it("stops an invalidated execution fully when GET Issue settles a revoked Sponsor", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+			sponsorUserId: "bob",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Revoke sponsor",
+			})
+		).body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const serverUrl = "http://127.0.0.1:9/mcp";
+		const fake = fakeMcpServer({ era: "modern" });
+		fake.tasks.set("task-1", { status: "working" });
+		mcpFetch = fake.fetch;
+		const server = { name: "Slow", url: serverUrl, headers: {} };
+		config.mcpServers = { slow: server };
+		config.allMcpServers = { slow: server };
+		const [root] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				actorId: "ada",
+				workspaceId,
+				issueId,
+				agentId: "faux",
+				purpose: "issue_execution",
+				humanEnabled: true,
+			})
+			.returning({ id: conversation.id });
+		const [said] = await db
+			.insert(message)
+			.values({
+				conversationId: root.id,
+				message: { role: "user", content: "work", timestamp: 0 },
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: message.id });
+		await db.insert(backgroundCall).values({
+			conversationId: root.id,
+			toolCallId: "bg-revoke",
+			mcpServerId: "slow",
+			toolName: "crunch",
+			reference: {
+				endpointId: serverUrl,
+				generation: "v2",
+				taskId: "task-1",
+				originalOperation: "tools/call",
+			},
+			jobId: "job-bg-revoke",
+			messageId: said.id,
+		});
+		await db.insert(timer).values({
+			conversationId: root.id,
+			note: "check later",
+			ringsAt: new Date(Date.now() + 60_000),
+			messageId: said.id,
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+		});
+		const [child] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				workspaceId,
+				issueId,
+				parentId: root.id,
+				agentId: "faux",
+			})
+			.returning({ id: conversation.id });
+		await db.insert(subagent).values({
+			conversationId: child.id,
+			toolCallId: "call-sub-revoke",
+			number: 1,
+			brief: "wait",
+			outcome: "queued",
+		});
+
+		await call("PATCH", `/api/workspaces/${workspaceId}/members/user/bob`, {
+			role: "viewer",
+		});
+		const detail = await call("GET", detailUrl);
+		expect(detail.status).toBe(200);
+		expect(detail.body.executions).toEqual([]);
+		await waitFor(
+			() =>
+				Promise.resolve(fake.requests.some((r) => r.method === "tasks/cancel")),
+			Boolean,
+		);
+		const view = await conversations.get("ada", root.id);
+		expect(view?.timer).toBeNull();
+		expect(view?.backgroundCalls[0]?.status).toBe("cancelled");
+		expect(view?.subagents[0]?.outcome).toBe("stopped");
+	}, 20_000);
 
 	it("posts Issue comments, enforces roles and replies, and wakes the Agent", async () => {
 		await addUser(ada);
@@ -1111,6 +1238,24 @@ describe.skipIf(!url)("Issues through the api", () => {
 				)
 			).status,
 		).toBe(404);
+		// the singular handoff aliases are gone; only the plural routes remain
+		expect(
+			(
+				await call("POST", `/api/workspaces/${workspaceId}/handoff`, {
+					...body,
+					submissionId: "singular-workspace-handoff",
+				})
+			).status,
+		).toBe(404);
+		expect(
+			(
+				await call(
+					"POST",
+					`/api/workspaces/${workspaceId}/issues/${issueId}/handoff`,
+					{ ...body, issueId, submissionId: "singular-issue-handoff" },
+				)
+			).status,
+		).toBe(404);
 	}, 20_000);
 
 	it("checks delete permission before stopping Issue execution roots and keeps the Workspace Sandbox", async () => {
@@ -1204,6 +1349,121 @@ describe.skipIf(!url)("Issues through the api", () => {
 		await stopWorker?.();
 		stopWorker = await conversations.serveRuns(async () => {});
 	}, 15_000);
+
+	it("stops running Background Calls and Subagents before deleting an Issue", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Delete running work",
+			})
+		).body.issue.id as string;
+		const serverUrl = "http://127.0.0.1:9/mcp";
+		const fake = fakeMcpServer({ era: "modern" });
+		fake.tasks.set("task-1", { status: "working" });
+		mcpFetch = fake.fetch;
+		const server = { name: "Slow", url: serverUrl, headers: {} };
+		config.mcpServers = { slow: server };
+		config.allMcpServers = { slow: server };
+		stopWorker?.();
+		let rootStarted!: () => void;
+		const rootStartedP = new Promise<void>((resolve) => {
+			rootStarted = resolve;
+		});
+		let subStarted!: () => void;
+		const subStartedP = new Promise<void>((resolve) => {
+			subStarted = resolve;
+		});
+		let rootAborted = false;
+		let subAborted = false;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			if (run.isSubagent) {
+				subStarted();
+				await new Promise<void>((resolve) => {
+					if (run.signal.aborted) resolve();
+					else
+						run.signal.addEventListener("abort", () => resolve(), {
+							once: true,
+						});
+				});
+				subAborted = true;
+				await run.finish().catch(() => {});
+				return;
+			}
+			await run.timer?.set(60, "check later");
+			await run.backgroundCalls?.start({
+				serverId: "slow",
+				toolCallId: "bg-delete",
+				toolName: "crunch",
+				reference: {
+					endpointId: serverUrl,
+					generation: "v2",
+					taskId: "task-1",
+					originalOperation: "tools/call",
+				} as never,
+			});
+			await run.subagents?.start("call-sub-delete", [
+				{ brief: "wait", title: "Wait" },
+			]);
+			rootStarted();
+			await new Promise<void>((resolve) => {
+				if (run.signal.aborted) resolve();
+				else
+					run.signal.addEventListener("abort", () => resolve(), {
+						once: true,
+					});
+			});
+			rootAborted = true;
+			await run.finish().catch(() => {});
+		});
+		const handed = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/handoffs`,
+			{
+				submissionId: "delete-running-work",
+				issueId,
+				instruction: "go",
+				agentIds: ["faux"],
+			},
+		);
+		expect(handed.status).toBe(200);
+		await rootStartedP;
+		await subStartedP;
+		expect(
+			(
+				await app(bob)(
+					"DELETE",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(403);
+		expect(
+			(await call("DELETE", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(200);
+		await waitFor(
+			() =>
+				Promise.resolve(fake.requests.some((r) => r.method === "tasks/cancel")),
+			Boolean,
+		);
+		await waitFor(() => Promise.resolve(rootAborted && subAborted), Boolean);
+		expect(fake.requests.map((r) => r.method)).toContain("tasks/cancel");
+		await stopWorker?.();
+		stopWorker = await conversations.serveRuns(async () => {});
+	}, 20_000);
 
 	it("closes/reopens for human Writers only, refuses active work and closed execution triggers, and keeps closed Issues readable", async () => {
 		await addUser(ada);
@@ -1346,6 +1606,73 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 		await stopWorker?.();
 		stopWorker = await conversations.serveRuns(async () => {});
+	}, 20_000);
+
+	it("closes an Issue after stopping an execution whose Subagent leaves a non-waking inbox row", async () => {
+		await addUser(ada);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Stop then close",
+			})
+		).body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const [root] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				actorId: "ada",
+				workspaceId,
+				issueId,
+				agentId: "faux",
+				purpose: "issue_execution",
+				humanEnabled: true,
+			})
+			.returning({ id: conversation.id });
+		const [child] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				workspaceId,
+				issueId,
+				parentId: root.id,
+				agentId: "faux",
+			})
+			.returning({ id: conversation.id });
+		await db.insert(subagent).values({
+			conversationId: child.id,
+			toolCallId: "call-sub-close",
+			number: 1,
+			brief: "wait",
+			outcome: "queued",
+		});
+		await db.insert(inbox).values({
+			conversationId: child.id,
+			message: { role: "user", content: "wait", timestamp: 0 },
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+			wake: true,
+		});
+		expect(await call("PATCH", detailUrl, { status: "closed" })).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "active_work" } } },
+		});
+
+		expect((await call("POST", `${detailUrl}/stop`)).status).toBe(200);
+		await waitFor(
+			() => conversations.get("ada", child.id),
+			(view) => view?.status === "idle" && view.messages.some((m) => m.queued),
+		);
+		const closed = await call("PATCH", detailUrl, { status: "closed" });
+		expect(closed.status).toBe(200);
+		expect(closed.body.issue.status).toBe("closed");
 	}, 20_000);
 
 	it("keeps Issue payloads flat and ignores removed parent inputs", async () => {

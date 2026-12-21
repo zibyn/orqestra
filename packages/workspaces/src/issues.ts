@@ -97,6 +97,7 @@ export type IssueExecutionSummary = {
 	awaitingReply: boolean;
 	question: (IssueAgentQuestion & { messageId: number }) | null;
 	failure: RunFailure | null;
+	stopped: boolean;
 };
 
 /** The `ask_user` Question an assistant message asked, if any. */
@@ -240,7 +241,7 @@ async function hasActiveIssueWork(
 						where (c.root_id = root.id or c.id = root.id)
 							and (
 								c.status = 'running'
-								or exists (select 1 from inbox ib where ib.conversation_id = c.id)
+								or exists (select 1 from inbox ib where ib.conversation_id = c.id and ib.wake)
 								or exists (select 1 from subagent s where s.conversation_id = c.id and s.outcome in ('queued', 'running'))
 								or exists (select 1 from background_call b where b.conversation_id = c.id and b.status = 'running')
 								or exists (select 1 from timer t where t.conversation_id = c.id)
@@ -532,25 +533,6 @@ export async function getIssue(
 	await requireMember(actorKind, actorId, workspaceId);
 	const found = await requireIssue(db, workspaceId, issueId);
 	const issueRecordId = found.id;
-	// an archived Workspace, removed Agent or revoked Sponsor invalidates its execution roots for good
-	const revoked = await db.execute<{ id: string }>(
-		sql`update conversation c set revoked_at = now()
-			where c.workspace_id = ${workspaceId} and c.issue_id = ${issueRecordId}
-				and c.purpose = 'issue_execution' and c.revoked_at is null
-				and (
-					not exists (select 1 from workspace w where w.id = c.workspace_id and w.state = 'active')
-					or not exists (
-						select 1 from workspace_member am
-						join workspace_member sp on sp.workspace_id = am.workspace_id
-							and sp.actor_kind = 'user' and sp.actor_id = am.sponsor_user_id
-							and sp.role in ('owner', 'editor')
-						where am.workspace_id = c.workspace_id and am.actor_kind = 'agent' and am.actor_id = c.agent_id
-					)
-				)
-			returning id`,
-	);
-	for (const row of revoked.rows)
-		await db.execute(sql`select pg_notify('conversation_stop', ${row.id})`);
 	const participants = (await participantsOf(db, [issueRecordId])).map(
 		({ issueId: _issueId, ...participant }) => participant,
 	);
@@ -583,6 +565,7 @@ export async function getIssue(
 			status: conversation.status,
 			failure: conversation.failure,
 			awaitingReply: conversation.awaitingReply,
+			stoppedAt: conversation.stoppedAt,
 		})
 		.from(conversation)
 		.where(
@@ -592,6 +575,16 @@ export async function getIssue(
 				eq(conversation.purpose, "issue_execution"),
 				isNull(conversation.parentId),
 				isNull(conversation.revokedAt),
+				// an archived Workspace, removed Agent or revoked Sponsor hides its execution root
+				sql`exists (select 1 from workspace w where w.id = ${conversation.workspaceId} and w.state = 'active')`,
+				sql`exists (
+					select 1 from workspace_member am
+					join workspace_member sp on sp.workspace_id = am.workspace_id
+						and sp.actor_kind = 'user' and sp.actor_id = am.sponsor_user_id
+						and sp.role in ('owner', 'editor')
+					where am.workspace_id = ${conversation.workspaceId}
+						and am.actor_kind = 'agent' and am.actor_id = ${conversation.agentId}
+				)`,
 			),
 		)
 		.orderBy(
@@ -653,6 +646,7 @@ export async function getIssue(
 						}
 					: await lastAskedQuestion(root.id),
 			failure: root.status === "failed" ? (root.failure ?? "error") : null,
+			stopped: root.stoppedAt !== null,
 		});
 	}
 	const deliverables = await db
@@ -710,8 +704,13 @@ export async function listIssues(
 			: undefined,
 		query.q
 			? (() => {
-					const number = /^#?(\d+)$/.exec(query.q?.trim() ?? "");
-					return sql`(${issue.title} ilike ${`%${query.q}%`} or ${issue.body} ilike ${`%${query.q}%`}${number ? sql` or ${issue.number} = ${Number(number[1])}` : sql``})`;
+					const digits = /^#?(\d+)$/.exec(query.q?.trim() ?? "");
+					const value = digits ? Number(digits[1]) : undefined;
+					const number =
+						value !== undefined && value >= 1 && value <= 2_147_483_647
+							? value
+							: undefined;
+					return sql`(${issue.title} ilike ${`%${query.q}%`} or ${issue.body} ilike ${`%${query.q}%`}${number ? sql` or ${issue.number} = ${number}` : sql``})`;
 				})()
 			: undefined,
 		cursor
@@ -852,6 +851,58 @@ export async function changeStatus(
 	return updateIssue(actorKind, actorId, workspaceId, issueId, { status });
 }
 
+/** The Issue, refusing an unauthorized delete or one in an archived Workspace. */
+async function requireDeletableIssue(
+	tx: Executor,
+	role: Awaited<ReturnType<typeof requireMember>>,
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+): Promise<WorkspaceIssue> {
+	const current = await requireIssue(tx, workspaceId, issueId);
+	const creator =
+		current.createdByKind === actorKind && current.createdById === actorId;
+	if (role !== "owner" && !creator)
+		throw new WorkspaceError(
+			"Only the creator or the Owner may delete this Issue",
+			"workspace",
+			"forbidden",
+		);
+	const [row] = await tx
+		.select({ state: workspace.state })
+		.from(workspace)
+		.where(eq(workspace.id, workspaceId));
+	if (row?.state !== "active")
+		throw new WorkspaceError(
+			"This Workspace is archived and read-only",
+			"workspace",
+			"archived",
+		);
+	return current;
+}
+
+/**
+ * Refuses deleting an Issue unless the Actor created it or owns an active Workspace. A caller that stops Issue
+ * work before deleting checks this first, so a refused delete has no side effect.
+ */
+export async function requireIssueDeletion(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+): Promise<void> {
+	const role = await requireMember(actorKind, actorId, workspaceId);
+	await requireDeletableIssue(
+		db,
+		role,
+		actorKind,
+		actorId,
+		workspaceId,
+		issueId,
+	);
+}
+
 /**
  * Deletes an Issue the Actor created or owns, with its Participants and Link rows, in one transaction.
  * Its hidden comment Conversation and comments cascade with it; Usage is untouched and Activity keeps `issue_deleted`.
@@ -864,25 +915,14 @@ export async function deleteIssue(
 ): Promise<void> {
 	const role = await requireMember(actorKind, actorId, workspaceId);
 	await db.transaction(async (tx) => {
-		const current = await requireIssue(tx, workspaceId, issueId);
-		const creator =
-			current.createdByKind === actorKind && current.createdById === actorId;
-		if (role !== "owner" && !creator)
-			throw new WorkspaceError(
-				"Only the creator or the Owner may delete this Issue",
-				"workspace",
-				"forbidden",
-			);
-		const [row] = await tx
-			.select({ state: workspace.state })
-			.from(workspace)
-			.where(eq(workspace.id, workspaceId));
-		if (row?.state !== "active")
-			throw new WorkspaceError(
-				"This Workspace is archived and read-only",
-				"workspace",
-				"archived",
-			);
+		const current = await requireDeletableIssue(
+			tx,
+			role,
+			actorKind,
+			actorId,
+			workspaceId,
+			issueId,
+		);
 		// permission is settled: stop every root and descendant of the Issue before its rows go
 		const trees = await tx.execute<{ id: string }>(
 			sql`select id from conversation

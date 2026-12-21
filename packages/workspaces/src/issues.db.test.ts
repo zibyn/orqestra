@@ -491,6 +491,14 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			q: "#1",
 		});
 		expect(byHashtagNumber.issues.map((row) => row.id)).toEqual([withAda.id]);
+		// a number outside Postgres' integer range is only text, not a failing comparison
+		expect(
+			(
+				await listIssues("user", "owner", workspaceId, {
+					q: "99999999999999999999",
+				})
+			).issues,
+		).toEqual([]);
 	});
 
 	it("pages with a stable cursor", async () => {
@@ -892,8 +900,17 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				awaitingReply: false,
 				question: null,
 				failure: null,
+				stopped: false,
 			},
 		]);
+
+		await db
+			.update(schema.conversation)
+			.set({ stoppedAt: new Date() })
+			.where(eq(schema.conversation.id, created.id));
+		expect(
+			(await getIssue("user", "owner", workspaceId, issue.id)).executions[0],
+		).toMatchObject({ stopped: true });
 	});
 
 	it("reads the awaited Question and suggestions from the last assistant message", async () => {
@@ -1015,6 +1032,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				awaitingReply: false,
 				question: null,
 				failure: "spending_limit",
+				stopped: false,
 			},
 		]);
 		await expect(
