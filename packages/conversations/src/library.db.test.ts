@@ -60,19 +60,12 @@ const conversations = createConversations({
 });
 const userId = "u1";
 
-/** A Workspace-scoped Conversation with the `plain` Agent: an Issue's hidden comment feed. */
+/** A Workspace-scoped Issue comment Conversation. */
 async function workspaceConversationWith(workspaceId: string) {
 	const issue = await createIssue("user", userId, workspaceId, {
 		title: crypto.randomUUID(),
 	});
-	const { conversationId } = await conversations.setIssueAgent(
-		"user",
-		userId,
-		workspaceId,
-		issue.id,
-		{ agentId: "plain" },
-	);
-	return conversationId;
+	return conversations.ensureIssueConversation(userId, workspaceId, issue.id);
 }
 
 /** A Library listing that must exist; undefined is a non-Collaborator's, which the API answers 404. */
@@ -246,7 +239,14 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const workspaceConversation = await workspaceConversationWith(workspaceId);
+		const issue = await createIssue("user", userId, workspaceId, {
+			title: crypto.randomUUID(),
+		});
+		const workspaceConversation = await conversations.ensureIssueConversation(
+			userId,
+			workspaceId,
+			issue.id,
+		);
 		const personalConversation = await newConversation();
 
 		// a personal File put in a Workspace Conversation
@@ -257,8 +257,7 @@ describe.skipIf(!url)("Library (Postgres, memoryStore, memoryOrrery)", () => {
 			name: "personal.txt",
 		});
 		await expect(
-			conversations.send(userId, {
-				conversationId: workspaceConversation,
+			conversations.sendIssueComment("user", userId, workspaceId, issue.id, {
 				text: "hi",
 				attachments: ["personal.txt"],
 			}),

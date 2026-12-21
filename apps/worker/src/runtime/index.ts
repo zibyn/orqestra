@@ -592,8 +592,9 @@ async function reply(
 			.at(-1) as AssistantMessage;
 
 		// titled after any Turn while it has no title, stopped ones included, so one the Spending Limit put off comes later;
+		// an Issue execution transcript stays untitled: its instructions and replies are private to its Sponsor
 		// the Run is over already, so its job and worker slot go now, and only its span waits
-		if (!run.titled) {
+		if (!run.titled && !run.issue) {
 			replied();
 			await generateTitle(
 				last.message as Message,

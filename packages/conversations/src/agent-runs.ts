@@ -216,7 +216,8 @@ export async function listAgentRunsOf(
 				issueId: row.issueId,
 				issueNumber: row.issueNumber,
 				issueTitle: row.issueTitle,
-				title: row.title,
+				// Issue execution transcripts are private to their Sponsor; the Issue carries the public title
+				title: row.issueId ? null : row.title,
 				agentId: row.agentId,
 				agentName: agentName(row.agentId),
 				status: row.status,

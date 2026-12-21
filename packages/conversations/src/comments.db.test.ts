@@ -329,9 +329,20 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Archived",
 		});
-		await conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
-			agentId: "plain",
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
 		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "archived-start",
+			issueId: issue.id,
+			instruction: "Start",
+			agentIds: ["plain"],
+		});
+		await waitFor(
+			() => conversations.get("owner", handed.executions[0].conversationId),
+			(view) => view?.status === "idle" && view.messages.length >= 2,
+		);
 		const comment = await conversations.sendIssueComment(
 			"user",
 			"ada",
@@ -351,23 +362,28 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		expect(page).toMatchObject({
 			conversationId: comment.conversationId,
 			executions: [],
-			comments: [
+		});
+		expect(page.comments).toEqual(
+			expect.arrayContaining([
 				expect.objectContaining({
 					id: comment.id,
 					authorKind: "user",
 					authorId: "ada",
 					text: "before archive",
 				}),
-			],
-		});
+			]),
+		);
 		await expect(
 			conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 				text: "nope",
 			}),
 		).rejects.toMatchObject({ code: "archived" });
 		await expect(
-			conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
-				agentId: "plain",
+			conversations.handoff("user", "owner", workspaceId, {
+				submissionId: "archived-again",
+				issueId: issue.id,
+				instruction: "no",
+				agentIds: ["plain"],
 			}),
 		).rejects.toMatchObject({ code: "archived" });
 		await expect(
@@ -456,13 +472,16 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			issue.id,
 			{ text: "before" },
 		);
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
-		);
+		const first = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "separate-first",
+			issueId: issue.id,
+			instruction: "first agent",
+			agentIds: ["plain"],
+		});
+		const assigned = {
+			conversationId: first.executions[0].conversationId,
+			commentConversationId: first.commentConversationId,
+		};
 		// the comment's conversationId is the shared root; the execution root is a different row
 		expect(assigned.commentConversationId).toBe(comment.conversationId);
 		expect(assigned.conversationId).not.toBe(comment.conversationId);
@@ -481,14 +500,17 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			}),
 		]);
 
-		// assigning another Agent keeps the first execution root and existing comments
-		const reassigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "other" },
-		);
+		// handing to another Agent keeps the first execution root and existing comments
+		const second = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "separate-second",
+			issueId: issue.id,
+			instruction: "second agent",
+			agentIds: ["other"],
+		});
+		const reassigned = {
+			conversationId: second.executions[0].conversationId,
+			commentConversationId: second.commentConversationId,
+		};
 		expect(reassigned.conversationId).not.toBe(assigned.conversationId);
 		expect(reassigned.commentConversationId).toBe(comment.conversationId);
 		page = await conversations.listIssueComments(
@@ -501,9 +523,15 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			"other",
 			"plain",
 		]);
-		expect(page.comments).toEqual([
-			expect.objectContaining({ authorKind: "user", authorId: "ada" }),
-		]);
+		expect(page.comments).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					authorKind: "user",
+					authorId: "ada",
+					text: "before",
+				}),
+			]),
+		);
 		const roots = await db
 			.select({
 				id: schema.conversation.id,
@@ -540,13 +568,19 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 
 		// a non-Member is refused, and so is a non-pickable Agent
 		await expect(
-			conversations.setIssueAgent("user", "ada", workspaceId, issue.id, {
-				agentId: "stranger",
+			conversations.handoff("user", "ada", workspaceId, {
+				submissionId: "stranger",
+				issueId: issue.id,
+				instruction: "no",
+				agentIds: ["stranger"],
 			}),
 		).rejects.toMatchObject({ code: "agent_not_pickable" });
 		await expect(
-			conversations.setIssueAgent("user", "ada", workspaceId, issue.id, {
-				agentId: "retired",
+			conversations.handoff("user", "ada", workspaceId, {
+				submissionId: "retired",
+				issueId: issue.id,
+				instruction: "no",
+				agentIds: ["retired"],
 			}),
 		).rejects.toMatchObject({ code: "agent_not_pickable" });
 	});
@@ -556,20 +590,28 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Work",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
-		);
-
 		const seen: RunHandle[] = [];
 		stopWorker = await conversations.serveRuns(async (run) => {
 			seen.push(run);
 			await run.save(fauxAssistantMessage("reply"));
 			await run.finish();
 		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "wake-on-mention",
+			issueId: issue.id,
+			instruction: "Start",
+			agentIds: ["plain"],
+		});
+		const assigned = {
+			conversationId: handed.executions[0].conversationId,
+			commentConversationId: handed.commentConversationId,
+		};
+		await waitFor(
+			() =>
+				conversations.listIssueComments("user", "ada", workspaceId, issue.id),
+			(p) => p.comments.some((c) => c.authorKind === "agent"),
+		);
+		seen.length = 0;
 		// a comment that does not mention the Agent starts no Run
 		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 			text: "just a comment",
@@ -585,7 +627,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		const page = await waitFor(
 			() =>
 				conversations.listIssueComments("user", "ada", workspaceId, issue.id),
-			(p) => p.comments.some((c) => c.authorKind === "agent"),
+			(p) => p.comments.filter((c) => c.authorKind === "agent").length === 2,
 		);
 		expect(seen).toHaveLength(1);
 		expect(seen[0].conversationId).toBe(assigned.conversationId);
@@ -607,13 +649,6 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Work",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
-		);
 		const root = await conversations.sendIssueComment(
 			"user",
 			"ada",
@@ -636,10 +671,13 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			await run.save(fauxAssistantMessage("done"));
 			await run.finish();
 		});
-		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
-			text: "@plain go",
-			mentions: [{ actorKind: "agent", actorId: "plain" }],
+		const handed = await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "reply-target-running",
+			issueId: issue.id,
+			instruction: "@plain go",
+			agentIds: ["plain"],
 		});
+		const assigned = { conversationId: handed.executions[0].conversationId };
 		await begun;
 		// while the Run goes, the public comment is written once and its target waits in the execution inbox
 		const staged = await conversations.sendIssueComment(
@@ -682,7 +720,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		).toHaveLength(1);
 	}, 15_000);
 
-	it("wakes the Agent with the Issue title when assigning", async () => {
+	it("publishes the handoff instruction and starts its Agent", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Start work",
@@ -693,20 +731,23 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			await run.save(fauxAssistantMessage("on it"));
 			await run.finish();
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain", wake: true },
-		);
-		expect(typeof assigned.runId).toBe("string");
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "start-work",
+			issueId: issue.id,
+			instruction: "Start work",
+			agentIds: ["plain"],
+		});
+		expect(handed.executions).toHaveLength(1);
 		const page = await waitFor(
 			() =>
 				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
 			(p) => p.comments.some((c) => c.authorKind === "agent"),
 		);
-		expect(page.comments.find((c) => c.authorKind === "user")).toMatchObject({
+		expect(
+			page.comments.find(
+				(c) => c.authorKind === "user" && c.text === "Start work",
+			),
+		).toMatchObject({
 			authorKind: "user",
 			authorId: "owner",
 			text: "Start work",
@@ -722,12 +763,20 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 			text: "before",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "revoke-root",
+			issueId: issue.id,
+			instruction: "Work",
+			agentIds: ["plain"],
+		});
+		const assigned = { conversationId: handed.executions[0].conversationId };
+		await waitFor(
+			() => conversations.get("owner", assigned.conversationId),
+			(view) => view?.status === "idle" && view.messages.length >= 2,
 		);
 		expect(await conversations.detachAgent(workspaceId, "plain")).toBe(1);
 		const [row] = await db
@@ -747,7 +796,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			issue.id,
 		);
 		expect(page.executions).toEqual([]);
-		expect(page.comments).toHaveLength(1);
+		expect(page.comments.some((c) => c.text === "before")).toBe(true);
 		expect(await conversations.detachAgent(workspaceId, "plain")).toBe(0);
 	});
 });

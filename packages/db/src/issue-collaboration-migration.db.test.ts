@@ -1201,14 +1201,14 @@ describe.skipIf(!url)(
 					name: "pricing-draft.csv",
 					message_id: null,
 				},
-				{
-					id: w.attachments.chart,
-					conversation_id: w.conversations.done,
-					file_id: w.files.chart,
-					name: "chart.png",
-					message_id: 107,
-				},
 			]);
+			// the tool result's Attachment is not exposed through the shared comment root
+			const leaked = await client.query(
+				`select a.id from attachment a join conversation c on c.id = a.conversation_id
+				 where a.file_id = $1 and c.purpose = 'issue_comments'`,
+				[w.files.chart],
+			);
+			expect(leaked.rows).toEqual([]);
 
 			// the restored execution root carries the Issue's execution transcript, attachment and timer
 			const copied = await client.query(

@@ -311,22 +311,30 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 		expect(delivery?.deliveries).toBe(2);
 	});
 
-	it("does not let an Agent enable a new Agent or wake another through issue_assign_agent", async () => {
+	it("does not let an Agent enable or wake another Agent outside a human handoff", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "No bypass",
 		});
-		await conversations.handoff("user", "owner", workspaceId, {
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const only = await conversations.handoff("user", "owner", workspaceId, {
 			submissionId: "only-plain",
 			issueId: issue.id,
 			instruction: "Start",
 			agentIds: ["plain"],
 		});
+		const plain = only.executions[0].conversationId;
 		await expect(
-			conversations.setIssueAgent("agent", "plain", workspaceId, issue.id, {
-				agentId: "other",
+			conversations.sendIssueAgentMessage(plain, {
+				deliveryKey: "enable-other",
+				kind: "ask",
+				to: "other",
+				body: "wake up",
 			}),
-		).rejects.toMatchObject({ code: "forbidden" });
+		).rejects.toMatchObject({ code: "agent_unavailable" });
 		expect(
 			await db
 				.select({ id: schema.conversation.id })
@@ -342,12 +350,6 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 		});
 		const b = both.executions.find((e) => e.agentId === "other")
 			?.conversationId as string;
-		await expect(
-			conversations.setIssueAgent("agent", "plain", workspaceId, issue.id, {
-				agentId: "other",
-				wake: true,
-			}),
-		).rejects.toMatchObject({ code: "forbidden" });
 		const [otherRow] = await db
 			.select({ id: schema.conversation.id })
 			.from(schema.conversation)
@@ -650,9 +652,7 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			.from(schema.issueAgentMessage)
 			.where(eq(schema.issueAgentMessage.issueId, issue.id));
 		expect(rows.filter((r) => r.status === "delivered")).toHaveLength(8);
-		expect(
-			rows.filter((r) => r.status === "blocked").map((r) => r.blockedReason),
-		).toEqual(["delivery_limit"]);
+		expect(rows.filter((r) => r.status === "blocked")).toEqual([]);
 
 		const deliveries = await db
 			.select({ deliveries: schema.issueHandoff.agentDeliveries })
@@ -675,15 +675,11 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 					.from(schema.issueAgentMessage)
 					.where(eq(schema.issueAgentMessage.issueId, issue.id))
 			).length,
-		).toBe(9);
+		).toBe(8);
 
-		// replaying the blocked key stays blocked
-		const blockedKey = `budget-race-${
-			rows.find((r) => r.deliveryKey === "budget-race-a") &&
-			(rows.find((r) => r.deliveryKey === "budget-race-a")?.status === "blocked"
-				? "a"
-				: "b")
-		}`;
+		// replaying the over-budget key stays refused and writes no blocked comment
+		const blockedKey =
+			settled[0].status === "rejected" ? "budget-race-a" : "budget-race-b";
 		await expect(
 			restarted.sendIssueAgentMessage(a, {
 				deliveryKey: blockedKey,
@@ -693,7 +689,7 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			}),
 		).rejects.toMatchObject({ code: "agent_delivery_limit" });
 
-		// the human sees the blocked attempt and all delivered content stays
+		// all delivered content stays and no extra blocked comment is created
 		const page = await conversations.listIssueComments(
 			"user",
 			"owner",
@@ -713,7 +709,7 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 				(c) =>
 					(c.agentMessage as { status?: string } | null)?.status === "blocked",
 			),
-		).toHaveLength(1);
+		).toHaveLength(0);
 		expect(records.some((c) => c.text === "One?" && c.agentMessage)).toBe(true);
 		expect(records.some((c) => c.text === "One." && c.agentMessage)).toBe(true);
 
@@ -1235,5 +1231,108 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			.from(schema.conversation)
 			.where(eq(schema.conversation.id, otherRoot));
 		expect(sponsorRow.revokedAt).not.toBeNull();
+	});
+
+	it("bounds blocked replies to a stopped asker by the shared delivery budget", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Blocked budget",
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "blocked-budget",
+			issueId: issue.id,
+			instruction: "Talk",
+			agentIds: ["plain", "other"],
+		});
+		const a = handed.executions.find((e) => e.agentId === "plain")
+			?.conversationId as string;
+		const b = handed.executions.find((e) => e.agentId === "other")
+			?.conversationId as string;
+		await waitFor(
+			() =>
+				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
+			(page) =>
+				page.comments.filter((c) => c.authorKind === "agent").length === 2,
+		);
+		const asked = await conversations.sendIssueAgentMessage(a, {
+			deliveryKey: "ask-to-stopped",
+			kind: "ask",
+			to: "other",
+			body: "Question",
+		});
+		await conversations.stopIssueExecution("owner", workspaceId, issue.id, a);
+
+		const codes: string[] = [];
+		for (let i = 0; i < 10; i++) {
+			try {
+				await conversations.sendIssueAgentMessage(b, {
+					deliveryKey: `blocked-reply-${i}`,
+					kind: "reply",
+					requestId: asked.id,
+					body: `Reply ${i}`,
+				});
+				codes.push("ok");
+			} catch (error) {
+				codes.push((error as { code?: string }).code ?? "unknown");
+			}
+		}
+		expect(codes.filter((code) => code === "agent_unavailable")).toHaveLength(
+			7,
+		);
+		expect(
+			codes.filter((code) => code === "agent_delivery_limit"),
+		).toHaveLength(3);
+
+		const rows = await db
+			.select({
+				status: schema.issueAgentMessage.status,
+				blockedReason: schema.issueAgentMessage.blockedReason,
+			})
+			.from(schema.issueAgentMessage)
+			.where(eq(schema.issueAgentMessage.issueId, issue.id));
+		expect(rows.filter((row) => row.status === "delivered")).toHaveLength(1);
+		expect(
+			rows
+				.filter((row) => row.status === "blocked")
+				.map((row) => row.blockedReason),
+		).toEqual(Array(7).fill("target_stopped"));
+		const [handoffRow] = await db
+			.select({ deliveries: schema.issueHandoff.agentDeliveries })
+			.from(schema.issueHandoff)
+			.where(eq(schema.issueHandoff.submissionId, "blocked-budget"));
+		expect(handoffRow.deliveries).toBe(8);
+
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+		);
+		expect(
+			page.comments.filter(
+				(c) =>
+					(c.agentMessage as { status?: string } | null)?.status === "blocked",
+			),
+		).toHaveLength(7);
+
+		// replaying a recorded blocked key returns the same refusal and writes nothing
+		await expect(
+			conversations.sendIssueAgentMessage(b, {
+				deliveryKey: "blocked-reply-0",
+				kind: "reply",
+				requestId: asked.id,
+				body: "Reply 0",
+			}),
+		).rejects.toMatchObject({ code: "agent_unavailable" });
+		expect(
+			await db
+				.select({ id: schema.issueAgentMessage.id })
+				.from(schema.issueAgentMessage)
+				.where(eq(schema.issueAgentMessage.issueId, issue.id)),
+		).toHaveLength(8);
 	});
 });

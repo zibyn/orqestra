@@ -1,5 +1,6 @@
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
+import { Client as PgClient } from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RunHandle, Snapshots } from "./index.ts";
 
@@ -118,13 +119,6 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Deliver something",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
-		);
 		const seenRuns: RunHandle[] = [];
 		stopWorker = await conversations.serveRuns(async (run) => {
 			seenRuns.push(run);
@@ -161,10 +155,16 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			await run.finish();
 		});
 
-		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
-			text: "@plain deliver it",
-			mentions: [{ actorKind: "agent", actorId: "plain" }],
+		const handed = await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "deliver-something",
+			issueId: issue.id,
+			instruction: "@plain deliver it",
+			agentIds: ["plain"],
 		});
+		const assigned = {
+			conversationId: handed.executions[0].conversationId,
+			commentConversationId: handed.commentConversationId,
+		};
 		await waitFor(
 			() =>
 				conversations.listIssueComments(
@@ -283,13 +283,6 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Pick a tier",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
-		);
 		const seen: { replyToId: number | null; text: string }[] = [];
 		stopWorker = await conversations.serveRuns(async (run) => {
 			const last = run.transcript.messages.at(-1);
@@ -331,10 +324,16 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			}
 		});
 
-		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
-			text: "@plain which tier?",
-			mentions: [{ actorKind: "agent", actorId: "plain" }],
+		const handed = await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "pick-tier",
+			issueId: issue.id,
+			instruction: "@plain which tier?",
+			agentIds: ["plain"],
 		});
+		const assigned = {
+			conversationId: handed.executions[0].conversationId,
+			commentConversationId: handed.commentConversationId,
+		};
 		const waiting = await waitFor(
 			() =>
 				conversations.listIssueComments(
@@ -413,10 +412,13 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			}),
 		).rejects.toMatchObject({ code: "not_executable" });
 		// ordinary comment still writes only the shared stream and starts nothing
-		await conversations.send("owner", {
-			conversationId: assigned.commentConversationId,
-			text: "just a note",
-		});
+		await conversations.sendIssueComment(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ text: "just a note" },
+		);
 		expect(seen).toHaveLength(2);
 	}, 15_000);
 
@@ -425,13 +427,6 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Retry the question",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
-		);
 		let calls = 0;
 		const questions = ["First question?", "Second question?"];
 		stopWorker = await conversations.serveRuns(async (run) => {
@@ -452,10 +447,13 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			await run.finish(undefined, { question: true });
 		});
 
-		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
-			text: "@plain ask",
-			mentions: [{ actorKind: "agent", actorId: "plain" }],
+		const handed = await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "retry-question",
+			issueId: issue.id,
+			instruction: "@plain ask",
+			agentIds: ["plain"],
 		});
+		const assigned = { conversationId: handed.executions[0].conversationId };
 		const first = await waitFor(
 			() =>
 				conversations.listIssueComments(
@@ -522,31 +520,30 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			await run.save(fauxAssistantMessage("on it"));
 			await run.finish();
 		});
+		const input = {
+			submissionId: "start-once",
+			issueId: issue.id,
+			instruction: "Start once",
+			agentIds: ["plain"],
+		};
 		const [first, second] = await Promise.all([
-			conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
-				agentId: "plain",
-				wake: true,
-			}),
-			conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
-				agentId: "plain",
-				wake: true,
-			}),
+			conversations.handoff("user", "owner", workspaceId, input),
+			conversations.handoff("user", "owner", workspaceId, input),
 		]);
-		expect(second.conversationId).toBe(first.conversationId);
-		expect(second.commentConversationId).toBe(first.commentConversationId);
+		expect(second).toEqual(first);
+		const conversationId = first.executions[0].conversationId;
 		await waitFor(
-			() => conversations.get("owner", first.conversationId),
+			() => conversations.get("owner", conversationId),
 			(v) => v?.status === "idle" && v.messages.length >= 2,
 		);
 		// a retry after the Run finished still adds neither a root nor another public instruction
-		const retried = await conversations.setIssueAgent(
+		const retried = await conversations.handoff(
 			"user",
 			"owner",
 			workspaceId,
-			issue.id,
-			{ agentId: "plain", wake: true },
+			input,
 		);
-		expect(retried.conversationId).toBe(first.conversationId);
+		expect(retried).toEqual(first);
 		const page = await conversations.listIssueComments(
 			"user",
 			"owner",
@@ -610,16 +607,28 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Recover",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
+		const runs: string[] = [];
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs.push(run.conversationId);
+			await run.save(
+				fauxAssistantMessage(runs.length === 1 ? "initial" : "recovered"),
+			);
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "recover-initial",
+			issueId: issue.id,
+			instruction: "first",
+			agentIds: ["plain"],
+		});
+		const conversationId = handed.executions[0].conversationId;
+		await waitFor(
+			() => conversations.get("owner", conversationId),
+			(v) => v?.status === "idle" && v.messages.length >= 2,
 		);
 		// the durable state a crash between the commit and the enqueue leaves behind
 		await db.insert(schema.inbox).values({
-			conversationId: assigned.conversationId,
+			conversationId,
 			message: {
 				role: "user",
 				content: "recover me",
@@ -634,19 +643,16 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			thinkingLevel: "off",
 			wake: true,
 		});
-		stopWorker = await conversations.serveRuns(async (run) => {
-			await run.save(fauxAssistantMessage("recovered"));
-			await run.finish();
-		});
 		await conversations.requeue();
 		const page = await waitFor(
 			() =>
 				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
-			(p) => p.comments.some((c) => c.authorKind === "agent"),
+			(p) => p.comments.some((c) => c.text === "recovered"),
 		);
-		expect(page.comments.find((c) => c.authorKind === "agent")?.text).toBe(
-			"recovered",
+		expect(page.comments.find((c) => c.text === "recovered")?.authorKind).toBe(
+			"agent",
 		);
+		expect(runs).toHaveLength(2);
 	}, 15_000);
 
 	it("invalidates execution roots for good on Agent removal, Sponsor revocation and archive", async () => {
@@ -664,12 +670,20 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Revocable",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "revocable-initial",
+			issueId: issue.id,
+			instruction: "Work",
+			agentIds: ["plain"],
+		});
+		const assigned = { conversationId: handed.executions[0].conversationId };
+		await waitFor(
+			() => conversations.get("owner", assigned.conversationId),
+			(v) => v?.status === "idle" && v.messages.length >= 2,
 		);
 		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 			text: "history stays",
@@ -710,14 +724,15 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 				.from(schema.inbox)
 				.where(eq(schema.inbox.conversationId, assigned.conversationId)),
 		).toEqual([]);
-		const revived = await conversations.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
+		const revived = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "revocable-revived",
+			issueId: issue.id,
+			instruction: "Again",
+			agentIds: ["plain"],
+		});
+		expect(revived.executions[0].conversationId).not.toBe(
+			assigned.conversationId,
 		);
-		expect(revived.conversationId).not.toBe(assigned.conversationId);
 		const old = await db
 			.select({ revokedAt: schema.conversation.revokedAt })
 			.from(schema.conversation)
@@ -728,12 +743,23 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const sponsoredIssue = await createIssue("user", "owner", workspaceId, {
 			title: "Sponsored",
 		});
-		const sponsored = await conversations.setIssueAgent(
+		const sponsoredHandoff = await conversations.handoff(
 			"user",
 			"owner",
 			workspaceId,
-			sponsoredIssue.id,
-			{ agentId: "other" },
+			{
+				submissionId: "sponsored",
+				issueId: sponsoredIssue.id,
+				instruction: "Work",
+				agentIds: ["other"],
+			},
+		);
+		const sponsored = {
+			conversationId: sponsoredHandoff.executions[0].conversationId,
+		};
+		await waitFor(
+			() => conversations.get("bob", sponsored.conversationId),
+			(v) => v?.status === "idle" && v.messages.length >= 2,
 		);
 		await updateMemberRole("owner", workspaceId, {
 			actorKind: "user",
@@ -775,12 +801,23 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const archiveIssue = await createIssue("user", "owner", workspaceId, {
 			title: "Archive",
 		});
-		const archived = await conversations.setIssueAgent(
+		const archivedHandoff = await conversations.handoff(
 			"user",
 			"owner",
 			workspaceId,
-			archiveIssue.id,
-			{ agentId: "plain" },
+			{
+				submissionId: "archive-root",
+				issueId: archiveIssue.id,
+				instruction: "Work",
+				agentIds: ["plain"],
+			},
+		);
+		const archived = {
+			conversationId: archivedHandoff.executions[0].conversationId,
+		};
+		await waitFor(
+			() => conversations.get("owner", archived.conversationId),
+			(v) => v?.status === "idle" && v.messages.length >= 2,
 		);
 		await archiveWorkspace("owner", workspaceId);
 		expect(
@@ -816,12 +853,10 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Stream safely",
 		});
-		const assigned = await conversations.setIssueAgent(
-			"user",
+		const sharedId = await conversations.ensureIssueConversation(
 			"owner",
 			workspaceId,
 			issue.id,
-			{ agentId: "plain" },
 		);
 		stopWorker = await conversations.serveRuns(async (run) => {
 			await run.stream({
@@ -842,7 +877,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const aborted = new AbortController();
 		const sse = await conversations.subscribe(
 			"viewer",
-			assigned.commentConversationId,
+			sharedId,
 			aborted.signal,
 		);
 		if (!sse) throw new Error("expected the shared comment stream");
@@ -858,9 +893,11 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 				}
 			} catch {}
 		})();
-		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
-			text: "@plain stream",
-			mentions: [{ actorKind: "agent", actorId: "plain" }],
+		await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "stream-safely",
+			issueId: issue.id,
+			instruction: "@plain stream",
+			agentIds: ["plain"],
 		});
 		await waitFor(
 			() =>
@@ -882,5 +919,575 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		expect(text).toContain('"type":"end"');
 		expect(text).not.toContain("SECRET_THINKING");
 		expect(text).not.toContain("SECRET_DELTA");
+	}, 15_000);
+
+	it("refuses generic conversation deletion for Issue shared and execution roots", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Delete roots",
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("kept"));
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "delete-roots",
+			issueId: issue.id,
+			instruction: "Keep history",
+			agentIds: ["plain"],
+		});
+		const executionId = handed.executions[0].conversationId;
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(page) => page.comments.some((c) => c.text === "kept"),
+		);
+
+		await expect(
+			conversations.delete("owner", handed.commentConversationId),
+		).rejects.toMatchObject({ code: "forbidden" });
+		await expect(
+			conversations.delete("owner", executionId),
+		).rejects.toMatchObject({ code: "forbidden" });
+
+		const page = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			workspaceId,
+			issue.id,
+		);
+		expect(page.conversationId).toBe(handed.commentConversationId);
+		expect(page.comments.map((c) => c.text)).toEqual(
+			expect.arrayContaining(["Keep history", "kept"]),
+		);
+		expect(page.executions.map((e) => e.conversationId)).toEqual([executionId]);
+	}, 15_000);
+
+	it("refuses generic message sends to Issue shared and execution roots", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Generic send",
+		});
+		let calls = 0;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			if (calls++ === 0) {
+				await run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: "call-ask",
+								name: "ask_user",
+								arguments: { question: "Still pending?" },
+							},
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+				await run.finish(undefined, { question: true });
+				return;
+			}
+			await run.save(fauxAssistantMessage("answered"));
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "generic-send",
+			issueId: issue.id,
+			instruction: "Ask",
+			agentIds: ["plain"],
+		});
+		const executionId = handed.executions[0].conversationId;
+		const waiting = await waitFor(
+			() =>
+				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
+			(page) =>
+				page.executions.some((e) => e.awaitingReply) &&
+				page.questions.some((q) => q.status === "pending"),
+		);
+		const question = waiting.questions.find((q) => q.status === "pending");
+		if (!question) throw new Error("question missing");
+
+		await expect(
+			conversations.send("owner", {
+				conversationId: executionId,
+				text: "bypass",
+			}),
+		).rejects.toMatchObject({ code: "not_executable" });
+		await expect(
+			conversations.send("owner", {
+				conversationId: handed.commentConversationId,
+				text: "bypass shared",
+			}),
+		).rejects.toMatchObject({ code: "not_executable" });
+
+		const after = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+		);
+		expect(after.executions[0]?.awaitingReply).toBe(true);
+		expect(after.questions.find((q) => q.id === question.id)?.status).toBe(
+			"pending",
+		);
+		// the Question stays answerable after the refused generic sends
+		await conversations.answerIssueQuestion(
+			"owner",
+			workspaceId,
+			issue.id,
+			question.id,
+			{ text: "Yes" },
+		);
+		await waitFor(
+			() =>
+				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
+			(page) => page.comments.some((c) => c.text === "answered"),
+		);
+	}, 15_000);
+
+	it("never opens an Attachment of a hidden message through the shared comment root", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Hidden attachment",
+		});
+		const sharedId = await conversations.ensureIssueConversation(
+			"owner",
+			workspaceId,
+			issue.id,
+		);
+		const hiddenName = await conversations.upload(
+			"ada",
+			sharedId,
+			"chart.png",
+			stream("hidden bytes"),
+		);
+		const [hidden] = await db
+			.insert(schema.message)
+			.values({
+				conversationId: sharedId,
+				message: {
+					role: "toolResult",
+					toolCallId: "call-hidden",
+					toolName: "attach",
+					content: [{ type: "text", text: "Attached chart.png" }],
+					isError: false,
+					timestamp: Date.now(),
+				},
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+		await db
+			.update(schema.attachment)
+			.set({ messageId: hidden.id })
+			.where(
+				and(
+					eq(schema.attachment.conversationId, sharedId),
+					eq(schema.attachment.name, hiddenName?.name as string),
+				),
+			);
+		expect(
+			await conversations.openFile(
+				"viewer",
+				sharedId,
+				hiddenName?.name as string,
+			),
+		).toEqual({ error: "not_found" });
+
+		const publicName = await conversations.upload(
+			"ada",
+			sharedId,
+			"public.txt",
+			stream("public bytes"),
+		);
+		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
+			text: "here",
+			attachments: [publicName?.name as string],
+		});
+		expect(
+			await conversations.openFile("viewer", sharedId, "public.txt"),
+		).toMatchObject({ file: { name: "public.txt" } });
+	}, 15_000);
+
+	it("does not publish an aborted partial reply as a comment or Question", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Aborted reply",
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(
+				fauxAssistantMessage(
+					[
+						{ type: "text", text: "partial reply" },
+						{
+							type: "toolCall",
+							id: "call-ask",
+							name: "ask_user",
+							arguments: { question: "Half question?" },
+						},
+					],
+					{ stopReason: "aborted" },
+				),
+			);
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "aborted-reply",
+			issueId: issue.id,
+			instruction: "Start",
+			agentIds: ["plain"],
+		});
+		const executionId = handed.executions[0].conversationId;
+		await waitFor(
+			() => conversations.get("owner", executionId),
+			(view) =>
+				view?.status === "idle" &&
+				view.messages.some(
+					(m) =>
+						m.message.role === "assistant" &&
+						JSON.stringify(m.message).includes("partial reply"),
+				),
+		);
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+		);
+		expect(page.comments.filter((c) => c.authorKind === "agent")).toEqual([]);
+		expect(page.questions).toEqual([]);
+		expect(page.executions[0]?.awaitingReply).toBe(false);
+	}, 15_000);
+
+	it("does not publish a completed reply saved after its root was stopped", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Late reply",
+		});
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let started!: () => void;
+		const begun = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			started();
+			await gate;
+			await run.save(
+				fauxAssistantMessage(
+					[
+						{ type: "text", text: "late completed" },
+						{
+							type: "toolCall",
+							id: "call-late-ask",
+							name: "ask_user",
+							arguments: { question: "Late question?" },
+						},
+					],
+					{ stopReason: "toolUse" },
+				),
+			);
+			await run.finish().catch(() => {});
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "late-reply",
+			issueId: issue.id,
+			instruction: "Start",
+			agentIds: ["plain"],
+		});
+		const executionId = handed.executions[0].conversationId;
+		await begun;
+		await conversations.stop("owner", executionId);
+		release();
+		await waitFor(
+			() => conversations.get("owner", executionId),
+			(view) =>
+				view?.status !== "running" &&
+				!!view?.messages.some(
+					(m) =>
+						m.message.role === "assistant" &&
+						JSON.stringify(m.message).includes("late completed"),
+				),
+		);
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+		);
+		expect(page.comments.filter((c) => c.authorKind === "agent")).toEqual([]);
+		expect(page.questions).toEqual([]);
+	}, 15_000);
+
+	it("does not publish a completed reply saved after its Workspace was archived", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Archived late reply",
+		});
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let started!: () => void;
+		const begun = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			started();
+			await gate;
+			await run.save(fauxAssistantMessage("archived late"));
+			await run.finish().catch(() => {});
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "archived-late-reply",
+			issueId: issue.id,
+			instruction: "Start",
+			agentIds: ["plain"],
+		});
+		const executionId = handed.executions[0].conversationId;
+		await begun;
+		await archiveWorkspace("owner", workspaceId);
+		release();
+		await waitFor(
+			() => conversations.get("owner", executionId),
+			(view) =>
+				!!view?.messages.some(
+					(m) =>
+						m.message.role === "assistant" &&
+						JSON.stringify(m.message).includes("archived late"),
+				),
+		);
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+		);
+		expect(page.comments.filter((c) => c.authorKind === "agent")).toEqual([]);
+	}, 15_000);
+
+	it("does not publish a completed reply saved after its Issue was closed", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Closed late reply",
+		});
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let started!: () => void;
+		const begun = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			started();
+			await gate;
+			await run.save(fauxAssistantMessage("closed late"));
+			await run.finish().catch(() => {});
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "closed-late-reply",
+			issueId: issue.id,
+			instruction: "Start",
+			agentIds: ["plain"],
+		});
+		const executionId = handed.executions[0].conversationId;
+		await begun;
+		await db
+			.update(schema.issue)
+			.set({ status: "closed" })
+			.where(eq(schema.issue.id, issue.id));
+		release();
+		await waitFor(
+			() => conversations.get("owner", executionId),
+			(view) =>
+				!!view?.messages.some(
+					(m) =>
+						m.message.role === "assistant" &&
+						JSON.stringify(m.message).includes("closed late"),
+				),
+		);
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+		);
+		expect(page.comments.filter((c) => c.authorKind === "agent")).toEqual([]);
+	}, 15_000);
+
+	it("includes a public Question body in the comment text", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Question text",
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(
+				fauxAssistantMessage(
+					[
+						{ type: "text", text: "I need one decision." },
+						{
+							type: "toolCall",
+							id: "call-ask",
+							name: "ask_user",
+							arguments: {
+								question: "Which tier should we charge?",
+								suggestions: ["Starter", "Team"],
+							},
+						},
+					],
+					{ stopReason: "toolUse" },
+				),
+			);
+			await run.finish(undefined, { question: true });
+		});
+		await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "question-text",
+			issueId: issue.id,
+			instruction: "Ask",
+			agentIds: ["plain"],
+		});
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(value) => value.comments.some((c) => c.authorKind === "agent"),
+		);
+		const question = page.comments.find((c) => c.authorKind === "agent");
+		expect(question?.text).toContain("I need one decision.");
+		expect(question?.text).toContain("Which tier should we charge?");
+		expect(JSON.stringify(question?.message)).toContain("ask_user");
+	}, 15_000);
+
+	it("renames concurrent same-name Attachments published to the shared comment root", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Concurrent attachments",
+		});
+		let arrived = 0;
+		let bothArrived!: () => void;
+		const both = new Promise<void>((resolve) => {
+			bothArrived = resolve;
+		});
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let settled = 0;
+		let allSettled!: () => void;
+		const handlersDone = new Promise<void>((resolve) => {
+			allSettled = resolve;
+		});
+		const errors: unknown[] = [];
+		stopWorker = await conversations.serveRuns(async (run) => {
+			arrived++;
+			if (arrived === 2) bothArrived();
+			await gate;
+			try {
+				const attached = await run.attach("report.txt", stream("report"));
+				await run.save({
+					role: "toolResult",
+					toolCallId: "call-attach",
+					toolName: "attach",
+					content: [{ type: "text", text: "Attached report.txt" }],
+					details: {
+						attachment: {
+							path: `/workspace/uploads/${run.conversationId}/report.txt`,
+							...attached,
+						},
+					},
+					isError: false,
+					timestamp: Date.now(),
+				});
+				await run.save(
+					fauxAssistantMessage(`reply ${run.agentMember?.id ?? ""}`),
+				);
+				await run.finish();
+			} catch (error) {
+				errors.push(error);
+				throw error;
+			} finally {
+				settled++;
+				if (settled === 2) allSettled();
+			}
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "concurrent-attachments",
+			issueId: issue.id,
+			instruction: "Both attach",
+			agentIds: ["plain", "other"],
+		});
+		await both;
+		const client = new PgClient({ connectionString: process.env.DATABASE_URL });
+		const observer = new PgClient({
+			connectionString: process.env.DATABASE_URL,
+		});
+		await client.connect();
+		await observer.connect();
+		try {
+			await client.query("begin");
+			const seedId = crypto.randomUUID();
+			await client.query(
+				`insert into library_file (id, user_id, workspace_id, name, size, key, origin, scope)
+				 values ($1, 'owner', $2, 'report.txt', 6, $3, 'agent', 'library')`,
+				[seedId, workspaceId, `files/${seedId}`],
+			);
+			await client.query(
+				`insert into attachment (conversation_id, file_id, name, message_id)
+				 values ($1, $2, 'report.txt', null)`,
+				[handed.commentConversationId, seedId],
+			);
+			release();
+			const until = Date.now() + 5000;
+			let waiting = 0;
+			while (Date.now() < until) {
+				const rows = await observer.query<{ n: number }>(
+					`select count(*)::int as n from pg_stat_activity
+					 where datname = current_database() and state = 'active'
+					   and wait_event_type = 'Lock' and pid <> pg_backend_pid()`,
+				);
+				waiting = rows.rows[0]?.n ?? 0;
+				if (waiting >= 2) break;
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			expect(waiting).toBeGreaterThanOrEqual(2);
+			await client.query("commit");
+			await Promise.race([
+				handlersDone,
+				new Promise((_, reject) =>
+					setTimeout(() => reject(new Error("handlers timed out")), 5000),
+				),
+			]);
+		} finally {
+			await client.end().catch(() => {});
+			await observer.end().catch(() => {});
+		}
+		expect(errors).toEqual([]);
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+		);
+		const agentComments = page.comments.filter((c) => c.authorKind === "agent");
+		expect(agentComments.map((c) => c.text).sort()).toEqual([
+			"reply other",
+			"reply plain",
+		]);
+		const names = agentComments
+			.flatMap((c) => c.attachments.map((a) => a.name))
+			.sort();
+		expect(names).toEqual(["report (1).txt", "report (2).txt"]);
 	}, 15_000);
 });

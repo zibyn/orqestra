@@ -339,10 +339,14 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			"pending",
 		);
 
-		// a direct message that moves the execution on makes the old Question stale
-		await conversations.send("owner", {
-			conversationId: first.executionId,
-			text: "moving on",
+		// a new handoff that moves the execution on makes the old Question stale
+		await stopWorker?.();
+		stopWorker = undefined;
+		await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "moving-on",
+			issueId: first.issue.id,
+			instruction: "moving on",
+			agentIds: ["plain"],
 		});
 		await expect(
 			conversations.answerIssueQuestion(
@@ -353,6 +357,12 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 				{ text: "First answer" },
 			),
 		).rejects.toMatchObject({ code: "question_stale" });
+		await conversations.stopIssueExecution(
+			"owner",
+			workspaceId,
+			first.issue.id,
+			first.executionId,
+		);
 
 		// stopping a waiting execution withdraws its Question
 		const second = await askOne(workspaceId, "Second", seen);

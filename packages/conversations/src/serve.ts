@@ -101,7 +101,7 @@ import { ensureSandbox } from "./sandbox.ts";
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
-	messageText,
+	publicMessageText,
 } from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { spendingLimitStatus } from "./spending.ts";
@@ -726,7 +726,7 @@ function deliverySubmission(call: Record<string, unknown>):
 function publicAssistantMessage(
 	m: Extract<Message, { role: "assistant" }>,
 ): PublicAssistant | undefined {
-	if (m.stopReason === "error") return undefined;
+	if (m.stopReason === "error" || m.stopReason === "aborted") return undefined;
 	const content =
 		typeof m.content === "string"
 			? [{ type: "text" as const, text: m.content }]
@@ -857,7 +857,9 @@ async function publishAssistantToComments(
 				eq(conversation.purpose, "issue_comments"),
 			),
 		)
-		.limit(1);
+		.limit(1)
+		// serialize publication so concurrent Agents pick distinct Attachment names
+		.for("update");
 	if (!shared) return undefined;
 	if (assistant.delivery) {
 		const [prior] = await tx
@@ -1234,7 +1236,7 @@ async function open(
 				id: row.id,
 				authorKind: row.authorKind as "user" | "agent",
 				authorId: row.authorId as string,
-				text: messageText(row.message as Message),
+				text: publicMessageText(row.message as Message),
 				replyToId: row.replyToId,
 				sourceConversationId: row.sourceConversationId,
 				createdAt: row.createdAt,
@@ -1369,6 +1371,47 @@ async function open(
 		},
 		async save(m) {
 			const published = await db.transaction(async (tx) => {
+				let publish =
+					conv.purpose === "issue_execution" && !sub && m.role === "assistant";
+				if (publish && conv.issueId && conv.workspaceId && conv.agentId) {
+					// serialize publication with closing/reopening, Stop and revocation, then decide from the locked root
+					await tx.execute(
+						sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${conv.issueId}`}, 0))`,
+					);
+					await lockRoot(tx, conversationId);
+					const [root] = await tx
+						.select({
+							id: conversation.id,
+							purpose: conversation.purpose,
+							workspaceId: conversation.workspaceId,
+							issueId: conversation.issueId,
+							agentId: conversation.agentId,
+							parentId: conversation.parentId,
+							rootId: conversation.rootId,
+							revokedAt: conversation.revokedAt,
+							stoppedAt: conversation.stoppedAt,
+							humanEnabled: conversation.humanEnabled,
+						})
+						.from(conversation)
+						.where(eq(conversation.id, conv.rootId));
+					const allowed = root
+						? await executionAllowed(tx, root)
+						: { allowed: false };
+					const [issueRow] = root?.issueId
+						? await tx
+								.select({ status: issue.status })
+								.from(issue)
+								.where(eq(issue.id, root.issueId))
+						: [];
+					publish =
+						!!root &&
+						root.purpose === "issue_execution" &&
+						!root.stoppedAt &&
+						!root.revokedAt &&
+						root.humanEnabled &&
+						allowed.allowed &&
+						issueRow?.status === "open";
+				}
 				const [row] = await tx
 					.insert(message)
 					.values({
@@ -1403,11 +1446,7 @@ async function open(
 								isNull(attachment.messageId),
 							),
 						);
-				if (
-					conv.purpose === "issue_execution" &&
-					!sub &&
-					m.role === "assistant"
-				)
+				if (publish)
 					return publishAssistantToComments(
 						tx,
 						conv,

@@ -161,6 +161,12 @@ BEGIN
 		WHERE a.conversation_id = rec.old_id AND a.reason IN ('question', 'run_failed');
 	END LOOP;
 END $$;--> statement-breakpoint
+DELETE FROM attachment a
+USING message m, conversation c
+WHERE a.message_id = m.id
+	AND a.conversation_id = c.id
+	AND m.author_kind IS NULL
+	AND c.purpose = 'issue_comments';--> statement-breakpoint
 UPDATE message m
 SET source_conversation_id = cm.exec_id, source_message_id = cm.new_message_id
 FROM message_copy_map cm, conversation exec

@@ -35,6 +35,27 @@ export const messageText = (message: Message) =>
 		? message.content
 		: message.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 
+/** A public comment's text: the message text plus the body of any `ask_user` Question it asks. */
+export function publicMessageText(message: Message): string {
+	const text = messageText(message);
+	if (typeof message.content === "string") return text;
+	let question: string | undefined;
+	for (const part of message.content as unknown[]) {
+		if (!part || typeof part !== "object") continue;
+		const call = part as {
+			type?: unknown;
+			name?: unknown;
+			arguments?: unknown;
+		};
+		if (call.type !== "toolCall" || call.name !== "ask_user") continue;
+		const args = (call.arguments ?? {}) as { question?: unknown };
+		if (typeof args.question === "string" && args.question.trim())
+			question = args.question.trim();
+	}
+	if (!question) return text;
+	return text.trim() ? `${text}\n${question}` : question;
+}
+
 /** A targeted Agent-to-Agent message inside an Issue, as its public expandable record carries it. */
 export type AgentMessageMetadata = {
 	id: string;

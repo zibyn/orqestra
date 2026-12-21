@@ -543,6 +543,17 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 			[byEd]: true,
 		});
 
+		// every canStop=true Member may actually Stop: the Owner may stop another Sponsor's execution
+		expect(
+			(await callAda("POST", `/api/conversations/${byEd}/stop`)).status,
+		).toBe(200);
+		expect(
+			(await app(ed)("POST", `/api/conversations/${byAda}/stop`)).status,
+		).toBe(404);
+		expect(
+			(await callAda("POST", `/api/conversations/${byAda}/stop`)).status,
+		).toBe(200);
+
 		const archived = await callAda(
 			"POST",
 			`/api/workspaces/${workspaceId}/archive`,
