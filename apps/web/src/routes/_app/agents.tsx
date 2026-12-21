@@ -40,6 +40,7 @@ import {
 	type AgentMember,
 	type AgentRun,
 	type AgentRunStatus,
+	agentRunHash,
 	agentRunStatuses,
 	agentRunStatusLabels,
 	agentRunTitle,
@@ -591,7 +592,7 @@ function AgentRunRow({ run, locale }: { run: AgentRun; locale: string }) {
 					<Link
 						to="/workspaces/$workspaceId/issues/$issueId"
 						params={{ workspaceId: run.workspaceId, issueId: run.issueId }}
-						hash={run.status === "waiting" ? "issue-question" : undefined}
+						hash={agentRunHash(run)}
 						className={linkClass}
 					>
 						{body}

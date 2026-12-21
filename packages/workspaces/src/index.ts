@@ -39,8 +39,16 @@ export {
 } from "./agent-config.ts";
 export type { WorkspaceAgentMember } from "./agent-members.ts";
 export { listAgentMembers } from "./agent-members.ts";
+export type {
+	ListWorkQuery,
+	WorkCategory,
+	WorkItem,
+	WorkKind,
+	WorkPage,
+} from "./attention.ts";
 export {
 	listAttention,
+	listWork,
 	markAllAttentionRead,
 	markAttentionRead,
 	recordAgentAttention,

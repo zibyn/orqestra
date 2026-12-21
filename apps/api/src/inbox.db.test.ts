@@ -652,4 +652,86 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			sponsored: 0,
 		});
 	});
+
+	it("serves the shared Work query, scoped and permission-checked, and hides a removed Member's work and detail", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const call = app(ada);
+		const workspaceId = await createWorkspace(call, "Workbench");
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Draft for Bob",
+			})
+		).body.issue.id as string;
+		await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues/${issueId}/participants`,
+			{ actorKind: "user", actorId: "bob" },
+		);
+
+		const work = await app(bob)("GET", "/api/work");
+		expect(work.status).toBe(200);
+		expect(work.body.items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "draft",
+					id: issueId,
+					workspaceId,
+					issueId,
+					issueTitle: "Draft for Bob",
+				}),
+				expect.objectContaining({
+					kind: "assigned",
+					issueId,
+					workspaceId,
+				}),
+			]),
+		);
+		const needsMe = await app(bob)("GET", "/api/work?category=needs_me");
+		expect(
+			(needsMe.body.items as { kind: string }[]).every((item) =>
+				["draft", "assigned"].includes(item.kind),
+			),
+		).toBe(true);
+		const home = await app(bob)(
+			"GET",
+			`/api/work?scope=workspace&workspaceId=${workspaceId}`,
+		);
+		expect(home.status).toBe(200);
+		expect(home.body.items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: "draft", issueId }),
+			]),
+		);
+		// a non-Member cannot open another Workspace's scope
+		expect(
+			(
+				await app(cara)(
+					"GET",
+					`/api/work?scope=workspace&workspaceId=${workspaceId}`,
+				)
+			).status,
+		).toBe(404);
+
+		expect(
+			(await call("DELETE", `/api/workspaces/${workspaceId}/members/user/bob`))
+				.status,
+		).toBe(200);
+		expect((await app(bob)("GET", "/api/work")).body.items).toEqual([]);
+		expect((await app(bob)("GET", "/api/inbox")).body.items).toEqual([]);
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(404);
+	});
 });

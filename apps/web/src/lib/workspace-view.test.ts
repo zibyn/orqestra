@@ -159,6 +159,7 @@ describe("filterIssues", () => {
 			participants: [participant("user", "user-1")],
 		}),
 		issue("b", {
+			number: 2,
 			title: "Add board",
 			status: "closed",
 			participants: [participant("agent", "agent-1")],
@@ -181,6 +182,9 @@ describe("filterIssues", () => {
 		expect(matching({ person: "my-agents" })).toEqual(["b"]);
 		expect(matching({ q: "CRASH" })).toEqual(["a", "c"]);
 		expect(matching({ q: "save", statuses: "closed" })).toEqual(["c"]);
+		expect(matching({ q: "#2" })).toEqual(["b"]);
+		expect(matching({ q: "2" })).toEqual(["b"]);
+		expect(matching({ q: "BOARD" })).toEqual(["b"]);
 		expect(matching({ person: "all" })).toEqual(["a", "b", "c"]);
 	});
 });

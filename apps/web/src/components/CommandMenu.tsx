@@ -273,7 +273,9 @@ function CommandMenu({
 			keywords: action.keywords,
 			run: () => {
 				close();
-				void navigate({ to: action.route });
+				if (action.route === "/")
+					void navigate({ to: "/", search: action.search });
+				else void navigate({ to: action.route });
 			},
 		}),
 	);

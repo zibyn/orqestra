@@ -1,6 +1,5 @@
-/** The Inbox and My Work shapes, and the error texts of Members. */
+/** The Work query's Inbox shapes, and the error texts of Members. */
 
-import type { IssueListSummary } from "#/lib/issues";
 import type { ActorKind } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
@@ -12,83 +11,99 @@ export type AttentionReason =
 	| "delivery"
 	| "run_failed";
 
-/** One row of the User's Inbox: what happened, where, and whether it was read. */
-export type AttentionItem = {
+/** One kind of actionable work the API's shared Work query returns. */
+export type WorkKind =
+	| "question"
+	| "run_failed"
+	| "delivery"
+	| "execution"
+	| "mention"
+	| "reply"
+	| "assigned"
+	| "draft";
+
+/** The Workbench sections: waiting on a person, running, or recently delivered. */
+export type WorkCategory = "needs_me" | "in_progress" | "delivery";
+
+export type WorkItem = {
 	id: string;
-	workspaceId: string | null;
-	reason: AttentionReason;
-	subjectKind: "issue" | "message";
-	subjectId: string;
-	conversationId: string | null;
-	messageId: number | null;
-	/** The Issue the Conversation comments on; null when it is not an Issue comment feed. */
-	issueId: string | null;
-	workspaceName: string | null;
-	issueNumber: number | null;
-	issueTitle: string | null;
-	conversationTitle: string | null;
-	actorKind: ActorKind | "system";
-	actorId: string;
-	actorName: string | null;
-	readAt: Date | string | null;
-	createdAt: Date | string;
-};
-
-export type InboxGroup = "priority" | "other";
-
-const priorityReasons = new Set<AttentionReason>([
-	"question",
-	"delivery",
-	"run_failed",
-	"assigned",
-	"mention",
-]);
-
-/** Unread Attention that needs action is Priority; replies and read rows are Other. */
-export const inboxGroupOf = (
-	item: Pick<AttentionItem, "reason" | "readAt">,
-): InboxGroup =>
-	!item.readAt && priorityReasons.has(item.reason) ? "priority" : "other";
-
-/** The loaded Attention rows in one group, keeping the newest-first order. */
-export const filterInbox = (items: AttentionItem[], group: InboxGroup) =>
-	items.filter((item) => inboxGroupOf(item) === group);
-
-/** The tabs My Work splits its Issues into. */
-export type MyWorkTab = "participating" | "created" | "sponsored";
-
-/** How many Issues the User has in each My Work tab, across every page. */
-export type MyWorkCounts = Record<MyWorkTab, number>;
-
-export const myWorkTabs = [
-	{ value: "participating", label: m.my_work_tab_participating },
-	{ value: "created", label: m.my_work_tab_created },
-	{ value: "sponsored", label: m.my_work_tab_sponsored },
-] as const;
-
-/** Whether a search value is a My Work tab. */
-export const isMyWorkTab = (value: unknown): value is MyWorkTab =>
-	typeof value === "string" && myWorkTabs.some((tab) => tab.value === value);
-
-/** A My Work Issue: the API's Issue summary plus its Workspace and the roles that put it there. */
-export type MyWorkIssue = IssueListSummary & {
-	kind: "issue";
+	kind: WorkKind;
+	categories: WorkCategory[];
+	workspaceId: string;
 	workspaceName: string;
-	roles: MyWorkTab[];
+	workspaceState: "active" | "archived";
+	issueId: string;
+	issueNumber: number;
+	issueTitle: string;
+	issueStatus: "open" | "closed";
+	agentId: string | null;
+	agentName: string | null;
+	conversationId: string | null;
+	questionId: string | null;
+	deliverableId: string | null;
+	messageId: number | null;
+	subjectKind: "issue" | "message" | null;
+	subjectId: string | null;
+	hash: string | undefined;
+	attentionId: string | null;
+	readAt: Date | string | null;
+	unread: boolean;
+	reviewedAt: Date | string | null;
+	failure: "spending_limit" | "error" | null;
+	actorKind: ActorKind | "system" | null;
+	actorId: string | null;
+	actorName: string | null;
+	createdAt: Date | string;
+	updatedAt: Date | string;
 };
 
-export type MyWorkItem = MyWorkIssue;
+/** The Issue page hash that opens the exact Question, delivery or execution a Work item points at. */
+export function workItemHash(
+	item: Pick<
+		WorkItem,
+		| "hash"
+		| "kind"
+		| "messageId"
+		| "questionId"
+		| "deliverableId"
+		| "conversationId"
+	>,
+): string | undefined {
+	if (item.hash) return item.hash;
+	switch (item.kind) {
+		case "question":
+			return `issue-question-${item.messageId ?? item.questionId}`;
+		case "run_failed":
+		case "execution":
+			return item.conversationId
+				? `issue-execution-${item.conversationId}`
+				: undefined;
+		case "delivery":
+			return `issue-delivery-${item.messageId ?? item.deliverableId}`;
+		default:
+			return undefined;
+	}
+}
 
-/** The loaded My Work Issues per tab, in the API's most-recently-active order. */
-export function groupMyWork(items: MyWorkItem[]) {
-	const groups: Record<MyWorkTab, MyWorkItem[]> = {
-		participating: [],
-		created: [],
-		sponsored: [],
+/** Split the Work query's items into the Workbench's three sections, keeping order and no repeats. */
+export function workSections(items: WorkItem[]) {
+	const sections: Record<WorkCategory, WorkItem[]> = {
+		needs_me: [],
+		in_progress: [],
+		delivery: [],
+	};
+	const seen: Record<WorkCategory, Set<string>> = {
+		needs_me: new Set(),
+		in_progress: new Set(),
+		delivery: new Set(),
 	};
 	for (const item of items)
-		for (const role of new Set(item.roles)) groups[role].push(item);
-	return groups;
+		for (const category of item.categories) {
+			if (seen[category].has(item.id)) continue;
+			seen[category].add(item.id);
+			sections[category].push(item);
+		}
+	return sections;
 }
 
 export const attentionReasonLabels: Record<AttentionReason, () => string> = {
@@ -99,26 +114,6 @@ export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	delivery: m.attention_delivery,
 	run_failed: m.attention_run_failed,
 };
-
-/** The Issue detail hash an Attention opens at, locating its exact question, delivery or failed execution. */
-export function attentionHash(
-	item: Pick<
-		AttentionItem,
-		"reason" | "subjectKind" | "subjectId" | "conversationId" | "messageId"
-	>,
-): string | undefined {
-	if (item.reason === "question")
-		return item.subjectKind === "message"
-			? `issue-question-${item.subjectId}`
-			: "issue-question";
-	if (item.reason === "delivery")
-		return item.subjectKind === "message"
-			? `issue-delivery-${item.subjectId}`
-			: undefined;
-	if (item.reason === "run_failed" && item.conversationId)
-		return `issue-execution-${item.conversationId}`;
-	return undefined;
-}
 
 const reasonNames = Object.keys(attentionReasonLabels) as AttentionReason[];
 

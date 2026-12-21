@@ -248,6 +248,7 @@ export function filterIssues(
 	context: IssuePersonContext,
 ): IssueListSummary[] {
 	const q = view.q.toLowerCase();
+	const number = /^#?(\d+)$/.exec(q.trim());
 	return issues.filter((issue) => {
 		if (view.statuses !== undefined && !view.statuses.includes(issue.status))
 			return false;
@@ -272,6 +273,7 @@ export function filterIssues(
 		if (
 			q &&
 			!(
+				(number !== null && issue.number === Number(number[1])) ||
 				issue.title.toLowerCase().includes(q) ||
 				issue.body.toLowerCase().includes(q)
 			)

@@ -457,7 +457,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			body: "body text",
 			participantIds: [{ actorKind: "user", actorId: "ada" }],
 		});
-		await createIssue("user", "owner", workspaceId, {
+		const other = await createIssue("user", "owner", workspaceId, {
 			title: "Other",
 			body: "nothing here",
 			status: "closed",
@@ -483,6 +483,14 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			q: "body text",
 		});
 		expect(byBody.issues.map((row) => row.id)).toEqual([withAda.id]);
+		const byNumber = await listIssues("user", "owner", workspaceId, {
+			q: "2",
+		});
+		expect(byNumber.issues.map((row) => row.id)).toEqual([other.id]);
+		const byHashtagNumber = await listIssues("user", "owner", workspaceId, {
+			q: "#1",
+		});
+		expect(byHashtagNumber.issues.map((row) => row.id)).toEqual([withAda.id]);
 	});
 
 	it("pages with a stable cursor", async () => {

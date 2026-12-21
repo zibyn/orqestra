@@ -15,6 +15,7 @@ import { IssueDisplayOptions } from "#/components/IssueDisplayOptions";
 import { IssueFilters } from "#/components/IssueFilters";
 import { IssueList } from "#/components/IssueList";
 import { LibraryFiles } from "#/components/LibraryFiles";
+import { loadWorkSections } from "#/components/MyWork";
 import { NewIssueDialog } from "#/components/NewIssueDialog";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
@@ -99,14 +100,18 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			() => [] as AgentMember[],
 		);
 		void agentConfigsCall.catch(() => {});
-		const [members, issuePage, activity, stats, agentConfigs, agentMembers] =
+		const [members, issuePage, activity, agentConfigs, agentMembers, work] =
 			await Promise.all([
 				membersCall,
 				ok(workspaceApi.issues.get({ query: { limit: 100 } })),
 				ok(workspaceApi.activity.get({ query: { limit: 100 } })),
-				ok(workspaceApi.stats.get()),
 				agentConfigsCall,
 				agentMembersCall,
+				loadWorkSections({
+					workspaceId: params.workspaceId,
+					scope: "workspace",
+					limit: 10,
+				}),
 			]);
 		const issues: IssueListSummary[] = issuePage.issues;
 		const agentStatuses: Record<string, AgentRunStatus> = {};
@@ -120,7 +125,7 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			agentStatuses,
 			issues,
 			activity: activity.events,
-			issueStats: stats.issues,
+			work,
 		};
 	},
 	component: WorkspaceView,
@@ -135,7 +140,7 @@ function WorkspaceView() {
 		agentConfigs,
 		issues,
 		activity,
-		issueStats,
+		work,
 		agentStatuses,
 	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
@@ -469,10 +474,8 @@ function WorkspaceView() {
 							<TabsContent value="overview" className="w-full">
 								<WorkspaceOverview
 									workspace={workspace}
-									issueStats={issueStats}
+									work={work}
 									members={members}
-									activity={activity}
-									issues={issues}
 									agentStatuses={agentStatuses}
 								/>
 							</TabsContent>
@@ -584,6 +587,7 @@ function WorkspaceView() {
 
 							<TabsContent value="activity" className="w-full">
 								<WorkspaceActivity
+									workspaceId={workspace.id}
 									events={activity}
 									members={members}
 									issues={issues}

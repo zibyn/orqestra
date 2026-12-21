@@ -40,6 +40,8 @@ export type AgentRun = {
 	agentName: string;
 	status: AgentRunStatus;
 	awaitingReply: boolean;
+	questionId: string | null;
+	questionMessageId: number | null;
 	failure: "spending_limit" | "error" | null;
 	updatedAt: string | Date;
 	canStop: boolean;
@@ -61,6 +63,31 @@ export type AgentMember = {
 	activeCount: number;
 	totalCount: number;
 };
+
+/** The Issue page hash locating this run's exact pending Question or execution. */
+export function agentRunHash(
+	run: Pick<
+		AgentRun,
+		| "kind"
+		| "issueId"
+		| "status"
+		| "awaitingReply"
+		| "questionId"
+		| "questionMessageId"
+		| "id"
+	>,
+): string | undefined {
+	if (run.kind !== "issue" || !run.issueId) return undefined;
+	if (run.awaitingReply || run.status === "waiting") {
+		if (run.questionMessageId !== null)
+			return `issue-question-${run.questionMessageId}`;
+		if (run.questionId) return `issue-question-${run.questionId}`;
+		return "issue-question";
+	}
+	if (run.status === "running" || run.status === "failed")
+		return `issue-execution-${run.id}`;
+	return undefined;
+}
 
 /** What a row names: `#N title` for an Issue comment session, else the private Workspace chat's title. */
 export const agentRunTitle = (run: AgentRun) =>

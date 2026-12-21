@@ -13,6 +13,7 @@ import {
 	EyeOffIcon,
 	FolderKanbanIcon,
 	InboxIcon,
+	LayoutDashboardIcon,
 	LibraryIcon,
 	ListTodoIcon,
 	MoreHorizontalIcon,
@@ -75,6 +76,7 @@ type Workspace = NonNullable<
 
 type NavItem = {
 	to:
+		| "/"
 		| "/inbox"
 		| "/my-work"
 		| "/agents"
@@ -126,6 +128,7 @@ export function AppSidebar({
 	const activeWorkspaces = workspaces.filter((p) => p.state !== "archived");
 	const archivedWorkspaces = workspaces.filter((p) => p.state === "archived");
 	const workNav: NavItem[] = [
+		{ to: "/", label: m.workbench_page(), icon: LayoutDashboardIcon },
 		{ to: "/inbox", label: m.inbox_page(), icon: InboxIcon, badge: attention },
 		{ to: "/my-work", label: m.my_work_page(), icon: ListTodoIcon },
 		{ to: "/agents", label: m.agents_page(), icon: BotIcon },
@@ -140,7 +143,9 @@ export function AppSidebar({
 		items.map((item) => (
 			<SidebarMenuItem key={item.to}>
 				<SidebarMenuButton
-					isActive={pathname.startsWith(item.to)}
+					isActive={
+						item.to === "/" ? pathname === "/" : pathname.startsWith(item.to)
+					}
 					render={<Link to={item.to} />}
 				>
 					<item.icon />
@@ -160,10 +165,10 @@ export function AppSidebar({
 					variant="secondary"
 					className="w-full justify-start"
 					nativeButton={false}
-					render={<Link to="/" />}
+					render={<Link to="/" search={{ compose: true }} />}
 				>
 					<SquarePenIcon />
-					{m.new_conversation()}
+					{m.new_conversation_action()}
 				</Button>
 			</SidebarHeader>
 			<SidebarContent>

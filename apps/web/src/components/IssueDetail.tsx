@@ -1,4 +1,9 @@
-import { Link, useNavigate, useRouter } from "@tanstack/react-router";
+import {
+	Link,
+	useNavigate,
+	useRouter,
+	useRouterState,
+} from "@tanstack/react-router";
 import {
 	ArrowLeftIcon,
 	CheckIcon,
@@ -87,13 +92,14 @@ export function IssueDetailView({
 	detail: IssueDetail;
 	members: WorkspaceMember[];
 	comments: CommentPage;
-	/** The Issue ids in the current filtered view, in the order the list or board shows them. */
+	/** The Issue ids in the current filtered view, in the order the list shows them. */
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
+	const hash = useRouterState({ select: (state) => state.location.hash });
 	const issue = detail.issue;
 	const overlayRef = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -279,24 +285,30 @@ export function IssueDetailView({
 		};
 	}, []);
 
-	// an Inbox deep link opens at its exact Question, delivery or execution; #issue-question enters the question area
+	// a Workbench, Inbox or old deep link opens at its exact Question, delivery or execution;
+	// #issue-question and a withdrawn/answered Question still enter the question area
 	useEffect(() => {
-		const hash = window.location.hash;
 		if (!hash) return;
-		const id = decodeURIComponent(hash.slice(1));
+		let id = hash.slice(1);
+		try {
+			id = decodeURIComponent(id);
+		} catch {
+			// a malformed fragment is treated as a plain id
+		}
 		const target = document.getElementById(id);
 		if (target) {
 			target.scrollIntoView({ block: "start" });
 			target.focus({ preventScroll: true });
 			return;
 		}
-		if (hash !== "#issue-question") return;
+		if (hash !== "#issue-question" && !hash.startsWith("#issue-question-"))
+			return;
 		const section = document.getElementById("issue-discussion");
 		section?.scrollIntoView({ block: "start" });
 		section
 			?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
 			?.focus({ preventScroll: true });
-	}, []);
+	}, [hash]);
 
 	// Esc closes the overlay; j/k and the arrows walk the current filtered order while focus is not in a field
 	useEffect(() => {

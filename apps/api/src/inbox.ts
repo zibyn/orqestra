@@ -2,6 +2,7 @@ import type { Conversations } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import {
 	listAttention,
+	listWork,
 	listWorkspaces,
 	markAllAttentionRead,
 	markAttentionRead,
@@ -23,6 +24,18 @@ const reason = z.enum([
 ]);
 const unread = z.enum(["true", "false"]).transform((value) => value === "true");
 const limit = z.coerce.number().int().positive().max(100).optional();
+const workKind = z.enum([
+	"question",
+	"run_failed",
+	"delivery",
+	"execution",
+	"mention",
+	"reply",
+	"assigned",
+	"draft",
+	"review",
+]);
+const workCategory = z.enum(["needs_me", "in_progress", "delivery"]);
 const filter = z.object({
 	workspaceId: z.uuid().optional(),
 	reason: reason.optional(),
@@ -45,6 +58,20 @@ export const inboxRoutes = (
 			return status(workspaceErrorStatus(error), {
 				errors: { [error.field]: { code: error.code } },
 			});
+		})
+		/** The shared Work query behind the Workbench, My Work and Inbox. */
+		.get("/work", ({ user, query }) => listWork(user.id, query), {
+			query: z.object({
+				workspaceId: z.uuid().optional(),
+				scope: z.enum(["mine", "workspace"]).optional(),
+				category: workCategory.optional(),
+				kind: workKind.optional(),
+				reason: z.string().optional(),
+				group: z.enum(["priority", "other"]).optional(),
+				unread: unread.optional(),
+				cursor: z.string().optional(),
+				limit,
+			}),
 		})
 		.get("/inbox", ({ user, query }) => listAttention(user.id, query), {
 			query: z.object({

@@ -709,7 +709,10 @@ export async function listIssues(
 			)`
 			: undefined,
 		query.q
-			? sql`(${issue.title} ilike ${`%${query.q}%`} or ${issue.body} ilike ${`%${query.q}%`})`
+			? (() => {
+					const number = /^#?(\d+)$/.exec(query.q?.trim() ?? "");
+					return sql`(${issue.title} ilike ${`%${query.q}%`} or ${issue.body} ilike ${`%${query.q}%`}${number ? sql` or ${issue.number} = ${Number(number[1])}` : sql``})`;
+				})()
 			: undefined,
 		cursor
 			? sql`(${issue.updatedAt}, ${issue.id}) < (${cursor.at}::timestamp, ${cursor.id}::uuid)`

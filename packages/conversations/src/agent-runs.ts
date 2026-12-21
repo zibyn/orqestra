@@ -2,6 +2,7 @@ import { db } from "@orqestra/db";
 import {
 	conversation,
 	issue,
+	issueQuestion,
 	type RunFailure,
 	workspace,
 	workspaceMember,
@@ -28,6 +29,10 @@ export type AgentRun = {
 	agentName: string;
 	status: AgentRunStatus;
 	awaitingReply: boolean;
+	/** The exact pending Question of a waiting Issue execution, when one is recorded. */
+	questionId: string | null;
+	/** The public Question comment to open; null when only the Question row id locates it. */
+	questionMessageId: number | null;
 	failure: RunFailure | null;
 	updatedAt: Date;
 	/** Whether the caller may Stop this Conversation through the existing Conversation stop path. */
@@ -152,6 +157,8 @@ export async function listAgentRunsOf(
 			agentId: sql<string>`${conversation.agentId}`,
 			status: runStatus,
 			awaitingReply: conversation.awaitingReply,
+			questionId: issueQuestion.id,
+			questionMessageId: issueQuestion.publicMessageId,
 			failure: conversation.failure,
 			updatedAt: conversation.updatedAt,
 			cursorAt: sql<string>`to_char(${conversation.updatedAt}, 'YYYY-MM-DD HH24:MI:SS.US')`,
@@ -159,6 +166,13 @@ export async function listAgentRunsOf(
 		.from(conversation)
 		.innerJoin(workspace, eq(workspace.id, conversation.workspaceId))
 		.leftJoin(issue, eq(issue.id, conversation.issueId))
+		.leftJoin(
+			issueQuestion,
+			and(
+				eq(issueQuestion.conversationId, conversation.id),
+				eq(issueQuestion.status, "pending"),
+			),
+		)
 		.leftJoin(
 			workspaceMember,
 			and(
@@ -207,6 +221,8 @@ export async function listAgentRunsOf(
 				agentName: agentName(row.agentId),
 				status: row.status,
 				awaitingReply: row.awaitingReply,
+				questionId: row.questionId,
+				questionMessageId: row.questionMessageId,
 				failure: row.status === "failed" ? (row.failure ?? "error") : null,
 				updatedAt: row.updatedAt,
 				canStop,

@@ -12,6 +12,7 @@ const {
 	createIssue,
 	createWorkspace,
 	listAttention,
+	listWork,
 	markAllAttentionRead,
 	markAttentionRead,
 	recordAttention,
@@ -768,5 +769,419 @@ describe.skipIf(!url)("Workspace Attention (Postgres)", () => {
 		for (const userId of ["owner", "ada", "bob"])
 			expect(await inbox(userId, "run_failed")).toEqual([issue.id]);
 		expect(await inbox("carol", "run_failed")).toEqual([]);
+	});
+});
+
+/** A public comment in an Issue's shared comment Conversation. */
+const publicComment = async (
+	conversationId: string,
+	authorKind: "user" | "agent",
+	authorId: string,
+) =>
+	(
+		await db
+			.insert(schema.message)
+			.values({
+				conversationId,
+				authorKind,
+				authorId,
+				message: { role: "assistant", content: [] },
+				model: "m",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id })
+	)[0].id;
+
+/** One Agent's execution root on an Issue. */
+const executionRoot = async (
+	workspaceId: string,
+	issueId: string,
+	agentId: string,
+	userId: string,
+	values: Partial<typeof schema.conversation.$inferInsert> = {},
+) =>
+	(
+		await db
+			.insert(schema.conversation)
+			.values({
+				userId,
+				workspaceId,
+				issueId,
+				purpose: "issue_execution",
+				humanEnabled: true,
+				agentId,
+				...values,
+			})
+			.returning({ id: schema.conversation.id })
+	)[0].id;
+
+describe.skipIf(!url)("Workspace Work aggregation (Postgres)", () => {
+	beforeEach(async () => {
+		await db.execute(sql`truncate workspace, limits, agent, "user" cascade`);
+	});
+
+	it("aggregates a waiting Agent and a running Agent on one Issue separately, keeping a read pending Question", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		for (const id of ["ada", "bob"]) await addUser(id, `${id}@x.io`);
+		await addAgent("helper", "Helper");
+		await addAgent("other", "Other");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		for (const agentId of ["helper", "other"])
+			await addAgentMember("owner", workspaceId, {
+				agentId,
+				role: "editor",
+				sponsorUserId: "ada",
+			});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Mixed work",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		const comments = await newConversation("owner", workspaceId, null, {
+			issueId: issue.id,
+			title: "Issue comments",
+		});
+		const publicQuestion = await publicComment(comments, "agent", "helper");
+
+		const helper = await executionRoot(
+			workspaceId,
+			issue.id,
+			"helper",
+			"owner",
+			{
+				awaitingReply: true,
+			},
+		);
+		const [question] = await db
+			.insert(schema.issueQuestion)
+			.values({
+				workspaceId,
+				issueId: issue.id,
+				agentId: "helper",
+				conversationId: helper,
+				publicMessageId: publicQuestion,
+				question: "Which price?",
+				status: "pending",
+			})
+			.returning({ id: schema.issueQuestion.id });
+		const attention = inserted(
+			await recordAttention("ada", {
+				workspaceId,
+				reason: "question",
+				subjectKind: "message",
+				subjectId: String(publicQuestion),
+				conversationId: helper,
+				messageId: publicQuestion,
+				actorKind: "agent",
+				actorId: "helper",
+			}),
+		);
+		await markAttentionRead("ada", attention.id);
+		const running = await executionRoot(
+			workspaceId,
+			issue.id,
+			"other",
+			"owner",
+			{
+				status: "running",
+			},
+		);
+
+		const page = await listWork("ada");
+		const needsMe = page.items.filter((item) =>
+			item.categories.includes("needs_me"),
+		);
+		const inProgress = page.items.filter((item) =>
+			item.categories.includes("in_progress"),
+		);
+
+		expect(needsMe).toEqual([
+			expect.objectContaining({
+				id: question.id,
+				kind: "question",
+				workspaceId,
+				workspaceName: "Paper",
+				issueId: issue.id,
+				issueNumber: issue.number,
+				issueTitle: "Mixed work",
+				agentId: "helper",
+				agentName: "Helper",
+				conversationId: helper,
+				questionId: question.id,
+				messageId: publicQuestion,
+				hash: `issue-question-${publicQuestion}`,
+				attentionId: attention.id,
+				readAt: expect.any(Date),
+			}),
+		]);
+		expect(inProgress).toEqual([
+			expect.objectContaining({
+				id: running,
+				kind: "execution",
+				workspaceId,
+				issueId: issue.id,
+				agentId: "other",
+				agentName: "Other",
+				conversationId: running,
+				hash: `issue-execution-${running}`,
+			}),
+		]);
+		// the Question Attention row is not a second item for the same source
+		expect(page.items).toHaveLength(2);
+		// reading the notification does not clear the pending Question from Priority / needs me,
+		// while the unread-only filter no longer includes it
+		expect(
+			(await listWork("ada", { group: "priority" })).items.map(
+				(item) => item.id,
+			),
+		).toEqual(expect.arrayContaining([question.id]));
+		expect(
+			(await listWork("ada", { unread: true })).items.map((item) => item.id),
+		).not.toContain(question.id);
+	});
+	it("aggregates failures, pending review, recent deliveries and unhanded drafts with the workspace scope", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const otherWorkspace = await createWorkspace("owner", { name: "Other" });
+		for (const id of ["ada", "bob"]) await addUser(id, `${id}@x.io`);
+		await addAgent("helper", "Helper");
+		await addAgent("ownerbot", "Owner Bot");
+		for (const id of [workspaceId, otherWorkspace])
+			await addUserMember("owner", id, {
+				email: "ada@x.io",
+				role: "editor",
+			});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "ownerbot",
+			role: "editor",
+			sponsorUserId: "owner",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Review and deliver",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		const comments = await newConversation("owner", workspaceId, null, {
+			issueId: issue.id,
+			title: "Issue comments",
+		});
+		const failed = await executionRoot(
+			workspaceId,
+			issue.id,
+			"helper",
+			"owner",
+			{
+				status: "failed",
+				failure: "spending_limit",
+			},
+		);
+		const deliverPublic = await publicComment(comments, "agent", "helper");
+		const [deliverable] = await db
+			.insert(schema.issueDeliverable)
+			.values({
+				workspaceId,
+				issueId: issue.id,
+				agentId: "helper",
+				conversationId: failed,
+				publicMessageId: deliverPublic,
+				deliveryKey: "d1",
+			})
+			.returning({ id: schema.issueDeliverable.id });
+		const reviewedPublic = await publicComment(comments, "agent", "helper");
+		const [reviewed] = await db
+			.insert(schema.issueDeliverable)
+			.values({
+				workspaceId,
+				issueId: issue.id,
+				agentId: "helper",
+				conversationId: failed,
+				publicMessageId: reviewedPublic,
+				deliveryKey: "d2",
+				reviewedAt: new Date(),
+				reviewedById: "ada",
+			})
+			.returning({ id: schema.issueDeliverable.id });
+		const draft = await createIssue("user", "owner", workspaceId, {
+			title: "Unhanded draft",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		// a Workspace home shows other people's Issues in the same Workspace
+		const unrelated = await createIssue("user", "owner", workspaceId, {
+			title: "Someone else's work",
+		});
+		const unrelatedRun = await executionRoot(
+			workspaceId,
+			unrelated.id,
+			"ownerbot",
+			"owner",
+			{ status: "running" },
+		);
+		const otherIssue = await createIssue("user", "owner", otherWorkspace, {
+			title: "Elsewhere",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+
+		const mine = await listWork("ada");
+		const byKind = (kind: string) =>
+			mine.items.filter((item) => item.kind === kind);
+		expect(byKind("run_failed")).toEqual([
+			expect.objectContaining({
+				id: failed,
+				hash: `issue-execution-${failed}`,
+				failure: "spending_limit",
+				agentName: "Helper",
+			}),
+		]);
+		expect(
+			byKind("delivery")
+				.map((item) => item.id)
+				.sort(),
+		).toEqual([deliverable.id, reviewed.id].sort());
+		expect(
+			byKind("delivery").find((item) => item.id === deliverable.id),
+		).toMatchObject({
+			categories: expect.arrayContaining(["needs_me", "delivery"]),
+			hash: `issue-delivery-${deliverPublic}`,
+			reviewedAt: null,
+		});
+		expect(
+			byKind("delivery").find((item) => item.id === reviewed.id),
+		).toMatchObject({
+			categories: ["delivery"],
+			reviewedAt: expect.any(Date),
+		});
+		expect(
+			byKind("draft")
+				.map((item) => item.id)
+				.sort(),
+		).toEqual([draft.id, otherIssue.id].sort());
+		expect(byKind("execution")).toEqual([]);
+		expect(mine.items.some((item) => item.issueId === otherIssue.id)).toBe(
+			true,
+		);
+		expect(mine.items.some((item) => item.issueId === unrelated.id)).toBe(
+			false,
+		);
+
+		// a Workspace home shows all of that Workspace's work, including unrelated running executions
+		const home = await listWork("ada", {
+			scope: "workspace",
+			workspaceId,
+		});
+		expect(home.items.filter((item) => item.kind === "execution")).toEqual([
+			expect.objectContaining({
+				id: unrelatedRun,
+				issueId: unrelated.id,
+				hash: `issue-execution-${unrelatedRun}`,
+			}),
+		]);
+		expect(home.items.some((item) => item.issueId === draft.id)).toBe(true);
+		expect(home.items.some((item) => item.issueId === otherIssue.id)).toBe(
+			false,
+		);
+
+		// filters work server-side
+		expect(
+			(await listWork("ada", { category: "needs_me" })).items.map(
+				(item) => item.kind,
+			),
+		).toEqual(expect.arrayContaining(["run_failed", "delivery", "draft"]));
+		expect(
+			(await listWork("ada", { category: "delivery" })).items.map(
+				(item) => item.id,
+			),
+		).toEqual(expect.arrayContaining([deliverable.id, reviewed.id]));
+		expect(
+			(await listWork("ada", { workspaceId: otherWorkspace })).items.map(
+				(item) => item.issueId,
+			),
+		).toEqual([otherIssue.id]);
+		expect(
+			(await listWork("ada", { kind: "review" })).items.map((item) => item.id),
+		).toEqual([deliverable.id]);
+	});
+
+	it("removes a revoked Member's work and hides an Issue they can no longer read", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Private work",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		await recordAssignedAttention(
+			{ actorKind: "user", actorId: "ada" },
+			{ workspaceId, issueId: issue.id },
+			{ actorKind: "user", actorId: "owner" },
+		);
+		expect((await listWork("ada")).items.length).toBeGreaterThan(0);
+
+		await removeMember("owner", workspaceId, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+		expect((await listWork("ada")).items).toEqual([]);
+		expect((await listAttention("ada")).items).toEqual([]);
+		await expect(
+			listWork("ada", { workspaceId, scope: "workspace" }),
+		).rejects.toMatchObject({ field: "workspace", code: "not_found" });
+		const { getIssue } = await import("./index.ts");
+		await expect(
+			getIssue("user", "ada", workspaceId, issue.id),
+		).rejects.toMatchObject({ field: "workspace", code: "not_found" });
+	});
+
+	it("pages the whole result newest first without repeating or skipping items over a page", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Many",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		const ids: string[] = [];
+		for (let index = 0; index < 5; index++) {
+			const row = inserted(
+				await recordAttention("ada", {
+					workspaceId,
+					reason: "assigned",
+					subjectKind: "issue",
+					subjectId: issue.id,
+					actorKind: "user",
+					actorId: "owner",
+				}),
+			);
+			await db.execute(
+				sql`update attention set created_at = ${new Date(`2026-01-0${index + 1}T00:00:00Z`)} where id = ${row.id}`,
+			);
+			// unique subject per row is not required for unread; mark read so each next insert is a new row
+			await markAttentionRead("ada", row.id);
+			ids.push(row.id);
+		}
+		const seen: string[] = [];
+		let cursor: string | undefined;
+		for (let guard = 0; guard < 10; guard++) {
+			const page = await listWork("ada", {
+				kind: "assigned",
+				limit: 2,
+				...(cursor ? { cursor } : {}),
+			});
+			expect(page.items.length).toBeLessThanOrEqual(2);
+			seen.push(...page.items.map((item) => item.id));
+			cursor = page.next;
+			if (!cursor) break;
+		}
+		expect(seen).toEqual([...ids].reverse());
 	});
 });

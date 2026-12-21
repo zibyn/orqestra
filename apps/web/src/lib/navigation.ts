@@ -81,11 +81,18 @@ export type NavigationAction = {
 		| "/memory"
 		| "/connections"
 		| "/";
+	search?: { compose: true };
 };
 
 /** The global navigation commands, in menu order. */
 export function navigationActions(): NavigationAction[] {
 	return [
+		{
+			id: "go-workbench",
+			label: m.workbench_page(),
+			keywords: "workbench home",
+			route: "/",
+		},
 		{
 			id: "go-inbox",
 			label: m.inbox_page(),
@@ -136,9 +143,10 @@ export function navigationActions(): NavigationAction[] {
 		},
 		{
 			id: "new-conversation",
-			label: m.new_conversation(),
+			label: m.new_conversation_action(),
 			keywords: "new conversation chat",
 			route: "/",
+			search: { compose: true },
 		},
 	];
 }

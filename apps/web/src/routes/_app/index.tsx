@@ -8,15 +8,64 @@ import {
 } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { Composer } from "#/components/Composer";
+import {
+	loadWorkSections,
+	WorkbenchView,
+	type WorkSectionPage,
+} from "#/components/MyWork";
+import { PageFrame } from "#/components/PageFrame";
 import { Switch } from "#/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api, ok } from "#/lib/api";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 
-export const Route = createFileRoute("/_app/")({ component: NewConversation });
+type HomeSearch = {
+	/** The personal new-conversation entry stays reachable from the Workbench. */
+	compose?: boolean;
+	workspaceId?: string;
+};
+
+type HomeData = {
+	compose: boolean;
+	sections: WorkSectionPage[];
+};
+
+export const Route = createFileRoute("/_app/")({
+	validateSearch: (search: Record<string, unknown>): HomeSearch => ({
+		compose:
+			search.compose === true || search.compose === "true" ? true : undefined,
+		workspaceId:
+			typeof search.workspaceId === "string" && search.workspaceId
+				? search.workspaceId
+				: undefined,
+	}),
+	loaderDeps: ({ search: { compose, workspaceId } }) => ({
+		compose: compose ?? false,
+		workspaceId,
+	}),
+	loader: async ({ deps }): Promise<HomeData> =>
+		deps.compose
+			? { compose: true, sections: [] }
+			: {
+					compose: false,
+					sections: await loadWorkSections({ workspaceId: deps.workspaceId }),
+				},
+	component: HomePage,
+});
 
 const app = getRouteApi("/_app");
+
+function HomePage() {
+	const data = Route.useLoaderData();
+	const search = Route.useSearch();
+	if (data.compose) return <NewConversation />;
+	return (
+		<PageFrame title={m.workbench_page()} description={m.workbench_hint()}>
+			<WorkbenchView initial={data.sections} workspaceId={search.workspaceId} />
+		</PageFrame>
+	);
+}
 
 function NewConversation() {
 	const agents = app.useLoaderData().agents.filter((a) => a.pickable);

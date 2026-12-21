@@ -73,34 +73,74 @@ describe("workspaceQuickActions", () => {
 });
 
 describe("navigationActions", () => {
-	it("keeps the nine global commands in order", () => {
+	it("keeps the global commands in order, with Workbench and a personal conversation entry", () => {
 		expect(
 			navigationActions().map((action) => ({
 				id: action.id,
 				label: action.label,
 				route: action.route,
+				search: action.search,
 			})),
 		).toEqual([
-			{ id: "go-inbox", label: m.inbox_page(), route: "/inbox" },
-			{ id: "go-my-work", label: m.my_work_page(), route: "/my-work" },
-			{ id: "go-agents", label: m.agents_page(), route: "/agents" },
+			{
+				id: "go-workbench",
+				label: m.workbench_page(),
+				route: "/",
+				search: undefined,
+			},
+			{
+				id: "go-inbox",
+				label: m.inbox_page(),
+				route: "/inbox",
+				search: undefined,
+			},
+			{
+				id: "go-my-work",
+				label: m.my_work_page(),
+				route: "/my-work",
+				search: undefined,
+			},
+			{
+				id: "go-agents",
+				label: m.agents_page(),
+				route: "/agents",
+				search: undefined,
+			},
 			{
 				id: "go-workspaces",
 				label: m.sidebar_all_workspaces(),
 				route: "/workspaces",
+				search: undefined,
 			},
-			{ id: "go-library", label: m.library_page(), route: "/library" },
-			{ id: "go-tasks", label: m.tasks_page(), route: "/tasks" },
-			{ id: "go-memory", label: m.memory_page(), route: "/memory" },
+			{
+				id: "go-library",
+				label: m.library_page(),
+				route: "/library",
+				search: undefined,
+			},
+			{
+				id: "go-tasks",
+				label: m.tasks_page(),
+				route: "/tasks",
+				search: undefined,
+			},
+			{
+				id: "go-memory",
+				label: m.memory_page(),
+				route: "/memory",
+				search: undefined,
+			},
 			{
 				id: "go-connections",
 				label: m.connections_page(),
 				route: "/connections",
+				search: undefined,
 			},
 			{
 				id: "new-conversation",
-				label: m.new_conversation(),
+				label: m.new_conversation_action(),
 				route: "/",
+				search: { compose: true },
 			},
 		]);
 	});
