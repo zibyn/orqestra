@@ -45,6 +45,22 @@ export type AgentMessageMetadata = {
 	status: "delivered" | "blocked";
 };
 
+/** An explicit human-facing delivery inside an Issue, as its public comment carries it. */
+export type DeliverableMetadata = {
+	id: string;
+	deliveryKey: string;
+};
+
+/** The delivery metadata of a public Agent comment, if it is one. */
+export function deliverableOf(value: unknown): DeliverableMetadata | null {
+	const meta = (value as { delivery?: unknown } | null | undefined)?.delivery;
+	if (!meta || typeof meta !== "object") return null;
+	const m = meta as Record<string, unknown>;
+	if (typeof m.id !== "string" || typeof m.deliveryKey !== "string")
+		return null;
+	return { id: m.id, deliveryKey: m.deliveryKey };
+}
+
 /** The targeted-message metadata of a public Agent comment, if it is one. */
 export function agentMessageOf(value: unknown): AgentMessageMetadata | null {
 	const meta = (value as { agentMessage?: unknown } | null | undefined)

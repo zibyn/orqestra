@@ -8,7 +8,11 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AgentQuestionCard, IssueTimeline } from "#/components/CommentFeed";
+import {
+	AgentQuestionCard,
+	DeliverableList,
+	IssueTimeline,
+} from "#/components/CommentFeed";
 import { HandoffDialog } from "#/components/IssueForm";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
@@ -45,6 +49,7 @@ import {
 	issueErrorText,
 	type WorkspaceMember,
 } from "#/lib/issues";
+import { memberName } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
@@ -104,6 +109,7 @@ export function IssueDetailView({
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
+	const [takeOverError, setTakeOverError] = useState("");
 	const [handoffOpen, setHandoffOpen] = useState(false);
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
@@ -114,11 +120,19 @@ export function IssueDetailView({
 	const timerRef = useRef<number | undefined>(undefined);
 	const saveRef = useRef<() => Promise<void>>(async () => {});
 
-	// Questions the loaded page does not hold still answer through their Agent's execution root
+	// Each recorded pending Question appears in the question area; legacy Questions still answer through their Agent
+	const recordedQuestions = comments.questions ?? [];
+	const pendingQuestions = recordedQuestions.filter(
+		(question) => question.status === "pending",
+	);
+	const pendingConversations = new Set(
+		pendingQuestions.map((question) => question.conversationId),
+	);
 	const fallbackQuestions = detail.executions
 		.filter((execution) => execution.awaitingReply && execution.question)
 		.filter(
 			(execution) =>
+				!pendingConversations.has(execution.conversationId) &&
 				!comments.comments.some(
 					(comment) =>
 						commentActivity(comment).question?.question ===
@@ -265,15 +279,18 @@ export function IssueDetailView({
 		};
 	}, []);
 
-	// an Inbox Question row opens here with #issue-question: focus the Question, else the discussion
+	// an Inbox deep link opens at its exact Question, delivery or execution; #issue-question enters the question area
 	useEffect(() => {
-		if (window.location.hash !== "#issue-question") return;
-		const question = document.getElementById("issue-question");
-		if (question) {
-			question.scrollIntoView({ block: "start" });
-			question.focus({ preventScroll: true });
+		const hash = window.location.hash;
+		if (!hash) return;
+		const id = decodeURIComponent(hash.slice(1));
+		const target = document.getElementById(id);
+		if (target) {
+			target.scrollIntoView({ block: "start" });
+			target.focus({ preventScroll: true });
 			return;
 		}
+		if (hash !== "#issue-question") return;
 		const section = document.getElementById("issue-discussion");
 		section?.scrollIntoView({ block: "start" });
 		section
@@ -359,10 +376,10 @@ export function IssueDetailView({
 		}
 	}
 
-	// an answer goes through the same comment endpoint, bound to its Question's source id and Agent
+	// an answer is bound to its exact Question id; legacy Question replies still use its comment and Agent
 	async function answerQuestion(
 		text: string,
-		target: { comment?: Comment; agentId?: string },
+		target: { comment?: Comment; agentId?: string; questionId?: string },
 	) {
 		if (!canWrite || answering !== null) return;
 		setAnswering(text);
@@ -376,21 +393,50 @@ export function IssueDetailView({
 						: [],
 				};
 		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspace.id })
-					.issues({ issueId: issue.id })
-					.comments.post({
-						text,
-						replyToId: answer.replyToId,
-						mentions: answer.mentions,
-					}),
-			);
+			if (target.questionId) {
+				await ok(
+					api()
+						.api.workspaces({ id: workspace.id })
+						.issues({ issueId: issue.id })
+						.questions({ questionId: target.questionId })
+						.answer.post({ text }),
+				);
+			} else {
+				await ok(
+					api()
+						.api.workspaces({ id: workspace.id })
+						.issues({ issueId: issue.id })
+						.comments.post({
+							text,
+							replyToId: answer.replyToId,
+							mentions: answer.mentions,
+						}),
+				);
+			}
 			await router.invalidate();
 		} catch (e) {
 			setAnswerError(issueErrorText(e));
 		} finally {
 			setAnswering(null);
+		}
+	}
+
+	// taking over stops the selected execution root and its descendants through the existing stop entry
+	async function takeOver(conversationId: string) {
+		if (!canWrite) return;
+		setTakeOverError("");
+		try {
+			await ok(
+				api()
+					.api.workspaces({ id: workspace.id })
+					.issues({ issueId: issue.id })
+					.executions({ conversationId })
+					.stop.post(),
+			);
+			await router.invalidate();
+			setHandoffOpen(true);
+		} catch (e) {
+			setTakeOverError(issueErrorText(e));
 		}
 	}
 
@@ -652,22 +698,87 @@ export function IssueDetailView({
 							</Empty>
 						)}
 
-						{fallbackQuestions.map((execution, index) => (
-							<AgentQuestionCard
-								key={execution.conversationId}
-								id={index === 0 ? "issue-question" : undefined}
-								question={execution.question?.question ?? ""}
-								suggestions={execution.question?.suggestions ?? []}
-								status="waiting"
-								answering={answering}
-								canWrite={canWrite}
-								onAnswer={(text) =>
-									void answerQuestion(text, {
-										agentId: execution.agentId,
-									})
-								}
-							/>
-						))}
+						{(pendingQuestions.length > 0 || fallbackQuestions.length > 0) && (
+							<section
+								id="issue-question"
+								tabIndex={-1}
+								aria-label={m.comment_questions()}
+								className="flex scroll-mt-24 flex-col gap-3 outline-none"
+							>
+								<h2 className="text-sm font-medium text-muted-foreground">
+									{m.comment_questions()}
+								</h2>
+								{pendingQuestions.map((question) => (
+									<div
+										key={question.id}
+										id={`issue-question-${question.publicMessageId ?? question.id}`}
+										tabIndex={-1}
+										className="scroll-mt-24 outline-none"
+									>
+										<AgentQuestionCard
+											author={
+												memberName(members, "agent", question.agentId) ||
+												question.agentId
+											}
+											question={question.question}
+											suggestions={question.suggestions}
+											status="waiting"
+											answering={answering}
+											canWrite={canWrite}
+											onAnswer={(text) =>
+												void answerQuestion(text, {
+													questionId: question.id,
+												})
+											}
+										/>
+									</div>
+								))}
+								{fallbackQuestions.map((execution) => (
+									<div
+										key={execution.conversationId}
+										id={`issue-question-${execution.question?.messageId ?? execution.conversationId}`}
+										tabIndex={-1}
+										className="scroll-mt-24 outline-none"
+									>
+										<AgentQuestionCard
+											author={
+												execution.name ??
+												memberName(members, "agent", execution.agentId) ??
+												execution.agentId
+											}
+											question={execution.question?.question ?? ""}
+											suggestions={execution.question?.suggestions ?? []}
+											status="waiting"
+											answering={answering}
+											canWrite={canWrite}
+											onAnswer={(text) =>
+												void answerQuestion(text, {
+													agentId: execution.agentId,
+												})
+											}
+										/>
+									</div>
+								))}
+							</section>
+						)}
+
+						{takeOverError && (
+							<Alert variant="destructive">
+								<AlertDescription>{takeOverError}</AlertDescription>
+							</Alert>
+						)}
+						<DeliverableList
+							workspaceId={workspace.id}
+							issueId={issue.id}
+							conversationId={comments.conversationId}
+							deliverables={comments.deliverables ?? []}
+							members={members}
+							canWrite={canWrite}
+							onContinue={() => setHandoffOpen(true)}
+							onTakeOver={(deliverable) =>
+								void takeOver(deliverable.conversationId)
+							}
+						/>
 
 						<IssueTimeline
 							key={issue.id}
@@ -680,6 +791,9 @@ export function IssueDetailView({
 							answerError={answerError}
 							onAnswer={(text, comment) =>
 								void answerQuestion(text, { comment })
+							}
+							onTakeOverExecution={(conversationId) =>
+								void takeOver(conversationId)
 							}
 							answering={answering}
 						/>

@@ -5,7 +5,9 @@ import {
 	conversation,
 	type IssueStatus,
 	issue,
+	issueDeliverable,
 	issueParticipant,
+	issueQuestion,
 	limits,
 	link,
 	message,
@@ -79,6 +81,10 @@ export type IssueSummary = WorkspaceIssue & {
 
 /** A Question an Issue's Agent is waiting to have answered, with its suggested answers. */
 export type IssueAgentQuestion = {
+	id?: string;
+	issueId?: string;
+	agentId?: string;
+	conversationId?: string;
 	question: string;
 	suggestions: string[];
 };
@@ -558,21 +564,89 @@ export async function getIssue(
 			desc(conversation.createdAt),
 			desc(conversation.id),
 		);
+	const questionRows = await db
+		.select()
+		.from(issueQuestion)
+		.where(
+			and(
+				eq(issueQuestion.workspaceId, workspaceId),
+				eq(issueQuestion.issueId, issueRecordId),
+			),
+		)
+		.orderBy(desc(issueQuestion.createdAt), desc(issueQuestion.id));
+	const questions = questionRows.map((row) => ({
+		id: row.id,
+		issueId: row.issueId,
+		agentId: row.agentId,
+		conversationId: row.conversationId,
+		sourceMessageId: row.sourceMessageId,
+		publicMessageId: row.publicMessageId,
+		question: row.question,
+		suggestions: row.suggestions,
+		status: row.status,
+		answerCommentId: row.answerCommentId,
+		answeredAt: row.answeredAt,
+		withdrawnAt: row.withdrawnAt,
+		createdAt: row.createdAt,
+	}));
+	const pendingQuestion = new Map(
+		questions
+			.filter((question) => question.status === "pending")
+			.map((question) => [question.conversationId, question]),
+	);
 	const executions: IssueExecutionSummary[] = [];
 	for (const root of roots) {
 		if (!root.agentId) continue;
+		const pending = pendingQuestion.get(root.id);
 		executions.push({
 			agentId: root.agentId,
 			conversationId: root.id,
 			status: root.status,
 			awaitingReply: root.awaitingReply,
-			question: root.awaitingReply ? await lastAskedQuestion(root.id) : null,
+			question: !root.awaitingReply
+				? null
+				: pending
+					? {
+							id: pending.id,
+							issueId: pending.issueId,
+							agentId: pending.agentId,
+							conversationId: pending.conversationId,
+							question: pending.question,
+							suggestions: pending.suggestions,
+							messageId:
+								pending.sourceMessageId ?? pending.publicMessageId ?? 0,
+						}
+					: await lastAskedQuestion(root.id),
 			failure: root.status === "failed" ? (root.failure ?? "error") : null,
 		});
 	}
+	const deliverables = await db
+		.select({
+			id: issueDeliverable.id,
+			issueId: issueDeliverable.issueId,
+			agentId: issueDeliverable.agentId,
+			conversationId: issueDeliverable.conversationId,
+			sourceMessageId: issueDeliverable.sourceMessageId,
+			publicMessageId: issueDeliverable.publicMessageId,
+			deliveryKey: issueDeliverable.deliveryKey,
+			links: issueDeliverable.links,
+			reviewedAt: issueDeliverable.reviewedAt,
+			reviewedById: issueDeliverable.reviewedById,
+			createdAt: issueDeliverable.createdAt,
+		})
+		.from(issueDeliverable)
+		.where(
+			and(
+				eq(issueDeliverable.workspaceId, workspaceId),
+				eq(issueDeliverable.issueId, issueRecordId),
+			),
+		)
+		.orderBy(desc(issueDeliverable.createdAt), desc(issueDeliverable.id));
 	return {
 		issue: found,
 		executions,
+		questions,
+		deliverables,
 		participants,
 		activity,
 		links,

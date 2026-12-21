@@ -57,6 +57,11 @@ export type IssueEvent = {
 };
 
 export type IssueAgentQuestion = {
+	/** The recorded Question's exact id, when the server returns one. */
+	id?: string;
+	issueId?: string;
+	agentId?: string;
+	conversationId?: string;
 	question: string;
 	suggestions: string[];
 	/** The execution message id the Question came from, when the server provides it. */
@@ -143,6 +148,10 @@ const texts: Record<string, () => string> = {
 	invalid_run_mode: m.workspace_agents_error_run_mode,
 	invalid_skills: m.workspace_agents_error_skills,
 	reply_depth: m.comment_reply_depth,
+	question_answered: m.issue_error_question_answered,
+	question_withdrawn: m.issue_error_question_withdrawn,
+	question_stale: m.issue_error_question_stale,
+	question_mismatch: m.issue_error_question_mismatch,
 };
 
 /** Throws the error Eden returns (`{ data, error }`), including from a Promise.all of calls. */

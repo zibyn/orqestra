@@ -19,8 +19,10 @@ import {
 	integrationSession,
 	issue,
 	issueAgentMessage,
+	issueDeliverable,
 	issueHandoff,
 	issueParticipant,
+	issueQuestion,
 	libraryFile,
 	limits,
 	link,
@@ -146,6 +148,7 @@ import {
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
+	deliverableOf,
 	messageText,
 } from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
@@ -554,6 +557,40 @@ export type HandoffResult = {
 	executions: { agentId: string; conversationId: string }[];
 };
 
+/** One human-facing Question on an Issue, with its exact id, Agent, Conversation and Answer state. */
+export type IssueQuestionSummary = {
+	id: string;
+	issueId: string;
+	agentId: string;
+	conversationId: string;
+	sourceMessageId: number | null;
+	publicMessageId: number | null;
+	question: string;
+	suggestions: string[];
+	status: "pending" | "answered" | "withdrawn";
+	answerCommentId: number | null;
+	answeredAt: Date | null;
+	withdrawnAt: Date | null;
+	createdAt: Date;
+};
+
+/** One explicit human-facing delivery on an Issue, reusing its public comment, Attachments and Links. */
+export type IssueDeliverableSummary = {
+	id: string;
+	issueId: string;
+	agentId: string;
+	conversationId: string;
+	sourceMessageId: number | null;
+	publicMessageId: number | null;
+	deliveryKey: string;
+	links: { id: string; url: string; title: string }[];
+	reviewedAt: Date | null;
+	reviewedById: string | null;
+	createdAt: Date;
+	text: string;
+	attachments: { name: string; path: string }[];
+};
+
 /** One Agent's execution root summary for an Issue, keyed by Agent and Conversation. */
 export type IssueExecutionSummary = {
 	agentId: string;
@@ -562,12 +599,22 @@ export type IssueExecutionSummary = {
 	status: "idle" | "running" | "failed";
 	awaitingReply: boolean;
 	question: {
+		id: string;
 		question: string;
 		suggestions: string[];
 		messageId: number;
 	} | null;
 	failure: "spending_limit" | "error" | null;
 	stopped: boolean;
+};
+
+/** Input for answering one exact pending Question. */
+export type AnswerIssueQuestionInput = {
+	text: string;
+	attachments?: string[];
+	/** Optional target details; a mismatch with the Question refuses the Answer. */
+	agentId?: string;
+	conversationId?: string;
 };
 
 /** Another Agent this Issue's Agent may message: enabled by a person, executable, and sharing its Sponsor. */
@@ -740,6 +787,15 @@ export function createConversations({
 						awaitingReply: false,
 					})
 					.where(eq(conversation.id, id));
+				await tx
+					.update(issueQuestion)
+					.set({ status: "withdrawn", withdrawnAt: sql`now()` })
+					.where(
+						and(
+							eq(issueQuestion.conversationId, id),
+							eq(issueQuestion.status, "pending"),
+						),
+					);
 				await tx.delete(inbox).where(eq(inbox.conversationId, id));
 			});
 		}
@@ -1538,26 +1594,101 @@ export function createConversations({
 		const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
 		const active = await revokeInvalidExecutions(workspaceId, issueId);
 		const cfg = await config();
+		const questionRows = await db
+			.select()
+			.from(issueQuestion)
+			.where(
+				and(
+					eq(issueQuestion.workspaceId, workspaceId),
+					eq(issueQuestion.issueId, issueId),
+				),
+			)
+			.orderBy(desc(issueQuestion.createdAt), desc(issueQuestion.id));
+		const questions: IssueQuestionSummary[] = questionRows.map((row) => ({
+			id: row.id,
+			issueId: row.issueId,
+			agentId: row.agentId,
+			conversationId: row.conversationId,
+			sourceMessageId: row.sourceMessageId,
+			publicMessageId: row.publicMessageId,
+			question: row.question,
+			suggestions: row.suggestions,
+			status: row.status,
+			answerCommentId: row.answerCommentId,
+			answeredAt: row.answeredAt,
+			withdrawnAt: row.withdrawnAt,
+			createdAt: row.createdAt,
+		}));
+		const deliverableRows = await db
+			.select({
+				id: issueDeliverable.id,
+				issueId: issueDeliverable.issueId,
+				agentId: issueDeliverable.agentId,
+				conversationId: issueDeliverable.conversationId,
+				sourceMessageId: issueDeliverable.sourceMessageId,
+				publicMessageId: issueDeliverable.publicMessageId,
+				deliveryKey: issueDeliverable.deliveryKey,
+				links: issueDeliverable.links,
+				reviewedAt: issueDeliverable.reviewedAt,
+				reviewedById: issueDeliverable.reviewedById,
+				createdAt: issueDeliverable.createdAt,
+				publicMessage: message.message,
+			})
+			.from(issueDeliverable)
+			.leftJoin(message, eq(message.id, issueDeliverable.publicMessageId))
+			.where(
+				and(
+					eq(issueDeliverable.workspaceId, workspaceId),
+					eq(issueDeliverable.issueId, issueId),
+				),
+			)
+			.orderBy(desc(issueDeliverable.createdAt), desc(issueDeliverable.id));
+		const deliverables: IssueDeliverableSummary[] = deliverableRows.map(
+			({ publicMessage, ...row }) => ({
+				...row,
+				text: publicMessage ? messageText(publicMessage as Message) : "",
+				attachments: publicMessage ? commentAttachments(publicMessage) : [],
+			}),
+		);
+		const pendingQuestion = new Map<string, IssueQuestionSummary>();
+		for (const q of questions)
+			if (q.status === "pending") pendingQuestion.set(q.conversationId, q);
 		const executions = await Promise.all(
 			active
 				.filter((row) => row.agentId)
 				.map(async (row): Promise<IssueExecutionSummary> => {
 					let question: IssueExecutionSummary["question"] = null;
 					if (row.awaitingReply) {
-						const [last] = await db
-							.select({ id: message.id, message: message.message })
-							.from(message)
-							.where(
-								and(
-									eq(message.conversationId, row.id),
-									eq(message.authorKind, "agent"),
-									sql`${message.message}->>'role' = 'assistant'`,
-								),
-							)
-							.orderBy(desc(message.id))
-							.limit(1);
-						const asked = last ? askedQuestionOf(last.message) : null;
-						if (asked) question = { ...asked, messageId: last.id };
+						const pending = pendingQuestion.get(row.id);
+						if (pending)
+							question = {
+								id: pending.id,
+								question: pending.question,
+								suggestions: pending.suggestions,
+								messageId:
+									pending.sourceMessageId ?? pending.publicMessageId ?? 0,
+							};
+						else {
+							const [last] = await db
+								.select({ id: message.id, message: message.message })
+								.from(message)
+								.where(
+									and(
+										eq(message.conversationId, row.id),
+										eq(message.authorKind, "agent"),
+										sql`${message.message}->>'role' = 'assistant'`,
+									),
+								)
+								.orderBy(desc(message.id))
+								.limit(1);
+							const asked = last ? askedQuestionOf(last.message) : null;
+							if (asked)
+								question = {
+									...asked,
+									id: String(last.id),
+									messageId: last.id,
+								};
+						}
 					}
 					return {
 						agentId: row.agentId as string,
@@ -1588,6 +1719,8 @@ export function createConversations({
 			return {
 				conversationId: null,
 				executions,
+				questions,
+				deliverables,
 				comments: [],
 				next: undefined,
 			};
@@ -1636,25 +1769,38 @@ export function createConversations({
 			list.push({ actorKind: mention.actorKind, actorId: mention.actorId });
 			mentionsOf.set(mention.messageId, list);
 		}
+		const questionByPublicMessage = new Map<number, IssueQuestionSummary>();
+		for (const q of questions)
+			if (q.publicMessageId !== null)
+				questionByPublicMessage.set(q.publicMessageId, q);
 		return {
 			conversationId: conv.id,
 			executions,
-			comments: page.map((row) => ({
-				id: row.id,
-				authorKind: row.authorKind,
-				authorId: row.authorId,
-				text: messageText(row.message as Message),
-				message: row.message,
-				mentions: mentionsOf.get(row.id) ?? [],
-				attachments: commentAttachments(row.message),
-				replyToId: row.replyToId,
-				sourceConversationId: row.sourceConversationId ?? null,
-				sourceMessageId: row.sourceMessageId ?? null,
-				...(agentMessageOf(row.message)
-					? { agentMessage: agentMessageOf(row.message) }
-					: {}),
-				createdAt: row.createdAt,
-			})),
+			questions,
+			deliverables,
+			comments: page.map((row) => {
+				const question = questionByPublicMessage.get(row.id);
+				const agentMessage = agentMessageOf(row.message);
+				const deliverable = deliverableOf(row.message);
+				return {
+					id: row.id,
+					authorKind: row.authorKind,
+					authorId: row.authorId,
+					text: messageText(row.message as Message),
+					message: row.message,
+					mentions: mentionsOf.get(row.id) ?? [],
+					attachments: commentAttachments(row.message),
+					replyToId: row.replyToId,
+					sourceConversationId: row.sourceConversationId ?? null,
+					sourceMessageId: row.sourceMessageId ?? null,
+					...(agentMessage ? { agentMessage } : {}),
+					...(question
+						? { questionId: question.id, questionStatus: question.status }
+						: {}),
+					...(deliverable ? { deliverable } : {}),
+					createdAt: row.createdAt,
+				};
+			}),
 			next: rows.length > limit ? String(page[page.length - 1].id) : undefined,
 		};
 	}
@@ -1674,6 +1820,11 @@ export function createConversations({
 			replyToId?: number;
 			mentions?: { actorKind: WorkspaceMemberKind; actorId: string }[];
 			attachments?: string[];
+			/** The exact pending Question this comment answers. */
+			questionId?: string;
+			/** Optional answer target details; a mismatch with the Question is refused. */
+			agentId?: string;
+			conversationId?: string;
 		},
 	) {
 		await requireWriter(actorKind, actorId, workspaceId);
@@ -1864,14 +2015,144 @@ export function createConversations({
 						);
 				}
 			}
+			let questionTarget: typeof issueQuestion.$inferSelect | undefined;
+			if (input.questionId !== undefined) {
+				const [found] = await tx
+					.select()
+					.from(issueQuestion)
+					.where(
+						and(
+							eq(issueQuestion.id, input.questionId),
+							eq(issueQuestion.workspaceId, workspaceId),
+							eq(issueQuestion.issueId, issueId),
+						),
+					)
+					.for("update");
+				if (!found)
+					throw new ConversationError(
+						"Question not found",
+						"questionId",
+						"not_found",
+					);
+				questionTarget = found;
+			} else if (replyTarget?.isQuestion && input.replyToId !== undefined) {
+				const [found] = await tx
+					.select()
+					.from(issueQuestion)
+					.where(
+						and(
+							eq(issueQuestion.publicMessageId, input.replyToId),
+							eq(issueQuestion.workspaceId, workspaceId),
+							eq(issueQuestion.issueId, issueId),
+						),
+					)
+					.for("update");
+				if (found) questionTarget = found;
+			}
+			if (questionTarget) {
+				if (
+					input.agentId !== undefined &&
+					input.agentId !== questionTarget.agentId
+				)
+					throw new ConversationError(
+						"This Answer targets a different Agent",
+						"agentId",
+						"question_mismatch",
+					);
+				if (
+					input.conversationId !== undefined &&
+					input.conversationId !== questionTarget.conversationId
+				)
+					throw new ConversationError(
+						"This Answer targets a different Conversation",
+						"conversationId",
+						"question_mismatch",
+					);
+				if (
+					input.replyToId !== undefined &&
+					questionTarget.publicMessageId !== null &&
+					input.replyToId !== questionTarget.publicMessageId
+				)
+					throw new ConversationError(
+						"This Answer replies to a different Question",
+						"replyToId",
+						"question_mismatch",
+					);
+				if (
+					mentions.some(
+						(mention) =>
+							mention.actorKind === "agent" &&
+							mention.actorId !== questionTarget.agentId,
+					)
+				)
+					throw new ConversationError(
+						"This Answer mentions a different Agent",
+						"mentions",
+						"question_mismatch",
+					);
+				if (questionTarget.status === "answered")
+					throw new ConversationError(
+						"This Question was already answered",
+						"questionId",
+						"question_answered",
+					);
+				if (questionTarget.status === "withdrawn")
+					throw new ConversationError(
+						"This Question was withdrawn",
+						"questionId",
+						"question_withdrawn",
+					);
+				const questionRow = valid.find(
+					(row) => row.id === questionTarget?.conversationId,
+				);
+				if (
+					!questionRow ||
+					questionRow.agentId !== questionTarget.agentId ||
+					questionRow.stoppedAt ||
+					questionTarget.sourceMessageId === null
+				)
+					throw new ConversationError(
+						"This Question is no longer pending",
+						"questionId",
+						"question_withdrawn",
+					);
+				if (!questionRow.awaitingReply || questionRow.status !== "idle")
+					throw new ConversationError(
+						"This Question is out of date",
+						"questionId",
+						"question_stale",
+					);
+				const [{ latest }] = await tx
+					.select({ latest: sql<number>`coalesce(max(${message.id}), 0)` })
+					.from(message)
+					.where(
+						and(
+							eq(message.conversationId, questionTarget.conversationId),
+							eq(message.authorKind, "agent"),
+							sql`${message.message}->>'role' = 'assistant'`,
+						),
+					);
+				if (Number(latest) !== questionTarget.sourceMessageId)
+					throw new ConversationError(
+						"This Question is out of date",
+						"questionId",
+						"question_stale",
+					);
+			}
 			type Target = {
 				row: ExecutionRow;
 				sponsorUserId: string;
 				replyToId?: number;
+				/** An ordinary mention while the execution waits for a person: queued without waking it. */
+				waiting: boolean;
 				turn: NonNullable<ReturnType<typeof resolveTurn>>;
 			};
 			const targets = new Map<string, Target>();
-			const addTarget = (row: ExecutionRow, replyToId?: number) => {
+			const addTarget = (
+				row: ExecutionRow,
+				replyToId?: number,
+				waiting = false,
+			) => {
 				const turn = resolveTurn(cfg, row.agentId as string);
 				if (!turn)
 					throw new ConversationError(
@@ -1882,23 +2163,37 @@ export function createConversations({
 				const existing = targets.get(row.id);
 				if (existing) {
 					if (replyToId !== undefined) existing.replyToId = replyToId;
+					if (!waiting) existing.waiting = false;
 					return;
 				}
 				targets.set(row.id, {
 					row,
 					sponsorUserId: sponsors.get(row.id) as string,
 					replyToId,
+					waiting,
 					turn,
 				});
 			};
+			const answerTarget = questionTarget?.conversationId;
 			for (const mention of mentions)
 				if (mention.actorKind === "agent") {
 					const row = valid.find(
 						(candidate) => candidate.agentId === mention.actorId,
 					);
-					if (row) addTarget(row);
+					if (row)
+						addTarget(
+							row,
+							undefined,
+							row.awaitingReply && row.id !== answerTarget,
+						);
 				}
-			if (
+			if (questionTarget && questionTarget.sourceMessageId !== null) {
+				const row = valid.find(
+					(candidate) => candidate.id === questionTarget?.conversationId,
+				);
+				if (row) addTarget(row, questionTarget.sourceMessageId, false);
+			} else if (
+				!questionTarget &&
 				replyTarget?.isQuestion &&
 				replyTarget.sourceConversationId &&
 				replyTarget.sourceMessageId !== null
@@ -1906,7 +2201,7 @@ export function createConversations({
 				const row = valid.find(
 					(candidate) => candidate.id === replyTarget.sourceConversationId,
 				);
-				if (row) addTarget(row, replyTarget.sourceMessageId);
+				if (row) addTarget(row, replyTarget.sourceMessageId, false);
 			}
 			for (const target of targets.values())
 				if ((await spendingLimitStatus(target.sponsorUserId))?.reached)
@@ -1915,6 +2210,8 @@ export function createConversations({
 						"text",
 						"spending_limit_reached",
 					);
+			const effectiveReplyToId =
+				questionTarget?.publicMessageId ?? input.replyToId;
 			const [row] = await tx
 				.insert(message)
 				.values({
@@ -1924,9 +2221,31 @@ export function createConversations({
 					message: messageValue,
 					model: messageModel,
 					thinkingLevel: messageThinking,
-					replyToId: input.replyToId,
+					replyToId: effectiveReplyToId,
 				})
 				.returning({ id: message.id });
+			if (questionTarget) {
+				const answered = await tx
+					.update(issueQuestion)
+					.set({
+						status: "answered",
+						answeredAt: sql`now()`,
+						answerCommentId: row.id,
+					})
+					.where(
+						and(
+							eq(issueQuestion.id, questionTarget.id),
+							eq(issueQuestion.status, "pending"),
+						),
+					)
+					.returning({ id: issueQuestion.id });
+				if (!answered.length)
+					throw new ConversationError(
+						"This Question was already answered",
+						"questionId",
+						"question_answered",
+					);
+			}
 			if (mentions.length)
 				await tx
 					.insert(messageMention)
@@ -1939,19 +2258,20 @@ export function createConversations({
 					)
 					.onConflictDoNothing();
 			for (const target of targets.values()) {
-				await tx
-					.update(conversation)
-					.set({
-						actorId,
-						userId: target.sponsorUserId,
-						subagentsSinceUser: 0,
-						timerRingsSinceUser: 0,
-						awaitingReply: false,
-						unattended: false,
-						humanEnabled: true,
-						stoppedAt: null,
-					})
-					.where(eq(conversation.id, target.row.id));
+				if (!target.waiting)
+					await tx
+						.update(conversation)
+						.set({
+							actorId,
+							userId: target.sponsorUserId,
+							subagentsSinceUser: 0,
+							timerRingsSinceUser: 0,
+							awaitingReply: false,
+							unattended: false,
+							humanEnabled: true,
+							stoppedAt: null,
+						})
+						.where(eq(conversation.id, target.row.id));
 				await tx.insert(inbox).values({
 					conversationId: target.row.id,
 					message: {
@@ -1967,13 +2287,15 @@ export function createConversations({
 					},
 					model: modelRef(target.turn.model),
 					thinkingLevel: target.turn.thinking,
-					wake: true,
+					wake: !target.waiting,
 				});
 			}
 			return {
 				sharedId,
 				messageId: row.id as number,
-				targets: [...targets.values()].map((target) => target.row),
+				targets: [...targets.values()]
+					.filter((target) => !target.waiting)
+					.map((target) => target.row),
 				invalid,
 			};
 		});
@@ -2000,6 +2322,65 @@ export function createConversations({
 		);
 		await saved(result.sharedId);
 		return { id: result.messageId, conversationId: result.sharedId };
+	}
+
+	/** Answers one exact pending Question on the Issue, binding the Answer to its Agent, Conversation and Question id. */
+	async function answerIssueQuestion(
+		userId: string,
+		workspaceId: string,
+		issueId: string,
+		questionId: string,
+		input: AnswerIssueQuestionInput,
+	) {
+		return sendIssueComment("user", userId, workspaceId, issueId, {
+			text: input.text,
+			attachments: input.attachments,
+			agentId: input.agentId,
+			conversationId: input.conversationId,
+			questionId,
+		});
+	}
+
+	/** Marks one deliverable reviewed by a Writer; independent of the Issue's Status and of Attention read state. */
+	async function reviewIssueDeliverable(
+		userId: string,
+		workspaceId: string,
+		issueId: string,
+		deliverableId: string,
+	) {
+		await requireWriter("user", userId, workspaceId);
+		return db.transaction(async (tx) => {
+			const [found] = await tx
+				.select({ id: issueDeliverable.id })
+				.from(issueDeliverable)
+				.where(
+					and(
+						eq(issueDeliverable.id, deliverableId),
+						eq(issueDeliverable.workspaceId, workspaceId),
+						eq(issueDeliverable.issueId, issueId),
+					),
+				)
+				.for("update");
+			if (!found)
+				throw new ConversationError(
+					"Delivery not found",
+					"deliverableId",
+					"not_found",
+				);
+			const [saved] = await tx
+				.update(issueDeliverable)
+				.set({
+					reviewedAt: sql`coalesce(${issueDeliverable.reviewedAt}, now())`,
+					reviewedById: userId,
+				})
+				.where(eq(issueDeliverable.id, deliverableId))
+				.returning({
+					id: issueDeliverable.id,
+					reviewedAt: issueDeliverable.reviewedAt,
+					reviewedById: issueDeliverable.reviewedById,
+				});
+			return saved;
+		});
 	}
 
 	/**
@@ -4096,6 +4477,8 @@ export function createConversations({
 		ensureIssueConversation,
 		listIssueComments,
 		sendIssueComment,
+		answerIssueQuestion,
+		reviewIssueDeliverable,
 		setIssueAgent,
 		handoff,
 		listIssueAgentRecipients,
@@ -4475,9 +4858,17 @@ export function createConversations({
 					sql`select f.id, f.key, f.scope from ${attachment} a join ${libraryFile} f on f.id = a.file_id
 						where a.conversation_id = ${id} and a.message_id > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`,
 				);
-				// withdraw the public comments published from that reply first, so no duplicate survives the retry
+				// withdraw the public comments published from that reply first, so no duplicate survives the retry;
+				// explicit deliveries stay as history
 				await tx.execute(
-					sql`delete from ${message} where ${message.sourceConversationId} = ${id} and ${message.sourceMessageId} > (select max(m2.id) from message m2 where m2.conversation_id = ${id} and m2.message->>'role' = 'user')`,
+					sql`update ${issueQuestion} set status = 'withdrawn', withdrawn_at = now()
+						where conversation_id = ${id} and status = 'pending'
+							and source_message_id > (select max(m2.id) from message m2 where m2.conversation_id = ${id} and m2.message->>'role' = 'user')`,
+				);
+				await tx.execute(
+					sql`delete from ${message} where ${message.sourceConversationId} = ${id}
+						and ${message.sourceMessageId} > (select max(m2.id) from message m2 where m2.conversation_id = ${id} and m2.message->>'role' = 'user')
+						and not (${message.message} ? 'delivery')`,
 				);
 				// drop the failed reply, if one was saved, with the Subagents it started
 				await tx.execute(

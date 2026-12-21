@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type Comment,
 	commentActivity,
+	commentKind,
 	commentStatus,
 	groupComments,
 	latestQuestionId,
@@ -268,5 +269,94 @@ describe("multi-executor question targeting", () => {
 			replyToId: 1,
 			mentions: [{ actorKind: "agent", actorId: "plain" }],
 		});
+	});
+
+	it("uses each recorded Question's own state when the server returns question records", () => {
+		const a = asked(1, "plain", "conv-a", 41, "A?");
+		const b = asked(2, "other", "conv-b", 42, "B?");
+		const questions = [
+			{
+				id: "qa",
+				issueId: "i",
+				agentId: "plain",
+				conversationId: "conv-a",
+				sourceMessageId: 41,
+				publicMessageId: 1,
+				question: "A?",
+				suggestions: [],
+				status: "pending" as const,
+				answerCommentId: null,
+				answeredAt: null,
+				withdrawnAt: null,
+				createdAt: new Date(),
+			},
+			{
+				id: "qb",
+				issueId: "i",
+				agentId: "other",
+				conversationId: "conv-b",
+				sourceMessageId: 42,
+				publicMessageId: 2,
+				question: "B?",
+				suggestions: [],
+				status: "answered" as const,
+				answerCommentId: 9,
+				answeredAt: new Date(),
+				withdrawnAt: null,
+				createdAt: new Date(),
+			},
+		];
+		const states = questionStates([a, b], [], questions);
+		expect(states.get(1)).toBe("waiting");
+		expect(states.get(2)).toBe("answered");
+	});
+
+	it("classifies deliveries, questions, directed Agent messages and replies distinctly", () => {
+		const base = comment(1);
+		const delivery: Comment = {
+			...base,
+			authorKind: "agent",
+			authorId: "plain",
+			deliverable: { id: "d", deliveryKey: "k" },
+		};
+		const directed: Comment = {
+			...base,
+			authorKind: "agent",
+			authorId: "plain",
+			agentMessage: {
+				id: "m",
+				kind: "ask",
+				fromAgentId: "plain",
+				toAgentId: "other",
+				requestId: "m",
+				status: "delivered",
+			},
+		};
+		const question = {
+			...base,
+			authorKind: "agent" as const,
+			authorId: "plain",
+			message: {
+				role: "assistant",
+				content: [
+					{
+						type: "toolCall",
+						name: "ask_user",
+						arguments: { question: "Which?" },
+					},
+				],
+			},
+		};
+		const reply: Comment = {
+			...base,
+			authorKind: "agent",
+			authorId: "plain",
+			message: { role: "assistant", content: "Done" },
+		};
+		expect(commentKind(delivery)).toBe("delivery");
+		expect(commentKind(directed)).toBe("agent_message");
+		expect(commentKind(question)).toBe("question");
+		expect(commentKind(reply)).toBe("agent_reply");
+		expect(commentKind(base)).toBe("comment");
 	});
 });

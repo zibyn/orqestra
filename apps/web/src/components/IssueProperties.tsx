@@ -135,6 +135,7 @@ export function IssueProperties({
 			execution,
 			name,
 			sponsor: sponsorMember?.name ?? sponsorMember?.email ?? null,
+			stopped: execution.stopped === true,
 			status: issueAgentStatus(execution),
 			failure:
 				execution.status === "failed" && execution.failure
@@ -212,10 +213,16 @@ export function IssueProperties({
 										className="flex flex-wrap items-center gap-1.5"
 									>
 										<span className="min-w-0 truncate text-sm">{row.name}</span>
-										<AgentStatusBadge
-											status={row.status}
-											title={m.issue_agent_status_title()}
-										/>
+										{row.stopped ? (
+											<span className="text-xs text-muted-foreground">
+												{m.comment_executions_stopped({ name: row.name })}
+											</span>
+										) : (
+											<AgentStatusBadge
+												status={row.status}
+												title={m.issue_agent_status_title()}
+											/>
+										)}
 										{row.sponsor && (
 											<span className="text-xs text-muted-foreground">
 												{m.issue_agent_sponsor({ name: row.sponsor })}

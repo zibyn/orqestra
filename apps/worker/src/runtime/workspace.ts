@@ -1,5 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { obj, opt, type Schema, str } from "@earendil-works/pi-schema";
+import { arr, obj, opt, type Schema, str } from "@earendil-works/pi-schema";
 import type { Ended, RunHandle } from "@orqestra/conversations";
 import {
 	recordAgentAttention,
@@ -94,6 +94,53 @@ export function workspaceBriefTool(
 	});
 }
 
+/** The top-level Issue Agent's Tool for submitting one explicit human-facing delivery; publication happens when saved. */
+export function issueDeliverTool(run: RunHandle): AgentTool {
+	const issueId = run.issue?.id;
+	return tool({
+		name: "issue_deliver",
+		label: "Deliver the result to the people on the Issue",
+		description:
+			"Submit one explicit human-facing delivery on this Issue: the finished text, links and any files you attached with the attach Tool earlier in this turn. Only this Tool creates a reviewable deliverable; an ordinary final reply is only a comment. It keeps the Issue's Status and publishes nothing outside Orqestra. Submit once when the result is ready to review; refreshing, retrying or replaying the same call creates nothing twice. Before delivering, attach files with attach and, if a person must decide something, ask them with ask_user instead.",
+		parameters: obj({
+			text: str({ minLength: 1, maxLength: 20_000 }),
+			links: opt(
+				arr(
+					obj({
+						url: str({ minLength: 1 }),
+						title: opt(str({ maxLength: 200 })),
+					}),
+					{ maxItems: 20 },
+				),
+			),
+		}),
+		execute: async (_toolCallId, { text: body, links = [] }) => {
+			if (!issueId)
+				throw new Error("This conversation has no Issue to deliver to.");
+			if (!run.agentMember || run.agentMember.role === "viewer")
+				throw new Error("Your Workspace role cannot deliver on this Issue.");
+			if (!body.trim())
+				throw new Error("Write the delivered text or a short summary.");
+			for (const item of links) {
+				let parsed: URL;
+				try {
+					parsed = new URL(item.url.trim());
+				} catch {
+					throw new Error(`The link "${item.url}" is not a valid URL.`);
+				}
+				if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+					throw new Error("Delivery links must be http or https URLs.");
+			}
+			return {
+				content: text(
+					`Delivered to the Issue (${links.length} link${links.length === 1 ? "" : "s"}).`,
+				),
+				details: { delivered: true },
+			};
+		},
+	});
+}
+
 /** The Issue and Conversation a Run's Activity belongs to, when it is a top-level Agent's on an Issue comment. */
 const runContext = (run: RunHandle) => {
 	const { workspace, thread, issue, agentMember } = run;
@@ -147,12 +194,15 @@ export async function recordRunEnded(
 			: "run_failed";
 	if (!reason) return;
 	try {
+		const pending = question ? run.pendingQuestion : undefined;
 		await recordAgentAttention({
 			workspaceId: context.workspaceId,
 			reason,
-			subjectKind: "issue",
-			subjectId: context.issue.id,
+			subjectKind: pending ? "message" : "issue",
+			subjectId: pending ? String(pending.publicMessageId) : context.issue.id,
+			...(pending ? { issueId: context.issue.id } : {}),
 			conversationId: context.thread.id,
+			...(pending ? { messageId: pending.publicMessageId } : {}),
 			agentId: context.agentMember.id,
 		});
 	} catch (error) {

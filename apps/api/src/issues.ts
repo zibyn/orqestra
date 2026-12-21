@@ -241,6 +241,37 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
+			"/workspaces/:id/issues/:issueId/questions/:questionId/answer",
+			({ user, params, body }) =>
+				conversations.answerIssueQuestion(
+					user.id,
+					params.id,
+					params.issueId,
+					params.questionId,
+					body,
+				),
+			{
+				params: issueParams.extend({ questionId: z.uuid() }),
+				body: z.object({
+					text: z.string().trim().min(1).max(20_000),
+					attachments: z.array(z.string()).max(20).optional(),
+					agentId: z.string().min(1).optional(),
+					conversationId: z.uuid().optional(),
+				}),
+			},
+		)
+		.post(
+			"/workspaces/:id/issues/:issueId/deliverables/:deliverableId/review",
+			({ user, params }) =>
+				conversations.reviewIssueDeliverable(
+					user.id,
+					params.id,
+					params.issueId,
+					params.deliverableId,
+				),
+			{ params: issueParams.extend({ deliverableId: z.uuid() }) },
+		)
+		.post(
 			"/workspaces/:id/issues/:issueId/stop",
 			async ({ user, params }) => ({
 				stopped: await conversations.stopIssueExecutions(

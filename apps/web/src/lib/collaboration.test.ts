@@ -3,6 +3,7 @@ import { m } from "#/paraglide/messages";
 import {
 	type AttentionItem,
 	type AttentionReason,
+	attentionHash,
 	filterInbox,
 	groupMyWork,
 	inboxGroupOf,
@@ -55,11 +56,12 @@ const work = (id: string, roles: MyWorkTab[]): MyWorkItem => ({
 });
 
 describe("inboxGroupOf", () => {
-	it("puts unread mention, assigned, question and run_failed in Priority", () => {
+	it("puts unread mention, assigned, question, delivery and run_failed in Priority", () => {
 		for (const reason of [
 			"mention",
 			"assigned",
 			"question",
+			"delivery",
 			"run_failed",
 		] as const)
 			expect(inboxGroupOf(attention(reason, reason))).toBe("priority");
@@ -71,11 +73,48 @@ describe("inboxGroupOf", () => {
 			"mention",
 			"assigned",
 			"question",
+			"delivery",
 			"run_failed",
 		] as const)
 			expect(inboxGroupOf(attention(`read-${reason}`, reason, true))).toBe(
 				"other",
 			);
+	});
+});
+
+describe("attentionHash", () => {
+	it("locates each question, delivery and failed execution at its own content", () => {
+		expect(
+			attentionHash({
+				...attention("q", "question"),
+				subjectKind: "message",
+				subjectId: "55",
+				messageId: 55,
+			}),
+		).toBe("issue-question-55");
+		expect(
+			attentionHash({
+				...attention("d", "delivery"),
+				subjectKind: "message",
+				subjectId: "66",
+				messageId: 66,
+			}),
+		).toBe("issue-delivery-66");
+		expect(
+			attentionHash({
+				...attention("f", "run_failed"),
+				conversationId: "conv-1",
+			}),
+		).toBe("issue-execution-conv-1");
+		expect(attentionHash(attention("m", "mention"))).toBeUndefined();
+		// an older question Attention or deep link still enters the question area
+		expect(
+			attentionHash({
+				...attention("old", "question"),
+				subjectKind: "issue",
+				subjectId: "issue-1",
+			}),
+		).toBe("issue-question");
 	});
 });
 

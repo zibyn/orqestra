@@ -354,6 +354,8 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		).toEqual({
 			conversationId: null,
 			executions: [],
+			questions: [],
+			deliverables: [],
 			comments: [],
 			next: undefined,
 		});

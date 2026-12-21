@@ -9,6 +9,7 @@ export type AttentionReason =
 	| "reply"
 	| "assigned"
 	| "question"
+	| "delivery"
 	| "run_failed";
 
 /** One row of the User's Inbox: what happened, where, and whether it was read. */
@@ -37,6 +38,7 @@ export type InboxGroup = "priority" | "other";
 
 const priorityReasons = new Set<AttentionReason>([
 	"question",
+	"delivery",
 	"run_failed",
 	"assigned",
 	"mention",
@@ -94,8 +96,29 @@ export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	reply: m.attention_reply,
 	assigned: m.attention_assigned,
 	question: m.attention_question,
+	delivery: m.attention_delivery,
 	run_failed: m.attention_run_failed,
 };
+
+/** The Issue detail hash an Attention opens at, locating its exact question, delivery or failed execution. */
+export function attentionHash(
+	item: Pick<
+		AttentionItem,
+		"reason" | "subjectKind" | "subjectId" | "conversationId" | "messageId"
+	>,
+): string | undefined {
+	if (item.reason === "question")
+		return item.subjectKind === "message"
+			? `issue-question-${item.subjectId}`
+			: "issue-question";
+	if (item.reason === "delivery")
+		return item.subjectKind === "message"
+			? `issue-delivery-${item.subjectId}`
+			: undefined;
+	if (item.reason === "run_failed" && item.conversationId)
+		return `issue-execution-${item.conversationId}`;
+	return undefined;
+}
 
 const reasonNames = Object.keys(attentionReasonLabels) as AttentionReason[];
 

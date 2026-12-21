@@ -18,6 +18,7 @@ const reason = z.enum([
 	"reply",
 	"assigned",
 	"question",
+	"delivery",
 	"run_failed",
 ]);
 const unread = z.enum(["true", "false"]).transform((value) => value === "true");

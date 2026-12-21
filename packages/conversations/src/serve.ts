@@ -9,6 +9,9 @@ import {
 	type IntegrationKind,
 	inbox,
 	integrationSession,
+	issueDeliverable,
+	issueQuestion,
+	link,
 	message,
 	subagent,
 	type UsagePurpose,
@@ -35,6 +38,7 @@ import {
 	getIssue,
 	getWorkspace,
 	getWorkspaceAgentConfig,
+	recordAgentAttention,
 	updateWorkspace,
 	type WorkspaceAgentRunMode,
 	WorkspaceError,
@@ -245,6 +249,12 @@ export type RunHandle = {
 	unattended: boolean;
 	/** The Agent, Model and thinking level replying; a Subagent without instructions of its own gets the general worker's. */
 	turn: Turn;
+	/** The pending Question this Run published most recently, so the end Attention can point at it. */
+	pendingQuestion?: {
+		id: string;
+		publicMessageId: number;
+		sourceMessageId: number;
+	};
 	transcript: Transcript;
 	/** The Conversation has a title, generated or the User's: it is not to be titled again. */
 	titled: boolean;
@@ -635,15 +645,70 @@ async function execute(
 	}
 }
 
-/** The shared-public part of an execution Agent's assistant message; undefined for intermediate steps or errors. */
-function publicAssistantMessage(m: Extract<Message, { role: "assistant" }>):
+/** A public Assistant message parsed from an execution message, with any explicit Question or delivery it carries. */
+type PublicAssistant = {
+	value: {
+		role: "assistant";
+		content: unknown[];
+		stopReason?: string;
+		timestamp: number;
+	};
+	question?: { question: string; suggestions: string[] };
+	delivery?: {
+		deliveryKey: string;
+		text: string;
+		links: { url: string; title: string }[];
+	};
+};
+
+/** The explicit delivery arguments of one `issue_deliver` Tool call, when they are valid. */
+function deliverySubmission(call: Record<string, unknown>):
 	| {
-			role: "assistant";
-			content: unknown[];
-			stopReason?: string;
-			timestamp: number;
+			deliveryKey: string;
+			text: string;
+			links: { url: string; title: string }[];
 	  }
 	| undefined {
+	const key = typeof call.id === "string" ? call.id.trim() : "";
+	if (!key || key.length > 500) return undefined;
+	const args = (call.arguments ?? {}) as {
+		text?: unknown;
+		links?: unknown;
+	};
+	if (typeof args.text !== "string") return undefined;
+	const text = args.text.trim();
+	if (!text || text.length > 20_000) return undefined;
+	const rawLinks = args.links ?? [];
+	if (!Array.isArray(rawLinks) || rawLinks.length > 20) return undefined;
+	const links: { url: string; title: string }[] = [];
+	for (const raw of rawLinks) {
+		if (!raw || typeof raw !== "object") return undefined;
+		const item = raw as { url?: unknown; title?: unknown };
+		if (typeof item.url !== "string") return undefined;
+		let url: URL;
+		try {
+			url = new URL(item.url.trim());
+		} catch {
+			return undefined;
+		}
+		if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+		if (
+			item.title !== undefined &&
+			(typeof item.title !== "string" || item.title.length > 200)
+		)
+			return undefined;
+		links.push({
+			url: url.toString(),
+			title: typeof item.title === "string" ? item.title : "",
+		});
+	}
+	return { deliveryKey: key, text, links };
+}
+
+/** The shared-public part of an execution Agent's assistant message; undefined for intermediate steps or errors. */
+function publicAssistantMessage(
+	m: Extract<Message, { role: "assistant" }>,
+): PublicAssistant | undefined {
 	if (m.stopReason === "error") return undefined;
 	const content =
 		typeof m.content === "string"
@@ -657,8 +722,26 @@ function publicAssistantMessage(m: Extract<Message, { role: "assistant" }>):
 	);
 	const texts = parts.filter((part) => part.type === "text");
 	const toolCalls = parts.filter((part) => part.type === "toolCall");
+	const deliveries = toolCalls.filter((part) => part.name === "issue_deliver");
 	const ask = toolCalls.filter((part) => part.name === "ask_user");
-	const otherCalls = toolCalls.filter((part) => part.name !== "ask_user");
+	const otherCalls = toolCalls.filter(
+		(part) => part.name !== "ask_user" && part.name !== "issue_deliver",
+	);
+	const timestamp = typeof m.timestamp === "number" ? m.timestamp : Date.now();
+	if (deliveries.length > 0) {
+		const delivery = deliverySubmission(deliveries[0]);
+		if (!delivery) return undefined;
+		const text = delivery.text;
+		return {
+			value: {
+				role: "assistant",
+				content: [{ type: "text" as const, text }],
+				stopReason: m.stopReason,
+				timestamp,
+			},
+			delivery,
+		};
+	}
 	const question = ask.length > 0;
 	if (!question) {
 		if (otherCalls.length > 0) return undefined;
@@ -667,16 +750,34 @@ function publicAssistantMessage(m: Extract<Message, { role: "assistant" }>):
 			.join("");
 		if (!text.trim()) return undefined;
 	}
+	let asked: { question: string; suggestions: string[] } | undefined;
+	if (question) {
+		const last = ask.at(-1) as {
+			arguments?: { question?: unknown; suggestions?: unknown };
+		};
+		const args = last.arguments ?? {};
+		const prompt =
+			typeof args.question === "string" && args.question.trim()
+				? args.question
+				: "Question";
+		asked = {
+			question: prompt,
+			suggestions: Array.isArray(args.suggestions)
+				? args.suggestions.filter(
+						(suggestion): suggestion is string =>
+							typeof suggestion === "string",
+					)
+				: [],
+		};
+	}
 	return {
-		role: "assistant",
-		content: question ? [...texts, ...ask] : texts,
-		stopReason: m.stopReason,
-		timestamp: typeof m.timestamp === "number" ? m.timestamp : Date.now(),
-	} as {
-		role: "assistant";
-		content: unknown[];
-		stopReason?: string;
-		timestamp: number;
+		value: {
+			role: "assistant",
+			content: question ? [...texts, ...ask] : texts,
+			stopReason: m.stopReason,
+			timestamp,
+		} as PublicAssistant["value"],
+		...(asked ? { question: asked } : {}),
 	};
 }
 
@@ -692,7 +793,23 @@ function freeAttachmentName(name: string, taken: Set<string>) {
 	}
 }
 
-/** Publishes an execution Agent's reply or Question once into the Issue's shared comment root, with its Attachments. */
+type PublishedAssistant =
+	| {
+			kind: "question";
+			questionId: string;
+			publicMessageId: number;
+			sourceMessageId: number;
+	  }
+	| {
+			kind: "delivery";
+			deliverableId: string;
+			publicMessageId: number;
+			created: boolean;
+			agentId: string;
+	  }
+	| { kind: "reply" };
+
+/** Publishes an execution Agent's reply, Question or explicit delivery once into the Issue's shared comment root. */
 async function publishAssistantToComments(
 	tx: Tx,
 	conv: Pick<
@@ -703,16 +820,16 @@ async function publishAssistantToComments(
 	m: Extract<Message, { role: "assistant" }>,
 	model: string,
 	thinkingLevel: string,
-) {
+): Promise<PublishedAssistant | undefined> {
 	if (
 		conv.purpose !== "issue_execution" ||
 		!conv.issueId ||
 		!conv.workspaceId ||
 		!conv.agentId
 	)
-		return;
-	const publicMessage = publicAssistantMessage(m);
-	if (!publicMessage) return;
+		return undefined;
+	const assistant = publicAssistantMessage(m);
+	if (!assistant) return undefined;
 	const [shared] = await tx
 		.select({ id: conversation.id })
 		.from(conversation)
@@ -724,7 +841,37 @@ async function publishAssistantToComments(
 			),
 		)
 		.limit(1);
-	if (!shared) return;
+	if (!shared) return undefined;
+	if (assistant.delivery) {
+		const [prior] = await tx
+			.select({
+				id: issueDeliverable.id,
+				publicMessageId: issueDeliverable.publicMessageId,
+				agentId: issueDeliverable.agentId,
+			})
+			.from(issueDeliverable)
+			.where(
+				and(
+					eq(issueDeliverable.conversationId, conv.id),
+					eq(issueDeliverable.deliveryKey, assistant.delivery.deliveryKey),
+				),
+			)
+			.limit(1);
+		if (prior)
+			return {
+				kind: "delivery",
+				deliverableId: prior.id,
+				publicMessageId: prior.publicMessageId ?? 0,
+				created: false,
+				agentId: prior.agentId,
+			};
+		const [sameSource] = await tx
+			.select({ id: message.id })
+			.from(message)
+			.where(eq(message.sourceMessageId, executionMessageId))
+			.limit(1);
+		if (sameSource) return undefined;
+	}
 	const previous = await tx
 		.select({
 			last: sql<number>`coalesce(max(${message.sourceMessageId}), 0)`,
@@ -776,7 +923,7 @@ async function publishAssistantToComments(
 		return { fileId: row.fileId, name };
 	});
 	const value = {
-		...publicMessage,
+		...assistant.value,
 		...(attachmentsOut.length
 			? {
 					attachments: attachmentsOut.map((row) => ({
@@ -787,6 +934,73 @@ async function publishAssistantToComments(
 				}
 			: {}),
 	};
+	if (assistant.delivery) {
+		const deliveryId = crypto.randomUUID();
+		const [published] = await tx
+			.insert(message)
+			.values({
+				conversationId: shared.id,
+				authorKind: "agent",
+				authorId: conv.agentId,
+				message: {
+					...value,
+					delivery: {
+						id: deliveryId,
+						deliveryKey: assistant.delivery.deliveryKey,
+					},
+				},
+				model,
+				thinkingLevel,
+				sourceConversationId: conv.id,
+				sourceMessageId: executionMessageId,
+			})
+			.onConflictDoNothing()
+			.returning({ id: message.id });
+		if (!published) return undefined;
+		if (attachmentsOut.length)
+			await tx.insert(attachment).values(
+				attachmentsOut.map((row) => ({
+					conversationId: shared.id,
+					fileId: row.fileId,
+					name: row.name,
+					messageId: published.id,
+				})),
+			);
+		const insertedLinks = assistant.delivery.links.length
+			? await tx
+					.insert(link)
+					.values(
+						assistant.delivery.links.map((item) => ({
+							workspaceId: conv.workspaceId as string,
+							subjectKind: "issue" as const,
+							subjectId: conv.issueId as string,
+							url: item.url,
+							title: item.title,
+							createdByKind: "agent" as const,
+							createdById: conv.agentId as string,
+						})),
+					)
+					.returning({ id: link.id, url: link.url, title: link.title })
+			: [];
+		await tx.insert(issueDeliverable).values({
+			id: deliveryId,
+			workspaceId: conv.workspaceId,
+			issueId: conv.issueId,
+			agentId: conv.agentId,
+			conversationId: conv.id,
+			sourceMessageId: executionMessageId,
+			publicMessageId: published.id,
+			deliveryKey: assistant.delivery.deliveryKey,
+			links: insertedLinks,
+		});
+		return {
+			kind: "delivery",
+			deliverableId: deliveryId,
+			publicMessageId: published.id,
+			created: true,
+			agentId: conv.agentId,
+		};
+	}
 	const [published] = await tx
 		.insert(message)
 		.values({
@@ -801,7 +1015,7 @@ async function publishAssistantToComments(
 		})
 		.onConflictDoNothing()
 		.returning({ id: message.id });
-	if (!published) return;
+	if (!published) return undefined;
 	if (attachmentsOut.length)
 		await tx.insert(attachment).values(
 			attachmentsOut.map((row) => ({
@@ -811,6 +1025,37 @@ async function publishAssistantToComments(
 				messageId: published.id,
 			})),
 		);
+	if (assistant.question) {
+		const questionId = crypto.randomUUID();
+		await tx
+			.update(issueQuestion)
+			.set({ status: "withdrawn", withdrawnAt: sql`now()` })
+			.where(
+				and(
+					eq(issueQuestion.conversationId, conv.id),
+					eq(issueQuestion.status, "pending"),
+				),
+			);
+		await tx.insert(issueQuestion).values({
+			id: questionId,
+			workspaceId: conv.workspaceId,
+			issueId: conv.issueId,
+			agentId: conv.agentId,
+			conversationId: conv.id,
+			sourceMessageId: executionMessageId,
+			publicMessageId: published.id,
+			question: assistant.question.question,
+			suggestions: assistant.question.suggestions,
+			status: "pending",
+		});
+		return {
+			kind: "question",
+			questionId,
+			publicMessageId: published.id,
+			sourceMessageId: executionMessageId,
+		};
+	}
+	return { kind: "reply" };
 }
 
 async function open(
@@ -1025,6 +1270,7 @@ async function open(
 				(await updateWorkspace(actorId, id, { brief: text })).brief,
 		};
 	}
+	let lastQuestion: RunHandle["pendingQuestion"];
 
 	return {
 		conversationId,
@@ -1081,6 +1327,9 @@ async function open(
 		isSubagent: !!sub,
 		unattended,
 		turn,
+		get pendingQuestion() {
+			return lastQuestion;
+		},
 		transcript: {
 			messages: rows.map((r) => ({
 				id: r.id,
@@ -1102,7 +1351,7 @@ async function open(
 			return messages;
 		},
 		async save(m) {
-			await db.transaction(async (tx) => {
+			const published = await db.transaction(async (tx) => {
 				const [row] = await tx
 					.insert(message)
 					.values({
@@ -1142,7 +1391,7 @@ async function open(
 					!sub &&
 					m.role === "assistant"
 				)
-					await publishAssistantToComments(
+					return publishAssistantToComments(
 						tx,
 						conv,
 						row.id,
@@ -1150,7 +1399,36 @@ async function open(
 						row.model,
 						row.thinkingLevel,
 					);
+				return undefined;
 			});
+			if (published?.kind === "question")
+				lastQuestion = {
+					id: published.questionId,
+					publicMessageId: published.publicMessageId,
+					sourceMessageId: published.sourceMessageId,
+				};
+			if (
+				published?.kind === "delivery" &&
+				published.created &&
+				conv.workspaceId &&
+				conv.issueId
+			) {
+				try {
+					await recordAgentAttention({
+						workspaceId: conv.workspaceId,
+						reason: "delivery",
+						subjectKind: "message",
+						subjectId: String(published.publicMessageId),
+						issueId: conv.issueId,
+						conversationId,
+						messageId: published.publicMessageId,
+						agentId: published.agentId,
+					});
+				} catch (error) {
+					// Attention is a projection: a failure to write it does not fail the Run
+					console.error("could not record the delivery's Attention", error);
+				}
+			}
 			await emit(
 				m.role === "assistant"
 					? { type: "end", subagent: sub }

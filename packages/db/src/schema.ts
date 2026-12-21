@@ -289,6 +289,7 @@ export type AttentionReason =
 	| "reply"
 	| "assigned"
 	| "question"
+	| "delivery"
 	| "run_failed";
 
 /** What a Workspace Event records. */
@@ -723,6 +724,135 @@ export const issueAgentMessage = pgTable(
 	],
 );
 
+/** One human-facing Question an Issue Agent asked, kept so it can be answered once by its exact id. */
+export const issueQuestion = pgTable(
+	"issue_question",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		agentId: text("agent_id").notNull(),
+		conversationId: uuid("conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		// the execution message that asked; null after a retry withdraws and drops it
+		sourceMessageId: integer("source_message_id").references(() => message.id, {
+			onDelete: "set null",
+		}),
+		// the public Question comment in the shared comment root; null once withdrawn or gone
+		publicMessageId: integer("public_message_id").references(() => message.id, {
+			onDelete: "set null",
+		}),
+		question: text("question").notNull(),
+		suggestions: jsonb("suggestions").$type<string[]>().default([]).notNull(),
+		status: text("status")
+			.$type<"pending" | "answered" | "withdrawn">()
+			.default("pending")
+			.notNull(),
+		answerCommentId: integer("answer_comment_id").references(() => message.id, {
+			onDelete: "set null",
+		}),
+		answeredAt: timestamp("answered_at", { withTimezone: true }),
+		withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_question_source_unique")
+			.on(table.conversationId, table.sourceMessageId)
+			.where(sql`${table.sourceMessageId} is not null`),
+		// one pending Question per execution; a newer one supersedes the old
+		uniqueIndex("issue_question_pending_unique")
+			.on(table.conversationId)
+			.where(sql`${table.status} = 'pending'`),
+		uniqueIndex("issue_question_public_unique")
+			.on(table.publicMessageId)
+			.where(sql`${table.publicMessageId} is not null`),
+		index("issue_question_issue_idx").on(
+			table.issueId,
+			table.createdAt,
+			table.id,
+		),
+		check(
+			"issue_question_status",
+			sql`${table.status} in ('pending', 'answered', 'withdrawn')`,
+		),
+		check(
+			"issue_question_text_length",
+			sql`char_length(${table.question}) between 1 and 20000`,
+		),
+		check(
+			"issue_question_suggestions",
+			sql`jsonb_typeof(${table.suggestions}) = 'array'`,
+		),
+	],
+);
+
+/** One explicit human-facing delivery an Issue Agent submitted, reviewable without changing the Issue's status. */
+export const issueDeliverable = pgTable(
+	"issue_deliverable",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		agentId: text("agent_id").notNull(),
+		conversationId: uuid("conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		sourceMessageId: integer("source_message_id").references(() => message.id, {
+			onDelete: "set null",
+		}),
+		publicMessageId: integer("public_message_id").references(() => message.id, {
+			onDelete: "set null",
+		}),
+		// stable per-sender key (the Tool call id), so retries and duplicate events create nothing twice
+		deliveryKey: text("delivery_key").notNull(),
+		links: jsonb("links")
+			.$type<{ id: string; url: string; title: string }[]>()
+			.default([])
+			.notNull(),
+		reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+		reviewedById: text("reviewed_by_id"),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_deliverable_delivery_unique").on(
+			table.conversationId,
+			table.deliveryKey,
+		),
+		uniqueIndex("issue_deliverable_source_unique")
+			.on(table.sourceMessageId)
+			.where(sql`${table.sourceMessageId} is not null`),
+		uniqueIndex("issue_deliverable_public_unique")
+			.on(table.publicMessageId)
+			.where(sql`${table.publicMessageId} is not null`),
+		index("issue_deliverable_issue_idx").on(
+			table.issueId,
+			table.createdAt,
+			table.id,
+		),
+		check(
+			"issue_deliverable_delivery_key_length",
+			sql`char_length(${table.deliveryKey}) between 1 and 500`,
+		),
+		check(
+			"issue_deliverable_links",
+			sql`jsonb_typeof(${table.links}) = 'array'`,
+		),
+	],
+);
+
 // A titled URL attached to one Issue; files are a message's Attachments
 export const link = pgTable(
 	"link",
@@ -793,7 +923,7 @@ export const attention = pgTable(
 	(table) => [
 		check(
 			"attention_reason",
-			sql`${table.reason} in ('mention', 'reply', 'assigned', 'question', 'run_failed')`,
+			sql`${table.reason} in ('mention', 'reply', 'assigned', 'question', 'delivery', 'run_failed')`,
 		),
 		check(
 			"attention_subject_kind",

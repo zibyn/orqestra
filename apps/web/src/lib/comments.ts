@@ -11,6 +11,44 @@ import {
 
 export type CommentAttachment = { name: string; path: string };
 
+export type DeliverableLink = { id: string; url: string; title: string };
+
+export type CommentDeliverable = { id: string; deliveryKey: string };
+
+/** One human-facing Question as the api returns it, with its exact id and state. */
+export type IssueQuestion = {
+	id: string;
+	issueId: string;
+	agentId: string;
+	conversationId: string;
+	sourceMessageId: number | null;
+	publicMessageId: number | null;
+	question: string;
+	suggestions: string[];
+	status: "pending" | "answered" | "withdrawn";
+	answerCommentId: number | null;
+	answeredAt: Date | string | null;
+	withdrawnAt: Date | string | null;
+	createdAt: Date | string;
+};
+
+/** One explicit deliverable as the api returns it: its public comment, files, links and review state. */
+export type IssueDeliverable = {
+	id: string;
+	issueId: string;
+	agentId: string;
+	conversationId: string;
+	sourceMessageId: number | null;
+	publicMessageId: number | null;
+	deliveryKey: string;
+	links: DeliverableLink[];
+	reviewedAt: Date | string | null;
+	reviewedById: string | null;
+	createdAt: Date | string;
+	text: string;
+	attachments: CommentAttachment[];
+};
+
 /** One comment as the api returns it, with the pi message's text and Attachments flattened. */
 export type Comment = {
 	id: number;
@@ -27,6 +65,11 @@ export type Comment = {
 	sourceMessageId?: number | null;
 	/** The targeted Agent-to-Agent message record, when this public comment is one. */
 	agentMessage?: AgentMessageMetadata | null;
+	/** The recorded Question this public comment asked, when it is one. */
+	questionId?: string;
+	questionStatus?: IssueQuestion["status"];
+	/** The explicit delivery record this public comment is, when it is one. */
+	deliverable?: CommentDeliverable | null;
 	createdAt: Date | string;
 };
 
@@ -34,6 +77,8 @@ export type Comment = {
 export type CommentPage = {
 	conversationId: string | null;
 	executions: IssueExecutionSummary[];
+	questions?: IssueQuestion[];
+	deliverables?: IssueDeliverable[];
 	comments: Comment[];
 	next?: string;
 };
@@ -102,12 +147,19 @@ export function questionState(
 
 /**
  * Each Agent Question's state in a multi-executor feed: keyed by its own execution conversation (or Agent), so one
- * Agent's newer Question or awaiting state never answers another's.
+ * Agent's newer Question or awaiting state never answers another's. Recorded Questions use their own status.
  */
 export function questionStates(
 	comments: Comment[],
 	executions: IssueExecutionSummary[],
-): Map<number, "waiting" | "answered"> {
+	questions?: IssueQuestion[],
+): Map<number, "waiting" | "answered" | "withdrawn"> {
+	const recorded = new Map<string, IssueQuestion>();
+	for (const question of questions ?? []) {
+		recorded.set(question.id, question);
+		if (question.publicMessageId !== null)
+			recorded.set(String(question.publicMessageId), question);
+	}
 	const ownerOf = (comment: Comment) => {
 		if (comment.sourceConversationId)
 			return `conversation:${comment.sourceConversationId}`;
@@ -123,9 +175,23 @@ export function questionStates(
 		if (current === undefined || comment.id > current)
 			latest.set(key, comment.id);
 	}
-	const states = new Map<number, "waiting" | "answered">();
+	const states = new Map<number, "waiting" | "answered" | "withdrawn">();
 	for (const comment of comments) {
 		if (!commentActivity(comment).question) continue;
+		const question =
+			(comment.questionId ? recorded.get(comment.questionId) : undefined) ??
+			recorded.get(String(comment.id));
+		if (question) {
+			states.set(
+				comment.id,
+				question.status === "pending"
+					? "waiting"
+					: question.status === "withdrawn"
+						? "withdrawn"
+						: "answered",
+			);
+			continue;
+		}
 		const execution =
 			executions.find(
 				(row) =>
@@ -210,6 +276,23 @@ export function commentActivity(comment: Comment): {
 		}
 	}
 	return question ? { tools, question } : { tools };
+}
+
+/** What a public comment is, so final deliveries, questions, directed messages and replies read distinctly. */
+export type CommentKind =
+	| "delivery"
+	| "question"
+	| "agent_message"
+	| "agent_reply"
+	| "comment";
+
+export function commentKind(comment: Comment): CommentKind {
+	if (comment.deliverable) return "delivery";
+	if (comment.agentMessage) return "agent_message";
+	if (comment.authorKind === "agent" && commentActivity(comment).question)
+		return "question";
+	if (comment.authorKind === "agent") return "agent_reply";
+	return "comment";
 }
 
 /** The Actors a comment's text names, for the composer's mention list. */

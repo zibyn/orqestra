@@ -32,6 +32,7 @@ import { api } from "#/lib/api";
 import {
 	type AttentionItem,
 	type AttentionReason,
+	attentionHash,
 	attentionReasonLabels,
 	filterInbox,
 	type InboxGroup,
@@ -335,7 +336,7 @@ function InboxRow({
 					<Link
 						to="/workspaces/$workspaceId/issues/$issueId"
 						params={{ workspaceId: item.workspaceId, issueId }}
-						hash={item.reason === "question" ? "issue-question" : undefined}
+						hash={attentionHash(item)}
 						onClick={markRead}
 					/>
 				}

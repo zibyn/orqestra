@@ -75,6 +75,7 @@ const REASONS = new Set<AttentionReason>([
 	"reply",
 	"assigned",
 	"question",
+	"delivery",
 	"run_failed",
 ]);
 
@@ -364,27 +365,33 @@ export async function recordAssignedAttentionIn(
 	`);
 }
 
-/** What a Question or a failed Run needs to find everyone who should hear about it. */
+/** What a Question, delivery or failed Run needs to find everyone who should hear about it. */
 export type AgentAttentionInput = {
 	workspaceId: string;
-	reason: "question" | "run_failed";
-	subjectKind: "issue";
+	reason: "question" | "delivery" | "run_failed";
+	subjectKind: "issue" | "message";
 	subjectId: string;
+	/** The Issue the Agent's Question, delivery or failed Run belongs to; the subject itself when subjectKind is issue. */
+	issueId?: string;
 	conversationId: string;
 	messageId?: number;
 	agentId: string;
 };
 
 /**
- * Notifies the Sponsor, the Run's User starter and the Issue's User Participants that an Agent asked a Question
- * or failed. The Agent is the actor; Agents have no Inbox.
+ * Notifies the Sponsor, the Run's User starter and the Issue's User Participants that an Agent asked a Question,
+ * delivered a result or failed. The Agent is the actor; Agents have no Inbox.
  */
 export async function recordAgentAttention(
 	input: AgentAttentionInput,
 ): Promise<void> {
-	if (input.reason !== "question" && input.reason !== "run_failed")
+	if (
+		input.reason !== "question" &&
+		input.reason !== "delivery" &&
+		input.reason !== "run_failed"
+	)
 		throw new WorkspaceError("Unknown Attention reason", "reason", "invalid");
-	if (input.subjectKind !== "issue")
+	if (input.subjectKind !== "issue" && input.subjectKind !== "message")
 		throw new WorkspaceError(
 			"An Agent Attention is about an Issue",
 			"subjectKind",
@@ -410,18 +417,21 @@ export async function recordAgentAttention(
 			"not_found",
 		);
 
+	const linkedIssueId =
+		input.subjectKind === "issue" ? input.subjectId : input.issueId;
+	if (!linkedIssueId)
+		throw new WorkspaceError("Subject not found", "subjectId", "not_found");
 	const [found] = await db
 		.select({ id: issue.id })
 		.from(issue)
 		.where(
 			and(
-				eq(issue.id, input.subjectId),
+				eq(issue.id, linkedIssueId),
 				eq(issue.workspaceId, input.workspaceId),
 			),
 		);
 	if (!found)
 		throw new WorkspaceError("Subject not found", "subjectId", "not_found");
-	const linkedIssueId = found.id;
 
 	const recipients = new Set<string>();
 	const [sponsor] = await db

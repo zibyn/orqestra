@@ -1,7 +1,9 @@
 import { useRouter } from "@tanstack/react-router";
 import {
 	BotIcon,
+	CheckIcon,
 	FileIcon,
+	LinkIcon,
 	PlusIcon,
 	ReplyIcon,
 	WrenchIcon,
@@ -62,6 +64,7 @@ import {
 	commentAuthor,
 	commentStatus,
 	groupComments,
+	type IssueDeliverable,
 	mentionTargets,
 	questionStates,
 	replyTarget,
@@ -100,6 +103,7 @@ function mentionAt(text: string, caret: number | null) {
 /** One Agent Question: its text, state and suggested replies. */
 export function AgentQuestionCard({
 	id,
+	author,
 	question,
 	suggestions,
 	status,
@@ -108,9 +112,10 @@ export function AgentQuestionCard({
 	onAnswer,
 }: {
 	id?: string;
+	author?: string;
 	question: string;
 	suggestions: string[];
-	status: "waiting" | "answered" | null;
+	status: "waiting" | "answered" | "withdrawn" | null;
 	answering: string | null;
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
@@ -126,12 +131,15 @@ export function AgentQuestionCard({
 				<div className="flex flex-wrap items-center gap-2">
 					<p className="text-xs font-medium text-muted-foreground">
 						{m.comment_question()}
+						{author ? ` · ${author}` : ""}
 					</p>
 					{status && (
 						<Badge variant={status === "waiting" ? "default" : "outline"}>
 							{status === "waiting"
 								? m.comment_question_waiting()
-								: m.comment_question_answered()}
+								: status === "withdrawn"
+									? m.comment_question_withdrawn()
+									: m.comment_question_answered()}
 						</Badge>
 					)}
 				</div>
@@ -180,6 +188,7 @@ function CommentItem({
 	onReply,
 	questionStatus,
 	isAnchorQuestion,
+	hideQuestionCard,
 	answering,
 	canWrite,
 	onAnswer,
@@ -189,8 +198,9 @@ function CommentItem({
 	locale: string;
 	conversationId: string | null;
 	onReply: (replyToId: number) => void;
-	questionStatus: "waiting" | "answered" | null;
+	questionStatus: "waiting" | "answered" | "withdrawn" | null;
 	isAnchorQuestion: boolean;
+	hideQuestionCard?: boolean;
 	answering: string | null;
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
@@ -284,7 +294,7 @@ function CommentItem({
 				) : agent ? (
 					<div className="flex w-full flex-col items-start gap-3">
 						{replyText && <MessageResponse>{replyText}</MessageResponse>}
-						{activity?.question && (
+						{activity?.question && !hideQuestionCard && (
 							<AgentQuestionCard
 								id={isAnchorQuestion ? "issue-question" : undefined}
 								question={activity.question.question}
@@ -383,6 +393,7 @@ export function IssueTimeline({
 	members,
 	canWrite,
 	onAnswer,
+	onTakeOverExecution,
 	answering = null,
 	answerError,
 }: {
@@ -393,6 +404,7 @@ export function IssueTimeline({
 	members: WorkspaceMember[];
 	canWrite: boolean;
 	onAnswer: (text: string, comment: Comment) => void;
+	onTakeOverExecution?: (conversationId: string) => void;
 	answering?: string | null;
 	answerError?: string;
 }) {
@@ -407,7 +419,12 @@ export function IssueTimeline({
 	const [stopping, setStopping] = useState<string | null>(null);
 	const [stopError, setStopError] = useState("");
 	const pageRef = useRef(page);
-	const threads = groupComments(comments);
+	const questions = page.questions ?? [];
+	const hasQuestionPanel = questions.some(
+		(question) => question.status === "pending",
+	);
+	const feedComments = comments.filter((comment) => !comment.deliverable);
+	const threads = groupComments(feedComments);
 	const threadById = new Map(
 		threads.map((thread) => [thread.comment.id, thread]),
 	);
@@ -415,7 +432,7 @@ export function IssueTimeline({
 		threads.map((thread) => thread.comment),
 		activity,
 	);
-	const states = questionStates(comments, page.executions);
+	const states = questionStates(comments, page.executions, questions);
 	const questionComments = comments.filter(
 		(comment) => commentActivity(comment).question,
 	);
@@ -599,7 +616,17 @@ export function IssueTimeline({
 								conversationId={page.conversationId}
 								onReply={setReplyToId}
 								questionStatus={states.get(item.comment.id) ?? null}
-								isAnchorQuestion={item.comment.id === anchorQuestionId}
+								isAnchorQuestion={
+									!hasQuestionPanel && item.comment.id === anchorQuestionId
+								}
+								hideQuestionCard={
+									hasQuestionPanel &&
+									questions.some(
+										(question) =>
+											question.status === "pending" &&
+											question.publicMessageId === item.comment.id,
+									)
+								}
 								answering={answering}
 								canWrite={canWrite}
 								onAnswer={(text) => onAnswer(text, item.comment)}
@@ -615,7 +642,9 @@ export function IssueTimeline({
 											conversationId={page.conversationId}
 											onReply={setReplyToId}
 											questionStatus={states.get(reply.id) ?? null}
-											isAnchorQuestion={reply.id === anchorQuestionId}
+											isAnchorQuestion={
+												!hasQuestionPanel && reply.id === anchorQuestionId
+											}
 											answering={answering}
 											canWrite={canWrite}
 											onAnswer={(text) => onAnswer(text, reply)}
@@ -649,11 +678,31 @@ export function IssueTimeline({
 							{m.comment_stop_execution({ name })}
 						</Button>
 					) : null;
+				const takeOverButton =
+					canWrite && !execution.stopped && onTakeOverExecution ? (
+						<Button
+							key={`take-over-${execution.conversationId}`}
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={stopping !== null}
+							onClick={() => onTakeOverExecution(execution.conversationId)}
+						>
+							{m.comment_take_over()}
+						</Button>
+					) : null;
+				const anchor = {
+					key: execution.conversationId,
+					id: `issue-execution-${execution.conversationId}`,
+					tabIndex: -1,
+					className:
+						"flex scroll-mt-24 flex-wrap items-center gap-2 text-sm outline-none",
+				};
 				if (execution.stopped)
 					return (
 						<p
-							key={execution.conversationId}
-							className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+							{...anchor}
+							className={`${anchor.className} text-muted-foreground`}
 						>
 							<BotIcon className="size-4" />
 							{m.comment_executions_stopped({ name })}
@@ -661,34 +710,34 @@ export function IssueTimeline({
 					);
 				if (execution.status === "failed")
 					return (
-						<p
-							key={execution.conversationId}
-							className="flex flex-wrap items-center gap-2 text-sm text-destructive"
-						>
+						<p {...anchor} className={`${anchor.className} text-destructive`}>
 							<BotIcon className="size-4" />
 							{m.comment_executions_failed({ name })}
+							{takeOverButton}
 							{stopButton}
 						</p>
 					);
 				if (status === "working")
 					return (
 						<p
-							key={execution.conversationId}
-							className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+							{...anchor}
+							className={`${anchor.className} text-muted-foreground`}
 						>
 							<Spinner className="text-signal" />
 							{m.comment_executions_working({ name })}
+							{takeOverButton}
 							{stopButton}
 						</p>
 					);
 				if (status === "waiting")
 					return (
 						<p
-							key={execution.conversationId}
-							className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+							{...anchor}
+							className={`${anchor.className} text-muted-foreground`}
 						>
 							<BotIcon className="size-4" />
 							{m.comment_executions_waiting({ name })}
+							{takeOverButton}
 							{stopButton}
 						</p>
 					);
@@ -720,6 +769,192 @@ export function IssueTimeline({
 					{m.comment_read_only()}
 				</p>
 			)}
+		</section>
+	);
+}
+
+/** The Issue's explicit human-facing deliveries: public comments, files and links with review and handoff actions. */
+export function DeliverableList({
+	workspaceId,
+	issueId,
+	conversationId,
+	deliverables,
+	members,
+	canWrite,
+	onContinue,
+	onTakeOver,
+}: {
+	workspaceId: string;
+	issueId: string;
+	conversationId: string | null;
+	deliverables: IssueDeliverable[];
+	members: WorkspaceMember[];
+	canWrite: boolean;
+	onContinue: () => void;
+	onTakeOver: (deliverable: IssueDeliverable) => void;
+}) {
+	const router = useRouter();
+	const locale = getLocale();
+	const timeZone = useTimeZone();
+	const [reviewing, setReviewing] = useState<string | null>(null);
+	const [error, setError] = useState("");
+	if (!deliverables.length) return null;
+	async function review(id: string) {
+		if (!canWrite || reviewing !== null) return;
+		setReviewing(id);
+		setError("");
+		try {
+			await ok(
+				api()
+					.api.workspaces({ id: workspaceId })
+					.issues({ issueId })
+					.deliverables({ deliverableId: id })
+					.review.post(),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setError(issueErrorText(e));
+		} finally {
+			setReviewing(null);
+		}
+	}
+	return (
+		<section
+			id="issue-deliverables"
+			aria-label={m.deliverable_section()}
+			className="flex flex-col gap-3"
+		>
+			<h2 className="text-sm font-medium text-muted-foreground">
+				{m.deliverable_section()}
+			</h2>
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
+			<div className="flex flex-col gap-4">
+				{deliverables.map((deliverable) => {
+					const deliverer =
+						memberName(members, "agent", deliverable.agentId) ||
+						deliverable.agentId;
+					const reviewer = deliverable.reviewedById
+						? memberName(members, "user", deliverable.reviewedById) ||
+							deliverable.reviewedById
+						: "";
+					return (
+						<article
+							key={deliverable.id}
+							id={`issue-delivery-${deliverable.publicMessageId ?? deliverable.id}`}
+							tabIndex={-1}
+							className="flex scroll-mt-24 flex-col gap-3 rounded-xl border bg-muted/10 p-4 outline-none"
+						>
+							<header className="flex flex-wrap items-center gap-2 text-sm">
+								<span className="font-medium">{deliverer}</span>
+								<Badge variant="default">{m.deliverable_badge()}</Badge>
+								<span className="text-xs text-muted-foreground">
+									{m.deliverable_from({ name: deliverer })}
+								</span>
+								{deliverable.reviewedAt && (
+									<Badge variant="outline">
+										<CheckIcon />
+										{reviewer
+											? m.deliverable_reviewed_by({ name: reviewer })
+											: m.deliverable_reviewed()}
+									</Badge>
+								)}
+								<time className="ml-auto text-xs text-muted-foreground">
+									{threadTime(deliverable.createdAt, locale, timeZone)}
+								</time>
+							</header>
+							<p className="text-xs text-muted-foreground">
+								{m.deliverable_source({ id: deliverable.conversationId })}
+							</p>
+							{deliverable.text && (
+								<MessageResponse>{deliverable.text}</MessageResponse>
+							)}
+							{deliverable.attachments.length > 0 && (
+								<AttachmentGroup aria-label={m.attachments()} role="list">
+									{deliverable.attachments.map((attachment) => (
+										<Attachment key={attachment.path} size="xs" role="listitem">
+											<AttachmentMedia>
+												<FileIcon />
+											</AttachmentMedia>
+											<AttachmentContent>
+												<AttachmentTitle>
+													{conversationId ? (
+														<a
+															href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
+																{ name: attachment.name },
+															)}`}
+															className="hover:underline"
+														>
+															{attachment.name}
+														</a>
+													) : (
+														attachment.name
+													)}
+												</AttachmentTitle>
+											</AttachmentContent>
+										</Attachment>
+									))}
+								</AttachmentGroup>
+							)}
+							{deliverable.links.length > 0 && (
+								<ul className="flex flex-col gap-1 text-sm">
+									{deliverable.links.map((link) => (
+										<li key={link.id}>
+											<a
+												href={link.url}
+												target="_blank"
+												rel="noreferrer"
+												className="inline-flex items-center gap-1 underline underline-offset-2"
+											>
+												<LinkIcon className="size-3.5" />
+												{link.title || link.url}
+											</a>
+										</li>
+									))}
+								</ul>
+							)}
+							{canWrite && (
+								<div className="flex flex-wrap items-center gap-2">
+									{!deliverable.reviewedAt && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={reviewing !== null}
+											onClick={() => void review(deliverable.id)}
+										>
+											{reviewing === deliverable.id && (
+												<Spinner data-icon="inline-start" />
+											)}
+											<CheckIcon data-icon="inline-start" />
+											{m.deliverable_mark_reviewed()}
+										</Button>
+									)}
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										onClick={onContinue}
+									>
+										{m.deliverable_continue()}
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										onClick={() => onTakeOver(deliverable)}
+									>
+										{m.deliverable_take_over()}
+									</Button>
+								</div>
+							)}
+						</article>
+					);
+				})}
+			</div>
 		</section>
 	);
 }

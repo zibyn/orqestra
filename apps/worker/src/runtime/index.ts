@@ -53,6 +53,7 @@ import {
 	timerTools,
 } from "./tools.ts";
 import {
+	issueDeliverTool,
 	recordRunEnded,
 	recordRunStarted,
 	workspaceBriefTool,
@@ -485,6 +486,9 @@ async function reply(
 					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
 					...(brief ? [workspaceBriefTool(workspace)] : []),
 					...agentTools,
+					...(context && run.issue && context.role !== "viewer"
+						? [issueDeliverTool(run)]
+						: []),
 					...(run.subagents
 						? subagentTools(config, run.subagents, (id) => carriers.get(id))
 						: []),

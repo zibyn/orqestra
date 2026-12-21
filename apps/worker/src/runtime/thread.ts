@@ -102,7 +102,7 @@ ${
 		nameOf(members, "user", agentMember.sponsorUserId) ??
 		agentMember.sponsorUserId;
 	return `\n\n<conversation>
-You are working in your own execution conversation for this Issue. Your replies and Questions are published once into the Issue's shared discussion; tool results and intermediate steps stay here. Every Workspace Member can read the shared discussion, and each message records its User or Agent author.${issueBlock}${
+You are working in your own execution conversation for this Issue. Your replies and Questions are published once into the Issue's shared discussion; tool results and intermediate steps stay here. Use issue_deliver for a finished human-facing result you want reviewed (text, links and files added with attach); an ordinary final reply is only a comment. Every Workspace Member can read the shared discussion, and each message records its User or Agent author.${issueBlock}${
 		publicComments.length
 			? `\n\n<public-comments>\n${publicComments.join("\n")}\n</public-comments>`
 			: ""

@@ -1082,6 +1082,8 @@ describe.skipIf(!url)(
 						.map((c) => (c.type === "text" ? c.text : ""))
 						.join(""),
 				).not.toContain('"small"');
+				// Agent-to-Agent asks and replies never put rows in a person's Inbox
+				expect((await workspaces.listAttention(userId)).items).toEqual([]);
 			}, 30_000);
 
 			const offeredTo = async (role: "editor" | "viewer") => {
@@ -1115,6 +1117,7 @@ describe.skipIf(!url)(
 						"issue_delete",
 						"link_add",
 						"link_remove",
+						"issue_deliver",
 						"workspace_brief",
 					]),
 				);
@@ -1132,6 +1135,7 @@ describe.skipIf(!url)(
 					"issue_delete",
 					"link_add",
 					"link_remove",
+					"issue_deliver",
 					"workspace_brief",
 				])
 					expect(viewer).not.toContain(write);
@@ -1427,6 +1431,72 @@ describe.skipIf(!url)(
 				).toBe(false);
 			});
 
+			it("offers issue_deliver, whose explicit delivery becomes a reviewable item and notifies people", async () => {
+				const { workspaceId, issueId, threadId } = await fixture();
+				script({
+					parent: [
+						fauxAssistantMessage(
+							fauxToolCall("issue_deliver", {
+								text: "Pricing report delivered",
+								links: [{ url: "https://example.com/report", title: "Report" }],
+							}),
+						),
+						fauxAssistantMessage("done"),
+					],
+				});
+				await ask(threadId);
+				const page = await waitFor(
+					() =>
+						conversations.listIssueComments(
+							"user",
+							userId,
+							workspaceId,
+							issueId,
+						),
+					(p) => (p.deliverables?.length ?? 0) === 1,
+				);
+				expect(page.deliverables[0]).toMatchObject({
+					agentId: "faux",
+					conversationId: threadId,
+					text: "Pricing report delivered",
+					links: [
+						expect.objectContaining({
+							url: "https://example.com/report",
+							title: "Report",
+						}),
+					],
+					reviewedAt: null,
+				});
+				const view = await conversations.get(userId, threadId);
+				const result = (view?.messages ?? [])
+					.map((m) => m.message)
+					.find(
+						(m) =>
+							m.role === "toolResult" &&
+							(m as { toolName?: string }).toolName === "issue_deliver",
+					) as ToolResultMessage | undefined;
+				expect(result?.isError).toBe(false);
+				const inbox = await workspaces.listAttention(userId, {
+					reason: "delivery",
+				});
+				expect(inbox.items).toEqual([
+					expect.objectContaining({
+						reason: "delivery",
+						issueId,
+						actorKind: "agent",
+						actorId: "faux",
+						messageId: page.deliverables[0].publicMessageId,
+					}),
+				]);
+				const status = await workspaces.getIssue(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
+				expect(status.issue.status).toBe("todo");
+			});
+
 			it("ends a Run that asked a Question without changing the Status", async () => {
 				const { workspaceId, issueId, threadId } = await fixture();
 				script({
@@ -1455,6 +1525,43 @@ describe.skipIf(!url)(
 				expect(
 					view.activity.some((event) => event.kind === "status_changed"),
 				).toBe(false);
+				const page = await conversations.listIssueComments(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
+				const question = page.questions.find((q) => q.status === "pending");
+				expect(question).toBeDefined();
+				const inbox = await workspaces.listAttention(userId, {
+					reason: "question",
+					unread: true,
+				});
+				expect(inbox.items).toEqual([
+					expect.objectContaining({
+						subjectKind: "message",
+						subjectId: String(question?.publicMessageId),
+						messageId: question?.publicMessageId,
+						issueId,
+						actorKind: "agent",
+						actorId: "faux",
+					}),
+				]);
+				// reading the Inbox row does not answer the Question or change its waiting state
+				await workspaces.markAttentionRead(userId, inbox.items[0].id);
+				const still = await conversations.listIssueComments(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
+				expect(still.questions.find((q) => q.id === question?.id)?.status).toBe(
+					"pending",
+				);
+				expect(
+					still.executions.find((e) => e.conversationId === threadId)
+						?.awaitingReply,
+				).toBe(true);
 			});
 		});
 
