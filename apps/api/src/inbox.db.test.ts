@@ -498,7 +498,7 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 			roles: ["created"],
 			createdByKind: "user",
 			createdById: "bob",
-			status: "todo",
+			status: "open",
 		});
 		for (const item of items) {
 			expect(item).not.toHaveProperty("lead");

@@ -277,7 +277,7 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 			.join("\n");
 		expect(block).toContain("Discuss the brief");
 		expect(block).toContain("The body of the Issue");
-		expect(block).toContain("todo");
+		expect(block).toContain("open");
 		expect(block).toContain("file content");
 		expect(block).toContain("personal content");
 		expect((message.message as { references?: unknown }).references).toEqual([

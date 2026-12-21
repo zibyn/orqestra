@@ -130,6 +130,9 @@ const errorTexts: Record<string, () => string> = {
 	agent_not_pickable: m.handoff_error_agent_not_pickable,
 	required: m.handoff_error_required,
 	not_found: m.handoff_error_invalid_file,
+	invalid_status: m.issue_error_invalid_status,
+	active_work: m.issue_error_active_work,
+	issue_closed: m.issue_error_issue_closed,
 };
 
 /** What to show for a failed handoff request. */

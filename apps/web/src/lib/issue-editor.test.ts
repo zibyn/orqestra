@@ -5,7 +5,7 @@ import type { IssueDetail } from "./issues";
 const saved: IssueDraft = {
 	title: "Ship it",
 	body: "First",
-	status: "todo",
+	status: "open",
 };
 
 describe("issueSavePlan", () => {
@@ -21,9 +21,9 @@ describe("issueSavePlan", () => {
 			kind: "save",
 			patch: { body: "Second" },
 		});
-		expect(issueSavePlan(saved, { ...saved, status: "done" })).toEqual({
+		expect(issueSavePlan(saved, { ...saved, status: "closed" })).toEqual({
 			kind: "save",
-			patch: { status: "done" },
+			patch: { status: "closed" },
 		});
 	});
 
@@ -45,9 +45,9 @@ describe("editorDraft", () => {
 			issue: {
 				title: "Ship it",
 				body: "First",
-				status: "doing",
+				status: "closed",
 			},
 		} as unknown as IssueDetail;
-		expect(editorDraft(detail)).toEqual({ ...saved, status: "doing" });
+		expect(editorDraft(detail)).toEqual({ ...saved, status: "closed" });
 	});
 });

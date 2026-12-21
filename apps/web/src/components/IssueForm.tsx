@@ -88,7 +88,7 @@ const issueSchema = z.object({
 		.min(1, m.issue_title_required())
 		.max(200, m.issue_error_too_long()),
 	body: z.string(),
-	status: z.enum(["todo", "doing", "done", "canceled"]),
+	status: z.enum(["open", "closed"]),
 	participantKeys: z.array(z.string()),
 });
 
@@ -117,7 +117,7 @@ export function IssueForm({
 		defaultValues: {
 			title: "",
 			body: "",
-			status: "todo" as IssueStatus,
+			status: "open" as IssueStatus,
 			participantKeys: [] as string[],
 		},
 		validators: { onSubmit: issueSchema },

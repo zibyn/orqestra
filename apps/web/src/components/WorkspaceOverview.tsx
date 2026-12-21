@@ -40,10 +40,8 @@ import { getLocale } from "#/paraglide/runtime";
 
 export type WorkspaceIssueStats = {
 	total: number;
-	todo: number;
-	doing: number;
-	done: number;
-	canceled: number;
+	open: number;
+	closed: number;
 };
 
 /**
@@ -182,10 +180,8 @@ export function WorkspaceOverview({
 							<dl className="grid grid-cols-2 gap-2">
 								{(
 									[
-										["todo", issueStats.todo],
-										["doing", issueStats.doing],
-										["done", issueStats.done],
-										["canceled", issueStats.canceled],
+										["open", issueStats.open],
+										["closed", issueStats.closed],
 									] as const
 								).map(([type, count]) => (
 									<div key={type} className="rounded-lg border px-3 py-2">

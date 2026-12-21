@@ -46,11 +46,6 @@ const actor = obj({
 	actorId: str({ description: "The User's id or the Agent's id" }),
 });
 
-const issueStatus = union(
-	[lit("todo"), lit("doing"), lit("done"), lit("canceled")],
-	{ description: "The Issue Status: todo, doing, done or canceled" },
-);
-
 const readOnly = (role: WorkspaceRole) => role === "viewer";
 
 /**
@@ -69,7 +64,7 @@ export function issueTools(
 		name: "issue_read",
 		label: "Read an Issue",
 		description:
-			"Read one Issue of this Workspace with its Status, Participants, Links and Activity.",
+			"Read one Issue of this Workspace with whether it is open or closed, its Participants, Links and Activity.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -93,11 +88,10 @@ export function issueTools(
 		name: "issue_create",
 		label: "Create an Issue",
 		description:
-			"Create an Issue in this Workspace with a title, optional body and fixed Status (todo, doing, done or canceled). The creator becomes a Participant.",
+			"Create an Issue in this Workspace with a title and optional body. It starts open; only a person can close it. The creator becomes a Participant.",
 		parameters: obj({
 			title: str({ minLength: 1, maxLength: 200 }),
 			body: opt(str({ maxLength: 20_000 })),
-			status: opt(issueStatus),
 			participantIds: opt(
 				arr(actor, { description: "Workspace Members to add as Participants" }),
 			),
@@ -106,7 +100,6 @@ export function issueTools(
 			const created = await createIssue(...as, {
 				title: input.title,
 				body: input.body,
-				status: input.status,
 				participantIds: input.participantIds,
 			});
 			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
@@ -118,7 +111,7 @@ export function issueTools(
 				);
 			return {
 				content: text(
-					`Created the Issue "${created.title}" (${created.id}) with Status ${created.status}.`,
+					`Created the Issue "${created.title}" (${created.id}); it is ${created.status}.`,
 				),
 				details: { issueId: created.id },
 			};
@@ -128,11 +121,10 @@ export function issueTools(
 		name: "issue_update",
 		label: "Update an Issue",
 		description:
-			"Change an Issue's Title, Body or fixed Status (todo, doing, done or canceled).",
+			"Change an Issue's Title or Body. Only a person can open or close an Issue; this Tool never changes whether it is open or closed.",
 		parameters: obj({
 			title: opt(str({ minLength: 1, maxLength: 200 })),
 			body: opt(str({ maxLength: 20_000 })),
-			status: opt(issueStatus),
 			issueId: opt(
 				str({
 					description: "The Issue's id; this conversation's Issue otherwise",
@@ -145,11 +137,10 @@ export function issueTools(
 			const saved = await updateIssue(...as, id, {
 				title: input.title,
 				body: input.body,
-				status: input.status,
 			});
 			return {
 				content: text(
-					`Updated the Issue "${saved.title}" (${saved.id}); its Status is now ${saved.status}.`,
+					`Updated the Issue "${saved.title}" (${saved.id}); it is ${saved.status}.`,
 				),
 				details: undefined,
 			};
@@ -189,7 +180,7 @@ export function issueTools(
 		name: "issue_participant_remove",
 		label: "Remove an Issue Participant",
 		description:
-			"Remove a Participant from an Issue; idempotent, and it changes no Status.",
+			"Remove a Participant from an Issue; idempotent, and it does not change whether the Issue is open or closed.",
 		parameters: obj({
 			issueId: opt(
 				str({

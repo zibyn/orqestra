@@ -147,12 +147,14 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 				 values ($1, $2, $3, $4, $5, 'user-1')`,
 				[workspaceId, number, title, status, kind],
 			);
-		await rejects(issue(1, "", "todo", "user"));
-		await rejects(issue(2, "x".repeat(201), "todo", "user"));
+		await rejects(issue(1, "", "open", "user"));
+		await rejects(issue(2, "x".repeat(201), "open", "user"));
 		await rejects(issue(3, "ok", "blocked", "user"));
 		await rejects(issue(4, "ok", "active", "user"));
-		await rejects(issue(5, "ok", "todo", "robot"));
-		await rejects(issue(6, null, "todo", "user"), "23502");
+		for (const legacy of ["todo", "doing", "done", "canceled"])
+			await rejects(issue(7, "ok", legacy, "user"));
+		await rejects(issue(5, "ok", "open", "robot"));
+		await rejects(issue(6, null, "open", "user"), "23502");
 	});
 
 	it("rejects a bad Issue Participant actor kinds", async () => {
@@ -264,7 +266,7 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			expect((schema as Record<string, unknown>)[name]).toBeDefined();
 		}
 		const memberKinds: WorkspaceMemberKind[] = ["user", "agent"];
-		const statuses: IssueStatus[] = ["todo", "doing", "done", "canceled"];
+		const statuses: IssueStatus[] = ["open", "closed"];
 		const reasons: AttentionReason[] = [
 			"mention",
 			"reply",
@@ -298,7 +300,7 @@ describe.skipIf(!url)("collaboration schema exports", () => {
 			statuses.length,
 			reasons.length,
 			eventKinds.length,
-		]).toEqual([2, 4, 5, 12]);
+		]).toEqual([2, 2, 5, 12]);
 	});
 
 	it("creates every collaboration table", async () => {

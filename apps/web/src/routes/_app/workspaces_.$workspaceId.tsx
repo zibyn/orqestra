@@ -11,7 +11,6 @@ import {
 import { ClipboardListIcon, SettingsIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
-import { IssueBoard } from "#/components/IssueBoard";
 import { IssueDisplayOptions } from "#/components/IssueDisplayOptions";
 import { IssueFilters } from "#/components/IssueFilters";
 import { IssueList } from "#/components/IssueList";
@@ -34,7 +33,7 @@ import {
 } from "#/components/WorkspaceSettings";
 import type { AgentMember, AgentRunStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
-import { type IssueListSummary, issueStatuses } from "#/lib/issues";
+import type { IssueListSummary } from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
 import {
 	contentTabs,
@@ -233,18 +232,11 @@ function WorkspaceView() {
 		() => groupIssues(orderedIssues, issueView.group, { members }),
 		[orderedIssues, issueView.group, members],
 	);
-	// j/k and the arrows walk the list rows or the board columns in the order the reader sees them
-	const highlightOrder = useMemo(() => {
-		if (issueView.view === "board")
-			return issueStatuses.flatMap((status) =>
-				orderedIssues
-					.filter((issue) => issue.status === status)
-					.map((issue) => issue.id),
-			);
-		return issueGroups.flatMap((group) =>
-			group.issues.map((issue) => issue.id),
-		);
-	}, [issueView.view, orderedIssues, issueGroups]);
+	// j/k and the arrows walk the list rows in the order the reader sees them
+	const highlightOrder = useMemo(
+		() => issueGroups.flatMap((group) => group.issues.map((issue) => issue.id)),
+		[issueGroups],
+	);
 	// a highlight outside the visible order reads as no highlight
 	const activeHighlightedIssueId =
 		highlightedIssueId && highlightOrder.includes(highlightedIssueId)
@@ -568,16 +560,6 @@ function WorkspaceView() {
 												{m.issue_show_options()}
 											</Button>
 										</Empty>
-									) : issueView.view === "board" ? (
-										<IssueBoard
-											workspaceId={workspace.id}
-											issues={orderedIssues}
-											members={members}
-											display={issueView.display}
-											highlightedId={activeHighlightedIssueId}
-											onHighlight={setHighlightedIssueId}
-											canWrite={canWrite}
-										/>
 									) : (
 										<IssueList
 											workspaceId={workspace.id}

@@ -237,18 +237,20 @@ export function IssueProperties({
 								))}
 							</ul>
 						)}
-						{canWrite && agentMembers.length > 0 && (
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								className="w-fit"
-								onClick={onHandOff}
-							>
-								<BotIcon data-icon="inline-start" />
-								{m.handoff_action()}
-							</Button>
-						)}
+						{canWrite &&
+							detail.issue.status === "open" &&
+							agentMembers.length > 0 && (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									className="w-fit"
+									onClick={onHandOff}
+								>
+									<BotIcon data-icon="inline-start" />
+									{m.handoff_action()}
+								</Button>
+							)}
 					</div>
 				</Field>
 			</FieldGroup>

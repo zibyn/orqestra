@@ -3,7 +3,6 @@ import type { IssueListSummary, IssueStatus, WorkspaceMember } from "./issues";
 import { issueStatuses, statusLabels } from "./issues";
 import { memberName } from "./threads";
 
-export type IssueViewMode = "list" | "board";
 export type IssueGrouping = "status" | "person";
 export type IssueOrdering = "updated" | "created";
 export type IssuePersonFilter = "all" | "me" | "my-agents";
@@ -15,9 +14,8 @@ export type IssueDisplayProperty =
 
 export type BuiltInViewId = "all" | "active" | "my-items" | "my-agents";
 
-/** The Issue list/board view the URL restores: filters, display mode and the visible row properties. */
+/** The Issue list view the URL restores: filters, grouping, ordering and the visible row properties. */
 export type IssueView = {
-	view: IssueViewMode;
 	group: IssueGrouping;
 	order: IssueOrdering;
 	statuses?: IssueStatus[];
@@ -30,7 +28,6 @@ export type IssueView = {
 
 /** The non-default Issue view params written to the URL. */
 export type IssueViewSearch = {
-	view?: IssueViewMode;
 	group?: IssueGrouping;
 	order?: IssueOrdering;
 	statuses?: string;
@@ -49,7 +46,6 @@ export const issueDisplayProperties: IssueDisplayProperty[] = [
 ];
 
 const issueViewDefaults: IssueView = {
-	view: "board",
 	group: "status",
 	order: "updated",
 	person: "all",
@@ -75,7 +71,7 @@ export const builtInViews: BuiltInIssueView[] = [
 	{
 		id: "active",
 		label: m.workspace_view_active,
-		view: builtInView({ statuses: ["todo", "doing"] }),
+		view: builtInView({ statuses: ["open"] }),
 	},
 	{
 		id: "my-items",
@@ -122,13 +118,22 @@ function displayParam(value: unknown): IssueDisplayProperty[] | undefined {
 	return display.length ? display : undefined;
 }
 
-/** The fixed Statuses in canonical order; absent when the param is absent or has no known value. */
+/** Old Status query values still used by shared links, mapped onto open/closed. */
+const legacyStatuses: Record<string, IssueStatus> = {
+	todo: "open",
+	doing: "open",
+	done: "closed",
+	canceled: "closed",
+};
+
+/** The fixed Statuses in canonical order; old query links map to open/closed. */
 function statusesParam(value: unknown): IssueStatus[] | undefined {
 	if (typeof value !== "string") return undefined;
 	const requested = value
 		.split(",")
 		.map((item) => item.trim())
-		.filter(Boolean);
+		.filter(Boolean)
+		.map((item) => legacyStatuses[item] ?? (item as IssueStatus));
 	if (requested.length === 0) return [];
 	const statuses = issueStatuses.filter((status) => requested.includes(status));
 	return statuses.length ? statuses : undefined;
@@ -151,8 +156,6 @@ export function parseIssueView(search: Record<string, unknown>): IssueView {
 	const display = displayParam(rawDisplay);
 	const statuses = statusesParam(search.statuses);
 	const view: IssueView = {
-		view:
-			oneOf(search.view, ["list", "board"] as const) ?? issueViewDefaults.view,
 		group:
 			oneOf(search.group, ["status", "person"] as const) ??
 			issueViewDefaults.group,
@@ -174,7 +177,6 @@ export function parseIssueView(search: Record<string, unknown>): IssueView {
 export function issueViewSearch(view: IssueView): IssueViewSearch {
 	if (view.preset) return { viewId: view.preset };
 	const search: IssueViewSearch = {};
-	if (view.view !== issueViewDefaults.view) search.view = view.view;
 	if (view.group !== issueViewDefaults.group) search.group = view.group;
 	if (view.order !== issueViewDefaults.order) search.order = view.order;
 	if (view.statuses !== undefined) search.statuses = view.statuses.join(",");
@@ -216,7 +218,6 @@ const canonicalDisplay = (display: IssueDisplayProperty[] | undefined) =>
 
 const issueViewKey = (view: IssueView) =>
 	JSON.stringify({
-		view: view.view,
 		group: view.group,
 		order: view.order,
 		statuses: canonicalStatuses(view.statuses),

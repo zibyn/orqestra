@@ -1330,3 +1330,235 @@ describe.skipIf(!url)(
 		});
 	},
 );
+
+// A 0080-era database holding all four legacy Statuses, a legacy resolved Issue that still has an
+// awaiting Question and another with running work: 0081 maps them to open/closed, keeps the
+// original values in append-only history, never closes or drops unresolved work, and tightens the check.
+describe.skipIf(!url)("Issue open/closed 0081 migration (Postgres)", () => {
+	const adminUrl = new URL(url as string);
+	adminUrl.pathname = "/postgres";
+	const database = `orqestra_issue_open_closed_${process.pid}_${Date.now()}`;
+	let client: Client;
+	const w = ISSUE_FIXTURE;
+	const doneIdle = "20000000-0000-4000-8000-000000000005";
+	const canceledActive = "20000000-0000-4000-8000-000000000006";
+	const canceledRoot = "30000000-0000-4000-8000-000000000006";
+
+	beforeAll(async () => {
+		const admin = await connect(adminUrl.toString());
+		await admin.query(`create database "${database}"`);
+		await admin.end();
+
+		const target = new URL(url as string);
+		target.pathname = `/${database}`;
+		client = await connect(target.toString());
+
+		const files = migrationFiles();
+		const fixtureIndex = files.findIndex((name) => name.startsWith("0076_"));
+		const targetIndex = files.findIndex((name) => name.startsWith("0080_"));
+		if (fixtureIndex < 0 || targetIndex < 0)
+			throw new Error("the 0076 or 0080 migration is missing");
+		for (const file of files.slice(0, fixtureIndex + 1))
+			await apply(client, file);
+		await seedIssueCollaborationFixture(client);
+		for (const file of files.slice(fixtureIndex + 1, targetIndex + 1))
+			await apply(client, file);
+
+		await client.query(
+			`insert into issue
+				 (id, workspace_id, number, title, body, status, created_by_kind, created_by_id)
+				 values
+				 ($1, $3, 5, 'Finished long ago', 'No work remains.', 'done', 'user', 'owner'),
+				 ($2, $3, 6, 'Canceled with a live Run', 'Still running.', 'canceled', 'user', 'editor')`,
+			[doneIdle, canceledActive, w.workspaceId],
+		);
+		await client.query(
+			`insert into conversation
+				 (id, user_id, actor_id, workspace_id, issue_id, agent_id, purpose, status)
+				 values ($1, 'owner', 'editor', $2, $3, 'researcher', 'issue_execution', 'running')`,
+			[canceledRoot, w.workspaceId, canceledActive],
+		);
+	}, 60_000);
+
+	afterAll(async () => {
+		await client?.end();
+		const admin = await connect(adminUrl.toString());
+		await admin.query(`drop database if exists "${database}" with (force)`);
+		await admin.end();
+	});
+
+	it("maps all four legacy values, preserves each original value in history, and keeps unresolved work open", async () => {
+		const migration = migrationFiles().find((name) => name.startsWith("0081_"));
+		expect(migration, "an 0081_ open/closed migration").toBeDefined();
+		if (!migration) return;
+
+		const oldEvents = await client.query(
+			`select id, subject_id, kind, actor_kind, actor_id, payload
+				 from workspace_event
+				 where workspace_id = $1 and subject_id = any($2::text[])
+				 order by id`,
+			[w.workspaceId, [w.issues.done, w.issues.canceled]],
+		);
+
+		await apply(client, migration);
+
+		const issues = await client.query(
+			`select id, number, title, status, created_by_kind, created_by_id
+				 from issue where workspace_id = $1 order by number`,
+			[w.workspaceId],
+		);
+		expect(issues.rows).toEqual([
+			{
+				id: w.issues.todo,
+				number: 1,
+				title: "Pricing draft",
+				status: "open",
+				created_by_kind: "user",
+				created_by_id: "owner",
+			},
+			{
+				id: w.issues.doing,
+				number: 2,
+				title: "Draft pricing table",
+				status: "open",
+				created_by_kind: "user",
+				created_by_id: "editor",
+			},
+			// done, but still waits for an answer: explicitly kept open, never silently closed
+			{
+				id: w.issues.done,
+				number: 3,
+				title: "Confirm pricing tier",
+				status: "open",
+				created_by_kind: "user",
+				created_by_id: "owner",
+			},
+			{
+				id: w.issues.canceled,
+				number: 4,
+				title: "Run pricing regression",
+				status: "closed",
+				created_by_kind: "user",
+				created_by_id: "editor",
+			},
+			{
+				id: doneIdle,
+				number: 5,
+				title: "Finished long ago",
+				status: "closed",
+				created_by_kind: "user",
+				created_by_id: "owner",
+			},
+			// canceled, but its Run is still running: explicitly kept open
+			{
+				id: canceledActive,
+				number: 6,
+				title: "Canceled with a live Run",
+				status: "open",
+				created_by_kind: "user",
+				created_by_id: "editor",
+			},
+		]);
+
+		// the migration appended one history row per Issue, recording the exact original value even where
+		// the Issue never had a status_changed Event
+		const migrationEvents = await client.query(
+			`select subject_id, actor_kind, actor_id, kind, payload
+				 from workspace_event
+				 where workspace_id = $1 and actor_kind = 'system' and actor_id = 'migration'
+				   and kind = 'status_changed' and subject_kind = 'issue'
+				 order by subject_id`,
+			[w.workspaceId],
+		);
+		expect(
+			Object.fromEntries(
+				migrationEvents.rows.map((row) => [row.subject_id, row.payload]),
+			),
+		).toEqual({
+			[w.issues.todo]: { from: "todo", to: "open" },
+			[w.issues.doing]: { from: "doing", to: "open" },
+			[w.issues.done]: {
+				from: "done",
+				to: "open",
+				reason: "legacy_active_work",
+			},
+			[w.issues.canceled]: { from: "canceled", to: "closed" },
+			[doneIdle]: { from: "done", to: "closed" },
+			[canceledActive]: {
+				from: "canceled",
+				to: "open",
+				reason: "legacy_active_work",
+			},
+		});
+		expect(
+			migrationEvents.rows.every(
+				(row) => row.actor_kind === "system" && row.actor_id === "migration",
+			),
+		).toBe(true);
+
+		// old Events are byte-for-byte untouched: same rows, payloads and authors
+		const eventsAfter = await client.query(
+			`select id, subject_id, kind, actor_kind, actor_id, payload
+				 from workspace_event
+				 where id = any($1::uuid[])
+				 order by id`,
+			[oldEvents.rows.map((row) => row.id)],
+		);
+		expect(eventsAfter.rows).toEqual(oldEvents.rows);
+
+		// the unresolved work and the rest of the record are preserved
+		const pending = await client.query(
+			`select question, status from issue_question
+				 where issue_id = $1 order by created_at`,
+			[w.issues.done],
+		);
+		expect(pending.rows).toEqual([
+			{ question: "Which tier should we charge?", status: "pending" },
+		]);
+		const waitingRoot = await client.query(
+			`select awaiting_reply from conversation
+				 where issue_id = $1 and purpose = 'issue_execution'`,
+			[w.issues.done],
+		);
+		expect(waitingRoot.rows).toEqual([{ awaiting_reply: true }]);
+		const liveRoot = await client.query(
+			`select status from conversation where id = $1`,
+			[canceledRoot],
+		);
+		expect(liveRoot.rows).toEqual([{ status: "running" }]);
+		const preserved = await client.query(
+			`select
+				   (select count(*)::int from link where workspace_id = $1) as links,
+				   (select count(*)::int from issue_participant p join issue i on i.id = p.issue_id where i.workspace_id = $1) as participants,
+				   (select count(*)::int from message m join conversation c on c.id = m.conversation_id where c.workspace_id = $1) as messages`,
+			[w.workspaceId],
+		);
+		expect(preserved.rows[0]).toEqual({
+			links: 4,
+			participants: 11,
+			messages: 14,
+		});
+
+		// the check constraint and default now speak only open and closed
+		await expect(
+			client.query(
+				`insert into issue (workspace_id, number, title, status, created_by_kind, created_by_id)
+					 values ($1, 7, 'Legacy value', 'todo', 'user', 'owner')`,
+				[w.workspaceId],
+			),
+		).rejects.toThrow();
+		for (const legacy of ["todo", "doing", "done", "canceled"])
+			await expect(
+				client.query(`update issue set status = $1 where id = $2`, [
+					legacy,
+					doneIdle,
+				]),
+			).rejects.toThrow();
+		const fresh = await client.query(
+			`insert into issue (workspace_id, number, title, created_by_kind, created_by_id)
+				 values ($1, 7, 'Fresh', 'user', 'owner') returning status`,
+			[w.workspaceId],
+		);
+		expect(fresh.rows).toEqual([{ status: "open" }]);
+	});
+});

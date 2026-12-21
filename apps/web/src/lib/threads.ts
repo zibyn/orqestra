@@ -17,7 +17,7 @@ export type WorkspaceMember = {
 export type IssueSummary = {
 	id: string;
 	title: string;
-	status: "todo" | "doing" | "done" | "canceled";
+	status: "open" | "closed";
 };
 
 export type ThreadParticipant = ActorRef & {

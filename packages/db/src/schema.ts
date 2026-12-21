@@ -137,8 +137,8 @@ export const workspaceMember = pgTable(
 	],
 );
 
-/** An Issue's fixed status: it starts the work, keeps it moving, finishes it, or drops it. */
-export type IssueStatus = "todo" | "doing" | "done" | "canceled";
+/** Whether a person keeps an Issue open for work or has closed it; execution progress is separate. */
+export type IssueStatus = "open" | "closed";
 
 // A token of work in a Workspace
 export const issue = pgTable(
@@ -152,7 +152,7 @@ export const issue = pgTable(
 		number: integer("number").notNull(),
 		title: text("title").notNull(),
 		body: text("body").default("").notNull(),
-		status: text("status").$type<IssueStatus>().default("todo").notNull(),
+		status: text("status").$type<IssueStatus>().default("open").notNull(),
 		createdByKind: text("created_by_kind")
 			.$type<WorkspaceMemberKind>()
 			.notNull(),
@@ -170,10 +170,7 @@ export const issue = pgTable(
 			"issue_created_by_kind",
 			sql`${table.createdByKind} in ('user', 'agent')`,
 		),
-		check(
-			"issue_status",
-			sql`${table.status} in ('todo', 'doing', 'done', 'canceled')`,
-		),
+		check("issue_status", sql`${table.status} in ('open', 'closed')`),
 		check(
 			"issue_title_length",
 			sql`char_length(${table.title}) between 1 and 200`,
@@ -1438,7 +1435,7 @@ export const limits = pgTable(
 		maxCollaboratorsPerWorkspace: integer("max_collaborators_per_workspace")
 			.default(DEFAULT_MAX_COLLABORATORS_PER_WORKSPACE)
 			.notNull(),
-		// Issues a Workspace may hold, done and canceled included
+		// Issues a Workspace may hold, closed included
 		maxIssuesPerWorkspace: integer("max_issues_per_workspace")
 			.default(500)
 			.notNull(),

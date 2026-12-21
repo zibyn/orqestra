@@ -482,7 +482,7 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 		expect(
 			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
 				.body.issue.status,
-		).toBe("todo");
+		).toBe("open");
 		expect(
 			(await call("GET", "/api/inbox?reason=delivery&unread=true")).body.items,
 		).toEqual([]);

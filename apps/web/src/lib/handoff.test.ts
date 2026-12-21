@@ -55,7 +55,7 @@ describe("buildHandoff", () => {
 		expect(
 			buildHandoff({
 				issueTitle: "With people",
-				issueStatus: "doing",
+				issueStatus: "open",
 				participantIds: [
 					{ actorKind: "user", actorId: "ada" },
 					{ actorKind: "agent", actorId: "plain" },
@@ -68,7 +68,7 @@ describe("buildHandoff", () => {
 			body: {
 				issue: {
 					title: "With people",
-					status: "doing",
+					status: "open",
 					participantIds: [
 						{ actorKind: "user", actorId: "ada" },
 						{ actorKind: "agent", actorId: "plain" },

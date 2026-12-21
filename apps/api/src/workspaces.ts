@@ -151,7 +151,7 @@ export const workspaceRoutes = (
 			},
 			{ params: idParams },
 		)
-		/** Exact Issue counts by Status type for the Overview; any Member may read them. */
+		/** Exact Issue counts by open/closed Status for the Overview; any Member may read them. */
 		.get(
 			"/workspaces/:id/stats",
 			async ({ user, params }) => ({

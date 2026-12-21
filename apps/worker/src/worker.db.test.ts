@@ -575,7 +575,6 @@ describe.skipIf(!url)(
 				await workspaces.updateIssue("user", userId, workspaceId, issueId, {
 					title: "Write the intro",
 					body: "Cover the background.",
-					status: "doing",
 				});
 				let prompt = "";
 				script({
@@ -592,7 +591,7 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("Goal: reproduce the result.");
 				expect(prompt).toContain("Write the intro");
 				expect(prompt).toContain("Cover the background.");
-				expect(prompt).toContain("Status: doing");
+				expect(prompt).toContain("Status: open");
 				expect(prompt).not.toContain("Type:");
 				expect(prompt).not.toContain("Fields:");
 				expect(prompt).not.toContain("Priority:");
@@ -1170,8 +1169,7 @@ describe.skipIf(!url)(
 					.map((content) => (content.type === "text" ? content.text : ""))
 					.join("");
 
-			// Legacy four-Status assumption pinned for ticket 01; ticket 06 maps it to open/closed.
-			it("creates and updates an Issue with title, body and the fixed Statuses", async () => {
+			it("creates an open Issue, updates its text, and never changes open/closed through Agent tools", async () => {
 				const { workspaceId, threadId } = await fixture();
 
 				const created = await useTools(threadId, [
@@ -1180,7 +1178,6 @@ describe.skipIf(!url)(
 						{
 							title: "Summarize the paper",
 							body: "One page.",
-							status: "doing",
 						},
 					],
 				]);
@@ -1199,12 +1196,11 @@ describe.skipIf(!url)(
 						{
 							issueId,
 							body: "Done page.",
-							status: "done",
 						},
 					],
 				]);
 				expect(toolText(updated[0] as ToolResultMessage)).toContain(
-					"Status is now done",
+					"Updated the Issue",
 				);
 
 				const view = await workspaces.getIssue(
@@ -1217,31 +1213,45 @@ describe.skipIf(!url)(
 				expect(view).not.toHaveProperty("fields");
 				expect(view.issue.title).toBe("Summarize the paper");
 				expect(view.issue.body).toBe("Done page.");
-				expect(view.issue.status).toBe("done");
+				expect(view.issue.status).toBe("open");
 
+				// an Agent passing a Status in the body cannot close or reopen the Issue
+				const attempt = await workspaces
+					.updateIssue("agent", "faux", workspaceId, issueId, {
+						status: "closed",
+					})
+					.catch((error) => error);
+				expect(attempt).toMatchObject({ field: "status", code: "forbidden" });
+				expect(
+					(await workspaces.getIssue("user", userId, workspaceId, issueId))
+						.issue.status,
+				).toBe("open");
+
+				// a person can close it, and the Agent's update cannot reopen it
 				await workspaces.changeStatus(
 					"user",
 					userId,
 					workspaceId,
 					issueId,
-					"canceled",
+					"closed",
 				);
 				expect(
 					(await workspaces.getIssue("user", userId, workspaceId, issueId))
 						.issue.status,
-				).toBe("canceled");
-
-				// the tools refuse a Status outside the four fixed values
-				const invalid = await useTools(threadId, [
-					["issue_create", { title: "Bad status", status: "review" }],
-					["issue_update", { issueId, status: "review" }],
-				]);
-				expect(invalid[0]?.isError).toBe(true);
-				expect(invalid[1]?.isError).toBe(true);
+				).toBe("closed");
+				const attemptReopen = await workspaces
+					.updateIssue("agent", "faux", workspaceId, issueId, {
+						status: "open",
+					})
+					.catch((error) => error);
+				expect(attemptReopen).toMatchObject({
+					field: "status",
+					code: "forbidden",
+				});
 				expect(
 					(await workspaces.getIssue("user", userId, workspaceId, issueId))
 						.issue.status,
-				).toBe("canceled");
+				).toBe("closed");
 			});
 
 			it("adds and removes Issue Participants, and assigns the Issue to an Agent", async () => {
@@ -1397,7 +1407,7 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.issue.status).toBe("todo");
+				expect(view.issue.status).toBe("open");
 			});
 
 			it("writes run_ended failed for a failed Run, and moves no Status", async () => {
@@ -1425,7 +1435,7 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.issue.status).toBe("todo");
+				expect(view.issue.status).toBe("open");
 				expect(
 					view.activity.some((event) => event.kind === "status_changed"),
 				).toBe(false);
@@ -1494,7 +1504,7 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(status.issue.status).toBe("todo");
+				expect(status.issue.status).toBe("open");
 			});
 
 			it("ends a Run that asked a Question without changing the Status", async () => {
@@ -1521,7 +1531,7 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.issue.status).toBe("todo");
+				expect(view.issue.status).toBe("open");
 				expect(
 					view.activity.some((event) => event.kind === "status_changed"),
 				).toBe(false);

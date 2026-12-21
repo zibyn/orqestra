@@ -111,12 +111,18 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 						? 404
 						: error.code === "forbidden"
 							? 403
-							: error.code === "archived"
+							: error.code === "archived" ||
+									error.code === "active_work" ||
+									error.code === "issue_closed"
 								? 409
 								: 422,
 					{ errors: { [error.field]: { code: error.code } } },
 				);
 			if (!(error instanceof WorkspaceError)) return;
+			if (error.code === "active_work" || error.code === "issue_closed")
+				return status(409, {
+					errors: { [error.field]: { code: error.code } },
+				});
 			return status(workspaceErrorStatus(error), {
 				errors: { [error.field]: { code: error.code } },
 			});

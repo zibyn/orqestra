@@ -70,7 +70,11 @@ import {
 	replyTarget,
 } from "#/lib/comments";
 import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
-import { type IssueEvent, issueErrorText } from "#/lib/issues";
+import {
+	type IssueEvent,
+	issueErrorText,
+	issueStatusChangeText,
+} from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
 import {
 	memberName,
@@ -597,7 +601,12 @@ export function IssueTimeline({
 											)}
 								</span>
 								<span className="text-muted-foreground">
-									{(eventLabels[item.event.kind] ?? (() => item.event.kind))()}
+									{item.event.kind === "status_changed"
+										? (issueStatusChangeText(item.event.payload) ??
+											m.activity_status_changed())
+										: (
+												eventLabels[item.event.kind] ?? (() => item.event.kind)
+											)()}
 								</span>
 								<time className="ml-auto text-xs text-muted-foreground">
 									{threadTime(item.event.createdAt, locale, timeZone)}

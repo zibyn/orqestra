@@ -224,7 +224,7 @@ describeDb("Workspace Runs (Postgres)", () => {
 		);
 	});
 
-	it("exposes fixed Statuses on Issue tool schemas without Types, Fields, Status ids, Lead, priority or due dates", async () => {
+	it("exposes no open/closed Status parameter on Agent tool schemas and no legacy Types or Fields", async () => {
 		const context = await workspace();
 		const tools = issueTools(
 			{
@@ -243,9 +243,14 @@ describeDb("Workspace Runs (Postgres)", () => {
 			throw new Error("The Issue Tools are missing");
 		for (const tool of [create, update]) {
 			const parameters = JSON.stringify(tool.parameters);
-			for (const status of ["todo", "doing", "done", "canceled"])
-				expect(parameters).toContain(`"${status}"`);
 			for (const key of [
+				"status",
+				"todo",
+				"doing",
+				"done",
+				"canceled",
+				"open",
+				"closed",
 				"typeId",
 				"fields",
 				"statusId",
@@ -254,8 +259,10 @@ describeDb("Workspace Runs (Postgres)", () => {
 				"priority",
 				"dueAt",
 			])
-				expect(parameters).not.toContain(key);
+				expect(parameters).not.toContain(`"${key}"`);
 		}
+		expect(create.description).toContain("only a person can close");
+		expect(update.description).toContain("Only a person can open or close");
 		expect(read.description).not.toContain("Type");
 		expect(read.description).not.toContain("Field");
 	});

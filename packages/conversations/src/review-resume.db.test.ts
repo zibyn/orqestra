@@ -549,7 +549,7 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			workspaceId,
 			issue.id,
 		);
-		expect(issueView.issue.status).toBe("todo");
+		expect(issueView.issue.status).toBe("open");
 		expect(issueView.links.map((l) => l.url)).toContain(
 			"https://example.com/report",
 		);
@@ -631,7 +631,7 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			(await import("@orqestra/workspaces"))
 				.getIssue("user", "owner", workspaceId, issue.id)
 				.then((view) => view.issue.status),
-		).resolves.toBe("todo");
+		).resolves.toBe("open");
 		expect(
 			(await listAttention("owner", { reason: "delivery", unread: true }))
 				.items,
@@ -783,7 +783,7 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			issue.id,
 		);
 		expect(view.issue.body).toBe("Updated context");
-		expect(view.issue.status).toBe("todo");
+		expect(view.issue.status).toBe("open");
 	}, 25_000);
 
 	it("does not deliver just because a Run ended while its Subagent still runs", async () => {

@@ -45,7 +45,7 @@ const work = (id: string, roles: MyWorkTab[]): MyWorkItem => ({
 	number: 1,
 	title: `Issue ${id}`,
 	body: "",
-	status: "todo",
+	status: "open",
 	createdByKind: "user",
 	createdById: "u1",
 	createdAt: "2026-01-01T00:00:00.000Z",

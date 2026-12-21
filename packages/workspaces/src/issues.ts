@@ -135,12 +135,7 @@ export type IssuePage = {
 	next?: string;
 };
 
-const ISSUE_STATUSES = new Set<IssueStatus>([
-	"todo",
-	"doing",
-	"done",
-	"canceled",
-]);
+const ISSUE_STATUSES = new Set<IssueStatus>(["open", "closed"]);
 
 const MAX_TITLE = 200;
 const MAX_BODY = 20_000;
@@ -216,11 +211,45 @@ function issueBody(raw: string): string {
 function issueStatus(raw: IssueStatus): IssueStatus {
 	if (!ISSUE_STATUSES.has(raw))
 		throw new WorkspaceError(
-			"The status must be todo, doing, done or canceled",
+			"The status must be open or closed",
 			"status",
 			"invalid_status",
 		);
 	return raw;
+}
+
+/** Whether an Issue still has queued, running, waiting, descendant, background or timed work. */
+async function hasActiveIssueWork(
+	tx: Executor,
+	issueId: string,
+): Promise<boolean> {
+	const result = await tx.execute<{ busy: boolean }>(sql`select (
+		exists (
+			select 1 from issue_question q
+			where q.issue_id = ${issueId} and q.status = 'pending'
+		)
+		or exists (
+			select 1 from conversation root
+			where root.issue_id = ${issueId} and root.parent_id is null
+				and root.purpose = 'issue_execution' and root.revoked_at is null
+				and (
+					root.status = 'running'
+					or root.awaiting_reply
+					or exists (
+						select 1 from conversation c
+						where (c.root_id = root.id or c.id = root.id)
+							and (
+								c.status = 'running'
+								or exists (select 1 from inbox ib where ib.conversation_id = c.id)
+								or exists (select 1 from subagent s where s.conversation_id = c.id and s.outcome in ('queued', 'running'))
+								or exists (select 1 from background_call b where b.conversation_id = c.id and b.status = 'running')
+								or exists (select 1 from timer t where t.conversation_id = c.id)
+							)
+					)
+				)
+		)
+	) as busy`);
+	return result.rows[0]?.busy === true;
 }
 
 /** Refuses a Participant who is not a Member of the Workspace. */
@@ -248,7 +277,7 @@ async function requireParticipantMember(
 }
 
 /** A query runner: the database, or a transaction. */
-type Executor = Pick<Tx, "select">;
+type Executor = Pick<Tx, "select" | "execute">;
 
 /** The Issue, refusing a missing or other-Workspace one as not found. */
 async function requireIssue(
@@ -354,7 +383,7 @@ export async function addParticipantIn(
 }
 
 /**
- * Creates an Issue inside the caller's transaction: its fixed Status, the creator and the requested Participants,
+ * Creates an Issue inside the caller's transaction: its open/closed Status, the creator and the requested Participants,
  * and Activity, so an Issue and its Thread link or Agent Participant commit together.
  */
 export async function createIssueIn(
@@ -367,7 +396,13 @@ export async function createIssueIn(
 	await requireWriter(actorKind, actorId, workspaceId);
 	const title = issueTitle(input.title);
 	const body = issueBody(input.body ?? "");
-	const status = issueStatus(input.status ?? "todo");
+	if (actorKind !== "user" && input.status !== undefined)
+		throw new WorkspaceError(
+			"Only a person can open or close an Issue",
+			"status",
+			"forbidden",
+		);
+	const status = issueStatus(input.status ?? "open");
 
 	const [stored] = await tx
 		.select({ max: limits.maxIssuesPerWorkspace })
@@ -740,7 +775,7 @@ export async function listIssues(
 	};
 }
 
-/** Edits an Issue's title, body or Status. */
+/** Edits an Issue's title, body or open/closed status; only a person may change the status. */
 export async function updateIssue(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
@@ -750,11 +785,37 @@ export async function updateIssue(
 ): Promise<WorkspaceIssue> {
 	await requireWriter(actorKind, actorId, workspaceId);
 	return db.transaction(async (tx) => {
-		const current = await requireIssue(tx, workspaceId, issueId);
+		// serializes closing/reopening with deliveries and starts on this Issue
+		await tx.execute(
+			sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${issueId}`}, 0))`,
+		);
+		const [current] = await tx
+			.select()
+			.from(issue)
+			.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
+		if (!current)
+			throw new WorkspaceError("Issue not found", "issueId", "not_found");
 		const changes: Partial<typeof issue.$inferInsert> = {};
 		if (input.title !== undefined) changes.title = issueTitle(input.title);
 		if (input.body !== undefined) changes.body = issueBody(input.body);
-		if (input.status !== undefined) changes.status = issueStatus(input.status);
+		if (input.status !== undefined) {
+			const next = issueStatus(input.status);
+			if (actorKind !== "user")
+				throw new WorkspaceError(
+					"Only a person can open or close an Issue",
+					"status",
+					"forbidden",
+				);
+			if (next === "closed" && current.status !== "closed") {
+				if (await hasActiveIssueWork(tx, current.id))
+					throw new WorkspaceError(
+						"Stop running or queued work, answer pending Questions and wait for descendant work before closing this Issue",
+						"status",
+						"active_work",
+					);
+			}
+			changes.status = next;
+		}
 		// nothing to change: the current Issue, rather than an update with an empty SET
 		if (!Object.keys(changes).length) return current;
 		changes.updatedAt = new Date();
@@ -777,7 +838,7 @@ export async function updateIssue(
 	});
 }
 
-/** Moves an Issue to one of the four fixed Statuses; no Event when it stays put. */
+/** Opens or closes an Issue as a person; no Event when it stays put and reopening starts nothing. */
 export async function changeStatus(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
@@ -785,27 +846,7 @@ export async function changeStatus(
 	issueId: string,
 	status: IssueStatus,
 ): Promise<WorkspaceIssue> {
-	await requireWriter(actorKind, actorId, workspaceId);
-	return db.transaction(async (tx) => {
-		const current = await requireIssue(tx, workspaceId, issueId);
-		const next = issueStatus(status);
-		if (next === current.status) return current;
-		const [saved] = await tx
-			.update(issue)
-			.set({ status: next, updatedAt: new Date() })
-			.where(eq(issue.id, issueId))
-			.returning();
-		await recordIssueEvent(
-			tx,
-			workspaceId,
-			actorKind,
-			actorId,
-			"status_changed",
-			current.id,
-			{ from: current.status, to: next },
-		);
-		return saved;
-	});
+	return updateIssue(actorKind, actorId, workspaceId, issueId, { status });
 }
 
 /**

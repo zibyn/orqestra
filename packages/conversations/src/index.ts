@@ -509,6 +509,20 @@ function askedQuestionOf(value: unknown): {
 	return asked;
 }
 
+/** The refusal for anything that would start or deliver work on a closed Issue. */
+const issueClosedError = () =>
+	new WorkspaceError(
+		"This Issue is closed. Reopen it before starting work.",
+		"status",
+		"issue_closed",
+	);
+
+/** Serializes work on one Issue with closing/reopening and other deliveries, without blocking Run row updates. */
+const lockIssue = (tx: Tx, issueId: string) =>
+	tx.execute(
+		sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${issueId}`}, 0))`,
+	);
+
 /** `name`, or `stem (n).ext` with the first n not taken. */
 function freeFileName(name: string, taken: Set<string>) {
 	if (!taken.has(name)) return name;
@@ -1440,6 +1454,19 @@ export function createConversations({
 		const running = existing.status === "running";
 		const result = await db.transaction(async (tx) => {
 			const id = existing.id;
+			if (existing.purpose === "issue_execution" && existing.issueId) {
+				await lockIssue(tx, existing.issueId);
+				const [issueRow] = await tx
+					.select({ status: issue.status })
+					.from(issue)
+					.where(eq(issue.id, existing.issueId));
+				if (issueRow?.status !== "open")
+					throw new ConversationError(
+						"This Issue is closed. Reopen it before starting work.",
+						"status",
+						"issue_closed",
+					);
+			}
 			await lockRoot(tx, id);
 			await tx
 				.update(conversation)
@@ -1909,11 +1936,11 @@ export function createConversations({
 				}
 			: { role: "user" as const, content, timestamp: Date.now() };
 		const result = await db.transaction(async (tx) => {
+			await lockIssue(tx, issueId);
 			const [found] = await tx
-				.select({ id: issue.id })
+				.select({ id: issue.id, status: issue.status })
 				.from(issue)
-				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)))
-				.for("update");
+				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
 			if (!found)
 				throw new WorkspaceError("Issue not found", "issueId", "not_found");
 			const sharedId = await ensureSharedCommentsIn(
@@ -1983,6 +2010,13 @@ export function createConversations({
 					sourceMessageId: parent.sourceMessageId,
 				};
 			}
+			if (
+				found.status !== "open" &&
+				(mentions.some((mention) => mention.actorKind === "agent") ||
+					input.questionId !== undefined ||
+					replyTarget?.isQuestion)
+			)
+				throw issueClosedError();
 			const executionRows = await tx
 				.select(executionColumns)
 				.from(conversation)
@@ -2397,11 +2431,12 @@ export function createConversations({
 	) {
 		await requireWriter(actorKind, actorId, workspaceId);
 		const [found] = await db
-			.select({ id: issue.id, title: issue.title })
+			.select({ id: issue.id, title: issue.title, status: issue.status })
 			.from(issue)
 			.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
 		if (!found)
 			throw new WorkspaceError("Issue not found", "issueId", "not_found");
+		if (found.status !== "open") throw issueClosedError();
 		// stale authority (removed Agent, revoked Sponsor, archived Workspace) is settled for good first
 		await revokeInvalidExecutions(workspaceId, issueId);
 		const [member] = await db
@@ -2462,13 +2497,14 @@ export function createConversations({
 			);
 		const wake = input.wake ?? false;
 		const result = await db.transaction(async (tx) => {
+			await lockIssue(tx, issueId);
 			const [issueRow] = await tx
-				.select({ id: issue.id, title: issue.title })
+				.select({ id: issue.id, title: issue.title, status: issue.status })
 				.from(issue)
-				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)))
-				.for("update");
+				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
 			if (!issueRow)
 				throw new WorkspaceError("Issue not found", "issueId", "not_found");
+			if (issueRow.status !== "open") throw issueClosedError();
 			const [existing] = await tx
 				.select(executionColumns)
 				.from(conversation)
@@ -2734,12 +2770,18 @@ export function createConversations({
 				);
 			if (
 				input.issue.status !== undefined &&
-				!["todo", "doing", "done", "canceled"].includes(input.issue.status)
+				!["open", "closed"].includes(input.issue.status)
 			)
 				throw new WorkspaceError(
-					"The status must be todo, doing, done or canceled",
+					"The status must be open or closed",
 					"status",
 					"invalid_status",
+				);
+			if (actorKind !== "user" && input.issue.status !== undefined)
+				throw new WorkspaceError(
+					"Only a person can open or close an Issue",
+					"status",
+					"forbidden",
 				);
 		}
 		const agentIds = [
@@ -2996,6 +3038,7 @@ export function createConversations({
 				await tx.execute(
 					sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
 				);
+				if (input.issueId) await lockIssue(tx, input.issueId);
 				const [prior] = await tx
 					.select({ result: issueHandoff.result })
 					.from(issueHandoff)
@@ -3018,15 +3061,16 @@ export function createConversations({
 								eq(issue.id, input.issueId),
 								eq(issue.workspaceId, workspaceId),
 							),
-						)
-						.for("update");
+						);
 					if (!found)
 						throw new WorkspaceError("Issue not found", "issueId", "not_found");
+					if (found.status !== "open") throw issueClosedError();
 					issueRecord = found;
 				} else {
 					const newTitle = (input.issue?.title ?? "").trim();
 					const newBody = input.issue?.body ?? "";
-					const newStatus = input.issue?.status ?? "todo";
+					const newStatus = input.issue?.status ?? "open";
+					if (newStatus !== "open") throw issueClosedError();
 					const [stored] = await tx
 						.select({ max: limits.maxIssuesPerWorkspace })
 						.from(limits);
@@ -3582,6 +3626,11 @@ export function createConversations({
 			);
 		const workspaceId = sender.workspaceId;
 		const issueId = sender.issueId;
+		const [issueRow] = await db
+			.select({ status: issue.status })
+			.from(issue)
+			.where(eq(issue.id, issueId));
+		if (issueRow?.status !== "open") throw issueClosedError();
 		await revokeInvalidExecutions(workspaceId, issueId);
 		const allowedSender = await executionAllowed(db, sender);
 		if (!allowedSender.allowed || !allowedSender.sponsorUserId)
@@ -3755,12 +3804,26 @@ export function createConversations({
 					sharedId?: string;
 			  }
 			| { type: "replay-blocked"; error: ConversationError }
-			| { type: "error"; error: ConversationError; targetId?: string };
+			| {
+					type: "error";
+					error: ConversationError | WorkspaceError;
+					targetId?: string;
+			  };
 
 		const outcome = await db.transaction(async (tx): Promise<Outcome> => {
 			await tx.execute(
 				sql`select pg_advisory_xact_lock(hashtextextended(${`${sender.id}:${deliveryKey}`}, 0))`,
 			);
+			await lockIssue(tx, issueId);
+			const [issueRow] = await tx
+				.select({ status: issue.status })
+				.from(issue)
+				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
+			if (!issueRow)
+				return {
+					type: "error",
+					error: new WorkspaceError("Issue not found", "issueId", "not_found"),
+				};
 			const [prior] = await tx
 				.select()
 				.from(issueAgentMessage)
@@ -3817,6 +3880,9 @@ export function createConversations({
 					targetId: prior.recipientConversationId,
 					wake: true,
 				};
+			}
+			if (issueRow.status !== "open") {
+				return { type: "error", error: issueClosedError() };
 			}
 
 			let recipientId: string;
@@ -4128,6 +4194,14 @@ export function createConversations({
 				recipientRow = row;
 			}
 
+			// lock the affected execution roots before the handoff row, matching a Run's conversation update order
+			const roots = [sender.id, recipientId].sort();
+			await tx
+				.select({ id: conversation.id })
+				.from(conversation)
+				.where(inArray(conversation.id, roots))
+				.orderBy(asc(conversation.id))
+				.for("update");
 			const [scope] = await tx
 				.select()
 				.from(issueHandoff)
@@ -4801,6 +4875,18 @@ export function createConversations({
 						"id",
 						"not_executable",
 					);
+				}
+				if (conv.issueId) {
+					const [issueRow] = await db
+						.select({ status: issue.status })
+						.from(issue)
+						.where(eq(issue.id, conv.issueId));
+					if (issueRow?.status !== "open")
+						throw new ConversationError(
+							"This Issue is closed. Reopen it before retrying work.",
+							"status",
+							"issue_closed",
+						);
 				}
 				sponsorUserId = allowed.sponsorUserId;
 			}

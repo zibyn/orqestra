@@ -57,14 +57,12 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		await db.execute(sql`truncate workspace, limits, agent, "user" cascade`);
 	});
 
-	// Legacy four-Status assumption pinned for ticket 01: todo, doing, done and canceled. Ticket 06 maps
-	// todo/doing to open and done/canceled to closed while keeping each original value in history.
-	it("uses a fixed Status and moves through the four fixed values", async () => {
+	it("uses an open/closed Status that a person moves between, keeping the rest of the Issue flat", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Fixed",
 		});
-		expect(issue.status).toBe("todo");
+		expect(issue.status).toBe("open");
 		expect(issue).not.toHaveProperty("statusId");
 		expect(issue).not.toHaveProperty("priority");
 		expect(issue).not.toHaveProperty("dueAt");
@@ -77,24 +75,23 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
 
 		expect(
-			(await changeStatus("user", "owner", workspaceId, issue.id, "doing"))
+			(await changeStatus("user", "owner", workspaceId, issue.id, "closed"))
 				.status,
-		).toBe("doing");
+		).toBe("closed");
 		await expect(
 			changeStatus("user", "owner", workspaceId, issue.id, "bogus" as never),
 		).rejects.toMatchObject({ field: "status", code: "invalid_status" });
-		await changeStatus("user", "owner", workspaceId, issue.id, "done");
-		const canceled = await changeStatus(
+		const reopened = await changeStatus(
 			"user",
 			"owner",
 			workspaceId,
 			issue.id,
-			"canceled",
+			"open",
 		);
-		expect(canceled.status).toBe("canceled");
+		expect(reopened.status).toBe("open");
 
 		const detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.issue.status).toBe("canceled");
+		expect(detail.issue.status).toBe("open");
 		expect(detail).not.toHaveProperty("status");
 		expect(detail).not.toHaveProperty("lead");
 		expect(
@@ -102,13 +99,12 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				.filter((event) => event.kind === "status_changed")
 				.map((event) => event.payload),
 		).toEqual([
-			{ from: "todo", to: "doing" },
-			{ from: "doing", to: "done" },
-			{ from: "done", to: "canceled" },
+			{ from: "open", to: "closed" },
+			{ from: "closed", to: "open" },
 		]);
 	});
 
-	it("creates an Issue with the fixed todo Status and makes the creator a Participant", async () => {
+	it("creates an Issue with the default open Status and makes the creator a Participant", async () => {
 		await addUser("owner", "owner@x.io");
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 
@@ -121,7 +117,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				workspaceId,
 				title: "Ship it",
 				body: "",
-				status: "todo",
+				status: "open",
 				createdByKind: "user",
 				createdById: "owner",
 			}),
@@ -129,7 +125,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		const detail = await getIssue("user", "owner", workspaceId, issue.id);
 		expect(detail).not.toHaveProperty("type");
 		expect(detail).not.toHaveProperty("fields");
-		expect(detail.issue.status).toBe("todo");
+		expect(detail.issue.status).toBe("open");
 		expect(detail.participants).toEqual([
 			expect.objectContaining({
 				actorKind: "user",
@@ -350,7 +346,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		});
 		const newer = await createIssue("user", "owner", workspaceId, {
 			title: "Newer",
-			status: "done",
+			status: "closed",
 		});
 		await db
 			.update(schema.issue)
@@ -364,7 +360,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		const page = await listIssues("user", "owner", workspaceId);
 		expect(page.issues.map((row) => row.title)).toEqual(["Newer", "Older"]);
 		expect(page.issues[0]).not.toHaveProperty("type");
-		expect(page.issues[0].status).toBe("done");
+		expect(page.issues[0].status).toBe("closed");
 		expect(page.next).toBeUndefined();
 
 		await expect(listIssues("user", "eve", workspaceId)).rejects.toMatchObject({
@@ -464,11 +460,11 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		await createIssue("user", "owner", workspaceId, {
 			title: "Other",
 			body: "nothing here",
-			status: "doing",
+			status: "closed",
 		});
 
 		const byStatus = await listIssues("user", "owner", workspaceId, {
-			status: "doing",
+			status: "closed",
 		});
 		expect(byStatus.issues.map((row) => row.title)).toEqual(["Other"]);
 		await expect(
@@ -532,14 +528,14 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		const updated = await updateIssue("user", "owner", workspaceId, issue.id, {
 			title: " After ",
 			body: "Body",
-			status: "doing",
+			status: "closed",
 		});
 
 		expect(updated).toEqual(
 			expect.objectContaining({
 				title: "After",
 				body: "Body",
-				status: "doing",
+				status: "closed",
 			}),
 		);
 		expect(updated.updatedAt.getTime()).toBeGreaterThan(before.getTime());
@@ -572,19 +568,19 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		});
 
 		await updateIssue("user", "owner", workspaceId, issue.id, {
-			status: "doing",
+			status: "closed",
 		});
 		const detail = await getIssue("user", "owner", workspaceId, issue.id);
-		expect(detail.issue.status).toBe("doing");
+		expect(detail.issue.status).toBe("closed");
 		expect(
 			detail.activity.filter((event) => event.kind === "status_changed"),
 		).toHaveLength(1);
 		expect(
 			detail.activity.find((event) => event.kind === "status_changed")?.payload,
-		).toEqual({ from: "todo", to: "doing" });
+		).toEqual({ from: "open", to: "closed" });
 
 		await updateIssue("user", "owner", workspaceId, issue.id, {
-			status: "doing",
+			status: "closed",
 		});
 		expect(
 			(await getIssue("user", "owner", workspaceId, issue.id)).activity.filter(
@@ -593,9 +589,14 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).toHaveLength(1);
 	});
 
-	it("moves an Issue with changeStatus for a User or Agent Editor", async () => {
+	it("moves an Issue with changeStatus for a human Editor and refuses an Agent", async () => {
+		await addUser("editor", "editor@x.io");
 		await addAgent("helper", "Helper");
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUserMember("owner", workspaceId, {
+			email: "editor@x.io",
+			role: "editor",
+		});
 		await addAgentMember("owner", workspaceId, {
 			agentId: "helper",
 			role: "editor",
@@ -605,18 +606,21 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		});
 
 		const moved = await changeStatus(
-			"agent",
-			"helper",
+			"user",
+			"editor",
 			workspaceId,
 			issue.id,
-			"doing",
+			"closed",
 		);
-		expect(moved.status).toBe("doing");
+		expect(moved.status).toBe("closed");
 		expect(
-			(await getIssue("agent", "helper", workspaceId, issue.id)).activity.map(
+			(await getIssue("user", "editor", workspaceId, issue.id)).activity.map(
 				(event) => event.kind,
 			),
 		).toEqual(["issue_created", "issue_participant_added", "status_changed"]);
+		await expect(
+			changeStatus("agent", "helper", workspaceId, issue.id, "open"),
+		).rejects.toMatchObject({ field: "status", code: "forbidden" });
 	});
 
 	it("deletes Participants and Link rows, and its hidden comment Conversation with its comments", async () => {
@@ -1030,7 +1034,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Lean",
 			body: "Only the essentials",
-			status: "doing",
+			status: "closed",
 		});
 		expect(issue).not.toHaveProperty("typeId");
 		expect(issue).not.toHaveProperty("fields");
@@ -1047,7 +1051,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		const other = await createIssue("user", "owner", workspaceId, {
 			title: "Other",
-			status: "done",
+			status: "closed",
 		});
 
 		const child = await createIssue("user", "owner", workspaceId, {
@@ -1056,7 +1060,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		} as never);
 		expect(child).not.toHaveProperty("parentId");
 		expect(child).not.toHaveProperty("typeId");
-		expect(child.status).toBe("todo");
+		expect(child.status).toBe("open");
 		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
 			expect(child).not.toHaveProperty(key);
 
@@ -1087,5 +1091,308 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				(row) => row.id,
 			),
 		).toEqual([child.id]);
+	});
+});
+
+// Ticket 06: open/closed is a human decision, separate from execution progress and waiting work.
+describe.skipIf(!url)("Issue open/closed (Postgres)", () => {
+	beforeEach(async () => {
+		await db.execute(sql`truncate workspace, limits, agent, "user" cascade`);
+	});
+
+	it("defaults to open, validates only open/closed, and lets only human Writers close or reopen", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("editor", "editor@x.io");
+		await addUser("viewer", "viewer@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "editor@x.io",
+			role: "editor",
+		});
+		await addUserMember("owner", workspaceId, {
+			email: "viewer@x.io",
+			role: "viewer",
+		});
+		await addAgent("helper", "Helper");
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+		});
+
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Ship it",
+		});
+		expect(issue.status).toBe("open");
+		for (const legacy of ["todo", "doing", "done", "canceled", "active"]) {
+			await expect(
+				createIssue("user", "owner", workspaceId, {
+					title: "Bad",
+					status: legacy as never,
+				}),
+			).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+			await expect(
+				updateIssue("user", "owner", workspaceId, issue.id, {
+					status: legacy as never,
+				}),
+			).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+			await expect(
+				listIssues("user", "owner", workspaceId, {
+					status: legacy as never,
+				}),
+			).rejects.toMatchObject({ field: "status", code: "invalid_status" });
+		}
+
+		const closed = await changeStatus(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			"closed",
+		);
+		expect(closed.status).toBe("closed");
+		const reopened = await updateIssue(
+			"user",
+			"editor",
+			workspaceId,
+			issue.id,
+			{ status: "open" },
+		);
+		expect(reopened.status).toBe("open");
+		expect(
+			(await getIssue("user", "owner", workspaceId, issue.id)).activity
+				.filter((event) => event.kind === "status_changed")
+				.map((event) => event.payload),
+		).toEqual([
+			{ from: "open", to: "closed" },
+			{ from: "closed", to: "open" },
+		]);
+
+		await expect(
+			updateIssue("user", "viewer", workspaceId, issue.id, {
+				status: "closed",
+			}),
+		).rejects.toMatchObject({ field: "workspace", code: "forbidden" });
+		await expect(
+			changeStatus("agent", "helper", workspaceId, issue.id, "closed"),
+		).rejects.toMatchObject({ field: "status", code: "forbidden" });
+		await expect(
+			updateIssue("agent", "helper", workspaceId, issue.id, {
+				status: "closed",
+			}),
+		).rejects.toMatchObject({ field: "status", code: "forbidden" });
+		// an Agent may still edit the text
+		expect(
+			(
+				await updateIssue("agent", "helper", workspaceId, issue.id, {
+					title: "Edited by Agent",
+				})
+			).title,
+		).toBe("Edited by Agent");
+
+		await archiveWorkspace("owner", workspaceId);
+		await expect(
+			updateIssue("user", "owner", workspaceId, issue.id, {
+				status: "closed",
+			}),
+		).rejects.toMatchObject({ field: "workspace", code: "archived" });
+	});
+
+	it("refuses closing while any queued, running, waiting, descendant, background or timed work remains", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		const fresh = async (title: string) =>
+			createIssue("user", "owner", workspaceId, { title });
+		const rootFor = async (issueId: string) => {
+			const [root] = await db
+				.insert(schema.conversation)
+				.values({
+					userId: "owner",
+					actorId: "owner",
+					workspaceId,
+					issueId,
+					agentId: "helper",
+					purpose: "issue_execution",
+				})
+				.returning({ id: schema.conversation.id });
+			return root.id;
+		};
+		const closeBlocked = async (issueId: string) => {
+			await expect(
+				updateIssue("user", "owner", workspaceId, issueId, {
+					status: "closed",
+				}),
+			).rejects.toMatchObject({ field: "status", code: "active_work" });
+		};
+		const closeOk = async (issueId: string) => {
+			expect(
+				(
+					await updateIssue("user", "owner", workspaceId, issueId, {
+						status: "closed",
+					})
+				).status,
+			).toBe("closed");
+		};
+		const messageFor = async (conversationId: string) => {
+			const [row] = await db
+				.insert(schema.message)
+				.values({
+					conversationId,
+					message: { role: "assistant", content: "hi", timestamp: 0 },
+					model: "faux/faux-1",
+					thinkingLevel: "off",
+				})
+				.returning({ id: schema.message.id });
+			return row.id;
+		};
+
+		// a running root
+		{
+			const issue = await fresh("Running");
+			const root = await rootFor(issue.id);
+			await db
+				.update(schema.conversation)
+				.set({ status: "running" })
+				.where(eq(schema.conversation.id, root));
+			await closeBlocked(issue.id);
+			await db
+				.update(schema.conversation)
+				.set({ status: "idle" })
+				.where(eq(schema.conversation.id, root));
+			await closeOk(issue.id);
+		}
+		// queued input
+		{
+			const issue = await fresh("Queued");
+			const root = await rootFor(issue.id);
+			const [row] = await db
+				.insert(schema.inbox)
+				.values({
+					conversationId: root,
+					message: { role: "user", content: "later", timestamp: 0 },
+					model: "faux/faux-1",
+					thinkingLevel: "off",
+					wake: true,
+				})
+				.returning({ id: schema.inbox.id });
+			await closeBlocked(issue.id);
+			await db.delete(schema.inbox).where(eq(schema.inbox.id, row.id));
+			await closeOk(issue.id);
+		}
+		// awaiting an answer / pending Question
+		{
+			const issue = await fresh("Waiting");
+			const root = await rootFor(issue.id);
+			await db
+				.update(schema.conversation)
+				.set({ awaitingReply: true })
+				.where(eq(schema.conversation.id, root));
+			await db.insert(schema.issueQuestion).values({
+				workspaceId,
+				issueId: issue.id,
+				agentId: "helper",
+				conversationId: root,
+				question: "Which?",
+			});
+			await closeBlocked(issue.id);
+			await db
+				.update(schema.issueQuestion)
+				.set({ status: "withdrawn", withdrawnAt: new Date() })
+				.where(eq(schema.issueQuestion.conversationId, root));
+			await db
+				.update(schema.conversation)
+				.set({ awaitingReply: false })
+				.where(eq(schema.conversation.id, root));
+			await closeOk(issue.id);
+		}
+		// unfinished Subagent descendant
+		{
+			const issue = await fresh("Descendant");
+			const root = await rootFor(issue.id);
+			const [child] = await db
+				.insert(schema.conversation)
+				.values({
+					userId: "owner",
+					workspaceId,
+					issueId: issue.id,
+					parentId: root,
+					agentId: "helper",
+				})
+				.returning({ id: schema.conversation.id });
+			await db.insert(schema.subagent).values({
+				conversationId: child.id,
+				toolCallId: "call-sub",
+				number: 1,
+				brief: "look",
+				outcome: "queued",
+			});
+			await closeBlocked(issue.id);
+			await db
+				.update(schema.subagent)
+				.set({ outcome: "completed" })
+				.where(eq(schema.subagent.conversationId, child.id));
+			await closeOk(issue.id);
+		}
+		// running Background Call
+		{
+			const issue = await fresh("Background");
+			const root = await rootFor(issue.id);
+			const messageId = await messageFor(root);
+			const [call] = await db
+				.insert(schema.backgroundCall)
+				.values({
+					conversationId: root,
+					toolCallId: "call-bg",
+					mcpServerId: "server",
+					toolName: "wait",
+					reference: {},
+					jobId: "job-bg",
+					messageId,
+				})
+				.returning({ id: schema.backgroundCall.id });
+			await closeBlocked(issue.id);
+			await db
+				.update(schema.backgroundCall)
+				.set({ status: "completed" })
+				.where(eq(schema.backgroundCall.id, call.id));
+			await closeOk(issue.id);
+		}
+		// Timer still set
+		{
+			const issue = await fresh("Timed");
+			const root = await rootFor(issue.id);
+			const messageId = await messageFor(root);
+			await db.insert(schema.timer).values({
+				conversationId: root,
+				note: "check",
+				ringsAt: new Date(Date.now() + 60_000),
+				messageId,
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			});
+			await closeBlocked(issue.id);
+			await db
+				.delete(schema.timer)
+				.where(eq(schema.timer.conversationId, root));
+			await closeOk(issue.id);
+		}
+		// a descendant Conversation still running
+		{
+			const issue = await fresh("Running child");
+			const root = await rootFor(issue.id);
+			const [child] = await db
+				.insert(schema.conversation)
+				.values({
+					userId: "owner",
+					workspaceId,
+					issueId: issue.id,
+					parentId: root,
+					status: "running",
+				})
+				.returning({ id: schema.conversation.id });
+			await closeBlocked(issue.id);
+			await db
+				.update(schema.conversation)
+				.set({ status: "idle" })
+				.where(eq(schema.conversation.id, child.id));
+			await closeOk(issue.id);
+		}
 	});
 });

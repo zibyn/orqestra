@@ -9,6 +9,7 @@ import {
 	type IntegrationKind,
 	inbox,
 	integrationSession,
+	issue,
 	issueDeliverable,
 	issueQuestion,
 	link,
@@ -538,6 +539,22 @@ async function execute(
 		if (prev) active.set(conversationId, prev);
 		else active.delete(conversationId);
 		return;
+	}
+	// a closed Issue never executes: a late wake input is dropped and the Run ends without a handler
+	if (root?.purpose === "issue_execution" && root.issueId) {
+		const [issueRow] = await db
+			.select({ status: issue.status })
+			.from(issue)
+			.where(eq(issue.id, root.issueId));
+		if (issueRow?.status !== "open") {
+			await db.delete(inbox).where(eq(inbox.conversationId, conversationId));
+			if (conv.parentId)
+				await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
+			else await endRun(conversationId, "idle", undefined, true, jobId ?? "");
+			if (prev) active.set(conversationId, prev);
+			else active.delete(conversationId);
+			return;
+		}
 	}
 	if (root?.purpose === "issue_execution") {
 		const allowed = await executionAllowed(db, root);

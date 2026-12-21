@@ -175,7 +175,7 @@ describe.skipIf(!url)("Admin Workspaces through the api", () => {
 		);
 		const done = await call("POST", `/api/workspaces/${id}/issues`, {
 			title: "Done one",
-			status: "done",
+			status: "closed",
 		});
 		expect(done.status).toBe(200);
 

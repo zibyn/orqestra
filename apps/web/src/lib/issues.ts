@@ -9,13 +9,9 @@ import { m } from "#/paraglide/messages";
 
 export type { WorkspaceMember } from "#/lib/threads";
 
-export type IssueStatus = "todo" | "doing" | "done" | "canceled";
-export const issueStatuses: IssueStatus[] = [
-	"todo",
-	"doing",
-	"done",
-	"canceled",
-];
+export type IssueStatus = "open" | "closed";
+export const issueStatuses: IssueStatus[] = ["open", "closed"];
+export type LegacyIssueStatus = "todo" | "doing" | "done" | "canceled";
 export type IssueParticipant = ThreadParticipant & {
 	name: string | null;
 	email: string | null;
@@ -96,11 +92,36 @@ export type IssueListSummary = IssueRecord & {
 };
 
 export const statusLabels: Record<IssueStatus, () => string> = {
+	open: m.status_open,
+	closed: m.status_closed,
+};
+
+/** Old four-value Statuses, kept so historical Activity and migration events stay readable. */
+const legacyStatusLabels: Record<LegacyIssueStatus, () => string> = {
 	todo: m.status_todo,
 	doing: m.status_doing,
 	done: m.status_done,
 	canceled: m.status_canceled,
 };
+
+/** A Status value as it should read, including legacy values kept in old Activity. */
+export function statusValueLabel(value: string): string {
+	if (value === "open" || value === "closed") return statusLabels[value]();
+	if (value in legacyStatusLabels)
+		return legacyStatusLabels[value as LegacyIssueStatus]();
+	return value;
+}
+
+/** A `status_changed` Event's detail with both values translated, or null without a valid payload. */
+export function issueStatusChangeText(payload: unknown): string | null {
+	if (!payload || typeof payload !== "object") return null;
+	const { from, to } = payload as { from?: unknown; to?: unknown };
+	if (typeof from !== "string" || typeof to !== "string") return null;
+	return m.activity_status_changed_from_to({
+		from: statusValueLabel(from),
+		to: statusValueLabel(to),
+	});
+}
 
 /** How the Issue's Agent conversation currently stands, for the Issue header's status entry. */
 export type IssueAgentStatus = "idle" | "running" | "waiting" | "failed";
@@ -143,6 +164,8 @@ const texts: Record<string, () => string> = {
 	limit: m.issue_error_limit,
 	participant_invalid: m.issue_error_participant_invalid,
 	invalid_status: m.issue_error_invalid_status,
+	active_work: m.issue_error_active_work,
+	issue_closed: m.issue_error_issue_closed,
 	agent_not_pickable: m.issue_error_agent_not_pickable,
 	invalid_link: m.issue_error_invalid_link,
 	invalid_run_mode: m.workspace_agents_error_run_mode,

@@ -776,7 +776,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		});
 		const input = {
 			submissionId: "same-submission",
-			issue: { title: "Concurrent handoff", status: "doing" as const },
+			issue: { title: "Concurrent handoff", status: "open" as const },
 			instruction: "Start together",
 			agentIds: ["plain", "other"],
 		};
@@ -793,7 +793,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 				.where(eq(schema.issue.workspaceId, workspaceId)),
 		).toHaveLength(1);
 		const detail = await getIssue("user", "owner", workspaceId, issueId);
-		expect(detail.issue.status).toBe("doing");
+		expect(detail.issue.status).toBe("open");
 		expect(detail.executions).toHaveLength(2);
 		const page = await waitFor(
 			() =>

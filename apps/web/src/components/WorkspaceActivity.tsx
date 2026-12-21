@@ -11,6 +11,7 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import { issueStatusChangeText } from "#/lib/issues";
 import {
 	type ActivityEvent,
 	type IssueSummary,
@@ -138,7 +139,10 @@ export function WorkspaceActivity({
 										? m.activity_system()
 										: memberName(members, event.actorKind, event.actorId)}
 								</span>
-								{activityKindLabel(event.kind)}
+								{event.kind === "status_changed"
+									? (issueStatusChangeText(event.payload) ??
+										activityKindLabel(event.kind))
+									: activityKindLabel(event.kind)}
 								<Badge variant="outline">
 									{activitySubjectTitle(event, members, issues)}
 								</Badge>

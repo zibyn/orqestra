@@ -101,7 +101,7 @@ export function issueDeliverTool(run: RunHandle): AgentTool {
 		name: "issue_deliver",
 		label: "Deliver the result to the people on the Issue",
 		description:
-			"Submit one explicit human-facing delivery on this Issue: the finished text, links and any files you attached with the attach Tool earlier in this turn. Only this Tool creates a reviewable deliverable; an ordinary final reply is only a comment. It keeps the Issue's Status and publishes nothing outside Orqestra. Submit once when the result is ready to review; refreshing, retrying or replaying the same call creates nothing twice. Before delivering, attach files with attach and, if a person must decide something, ask them with ask_user instead.",
+			"Submit one explicit human-facing delivery on this Issue: the finished text, links and any files you attached with the attach Tool earlier in this turn. Only this Tool creates a reviewable deliverable; an ordinary final reply is only a comment. It never opens or closes the Issue and publishes nothing outside Orqestra. Submit once when the result is ready to review; refreshing, retrying or replaying the same call creates nothing twice. Before delivering, attach files with attach and, if a person must decide something, ask them with ask_user instead.",
 		parameters: obj({
 			text: str({ minLength: 1, maxLength: 20_000 }),
 			links: opt(

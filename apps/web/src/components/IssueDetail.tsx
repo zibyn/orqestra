@@ -557,7 +557,7 @@ export function IssueDetailView({
 							>
 								<ChevronDownIcon />
 							</Button>
-							{canWrite && (
+							{canWrite && issue.status === "open" && (
 								<Button
 									variant="outline"
 									size="sm"
@@ -614,6 +614,23 @@ export function IssueDetailView({
 						</AlertDialogFooter>
 					</AlertDialogContent>
 				</AlertDialog>
+
+				{issue.status === "closed" && (
+					<Alert>
+						<AlertDescription className="flex flex-wrap items-center gap-2">
+							<span>{m.issue_closed_hint()}</span>
+							{canWrite && (
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => commit({ status: "open" }, "immediate")}
+								>
+									{m.issue_reopen()}
+								</Button>
+							)}
+						</AlertDescription>
+					</Alert>
+				)}
 
 				{!canWrite && (
 					<Alert>

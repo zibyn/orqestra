@@ -196,7 +196,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(created.body.issue).toMatchObject({
 			title: "Lean",
 			body: "Just the essentials",
-			status: "todo",
+			status: "open",
 		});
 		for (const key of ["typeId", "type", "fields"])
 			expect(created.body).not.toHaveProperty(key);
@@ -206,8 +206,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(listed.body.issues[0]).not.toHaveProperty("typeId");
 	});
 
-	// Legacy four-Status assumption pinned for ticket 01; ticket 06 replaces it with open/closed.
-	it("uses fixed Issue Statuses and has no Status or Template endpoints", async () => {
+	it("uses open/closed Issue Statuses and has no Status or Template endpoints", async () => {
 		await addUser(ada);
 		const call = app(ada);
 		const { workspaceId } = await workspace(call);
@@ -227,7 +226,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		);
 		expect(created.body.issue).toMatchObject({
 			id: issueId,
-			status: "todo",
+			status: "open",
 			title: "Review me",
 		});
 		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
@@ -238,50 +237,67 @@ describe.skipIf(!url)("Issues through the api", () => {
 		const moved = await call(
 			"PATCH",
 			`/api/workspaces/${workspaceId}/issues/${issueId}`,
-			{ status: "doing" },
+			{ status: "closed" },
 		);
 		expect(moved).toMatchObject({
 			status: 200,
 			body: {
-				issue: { status: "doing" },
+				issue: { status: "closed" },
 				activity: expect.arrayContaining([
 					expect.objectContaining({
 						kind: "status_changed",
-						payload: { from: "todo", to: "doing" },
+						payload: { from: "open", to: "closed" },
 					}),
 				]),
 			},
 		});
-		for (const status of ["todo", "doing", "done", "canceled"]) {
-			const response = await call(
-				"PATCH",
-				`/api/workspaces/${workspaceId}/issues/${issueId}`,
-				{ status },
-			);
-			expect(response.status).toBe(200);
-			expect(response.body.issue.status).toBe(status);
+		const reopened = await call(
+			"PATCH",
+			`/api/workspaces/${workspaceId}/issues/${issueId}`,
+			{ status: "open" },
+		);
+		expect(reopened.status).toBe(200);
+		expect(reopened.body.issue.status).toBe("open");
+		for (const status of ["todo", "doing", "done", "canceled", "active"]) {
+			expect(
+				await call(
+					"PATCH",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+					{
+						status,
+					},
+				),
+			).toEqual({
+				status: 422,
+				body: { errors: { status: { code: "invalid_status" } } },
+			});
+			expect(
+				await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+					title: "Bad status",
+					status,
+				}),
+			).toEqual({
+				status: 422,
+				body: { errors: { status: { code: "invalid_status" } } },
+			});
 		}
-		expect(
-			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
-				status: "active",
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { status: { code: "invalid_status" } } },
+		await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
+			status: "closed",
 		});
 		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Bad status",
-				status: "active",
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { status: { code: "invalid_status" } } },
-		});
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=closed`))
+				.body.issues,
+		).toEqual([expect.objectContaining({ id: issueId, status: "closed" })]);
 		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=done`))
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=open`))
 				.body.issues,
 		).toEqual([]);
+		expect(
+			await call("GET", `/api/workspaces/${workspaceId}/issues?status=done`),
+		).toEqual({
+			status: 422,
+			body: { errors: { status: { code: "invalid_status" } } },
+		});
 		expect(
 			await call("GET", `/api/workspaces/${workspaceId}/issues?status=active`),
 		).toEqual({
@@ -503,7 +519,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			{
 				title: "Fix the paper",
 				body: "A body",
-				status: "todo",
+				status: "open",
 			},
 		);
 		expect(created.status).toBe(200);
@@ -515,7 +531,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 				workspaceId,
 				title: "Fix the paper",
 				body: "A body",
-				status: "todo",
+				status: "open",
 				createdByKind: "user",
 				createdById: "ada",
 			},
@@ -543,7 +559,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 					expect.objectContaining({
 						id: issueId,
 						title: "Fix the paper",
-						status: "todo",
+						status: "open",
 					}),
 				],
 			},
@@ -554,14 +570,14 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).not.toHaveProperty("type");
 		// filtering by Status matches the fixed value
 		await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
-			status: "done",
+			status: "closed",
 		});
 		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=done`))
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=closed`))
 				.body.issues,
-		).toEqual([expect.objectContaining({ id: issueId, status: "done" })]);
+		).toEqual([expect.objectContaining({ id: issueId, status: "closed" })]);
 		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=todo`))
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=open`))
 				.body.issues,
 		).toEqual([]);
 
@@ -1119,13 +1135,156 @@ describe.skipIf(!url)("Issues through the api", () => {
 		stopWorker = await conversations.serveRuns(async () => {});
 	}, 15_000);
 
+	it("closes/reopens for human Writers only, refuses active work and closed execution triggers, and keeps closed Issues readable", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Close me",
+			},
+		);
+		const issueId = created.body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const commentsUrl = `${detailUrl}/comments`;
+		expect(created.body.issue.status).toBe("open");
+		expect(
+			(await app(bob)("PATCH", detailUrl, { status: "closed" })).status,
+		).toBe(403);
+
+		stopWorker?.();
+		let runs = 0;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs++;
+			await new Promise<void>((resolve) => {
+				if (run.signal.aborted) resolve();
+				else run.signal.addEventListener("abort", () => resolve());
+			});
+			await run.finish().catch(() => {});
+		});
+		const handed = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/handoffs`,
+			{
+				submissionId: "close-racing-work",
+				issueId,
+				instruction: "go",
+				agentIds: ["faux"],
+			},
+		);
+		expect(handed.status).toBe(200);
+		const executionId = handed.body.executions[0].conversationId as string;
+		await waitFor(
+			async () => (await call("GET", `/api/conversations/${executionId}`)).body,
+			(body) => body.status === "running",
+		);
+		expect(await call("PATCH", detailUrl, { status: "closed" })).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "active_work" } } },
+		});
+
+		expect((await call("POST", `${detailUrl}/stop`)).status).toBe(200);
+		await waitFor(
+			async () => (await call("GET", `/api/conversations/${executionId}`)).body,
+			(body) => body.status !== "running",
+		);
+		const closed = await call("PATCH", detailUrl, { status: "closed" });
+		expect(closed).toMatchObject({
+			status: 200,
+			body: {
+				issue: { status: "closed" },
+				activity: expect.arrayContaining([
+					expect.objectContaining({
+						kind: "status_changed",
+						payload: { from: "open", to: "closed" },
+					}),
+				]),
+			},
+		});
+
+		// a closed Issue stays readable and discussable
+		expect((await app(bob)("GET", detailUrl)).status).toBe(200);
+		expect((await app(bob)("GET", commentsUrl)).status).toBe(200);
+		expect(
+			(await call("POST", commentsUrl, { text: "Still discussing" })).status,
+		).toBe(200);
+		// but it cannot trigger or deliver Agent work
+		expect(
+			await call("POST", commentsUrl, {
+				text: "@faux look",
+				mentions: [{ actorKind: "agent", actorId: "faux" }],
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "issue_closed" } } },
+		});
+		expect(
+			await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+				submissionId: "closed-handoff",
+				issueId,
+				instruction: "more",
+				agentIds: ["faux"],
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "issue_closed" } } },
+		});
+		expect(
+			await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+				submissionId: "closed-new",
+				issue: { title: "Nope", status: "closed" },
+				instruction: "more",
+				agentIds: ["faux"],
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "issue_closed" } } },
+		});
+		const runsBeforeReopen = runs;
+		const reopened = await call("PATCH", detailUrl, { status: "open" });
+		expect(reopened).toMatchObject({
+			status: 200,
+			body: { issue: { status: "open" } },
+		});
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(runs).toBe(runsBeforeReopen);
+		expect(
+			(await call("GET", `/api/conversations/${executionId}`)).body.status,
+		).not.toBe("running");
+
+		// an archived Workspace is read-only, including close/reopen
+		expect(
+			(await call("POST", `/api/workspaces/${workspaceId}/archive`)).status,
+		).toBe(200);
+		expect(await call("PATCH", detailUrl, { status: "closed" })).toEqual({
+			status: 409,
+			body: { errors: { workspace: { code: "archived" } } },
+		});
+		await stopWorker?.();
+		stopWorker = await conversations.serveRuns(async () => {});
+	}, 20_000);
+
 	it("keeps Issue payloads flat and ignores removed parent inputs", async () => {
 		await addUser(ada);
 		const call = app(ada);
 		const { workspaceId } = await workspace(call);
 		const parent = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 			title: "Parent",
-			status: "done",
+			status: "closed",
 		});
 		const parentId = parent.body.issue.id as string;
 		const child = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
@@ -1135,7 +1294,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(child.status).toBe(200);
 		expect(child.body.issue).not.toHaveProperty("parentId");
 		expect(child.body.issue).not.toHaveProperty("typeId");
-		expect(child.body.issue.status).toBe("todo");
+		expect(child.body.issue.status).toBe("open");
 		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
 			expect(child.body.issue).not.toHaveProperty(key);
 		for (const key of ["parent", "subIssues", "progress", "relations"])

@@ -1049,11 +1049,11 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 			.id as string;
 
 		for (const [title, status] of [
-			["Todo one", undefined],
-			["Todo two", undefined],
-			["Doing", "doing"],
-			["Done", "done"],
-			["Canceled", "canceled"],
+			["Open one", undefined],
+			["Open two", undefined],
+			["Open three", "open"],
+			["Closed one", "closed"],
+			["Closed two", "closed"],
 		] as const) {
 			expect(
 				(
@@ -1067,7 +1067,7 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		expect(await call("GET", `/api/workspaces/${id}/stats`)).toEqual({
 			status: 200,
 			body: {
-				issues: { total: 5, todo: 2, doing: 1, done: 1, canceled: 1 },
+				issues: { total: 5, open: 3, closed: 2 },
 			},
 		});
 		expect(
