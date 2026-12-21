@@ -659,7 +659,9 @@ describe.skipIf(!url)("Issues through the api", () => {
 
 		expect((await call("GET", detailUrl)).body.agentSummary).toBeNull();
 
-		await call("POST", `${detailUrl}/assign`, { agentId: "faux" });
+		const assigned = await call("POST", `${detailUrl}/assign`, {
+			agentId: "faux",
+		});
 		const detail = await call("GET", detailUrl);
 		expect(detail.body.agentSummary).toEqual({
 			agentId: "faux",
@@ -673,8 +675,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		);
 		expect((await app(cara)("GET", detailUrl)).status).toBe(404);
 
-		const conversationId = (await call("GET", `${detailUrl}/comments`)).body
-			.conversationId as string;
+		const conversationId = assigned.body.conversationId as string;
 		await db.execute(
 			`update conversation set awaiting_reply = true where id = '${conversationId}'`,
 		);
@@ -862,6 +863,101 @@ describe.skipIf(!url)("Issues through the api", () => {
 			status: 409,
 			body: { errors: { workspace: { code: "archived" } } },
 		});
+	}, 15_000);
+
+	it("checks delete permission before stopping Issue execution roots and keeps the Workspace Sandbox", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Running work",
+			})
+		).body.issue.id as string;
+		const assigned = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
+			{ agentId: "faux" },
+		);
+		const executionId = assigned.body.conversationId as string;
+		await db.execute(
+			`update workspace set sandbox_id = 'workspace-sandbox' where id = '${workspaceId}'`,
+		);
+		stopWorker?.();
+		let begun!: () => void;
+		const running = new Promise<void>((resolve) => {
+			begun = resolve;
+		});
+		let aborted!: () => void;
+		const stopped = new Promise<void>((resolve) => {
+			aborted = resolve;
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			begun();
+			await new Promise<void>((resolve) => {
+				if (run.signal.aborted) resolve();
+				else run.signal.addEventListener("abort", () => resolve());
+			});
+			aborted();
+			await run.finish().catch(() => {});
+		});
+		await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues/${issueId}/comments`,
+			{
+				text: "go",
+				mentions: [{ actorKind: "agent", actorId: "faux" }],
+			},
+		);
+		await running;
+		expect(
+			(await call("GET", `/api/conversations/${executionId}`)).body.status,
+		).toBe("running");
+		expect(
+			(
+				await app(bob)(
+					"DELETE",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(403);
+		// the unauthorised delete had no side effect: the Run keeps running
+		expect(
+			(await call("GET", `/api/conversations/${executionId}`)).body.status,
+		).toBe("running");
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(200);
+
+		expect(
+			(await call("DELETE", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(200);
+		await stopped;
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(404);
+		expect(await conversations.get("ada", executionId)).toBeUndefined();
+		const sandbox = await db.execute<{ sandbox_id: string | null }>(
+			`select sandbox_id from workspace where id = '${workspaceId}'`,
+		);
+		expect(sandbox.rows[0].sandbox_id).toBe("workspace-sandbox");
+		await stopWorker?.();
+		stopWorker = await conversations.serveRuns(async () => {});
 	}, 15_000);
 
 	it("keeps Issue payloads flat and ignores removed parent inputs", async () => {

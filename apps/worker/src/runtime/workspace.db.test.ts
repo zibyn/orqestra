@@ -92,6 +92,7 @@ async function workspace() {
 			workspaceId,
 			agentId: "plain",
 			issueId: issue.id,
+			purpose: "issue_execution",
 			title: "Comments",
 		})
 		.returning();

@@ -347,9 +347,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			workspaceId,
 			issue.id,
 		);
+		// archiving invalidates the execution root; the shared comments stay readable
 		expect(page).toMatchObject({
 			conversationId: comment.conversationId,
-			agent: { id: "plain", name: "plain" },
+			agent: null,
+			status: "idle",
 			comments: [
 				expect.objectContaining({
 					id: comment.id,
@@ -443,10 +445,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		expect(rest.comments.map((c) => c.id)).toEqual([root.id]);
 	});
 
-	// Legacy single-assignee assumption pinned for ticket 01: reassigning replaces the one Agent on the shared
-	// comment Conversation. Tickets 02 and 03 replace it with one execution Conversation per Agent while the
-	// reassignment still keeps existing comments and their authors.
-	it("assigns an Agent to the hidden conversation and reassigns it", async () => {
+	it("separates shared comments from each Agent's execution root and keeps history on reassignment", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Work",
@@ -465,16 +464,19 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			issue.id,
 			{ agentId: "plain" },
 		);
-		expect(assigned.conversationId).toBe(comment.conversationId);
+		// the comment's conversationId is the shared root; the execution root is a different row
+		expect(assigned.commentConversationId).toBe(comment.conversationId);
+		expect(assigned.conversationId).not.toBe(comment.conversationId);
 		let page = await conversations.listIssueComments(
 			"user",
 			"ada",
 			workspaceId,
 			issue.id,
 		);
+		expect(page.conversationId).toBe(comment.conversationId);
 		expect(page.agent).toEqual({ id: "plain", name: "plain" });
 
-		// reassigning replaces the Agent; existing comments keep their author
+		// assigning another Agent keeps the first execution root and existing comments
 		const reassigned = await conversations.setIssueAgent(
 			"user",
 			"owner",
@@ -482,7 +484,8 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			issue.id,
 			{ agentId: "other" },
 		);
-		expect(reassigned.conversationId).toBe(comment.conversationId);
+		expect(reassigned.conversationId).not.toBe(assigned.conversationId);
+		expect(reassigned.commentConversationId).toBe(comment.conversationId);
 		page = await conversations.listIssueComments(
 			"user",
 			"ada",
@@ -493,12 +496,39 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		expect(page.comments).toEqual([
 			expect.objectContaining({ authorKind: "user", authorId: "ada" }),
 		]);
-		const [row] = await db
-			.select({ userId: schema.conversation.userId })
+		const roots = await db
+			.select({
+				id: schema.conversation.id,
+				purpose: schema.conversation.purpose,
+				agentId: schema.conversation.agentId,
+				userId: schema.conversation.userId,
+				revokedAt: schema.conversation.revokedAt,
+			})
 			.from(schema.conversation)
-			.where(eq(schema.conversation.id, comment.conversationId));
-		// the Sponsor owns the conversation, whichever Agent is assigned
-		expect(row.userId).toBe("owner");
+			.where(eq(schema.conversation.issueId, issue.id));
+		expect(roots).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					id: comment.conversationId,
+					purpose: "issue_comments",
+					agentId: null,
+				}),
+				expect.objectContaining({
+					id: assigned.conversationId,
+					purpose: "issue_execution",
+					agentId: "plain",
+					userId: "owner",
+					revokedAt: null,
+				}),
+				expect.objectContaining({
+					id: reassigned.conversationId,
+					purpose: "issue_execution",
+					agentId: "other",
+					userId: "owner",
+					revokedAt: null,
+				}),
+			]),
+		);
 
 		// a non-Member is refused, and so is a non-pickable Agent
 		await expect(
@@ -518,9 +548,13 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Work",
 		});
-		await conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
-			agentId: "plain",
-		});
+		const assigned = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ agentId: "plain" },
+		);
 
 		const seen: RunHandle[] = [];
 		stopWorker = await conversations.serveRuns(async (run) => {
@@ -546,11 +580,12 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			(p) => p.comments.some((c) => c.authorKind === "agent"),
 		);
 		expect(seen).toHaveLength(1);
-		expect(seen[0].conversationId).toBe(page.conversationId);
+		expect(seen[0].conversationId).toBe(assigned.conversationId);
 		expect(page.comments[0]).toMatchObject({
 			authorKind: "agent",
 			authorId: "plain",
 			text: "reply",
+			sourceConversationId: assigned.conversationId,
 			// the web reads the Agent's content (Questions, tool calls) from the raw pi message
 			message: {
 				role: "assistant",
@@ -564,9 +599,13 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Work",
 		});
-		await conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
-			agentId: "plain",
-		});
+		const assigned = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ agentId: "plain" },
+		);
 		const root = await conversations.sendIssueComment(
 			"user",
 			"ada",
@@ -594,7 +633,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			mentions: [{ actorKind: "agent", actorId: "plain" }],
 		});
 		await begun;
-		// while the Run goes, the reply waits in the inbox
+		// while the Run goes, the public comment is written once and its target waits in the execution inbox
 		const staged = await conversations.sendIssueComment(
 			"user",
 			"owner",
@@ -602,20 +641,37 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			issue.id,
 			{ text: "while running", replyToId: root.id },
 		);
-		expect(staged.id).toBeUndefined();
-		release();
-		const page = await waitFor(
-			() =>
-				conversations.listIssueComments("user", "ada", workspaceId, issue.id),
-			(p) => p.comments.some((c) => c.text === "while running"),
+		expect(typeof staged.id).toBe("number");
+		const during = await conversations.listIssueComments(
+			"user",
+			"ada",
+			workspaceId,
+			issue.id,
 		);
-		expect(page.comments.find((c) => c.text === "while running")).toMatchObject(
+		expect(
+			during.comments.filter((c) => c.text === "while running"),
+		).toMatchObject([
 			{
+				id: staged.id,
 				replyToId: root.id,
 				authorKind: "user",
 				authorId: "owner",
 			},
+		]);
+		release();
+		await waitFor(
+			() => conversations.get("owner", assigned.conversationId),
+			(v) => v?.status === "idle" && v.messages.length >= 2,
 		);
+		const page = await conversations.listIssueComments(
+			"user",
+			"ada",
+			workspaceId,
+			issue.id,
+		);
+		expect(
+			page.comments.filter((c) => c.text === "while running"),
+		).toHaveLength(1);
 	}, 15_000);
 
 	it("wakes the Agent with the Issue title when assigning", async () => {
@@ -650,7 +706,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		expect(seen).toHaveLength(1);
 	}, 15_000);
 
-	it("detaches an Agent Member from its Issue comment Conversations", async () => {
+	it("revokes an Agent Member's execution roots for good, keeping its history", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Work",
@@ -667,11 +723,15 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		);
 		expect(await conversations.detachAgent(workspaceId, "plain")).toBe(1);
 		const [row] = await db
-			.select({ agentId: schema.conversation.agentId })
+			.select({
+				agentId: schema.conversation.agentId,
+				revokedAt: schema.conversation.revokedAt,
+			})
 			.from(schema.conversation)
 			.where(eq(schema.conversation.id, assigned.conversationId));
-		expect(row.agentId).toBeNull();
-		// the comments stay; detaching again finds nothing
+		expect(row.agentId).toBe("plain");
+		expect(row.revokedAt).not.toBeNull();
+		// the comments stay and the Agent no longer shows; detaching again finds nothing
 		const page = await conversations.listIssueComments(
 			"user",
 			"ada",

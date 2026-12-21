@@ -2,7 +2,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { seedIssueCollaborationFixture } from "./issue-collaboration-fixture.ts";
+import {
+	ISSUE_FIXTURE,
+	seedIssueCollaborationFixture,
+} from "./issue-collaboration-fixture.ts";
 
 // Against a temporary database made from TEST_DATABASE_URL's admin connection
 const url = process.env.TEST_DATABASE_URL;
@@ -880,6 +883,449 @@ describe.skipIf(!url)(
 				participants: 11,
 				members: 5,
 				events: 40,
+			});
+		});
+	},
+);
+
+// A 0076-era database with active work or unowned execution state, then 0077 in one transaction:
+// every such case must fail loudly and roll back; once clear, 0077 upgrades in place.
+describe.skipIf(!url)(
+	"Issue collaboration 0077 separates shared comments and Agent execution (Postgres)",
+	() => {
+		const adminUrl = new URL(url as string);
+		adminUrl.pathname = "/postgres";
+		const database = `orqestra_issue_collab_0077_${process.pid}_${Date.now()}`;
+		let client: Client;
+		const w = ISSUE_FIXTURE;
+
+		function sql0077() {
+			const file = migrationFiles().find((name) => name.startsWith("0077_"));
+			if (!file)
+				throw new Error("a 0077_ Issue execution migration is missing");
+			return readFileSync(join(drizzleDir, file), "utf8")
+				.split("--> statement-breakpoint")
+				.map((statement) => statement.trim())
+				.filter(Boolean);
+		}
+
+		async function run0077() {
+			await client.query("begin");
+			try {
+				for (const statement of sql0077()) await client.query(statement);
+				await client.query("commit");
+				return undefined;
+			} catch (error) {
+				await client.query("rollback");
+				return error as Error;
+			}
+		}
+
+		async function columnsOf(table: string) {
+			const rows = await client.query<{ column_name: string }>(
+				`select column_name from information_schema.columns
+				 where table_schema = 'public' and table_name = $1
+				   and column_name in ('purpose', 'revoked_at', 'source_conversation_id', 'source_message_id')
+				 order by column_name`,
+				[table],
+			);
+			return rows.rows.map((row) => row.column_name);
+		}
+
+		beforeAll(async () => {
+			const admin = await connect(adminUrl.toString());
+			await admin.query(`create database "${database}"`);
+			await admin.end();
+
+			const target = new URL(url as string);
+			target.pathname = `/${database}`;
+			client = await connect(target.toString());
+
+			const files = migrationFiles();
+			const fixtureIndex = files.findIndex((name) => name.startsWith("0076_"));
+			if (fixtureIndex < 0)
+				throw new Error("0076_drop_issue_types_fields.sql is missing");
+			for (const file of files.slice(0, fixtureIndex + 1)) {
+				await apply(client, file);
+			}
+			await seedIssueCollaborationFixture(client);
+			// execution state that 0077 must attribute to the restored execution root
+			await client.query(
+				`insert into timer (conversation_id, note, rings_at, message_id, model, thinking_level)
+				 values ($1, 'check the tier', '2026-01-06T00:00:00Z', $2, 'faux/faux-1', 'off')`,
+				[w.conversations.done, w.messages.pendingQuestion],
+			);
+			await client.query(
+				`update conversation
+				 set job_id = 'old-job', opened_job_id = 'old-opened', stopped_job_id = 'old-stopped'
+				 where id = $1`,
+				[w.conversations.canceled],
+			);
+		}, 60_000);
+
+		afterAll(async () => {
+			await client?.end();
+			const admin = await connect(adminUrl.toString());
+			await admin.query(`drop database if exists "${database}" with (force)`);
+			await admin.end();
+		});
+
+		it("refuses active work and unowned pending state, rolling 0077 back each time", async () => {
+			expect(sql0077().length).toBeGreaterThan(0);
+			const expectRollback = async (
+				patch: () => Promise<unknown>,
+				undo: () => Promise<unknown>,
+			) => {
+				await patch();
+				const error = await run0077();
+				expect(error).toBeInstanceOf(Error);
+				expect(error?.message).toMatch(/Cannot migrate Issue collaboration/);
+				// DDL and data changes of the failed migration are gone
+				expect(await columnsOf("conversation")).toEqual([]);
+				expect(await columnsOf("message")).toEqual([]);
+				await undo();
+			};
+
+			// a running Issue conversation
+			await expectRollback(
+				() =>
+					client.query(
+						`update conversation set status = 'running' where id = $1`,
+						[w.conversations.doing],
+					),
+				() =>
+					client.query(
+						`update conversation set status = 'idle' where id = $1`,
+						[w.conversations.doing],
+					),
+			);
+
+			// pending inbox work
+			let inboxId: number | undefined;
+			await expectRollback(
+				async () => {
+					const inserted = await client.query<{ id: number }>(
+						`insert into inbox (conversation_id, message, model, thinking_level, wake)
+						 values ($1, '{"role":"user","content":"later","timestamp":0}'::jsonb,
+						         'faux/faux-1', 'off', true) returning id`,
+						[w.conversations.doing],
+					);
+					inboxId = inserted.rows[0].id;
+				},
+				() => client.query(`delete from inbox where id = $1`, [inboxId]),
+			);
+
+			// a queued or running Subagent under an Issue conversation
+			let childId: string | undefined;
+			await expectRollback(
+				async () => {
+					const inserted = await client.query<{ id: string }>(
+						`insert into conversation (user_id, actor_id, workspace_id, parent_id, agent_id)
+						 values ('owner', 'owner', $1, $2, null) returning id`,
+						[w.workspaceId, w.conversations.doing],
+					);
+					childId = inserted.rows[0].id;
+					await client.query(
+						`insert into subagent (conversation_id, tool_call_id, number, brief, outcome)
+						 values ($1, 'call-1', 1, 'look', 'running')`,
+						[childId],
+					);
+				},
+				() => client.query(`delete from conversation where id = $1`, [childId]),
+			);
+
+			// a running Background Call under an Issue conversation
+			let callId: string | undefined;
+			await expectRollback(
+				async () => {
+					const inserted = await client.query<{ id: string }>(
+						`insert into background_call
+						 (conversation_id, tool_call_id, mcp_server_id, tool_name, reference, status, job_id, message_id)
+						 values ($1, 'call-2', 'server', 'wait', '{}'::jsonb, 'running', 'job-1', $2)
+						 returning id`,
+						[w.conversations.doing, w.messages.doingComment],
+					);
+					callId = inserted.rows[0].id;
+				},
+				() =>
+					client.query(`delete from background_call where id = $1`, [callId]),
+			);
+
+			// a pending Question with no assigned Agent has nowhere safe to go
+			await expectRollback(
+				() =>
+					client.query(
+						`update conversation set awaiting_reply = true where id = $1`,
+						[w.conversations.doing],
+					),
+				() =>
+					client.query(
+						`update conversation set awaiting_reply = false where id = $1`,
+						[w.conversations.doing],
+					),
+			);
+		});
+
+		it("marks shared roots, restores execution roots and preserves history, attachments, questions, failures, stops and timers", async () => {
+			expect(await run0077()).toBeUndefined();
+
+			const shared = await client.query(
+				`select id, purpose, agent_id, status, failure, awaiting_reply, job_id, stopped_job_id, opened_job_id
+				 from conversation where id in ($1, $2, $3) order by id`,
+				[w.conversations.doing, w.conversations.done, w.conversations.canceled],
+			);
+			expect(shared.rows).toEqual([
+				{
+					id: w.conversations.doing,
+					purpose: "issue_comments",
+					agent_id: null,
+					status: "idle",
+					failure: null,
+					awaiting_reply: false,
+					job_id: null,
+					stopped_job_id: null,
+					opened_job_id: null,
+				},
+				{
+					id: w.conversations.done,
+					purpose: "issue_comments",
+					agent_id: null,
+					status: "idle",
+					failure: null,
+					awaiting_reply: false,
+					job_id: null,
+					stopped_job_id: null,
+					opened_job_id: null,
+				},
+				{
+					id: w.conversations.canceled,
+					purpose: "issue_comments",
+					agent_id: null,
+					status: "idle",
+					failure: null,
+					awaiting_reply: false,
+					job_id: null,
+					stopped_job_id: null,
+					opened_job_id: null,
+				},
+			]);
+
+			const executions = await client.query<{
+				id: string;
+				issue_id: string;
+				workspace_id: string;
+				agent_id: string;
+				user_id: string;
+				parent_id: string | null;
+				root_id: string;
+				purpose: string;
+				revoked_at: Date | null;
+				status: string;
+				failure: string | null;
+				awaiting_reply: boolean;
+				job_id: string | null;
+				stopped_job_id: string | null;
+				opened_job_id: string | null;
+			}>(
+				`select id, issue_id, workspace_id, agent_id, user_id, parent_id, root_id,
+				        purpose, revoked_at, status, failure, awaiting_reply,
+				        job_id, stopped_job_id, opened_job_id
+				 from conversation where purpose = 'issue_execution' order by issue_id`,
+			);
+			expect(executions.rows).toHaveLength(2);
+			const doneExecution = executions.rows.find(
+				(row) => row.issue_id === w.issues.done,
+			);
+			const canceledExecution = executions.rows.find(
+				(row) => row.issue_id === w.issues.canceled,
+			);
+			expect(doneExecution).toMatchObject({
+				workspace_id: w.workspaceId,
+				agent_id: "analyst",
+				user_id: "owner",
+				parent_id: null,
+				purpose: "issue_execution",
+				revoked_at: null,
+				status: "idle",
+				failure: null,
+				awaiting_reply: true,
+				job_id: null,
+				stopped_job_id: null,
+				opened_job_id: null,
+			});
+			expect(doneExecution?.root_id).toBe(doneExecution?.id);
+			expect(canceledExecution).toMatchObject({
+				workspace_id: w.workspaceId,
+				agent_id: "researcher",
+				user_id: "owner",
+				parent_id: null,
+				purpose: "issue_execution",
+				revoked_at: null,
+				status: "failed",
+				failure: "error",
+				awaiting_reply: false,
+				job_id: "old-job",
+				stopped_job_id: "old-stopped",
+				opened_job_id: "old-opened",
+			});
+			expect(canceledExecution?.root_id).toBe(canceledExecution?.id);
+
+			// the old comment root keeps every message id, author, reply and attachment it had
+			const oldMessages = await client.query(
+				`select id, conversation_id, author_kind, author_id, reply_to_id
+				 from message where conversation_id in ($1, $2, $3) order by id`,
+				[w.conversations.doing, w.conversations.done, w.conversations.canceled],
+			);
+			expect(oldMessages.rows.map((row) => row.id)).toEqual([
+				101, 102, 103, 104, 105, 106, 107, 108,
+			]);
+			expect(oldMessages.rows.find((row) => row.id === 102)).toMatchObject({
+				author_kind: "user",
+				author_id: "removed-user",
+				reply_to_id: 101,
+			});
+			expect(oldMessages.rows.find((row) => row.id === 107)).toMatchObject({
+				author_kind: null,
+				author_id: null,
+			});
+			const oldAttachments = await client.query(
+				`select id, conversation_id, file_id, name, message_id
+				 from attachment where id in ($1, $2) order by id`,
+				[w.attachments.draft, w.attachments.chart],
+			);
+			expect(oldAttachments.rows).toEqual([
+				{
+					id: w.attachments.draft,
+					conversation_id: w.conversations.doing,
+					file_id: w.files.draft,
+					name: "pricing-draft.csv",
+					message_id: null,
+				},
+				{
+					id: w.attachments.chart,
+					conversation_id: w.conversations.done,
+					file_id: w.files.chart,
+					name: "chart.png",
+					message_id: 107,
+				},
+			]);
+
+			// the restored execution root carries the Issue's execution transcript, attachment and timer
+			const copied = await client.query(
+				`select id, conversation_id, author_kind, author_id, reply_to_id,
+				        message->>'role' as role, message
+				 from message where conversation_id = $1 order by id`,
+				[doneExecution?.id],
+			);
+			expect(copied.rows).toHaveLength(5);
+			expect(copied.rows.map((row) => row.role)).toEqual([
+				"user",
+				"assistant",
+				"user",
+				"toolResult",
+				"assistant",
+			]);
+			expect(copied.rows.map((row) => row.author_id)).toEqual([
+				"owner",
+				"retired-agent",
+				"owner",
+				null,
+				"analyst",
+			]);
+			expect(copied.rows[4].message).toMatchObject({
+				content: expect.arrayContaining([
+					expect.objectContaining({
+						type: "toolCall",
+						name: "ask_user",
+						arguments: expect.objectContaining({
+							question: "Which tier should we charge?",
+						}),
+					}),
+				]),
+			});
+			const copiedAttachment = await client.query(
+				`select conversation_id, file_id, name, message_id
+				 from attachment where conversation_id = $1`,
+				[doneExecution?.id],
+			);
+			expect(copiedAttachment.rows).toEqual([
+				{
+					conversation_id: doneExecution?.id,
+					file_id: w.files.chart,
+					name: "chart.png",
+					message_id: copied.rows[3].id,
+				},
+			]);
+			const timer = await client.query(
+				`select conversation_id, message_id, note from timer`,
+			);
+			expect(timer.rows).toEqual([
+				{
+					conversation_id: doneExecution?.id,
+					message_id: copied.rows[4].id,
+					note: "check the tier",
+				},
+			]);
+			const source = await client.query(
+				`select source_conversation_id, source_message_id from message where id = $1`,
+				[w.messages.pendingQuestion],
+			);
+			expect(source.rows[0]).toEqual({
+				source_conversation_id: doneExecution?.id,
+				source_message_id: copied.rows[4].id,
+			});
+			const canceledMessages = await client.query(
+				`select message->>'content' as content from message where conversation_id = $1`,
+				[canceledExecution?.id],
+			);
+			expect(canceledMessages.rows).toEqual([
+				{ content: "Run the pricing regression." },
+			]);
+
+			// one shared root per Issue and one active execution root per Issue and Agent;
+			// a revoked root does not block a fresh one, and sub-conversations do not count
+			await expect(
+				client.query(
+					`insert into conversation (user_id, workspace_id, issue_id, purpose)
+					 values ('owner', $1, $2, 'issue_comments')`,
+					[w.workspaceId, w.issues.doing],
+				),
+			).rejects.toThrow();
+			await expect(
+				client.query(
+					`insert into conversation (user_id, workspace_id, issue_id, agent_id, purpose)
+					 values ('owner', $1, $2, 'analyst', 'issue_execution')`,
+					[w.workspaceId, w.issues.done],
+				),
+			).rejects.toThrow();
+			const child = await client.query<{ id: string }>(
+				`insert into conversation (user_id, workspace_id, issue_id, parent_id, purpose)
+				 values ('owner', $1, $3, $2, 'conversation') returning id`,
+				[w.workspaceId, doneExecution?.id, w.issues.done],
+			);
+			expect(child.rows[0].id).toBeTruthy();
+			await client.query(
+				`update conversation set revoked_at = now() where id = $1`,
+				[doneExecution?.id],
+			);
+			const replacement = await client.query<{ id: string }>(
+				`insert into conversation (user_id, workspace_id, issue_id, agent_id, purpose)
+				 values ('owner', $1, $2, 'analyst', 'issue_execution') returning id`,
+				[w.workspaceId, w.issues.done],
+			);
+			expect(replacement.rows[0].id).toBeTruthy();
+
+			const counts = await client.query(
+				`select
+				   (select count(*)::int from conversation where workspace_id = $1) as conversations,
+				   (select count(*)::int from message m join conversation c on c.id = m.conversation_id where c.workspace_id = $1) as messages,
+				   (select count(*)::int from library_file where workspace_id = $1) as files`,
+				[w.workspaceId],
+			);
+			expect(counts.rows[0]).toEqual({
+				conversations: 7,
+				messages: 14,
+				files: 2,
 			});
 		});
 	},

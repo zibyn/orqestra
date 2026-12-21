@@ -6,7 +6,7 @@ import {
 	resolveTurn,
 	turnSkills,
 } from "@orqestra/agents";
-import { db } from "@orqestra/db";
+import { db, type Tx } from "@orqestra/db";
 import {
 	attachment,
 	backgroundCall,
@@ -76,6 +76,7 @@ import {
 	isNotNull,
 	isNull,
 	lt,
+	ne,
 	or,
 	sql,
 } from "drizzle-orm";
@@ -112,6 +113,7 @@ import {
 	drain,
 	enqueue,
 	ensureRun,
+	executionAllowed,
 	failUnqueued,
 	lockRoot,
 	newJobId,
@@ -240,6 +242,15 @@ const readable = (userId: string) =>
 		and(
 			isNotNull(conversation.workspaceId),
 			readableWorkspace("user", userId, conversation.workspaceId),
+			// shared comment roots are open to the Workspace; execution roots and their Subagents only to their Sponsor
+			or(
+				eq(conversation.purpose, "issue_comments"),
+				eq(conversation.userId, userId),
+				and(
+					ne(conversation.purpose, "issue_execution"),
+					sql`not exists (select 1 from conversation r where r.id = ${conversation.rootId} and r.purpose = 'issue_execution')`,
+				),
+			),
 		),
 	) ?? sql`false`;
 
@@ -319,6 +330,7 @@ type Read = Pick<
 	| "incognito"
 	| "unread"
 	| "awaitingReply"
+	| "purpose"
 > & {
 	/** The User whose Conversation it is: a shared Workspace Conversation keeps its creator. */
 	createdBy: string;
@@ -606,9 +618,127 @@ export function createConversations({
 		return { jobId: conv.jobId };
 	}
 
-	/** Stops the Run of an Issue's hidden comment Conversation, if it has one; the Issue's deletion calls this first. */
+	/** The columns an execution root's authority and Stop decision need. */
+	const executionColumns = {
+		id: conversation.id,
+		purpose: conversation.purpose,
+		workspaceId: conversation.workspaceId,
+		issueId: conversation.issueId,
+		agentId: conversation.agentId,
+		parentId: conversation.parentId,
+		rootId: conversation.rootId,
+		userId: conversation.userId,
+		status: conversation.status,
+		failure: conversation.failure,
+		awaitingReply: conversation.awaitingReply,
+		jobId: conversation.jobId,
+		revokedAt: conversation.revokedAt,
+	};
+	type ExecutionRow = Pick<
+		typeof conversation.$inferSelect,
+		| "id"
+		| "purpose"
+		| "workspaceId"
+		| "issueId"
+		| "agentId"
+		| "parentId"
+		| "rootId"
+		| "userId"
+		| "status"
+		| "failure"
+		| "awaitingReply"
+		| "jobId"
+		| "revokedAt"
+	>;
+
+	async function activeIssueExecutions(workspaceId: string, issueId?: string) {
+		return db
+			.select(executionColumns)
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.workspaceId, workspaceId),
+					eq(conversation.purpose, "issue_execution"),
+					isNull(conversation.parentId),
+					isNull(conversation.revokedAt),
+					issueId ? eq(conversation.issueId, issueId) : undefined,
+				),
+			)
+			.orderBy(
+				desc(conversation.updatedAt),
+				desc(conversation.createdAt),
+				desc(conversation.id),
+			);
+	}
+
+	/** Revokes execution roots and stops their Runs, Subagents, Background Calls and Timers; history stays. */
+	async function revokeExecutionRows(rows: ExecutionRow[]) {
+		let count = 0;
+		for (const row of rows) {
+			const changed = await db
+				.update(conversation)
+				.set({ revokedAt: new Date() })
+				.where(and(eq(conversation.id, row.id), isNull(conversation.revokedAt)))
+				.returning({ id: conversation.id });
+			if (!changed.length) continue;
+			await stopConversation(row);
+			count++;
+		}
+		return count;
+	}
+
+	/** Revokes execution roots whose Workspace, Agent or Sponsor no longer authorises them, returning the valid ones. */
+	async function revokeInvalidExecutions(
+		workspaceId: string,
+		issueId?: string,
+	) {
+		const rows = await activeIssueExecutions(workspaceId, issueId);
+		const invalid: ExecutionRow[] = [];
+		const valid: ExecutionRow[] = [];
+		for (const row of rows) {
+			if ((await executionAllowed(db, row)).allowed) valid.push(row);
+			else invalid.push(row);
+		}
+		if (invalid.length) await revokeExecutionRows(invalid);
+		return valid;
+	}
+
+	/** The Issue's shared comment root, created if missing; the caller holds the Issue's lock. */
+	async function ensureSharedCommentsIn(
+		tx: Tx,
+		userId: string,
+		actorId: string,
+		workspaceId: string,
+		issueId: string,
+	) {
+		const [existing] = await tx
+			.select({ id: conversation.id })
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.issueId, issueId),
+					eq(conversation.workspaceId, workspaceId),
+					eq(conversation.purpose, "issue_comments"),
+				),
+			)
+			.limit(1);
+		if (existing) return existing.id;
+		const [created] = await tx
+			.insert(conversation)
+			.values({
+				userId,
+				actorId,
+				workspaceId,
+				issueId,
+				purpose: "issue_comments",
+			})
+			.returning({ id: conversation.id });
+		return created.id;
+	}
+
+	/** Stops every top-level Conversation of one Issue, shared and execution roots alike. */
 	async function stopIssueConversation(workspaceId: string, issueId: string) {
-		const [conv] = await db
+		const rows = await db
 			.select({
 				id: conversation.id,
 				status: conversation.status,
@@ -621,9 +751,8 @@ export function createConversations({
 					eq(conversation.workspaceId, workspaceId),
 					isNull(conversation.parentId),
 				),
-			)
-			.limit(1);
-		if (conv) await stopConversation(conv);
+			);
+		for (const conv of rows) await stopConversation(conv);
 	}
 
 	/** Stops every top-level Conversation of the Workspace, as a User's Stop would, with no user check. */
@@ -642,6 +771,22 @@ export function createConversations({
 				),
 			);
 		for (const conv of rows) await stopConversation(conv);
+		// archiving or purging a Workspace invalidates its Issue executions for good
+		const [ws] = await db
+			.select({ state: workspace.state })
+			.from(workspace)
+			.where(eq(workspace.id, workspaceId));
+		if (ws && ws.state !== "active")
+			await db
+				.update(conversation)
+				.set({ revokedAt: new Date() })
+				.where(
+					and(
+						eq(conversation.workspaceId, workspaceId),
+						eq(conversation.purpose, "issue_execution"),
+						isNull(conversation.revokedAt),
+					),
+				);
 	}
 
 	/**
@@ -765,36 +910,23 @@ export function createConversations({
 	}
 
 	/**
-	 * Detaches an Agent Member from every Issue comment Conversation it was the Agent of: stops their Runs and
-	 * Subagents and sets their `agent_id` null; the Conversations and comments stay.
+	 * Revokes an Agent Member's active Issue execution roots: stops their Runs and Subagents and marks them
+	 * revoked for good, keeping the execution history and comments. Re-adding the Member does not revive them.
 	 */
 	async function detachAgent(workspaceId: string, agentId: string) {
-		const conversations = await db
-			.select({
-				id: conversation.id,
-				status: conversation.status,
-				jobId: conversation.jobId,
-			})
+		const rows = await db
+			.select(executionColumns)
 			.from(conversation)
 			.where(
 				and(
 					eq(conversation.workspaceId, workspaceId),
+					eq(conversation.purpose, "issue_execution"),
 					eq(conversation.agentId, agentId),
 					isNull(conversation.parentId),
+					isNull(conversation.revokedAt),
 				),
 			);
-		for (const conv of conversations) await stopConversation(conv);
-		if (!conversations.length) return 0;
-		await db
-			.update(conversation)
-			.set({ agentId: null })
-			.where(
-				inArray(
-					conversation.id,
-					conversations.map((c) => c.id),
-				),
-			);
-		return conversations.length;
+		return revokeExecutionRows(rows);
 	}
 
 	/** What a User sends into a Conversation. */
@@ -881,10 +1013,106 @@ export function createConversations({
 					"participant_invalid",
 				);
 		}
+		// an Issue's shared comment root only holds public comments and never runs
+		if (existing.purpose === "issue_comments") {
+			if (input.wakeAgent)
+				throw new ConversationError(
+					"This Conversation cannot run",
+					"conversationId",
+					"not_executable",
+				);
+			const cfg = await config();
+			const fallback = defaultModelOf(cfg);
+			const messageModel = fallback ? modelRef(fallback) : "unknown";
+			const messageThinking = fallback
+				? resolveThinking(fallback).default
+				: ("off" as const);
+			const attached = await sendAttachments(
+				{ store, orrery },
+				existing.id,
+				input.attachments ?? [],
+				{ sandboxProvider: cfg.sandboxProvider, parse: false },
+			);
+			const messageValue = attached
+				? {
+						role: "user" as const,
+						content: [
+							{ type: "text" as const, text: input.text },
+							{ type: "text" as const, text: attached.text },
+						],
+						attachments: attached.attachments,
+						timestamp: Date.now(),
+					}
+				: { role: "user" as const, content: input.text, timestamp: Date.now() };
+			const result = await db.transaction(async (tx) => {
+				await lockRoot(tx, existing.id);
+				const [row] = await tx
+					.insert(message)
+					.values({
+						conversationId: existing.id,
+						authorKind: "user",
+						authorId: userId,
+						message: messageValue,
+						model: messageModel,
+						thinkingLevel: messageThinking,
+						replyToId: input.replyToId,
+					})
+					.returning({ id: message.id });
+				if (mentions.length)
+					await tx
+						.insert(messageMention)
+						.values(
+							mentions.map((mention) => ({
+								messageId: row.id,
+								actorKind: mention.actorKind,
+								actorId: mention.actorId,
+							})),
+						)
+						.onConflictDoNothing();
+				return { id: existing.id, messageId: row.id as number | undefined };
+			});
+			if (result.messageId) {
+				for (const mention of mentions)
+					if (mention.actorKind === "user")
+						await recordMentionAttention(
+							mention.actorId,
+							{
+								workspaceId,
+								conversationId: result.id,
+								messageId: result.messageId,
+							},
+							{ actorKind: "user", actorId: userId },
+						);
+				await recordReplyAttention(
+					{
+						workspaceId,
+						conversationId: result.id,
+						messageId: result.messageId,
+					},
+					{ actorKind: "user", actorId: userId },
+				);
+			}
+			await saved(result.id);
+			return result;
+		}
+		if (existing.purpose === "issue_execution") {
+			const allowed = await executionAllowed(db, existing);
+			if (!allowed.allowed) {
+				await revokeExecutionRows([existing]);
+				throw new ConversationError(
+					"This execution is no longer active",
+					"conversationId",
+					"not_executable",
+				);
+			}
+		}
 		const wake = input.wakeAgent ?? false;
 		// the Issue's Agent is fixed on its Conversation; asking it is the only wake
 		const agentId = existing.agentId ?? undefined;
-		const sponsorId = existing.userId;
+		const sponsorId =
+			existing.purpose === "issue_execution" && agentId
+				? ((await agentSponsor(workspaceId, agentId)) ?? existing.userId)
+				: existing.userId;
 		const turn = resolveTurn(cfg, agentId ?? cfg.defaultAgent?.id, input);
 		// a comment starts no Run: the Sponsor's limit and the Agent's availability only matter when asking
 		if (wake) {
@@ -954,6 +1182,9 @@ export function createConversations({
 					timerRingsSinceUser: 0,
 					awaitingReply: false,
 					unattended: !!input.origin,
+					...(existing.purpose === "issue_execution"
+						? { userId: sponsorId }
+						: {}),
 				})
 				.where(eq(conversation.id, id));
 			if (running) {
@@ -1028,8 +1259,8 @@ export function createConversations({
 		return { id: result.id, messageId: result.messageId };
 	}
 	/**
-	 * The Issue's single hidden Conversation, created lazily and never user-facing. Locking the Issue's row serializes
-	 * concurrent first comments while the unique index keeps the one conversation.
+	 * The Issue's shared comment root, created lazily and never user-facing. Locking the Issue's row serializes
+	 * concurrent first comments while the unique index keeps the one shared root.
 	 */
 	async function ensureIssueConversation(
 		userId: string,
@@ -1046,29 +1277,41 @@ export function createConversations({
 				.for("update");
 			if (!found)
 				throw new WorkspaceError("Issue not found", "issueId", "not_found");
-			const [existing] = await tx
-				.select({ id: conversation.id })
-				.from(conversation)
-				.where(
-					and(
-						eq(conversation.issueId, issueId),
-						eq(conversation.workspaceId, workspaceId),
-						isNull(conversation.parentId),
-					),
-				)
-				.limit(1);
-			if (existing) return existing.id;
-			const [{ id }] = await tx
-				.insert(conversation)
-				.values({ userId, actorId: userId, workspaceId, issueId })
-				.returning({ id: conversation.id });
-			return id;
+			return ensureSharedCommentsIn(tx, userId, userId, workspaceId, issueId);
 		});
 	}
 
+	/** Whether a public comment's raw message carries an `ask_user` Question. */
+	function messageAsksQuestion(value: unknown): boolean {
+		const content = (value as { content?: unknown } | null)?.content;
+		if (!Array.isArray(content)) return false;
+		return content.some((part) => {
+			if (!part || typeof part !== "object") return false;
+			const call = part as { type?: unknown; name?: unknown };
+			return call.type === "toolCall" && call.name === "ask_user";
+		});
+	}
+
+	/** Whether an execution root already has transcript or pending input, so a retried assignment adds nothing. */
+	async function executionHasContent(tx: Tx, id: string) {
+		const [messageRow] = await tx
+			.select({ id: message.id })
+			.from(message)
+			.where(eq(message.conversationId, id))
+			.limit(1);
+		if (messageRow) return true;
+		const [inboxRow] = await tx
+			.select({ id: inbox.id })
+			.from(inbox)
+			.where(eq(inbox.conversationId, id))
+			.limit(1);
+		return !!inboxRow;
+	}
+
 	/**
-	 * The Issue's comments newest-first, with their authors, mentions, Attachments and Agent status; a Viewer reads.
-	 * Reading an Issue with no comments creates nothing and returns an empty page.
+	 * The Issue's comments newest-first, from its shared comment root only, with their authors, mentions, Attachments
+	 * and the single current Agent's status; a Viewer reads. Reading an Issue with no comments creates nothing and
+	 * returns an empty page.
 	 */
 	async function listIssueComments(
 		actorKind: WorkspaceMemberKind,
@@ -1079,19 +1322,15 @@ export function createConversations({
 	) {
 		await requireMember(actorKind, actorId, workspaceId);
 		const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
+		const executions = await revokeInvalidExecutions(workspaceId, issueId);
 		const [conv] = await db
-			.select({
-				id: conversation.id,
-				agentId: conversation.agentId,
-				status: conversation.status,
-				awaitingReply: conversation.awaitingReply,
-			})
+			.select({ id: conversation.id })
 			.from(conversation)
 			.where(
 				and(
 					eq(conversation.issueId, issueId),
 					eq(conversation.workspaceId, workspaceId),
-					isNull(conversation.parentId),
+					eq(conversation.purpose, "issue_comments"),
 				),
 			)
 			.limit(1);
@@ -1112,6 +1351,7 @@ export function createConversations({
 				authorId: message.authorId,
 				message: message.message,
 				replyToId: message.replyToId,
+				sourceConversationId: message.sourceConversationId,
 				createdAt: message.createdAt,
 			})
 			.from(message)
@@ -1148,18 +1388,20 @@ export function createConversations({
 			mentionsOf.set(mention.messageId, list);
 		}
 		const cfg = await config();
-		const agent = conv.agentId
+		const execution = executions[0];
+		const agent = execution?.agentId
 			? {
-					id: conv.agentId,
+					id: execution.agentId,
 					name:
-						cfg.agents.find((a) => a.id === conv.agentId)?.name ?? conv.agentId,
+						cfg.agents.find((a) => a.id === execution.agentId)?.name ??
+						execution.agentId,
 				}
 			: null;
 		return {
 			conversationId: conv.id,
 			agent,
-			status: conv.status,
-			awaitingReply: conv.awaitingReply,
+			status: execution?.status ?? "idle",
+			awaitingReply: execution?.awaitingReply ?? false,
 			comments: page.map((row) => ({
 				id: row.id,
 				authorKind: row.authorKind,
@@ -1169,6 +1411,7 @@ export function createConversations({
 				mentions: mentionsOf.get(row.id) ?? [],
 				attachments: commentAttachments(row.message),
 				replyToId: row.replyToId,
+				sourceConversationId: row.sourceConversationId ?? null,
 				createdAt: row.createdAt,
 			})),
 			next: rows.length > limit ? String(page[page.length - 1].id) : undefined,
@@ -1176,8 +1419,9 @@ export function createConversations({
 	}
 
 	/**
-	 * Posts one comment into the Issue's hidden Conversation: a Viewer reads but does not write. A reply goes one level
-	 * down; naming the assigned Agent wakes it, and a comment without it waits for the next Run.
+	 * Posts one public comment into the Issue's shared comment root: a Viewer reads but does not write. An explicit
+	 * mention of an active Agent, or a reply to that Agent's Question, also writes one targeted Inbox item into its
+	 * execution root in the same transaction; ordinary comments only write the shared stream.
 	 */
 	async function sendIssueComment(
 		actorKind: WorkspaceMemberKind,
@@ -1199,71 +1443,326 @@ export function createConversations({
 				"actorId",
 				"forbidden",
 			);
-		const conversationId = await ensureIssueConversation(
+		const mentions = input.mentions ?? [];
+		const sharedConversationId = await ensureIssueConversation(
 			actorId,
 			workspaceId,
 			issueId,
 		);
-		const conv = await db.query.conversation.findFirst({
-			where: eq(conversation.id, conversationId),
-		});
-		if (!conv)
-			throw new ConversationError(
-				"Conversation not found",
-				"conversationId",
-				"not_found",
+		const cfg = await config();
+		const activeBefore = await revokeInvalidExecutions(workspaceId, issueId);
+		const mentionedAgentIds = new Set(
+			mentions
+				.filter((mention) => mention.actorKind === "agent")
+				.map((mention) => mention.actorId),
+		);
+		const primaryAgentId =
+			activeBefore.find((row) => mentionedAgentIds.has(row.agentId as string))
+				?.agentId ??
+			activeBefore[0]?.agentId ??
+			undefined;
+		const primaryTurn = resolveTurn(
+			cfg,
+			primaryAgentId ?? cfg.defaultAgent?.id,
+		);
+		for (const row of activeBefore)
+			if (
+				mentionedAgentIds.has(row.agentId as string) &&
+				!resolveTurn(cfg, row.agentId as string)
+			)
+				throw new ConversationError(
+					"This Agent is offline",
+					"agentId",
+					"agent_offline",
+				);
+		const fallback = defaultModelOf(cfg);
+		const messageModel = primaryTurn
+			? modelRef(primaryTurn.model)
+			: fallback
+				? modelRef(fallback)
+				: "unknown";
+		const messageThinking = primaryTurn
+			? primaryTurn.thinking
+			: fallback
+				? resolveThinking(fallback).default
+				: ("off" as const);
+		const content = primaryTurn
+			? await expandSkill(
+					cfg,
+					primaryTurn.agent,
+					input.text,
+					primaryAgentId ? { userId: actorId, workspaceId } : undefined,
+				)
+			: input.text;
+		const attached = await sendAttachments(
+			{ store, orrery },
+			sharedConversationId,
+			input.attachments ?? [],
+			{
+				sandboxProvider: cfg.sandboxProvider,
+				parse:
+					!!primaryTurn?.agent.tools.includes("parse") && !!cfg.tools.parse,
+			},
+		);
+		const messageValue = attached
+			? {
+					role: "user" as const,
+					content: [
+						{ type: "text" as const, text: content },
+						{ type: "text" as const, text: attached.text },
+					],
+					// the User sees their names in place of the second text
+					attachments: attached.attachments,
+					timestamp: Date.now(),
+				}
+			: { role: "user" as const, content, timestamp: Date.now() };
+		const result = await db.transaction(async (tx) => {
+			const [found] = await tx
+				.select({ id: issue.id })
+				.from(issue)
+				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)))
+				.for("update");
+			if (!found)
+				throw new WorkspaceError("Issue not found", "issueId", "not_found");
+			const sharedId = await ensureSharedCommentsIn(
+				tx,
+				actorId,
+				actorId,
+				workspaceId,
+				issueId,
 			);
-		if (input.replyToId !== undefined) {
-			const [parent] = await db
-				.select({ replyToId: message.replyToId })
-				.from(message)
+			// mentions must be Workspace Members
+			for (const mention of mentions) {
+				const [member] = await tx
+					.select({ actorId: workspaceMember.actorId })
+					.from(workspaceMember)
+					.where(
+						and(
+							eq(workspaceMember.workspaceId, workspaceId),
+							eq(workspaceMember.actorKind, mention.actorKind),
+							eq(workspaceMember.actorId, mention.actorId),
+						),
+					);
+				if (!member)
+					throw new ConversationError(
+						"This Actor is not a Member of the Workspace",
+						"mentions",
+						"participant_invalid",
+					);
+			}
+			let replyTarget:
+				| {
+						isQuestion: boolean;
+						sourceConversationId: string | null;
+						sourceMessageId: number | null;
+				  }
+				| undefined;
+			if (input.replyToId !== undefined) {
+				const [parent] = await tx
+					.select({
+						replyToId: message.replyToId,
+						message: message.message,
+						sourceConversationId: message.sourceConversationId,
+						sourceMessageId: message.sourceMessageId,
+					})
+					.from(message)
+					.where(
+						and(
+							eq(message.id, input.replyToId),
+							eq(message.conversationId, sharedId),
+							isNotNull(message.authorKind),
+						),
+					);
+				if (!parent)
+					throw new ConversationError(
+						"This comment is not part of the Issue's conversation",
+						"replyToId",
+						"reply_not_found",
+					);
+				if (parent.replyToId !== null)
+					throw new ConversationError(
+						"A reply cannot be replied to",
+						"replyToId",
+						"reply_depth",
+					);
+				replyTarget = {
+					isQuestion: messageAsksQuestion(parent.message),
+					sourceConversationId: parent.sourceConversationId,
+					sourceMessageId: parent.sourceMessageId,
+				};
+			}
+			const executionRows = await tx
+				.select(executionColumns)
+				.from(conversation)
 				.where(
 					and(
-						eq(message.id, input.replyToId),
-						eq(message.conversationId, conversationId),
-						isNotNull(message.authorKind),
+						eq(conversation.workspaceId, workspaceId),
+						eq(conversation.issueId, issueId),
+						eq(conversation.purpose, "issue_execution"),
+						isNull(conversation.parentId),
+						isNull(conversation.revokedAt),
 					),
+				)
+				.orderBy(desc(conversation.updatedAt), desc(conversation.createdAt))
+				.for("update");
+			const valid: ExecutionRow[] = [];
+			const invalid: ExecutionRow[] = [];
+			const sponsors = new Map<string, string>();
+			for (const row of executionRows) {
+				const allowed = await executionAllowed(tx, row);
+				if (allowed.allowed && allowed.sponsorUserId) {
+					valid.push(row);
+					sponsors.set(row.id, allowed.sponsorUserId);
+				} else {
+					invalid.push(row);
+					await tx
+						.update(conversation)
+						.set({ revokedAt: new Date() })
+						.where(
+							and(eq(conversation.id, row.id), isNull(conversation.revokedAt)),
+						);
+				}
+			}
+			type Target = {
+				row: ExecutionRow;
+				sponsorUserId: string;
+				replyToId?: number;
+				turn: NonNullable<ReturnType<typeof resolveTurn>>;
+			};
+			const targets = new Map<string, Target>();
+			const addTarget = (row: ExecutionRow, replyToId?: number) => {
+				const turn = resolveTurn(cfg, row.agentId as string);
+				if (!turn)
+					throw new ConversationError(
+						"This Agent is offline",
+						"agentId",
+						"agent_offline",
+					);
+				const existing = targets.get(row.id);
+				if (existing) {
+					if (replyToId !== undefined) existing.replyToId = replyToId;
+					return;
+				}
+				targets.set(row.id, {
+					row,
+					sponsorUserId: sponsors.get(row.id) as string,
+					replyToId,
+					turn,
+				});
+			};
+			for (const mention of mentions)
+				if (mention.actorKind === "agent") {
+					const row = valid.find(
+						(candidate) => candidate.agentId === mention.actorId,
+					);
+					if (row) addTarget(row);
+				}
+			if (
+				replyTarget?.isQuestion &&
+				replyTarget.sourceConversationId &&
+				replyTarget.sourceMessageId !== null
+			) {
+				const row = valid.find(
+					(candidate) => candidate.id === replyTarget.sourceConversationId,
 				);
-			if (!parent)
-				throw new ConversationError(
-					"This comment is not part of the Issue's conversation",
-					"replyToId",
-					"reply_not_found",
+				if (row) addTarget(row, replyTarget.sourceMessageId);
+			}
+			for (const target of targets.values())
+				if ((await spendingLimitStatus(target.sponsorUserId))?.reached)
+					throw new ConversationError(
+						SPENDING_LIMIT_USED_UP,
+						"text",
+						"spending_limit_reached",
+					);
+			const [row] = await tx
+				.insert(message)
+				.values({
+					conversationId: sharedId,
+					authorKind: "user",
+					authorId: actorId,
+					message: messageValue,
+					model: messageModel,
+					thinkingLevel: messageThinking,
+					replyToId: input.replyToId,
+				})
+				.returning({ id: message.id });
+			if (mentions.length)
+				await tx
+					.insert(messageMention)
+					.values(
+						mentions.map((mention) => ({
+							messageId: row.id,
+							actorKind: mention.actorKind,
+							actorId: mention.actorId,
+						})),
+					)
+					.onConflictDoNothing();
+			for (const target of targets.values()) {
+				await tx
+					.update(conversation)
+					.set({
+						actorId,
+						userId: target.sponsorUserId,
+						subagentsSinceUser: 0,
+						timerRingsSinceUser: 0,
+						awaitingReply: false,
+						unattended: false,
+					})
+					.where(eq(conversation.id, target.row.id));
+				await tx.insert(inbox).values({
+					conversationId: target.row.id,
+					message: {
+						...messageValue,
+						_threadAuthor: {
+							actorKind: "user",
+							actorId,
+							mentions,
+							...(target.replyToId !== undefined
+								? { replyToId: target.replyToId }
+								: {}),
+						},
+					},
+					model: modelRef(target.turn.model),
+					thinkingLevel: target.turn.thinking,
+					wake: true,
+				});
+			}
+			return {
+				sharedId,
+				messageId: row.id as number,
+				targets: [...targets.values()].map((target) => target.row),
+				invalid,
+			};
+		});
+		for (const row of result.invalid) await stopConversation(row);
+		for (const target of result.targets) await ensureRun(target.id);
+		for (const mention of mentions)
+			if (mention.actorKind === "user")
+				await recordMentionAttention(
+					mention.actorId,
+					{
+						workspaceId,
+						conversationId: result.sharedId,
+						messageId: result.messageId,
+					},
+					{ actorKind: "user", actorId },
 				);
-			if (parent.replyToId !== null)
-				throw new ConversationError(
-					"A reply cannot be replied to",
-					"replyToId",
-					"reply_depth",
-				);
-		}
-		const mentions = input.mentions ?? [];
-		const wake =
-			!!conv.agentId &&
-			mentions.some(
-				(mention) =>
-					mention.actorKind === "agent" && mention.actorId === conv.agentId,
-			);
-		const cfg = await config();
-		const result = await sendThread(
-			actorId,
+		await recordReplyAttention(
 			{
-				conversationId,
-				text: input.text,
-				mentions,
-				attachments: input.attachments,
-				replyToId: input.replyToId,
-				wakeAgent: wake,
+				workspaceId,
+				conversationId: result.sharedId,
+				messageId: result.messageId,
 			},
-			conv,
-			cfg,
+			{ actorKind: "user", actorId },
 		);
-		return { id: result.messageId, conversationId: result.id };
+		await saved(result.sharedId);
+		return { id: result.messageId, conversationId: result.sharedId };
 	}
 
 	/**
-	 * Assigns the Issue's Agent on its hidden Conversation; reassigning replaces it and existing comments keep their
-	 * author. With `wake`, posts the Issue title as the assigning Actor's comment and starts a Run.
+	 * Ensures the Issue has an active execution root for this Agent and, on first activation (or an empty root),
+	 * writes the assignment instruction into the shared comment root and its directed Inbox item in one transaction;
+	 * retries reuse the active root and publish nothing twice. Returns the execution root's id.
 	 */
 	async function setIssueAgent(
 		actorKind: WorkspaceMemberKind,
@@ -1279,6 +1778,8 @@ export function createConversations({
 			.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
 		if (!found)
 			throw new WorkspaceError("Issue not found", "issueId", "not_found");
+		// stale authority (removed Agent, revoked Sponsor, archived Workspace) is settled for good first
+		await revokeInvalidExecutions(workspaceId, issueId);
 		const [member] = await db
 			.select({ sponsorUserId: workspaceMember.sponsorUserId })
 			.from(workspaceMember)
@@ -1309,48 +1810,135 @@ export function createConversations({
 				"agentId",
 				"agent_not_pickable",
 			);
-		// an Agent comment conversation's user_id is its Agent Member's current Sponsor; comments are the acting User's
+		const sponsorUserId = member.sponsorUserId as string;
+		const [sponsorMember] = await db
+			.select({ role: workspaceMember.role })
+			.from(workspaceMember)
+			.where(
+				and(
+					eq(workspaceMember.workspaceId, workspaceId),
+					eq(workspaceMember.actorKind, "user"),
+					eq(workspaceMember.actorId, sponsorUserId),
+				),
+			);
+		if (!sponsorMember || sponsorMember.role === "viewer")
+			throw new ConversationError(
+				"This Agent has no valid Sponsor",
+				"agentId",
+				"agent_offline",
+			);
+		// an Agent's shared comment root keeps its creator; when acting as an Agent, its Sponsor does
 		const userId =
 			actorKind === "user"
 				? actorId
 				: ((await agentSponsor(workspaceId, actorId)) ?? actorId);
-		const conversationId = await ensureIssueConversation(
-			userId,
-			workspaceId,
-			issueId,
-		);
 		const wake = input.wake ?? false;
-		let messageId: number | undefined;
-		await db.transaction(async (tx) => {
-			await lockRoot(tx, conversationId);
-			await tx
-				.update(conversation)
-				.set({
-					agentId: input.agentId,
-					userId: member.sponsorUserId as string,
-					...(wake
-						? {
-								actorId:
-									actorKind === "user"
-										? actorId
-										: (member.sponsorUserId as string),
-							}
-						: {}),
-				})
-				.where(eq(conversation.id, conversationId));
-			if (!wake) return;
-			const messageValue = {
-				role: "user" as const,
-				content: found.title,
-				timestamp: Date.now(),
-			};
-			const [conv] = await tx
-				.select({ status: conversation.status })
+		const result = await db.transaction(async (tx) => {
+			const [issueRow] = await tx
+				.select({ id: issue.id, title: issue.title })
+				.from(issue)
+				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)))
+				.for("update");
+			if (!issueRow)
+				throw new WorkspaceError("Issue not found", "issueId", "not_found");
+			const sharedId = await ensureSharedCommentsIn(
+				tx,
+				userId,
+				actorKind === "user" ? actorId : sponsorUserId,
+				workspaceId,
+				issueId,
+			);
+			const [existing] = await tx
+				.select(executionColumns)
 				.from(conversation)
-				.where(eq(conversation.id, conversationId));
-			if (conv?.status === "running") {
+				.where(
+					and(
+						eq(conversation.workspaceId, workspaceId),
+						eq(conversation.issueId, issueId),
+						eq(conversation.purpose, "issue_execution"),
+						eq(conversation.agentId, input.agentId),
+						isNull(conversation.parentId),
+						isNull(conversation.revokedAt),
+					),
+				)
+				.for("update");
+			let executionId: string;
+			let created = false;
+			const invalid: ExecutionRow[] = [];
+			if (existing) {
+				const allowed = await executionAllowed(tx, existing);
+				if (allowed.allowed) {
+					executionId = existing.id;
+					await tx
+						.update(conversation)
+						.set({ userId: sponsorUserId })
+						.where(eq(conversation.id, executionId));
+				} else {
+					invalid.push(existing);
+					await tx
+						.update(conversation)
+						.set({ revokedAt: new Date() })
+						.where(eq(conversation.id, existing.id));
+					const [inserted] = await tx
+						.insert(conversation)
+						.values({
+							userId: sponsorUserId,
+							actorId: actorKind === "user" ? actorId : sponsorUserId,
+							workspaceId,
+							issueId,
+							agentId: input.agentId,
+							purpose: "issue_execution",
+						})
+						.returning({ id: conversation.id });
+					executionId = inserted.id;
+					created = true;
+				}
+			} else {
+				const [inserted] = await tx
+					.insert(conversation)
+					.values({
+						userId: sponsorUserId,
+						actorId: actorKind === "user" ? actorId : sponsorUserId,
+						workspaceId,
+						issueId,
+						agentId: input.agentId,
+						purpose: "issue_execution",
+					})
+					.returning({ id: conversation.id });
+				executionId = inserted.id;
+				created = true;
+			}
+			let didWake = false;
+			if (wake && (created || !(await executionHasContent(tx, executionId)))) {
+				didWake = true;
+				const model = modelRef(turn.model);
+				const thinking = turn.thinking;
+				const messageValue = {
+					role: "user" as const,
+					content: issueRow.title,
+					timestamp: Date.now(),
+				};
+				await tx.insert(message).values({
+					conversationId: sharedId,
+					authorKind: actorKind,
+					authorId: actorId,
+					message: messageValue,
+					model,
+					thinkingLevel: thinking,
+				});
+				await tx
+					.update(conversation)
+					.set({
+						actorId: actorKind === "user" ? actorId : sponsorUserId,
+						userId: sponsorUserId,
+						subagentsSinceUser: 0,
+						timerRingsSinceUser: 0,
+						awaitingReply: false,
+						unattended: false,
+					})
+					.where(eq(conversation.id, executionId));
 				await tx.insert(inbox).values({
-					conversationId,
+					conversationId: executionId,
 					message: {
 						...messageValue,
 						// `drain` writes the author from it, as for `sendThread`'s staged messages
@@ -1360,35 +1948,29 @@ export function createConversations({
 							mentions: [],
 						},
 					},
-					model: modelRef(turn.model),
-					thinkingLevel: turn.thinking,
+					model,
+					thinkingLevel: thinking,
 					wake: true,
 				});
-			} else {
-				const [row] = await tx
-					.insert(message)
-					.values({
-						conversationId,
-						authorKind: actorKind,
-						authorId: actorId,
-						message: messageValue,
-						model: modelRef(turn.model),
-						thinkingLevel: turn.thinking,
-					})
-					.returning({ id: message.id });
-				messageId = row.id;
 			}
+			return { executionId, sharedId, didWake, invalid };
 		});
+		for (const row of result.invalid) await stopConversation(row);
 		let runId: string | undefined;
-		if (wake) {
-			await ensureRun(conversationId, !!messageId);
+		if (result.didWake) {
+			await saved(result.sharedId);
+			await ensureRun(result.executionId);
 			const [row] = await db
 				.select({ jobId: conversation.jobId })
 				.from(conversation)
-				.where(eq(conversation.id, conversationId));
+				.where(eq(conversation.id, result.executionId));
 			runId = row?.jobId ?? undefined;
 		}
-		return { conversationId, runId };
+		return {
+			conversationId: result.executionId,
+			commentConversationId: result.sharedId,
+			runId,
+		};
 	}
 
 	return {
@@ -1561,13 +2143,14 @@ export function createConversations({
 				rows: [read],
 			} = await db.execute<Read>(sql`
 				select ${conversation.id}, ${conversation.agentId} "agentId", ${conversation.title}, ${conversation.status}, ${conversation.failure},
-					${conversation.userId} "createdBy",
+					${conversation.userId} "createdBy", ${conversation.purpose} "purpose",
 					${conversation.incognito}, ${conversation.unread}, ${conversation.awaitingReply} "awaitingReply", ${conversation.workspaceId} "workspaceId",
 					${conversation.issueId} "issueId",
 					(select coalesce(json_agg(json_build_object('id', ${message.id}, 'message', ${message.message}, 'model', ${message.model},
 						'thinkingLevel', ${message.thinkingLevel}, 'subagentId', ${message.subagentId}, 'backgroundCallId', ${message.backgroundCallId},
 						'origin', ${message.origin}, 'queued', false) order by ${message.id}), '[]')
-						from ${message} where ${message.conversationId} = ${conversation.id}) messages,
+						from ${message} where ${message.conversationId} = ${conversation.id}
+						and (${conversation.purpose} <> 'issue_comments' or ${message.authorKind} is not null)) messages,
 					-- inputs the Run has yet to deliver show after what it has, with the inbox's ids, not a message's
 					(select coalesce(json_agg(json_build_object('id', ${inbox.id}, 'message', ${inbox.message}, 'model', ${inbox.model},
 						'thinkingLevel', ${inbox.thinkingLevel}, 'subagentId', ${inbox.subagentId}, 'backgroundCallId', ${inbox.backgroundCallId},
@@ -1605,6 +2188,7 @@ export function createConversations({
 			const cfg = await config();
 			return {
 				id: conv.id,
+				purpose: conv.purpose,
 				agentId: conv.agentId,
 				createdBy: conv.createdBy,
 				title: conv.title,
@@ -1687,7 +2271,10 @@ export function createConversations({
 			// a Subagent's Conversation is the Agent's to write to, not the User's
 			if (!conv || conv.parentId) return undefined;
 			await writableConversationOrThrow(userId, conv);
-			if (!resolveTurn(await config(), conv.agentId))
+			if (
+				conv.purpose !== "issue_comments" &&
+				!resolveTurn(await config(), conv.agentId)
+			)
 				throw new ConversationError(
 					"This Agent is offline",
 					"file",
@@ -1847,6 +2434,25 @@ export function createConversations({
 			const conv = await writableConversation(userId, id);
 			if (!conv) return false;
 			await requireCreatorOrOwner(userId, conv);
+			if (conv.purpose === "issue_comments")
+				throw new ConversationError(
+					"This Conversation cannot run",
+					"id",
+					"not_executable",
+				);
+			let sponsorUserId: string | undefined;
+			if (conv.purpose === "issue_execution") {
+				const allowed = await executionAllowed(db, conv);
+				if (!allowed.allowed) {
+					await revokeExecutionRows([conv]);
+					throw new ConversationError(
+						"This execution is no longer active",
+						"id",
+						"not_executable",
+					);
+				}
+				sponsorUserId = allowed.sponsorUserId;
+			}
 			if (!resolveTurn(await config(), conv.agentId))
 				throw new ConversationError(
 					"This Agent is offline",
@@ -1863,6 +2469,7 @@ export function createConversations({
 						awaitingReply: false,
 						// the Retrier's Run acts as them
 						actorId: userId,
+						...(sponsorUserId ? { userId: sponsorUserId } : {}),
 					})
 					.where(
 						and(
@@ -1899,6 +2506,10 @@ export function createConversations({
 				}>(
 					sql`select f.id, f.key, f.scope from ${attachment} a join ${libraryFile} f on f.id = a.file_id
 						where a.conversation_id = ${id} and a.message_id > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`,
+				);
+				// withdraw the public comments published from that reply first, so no duplicate survives the retry
+				await tx.execute(
+					sql`delete from ${message} where ${message.sourceConversationId} = ${id} and ${message.sourceMessageId} > (select max(m2.id) from message m2 where m2.conversation_id = ${id} and m2.message->>'role' = 'user')`,
 				);
 				// drop the failed reply, if one was saved, with the Subagents it started
 				await tx.execute(
@@ -1963,6 +2574,23 @@ export function createConversations({
 			const conv = await writableConversation(userId, id);
 			if (!conv) return false;
 			await requireCreatorOrOwner(userId, conv);
+			if (conv.purpose === "issue_comments") {
+				// the shared root does not run; its single current execution is what Stop stops
+				const rows = await activeIssueExecutions(
+					conv.workspaceId as string,
+					conv.issueId as string,
+				);
+				let jobId: string | null = null;
+				for (const row of rows) {
+					const stopped = await stopConversation(row);
+					jobId ??= stopped.jobId;
+				}
+				return { jobId };
+			}
+			if (conv.purpose === "issue_execution") {
+				const allowed = await executionAllowed(db, conv);
+				if (!allowed.allowed) await revokeExecutionRows([conv]);
+			}
 			return stopConversation(conv);
 		},
 

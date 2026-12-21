@@ -634,7 +634,12 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		// its hidden comment Conversation and the comments in it
 		const [chat] = await db
 			.insert(schema.conversation)
-			.values({ userId: "owner", workspaceId, issueId: issue.id })
+			.values({
+				userId: "owner",
+				workspaceId,
+				issueId: issue.id,
+				purpose: "issue_comments",
+			})
 			.returning({ id: schema.conversation.id });
 		await db.insert(schema.message).values({
 			conversationId: chat.id,
@@ -857,6 +862,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 			workspaceId,
 			issueId: issue.id,
 			agentId: "helper",
+			purpose: "issue_execution",
 			status: "running",
 			awaitingReply: false,
 		});
@@ -891,6 +897,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				workspaceId,
 				issueId: issue.id,
 				agentId: "helper",
+				purpose: "issue_execution",
 				awaitingReply: true,
 			})
 			.returning({ id: schema.conversation.id });
@@ -972,6 +979,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 				workspaceId,
 				issueId: issue.id,
 				agentId: "helper",
+				purpose: "issue_execution",
 				status: "failed",
 				failure: "spending_limit",
 			})
@@ -999,9 +1007,10 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		).toMatchObject({ status: "failed", failure: "error" });
 
 		await archiveWorkspace("owner", workspaceId);
+		// archiving invalidates the execution root for good
 		expect(
 			(await getIssue("user", "ada", workspaceId, issue.id)).agentSummary,
-		).toMatchObject({ agentId: "helper", status: "failed" });
+		).toBeNull();
 	});
 
 	it("keeps an Issue to number, title, body, status, Participants and Links, with no Type or custom Fields", async () => {

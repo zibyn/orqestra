@@ -16,6 +16,8 @@ import {
 	subagent,
 	timer,
 	type WorkspaceMemberKind,
+	workspace,
+	workspaceMember,
 } from "@orqestra/db/schema";
 import {
 	recordMentionAttention,
@@ -54,6 +56,83 @@ export const lockRoot = (tx: Tx, conversationId: string) =>
 	tx.execute(
 		sql`select 1 from ${conversation} where ${conversation.id} = (select ${conversation.rootId} from ${conversation} where ${conversation.id} = ${conversationId}) for update`,
 	);
+
+/** Whether a Conversation's Run may execute under its current authority; an Issue comment root never may. */
+export async function executionAllowed(
+	tx: Db | Tx,
+	conv: Pick<
+		typeof conversation.$inferSelect,
+		| "id"
+		| "purpose"
+		| "workspaceId"
+		| "issueId"
+		| "agentId"
+		| "parentId"
+		| "rootId"
+		| "revokedAt"
+	>,
+): Promise<{ allowed: boolean; sponsorUserId?: string }> {
+	if (conv.purpose === "issue_comments") return { allowed: false };
+	if (conv.purpose === "issue_execution") return executionRootAllowed(tx, conv);
+	// a Subagent of an Issue execution shares its root's authority
+	if (conv.parentId && conv.rootId && conv.rootId !== conv.id) {
+		const [root] = await tx
+			.select({
+				id: conversation.id,
+				purpose: conversation.purpose,
+				workspaceId: conversation.workspaceId,
+				issueId: conversation.issueId,
+				agentId: conversation.agentId,
+				parentId: conversation.parentId,
+				rootId: conversation.rootId,
+				revokedAt: conversation.revokedAt,
+			})
+			.from(conversation)
+			.where(eq(conversation.id, conv.rootId));
+		if (root?.purpose === "issue_execution")
+			return executionRootAllowed(tx, root);
+	}
+	return { allowed: true };
+}
+
+async function executionRootAllowed(
+	tx: Db | Tx,
+	conv: Pick<
+		typeof conversation.$inferSelect,
+		"workspaceId" | "agentId" | "revokedAt"
+	>,
+) {
+	if (conv.revokedAt || !conv.workspaceId || !conv.agentId)
+		return { allowed: false };
+	const [ws] = await tx
+		.select({ state: workspace.state })
+		.from(workspace)
+		.where(eq(workspace.id, conv.workspaceId));
+	if (ws?.state !== "active") return { allowed: false };
+	const [agent] = await tx
+		.select({ sponsorUserId: workspaceMember.sponsorUserId })
+		.from(workspaceMember)
+		.where(
+			and(
+				eq(workspaceMember.workspaceId, conv.workspaceId),
+				eq(workspaceMember.actorKind, "agent"),
+				eq(workspaceMember.actorId, conv.agentId),
+			),
+		);
+	if (!agent?.sponsorUserId) return { allowed: false };
+	const [sponsor] = await tx
+		.select({ role: workspaceMember.role })
+		.from(workspaceMember)
+		.where(
+			and(
+				eq(workspaceMember.workspaceId, conv.workspaceId),
+				eq(workspaceMember.actorKind, "user"),
+				eq(workspaceMember.actorId, agent.sponsorUserId),
+			),
+		);
+	if (!sponsor || sponsor.role === "viewer") return { allowed: false };
+	return { allowed: true, sponsorUserId: agent.sponsorUserId };
+}
 
 /** Subagents and Background Calls a tree's Agents may start, or Subagents continue, in all since the User's last message to its root, so Notifications cannot keep them delegating forever. */
 export const MAX_SUBAGENTS_PER_USER_MESSAGE = 16;
@@ -349,6 +428,19 @@ export async function ensureRun(conversationId: string, hasInput = false) {
 			where: eq(conversation.id, conversationId),
 		});
 		if (!conv || conv.status === "running") return undefined;
+		// an Issue's shared comment root never runs; a revoked or unauthorised execution does not either
+		if (conv.purpose === "issue_comments") return undefined;
+		if (conv.purpose === "issue_execution" || conv.parentId) {
+			const allowed = await executionAllowed(tx, conv);
+			if (!allowed.allowed) {
+				if (conv.purpose === "issue_execution" && conv.revokedAt === null)
+					await tx
+						.update(conversation)
+						.set({ revokedAt: new Date() })
+						.where(eq(conversation.id, conv.id));
+				return undefined;
+			}
+		}
 		// a Thread send writes a User message straight to `message`, with its author, and starts the Run from it;
 		// a personal send and a mid-Run input wait in the inbox instead
 		const [wake] = hasInput

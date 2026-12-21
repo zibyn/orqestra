@@ -56,7 +56,13 @@ const newConversation = async (
 	(
 		await db
 			.insert(schema.conversation)
-			.values({ userId, workspaceId, actorId, ...extra })
+			.values({
+				userId,
+				workspaceId,
+				actorId,
+				...extra,
+				...(extra.issueId ? { purpose: "issue_comments" as const } : {}),
+			})
 			.returning({ id: schema.conversation.id })
 	)[0].id;
 

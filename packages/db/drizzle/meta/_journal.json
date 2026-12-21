@@ -540,6 +540,13 @@
       "when": 1797422458796,
       "tag": "0076_drop_issue_types_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1797852657809,
+      "tag": "0077_separate_issue_execution",
+      "breakpoints": true
     }
   ]
 }

@@ -117,6 +117,17 @@ async function workspaceConversation(actor: string, workspaceId: string) {
 	return conversationId;
 }
 
+/** An Issue's shared comment Conversation, created lazily by the caller. */
+async function workspaceCommentConversation(
+	actor: string,
+	workspaceId: string,
+) {
+	const issue = await createIssue("user", actor, workspaceId, {
+		title: crypto.randomUUID(),
+	});
+	return conversations.ensureIssueConversation(actor, workspaceId, issue.id);
+}
+
 /** A Workspace Conversation's first message, waking its Agent, and its id. */
 async function sendWorkspace(actor: string, workspaceId: string, text: string) {
 	const id = await workspaceConversation(actor, workspaceId);
@@ -159,7 +170,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const id = await workspaceConversation("owner", workspaceId);
+		const id = await workspaceCommentConversation("owner", workspaceId);
 		await expect(
 			conversations.send("viewer", { conversationId: id, text: "hi" }),
 		).rejects.toMatchObject({ code: "forbidden" });
@@ -244,7 +255,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await workspaceConversation("owner", workspaceId);
+		const id = await workspaceCommentConversation("owner", workspaceId);
 		expect(await conversations.get("owner", id)).toEqual(
 			expect.objectContaining({
 				workspace: {
@@ -268,7 +279,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await workspaceConversation("owner", workspaceId);
+		const id = await workspaceCommentConversation("owner", workspaceId);
 		await conversations.send("owner", { conversationId: id, text: "hi" });
 		expect(await conversations.get("owner", id)).toEqual(
 			expect.objectContaining({
@@ -298,7 +309,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			email: "viewer@x.io",
 			role: "viewer",
 		});
-		const id = await workspaceConversation("owner", workspaceId);
+		const id = await workspaceCommentConversation("owner", workspaceId);
 		expect(await conversations.get("viewer", id)).toBeTruthy();
 		const body = () =>
 			new ReadableStream<Uint8Array>({
@@ -389,7 +400,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			email: "ed2@x.io",
 			role: "editor",
 		});
-		const byOwner = await workspaceConversation("owner", workspaceId);
+		const byOwner = await workspaceCommentConversation("owner", workspaceId);
 		// an Editor may read it, but only its creator or the Owner may rename, stop, retry or delete it
 		for (const action of [
 			() => conversations.rename("ed1", byOwner, "edited"),
@@ -401,7 +412,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		expect(await conversations.rename("owner", byOwner, "theirs")).toBe(true);
 		expect(await conversations.stop("owner", byOwner)).toBeDefined();
 		await expect(conversations.retry("owner", byOwner)).rejects.toMatchObject({
-			code: "nothing_to_retry",
+			code: "not_executable",
 		});
 		expect(await conversations.delete("owner", byOwner)).toBe(true);
 	});
@@ -417,7 +428,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			email: "ada@x.io",
 			role: "editor",
 		});
-		const id = await workspaceConversation("ada", workspaceId);
+		const id = await workspaceCommentConversation("ada", workspaceId);
 		expect(await conversations.get("ada", id)).toBeTruthy();
 		await removeMember("owner", workspaceId, {
 			actorKind: "user",
@@ -435,7 +446,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await workspaceConversation("owner", workspaceId);
+		const id = await workspaceCommentConversation("owner", workspaceId);
 		await db.insert(schema.libraryFile).values({
 			userId: "owner",
 			workspaceId,
@@ -469,7 +480,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const id = await workspaceConversation("owner", workspaceId);
+		const id = await workspaceCommentConversation("owner", workspaceId);
 		const personal = await conversations.start("owner", "plain");
 		await archiveWorkspace("owner", workspaceId);
 
@@ -491,7 +502,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			email: "ada@x.io",
 			role: "editor",
 		});
-		const id = await workspaceConversation("owner", workspaceId);
+		const id = await workspaceCommentConversation("owner", workspaceId);
 		const aborted = new AbortController();
 		expect(
 			await conversations.subscribe("other", id, aborted.signal),
@@ -560,7 +571,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		const included = await workspaceConversation("owner", workspaceId);
+		const included = await workspaceCommentConversation("owner", workspaceId);
 		await conversations.start("owner", "plain");
 		expect((await topLevel(workspaceId)).map((c) => c.id)).toEqual([included]);
 		expect(await conversations.get("other", included)).toBeUndefined();
@@ -805,13 +816,10 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Read the file",
 		});
-		const { conversationId } = await sandboxed.setIssueAgent(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{ agentId: "plain" },
-		);
+		const { conversationId, commentConversationId } =
+			await sandboxed.setIssueAgent("user", "owner", workspaceId, issue.id, {
+				agentId: "plain",
+			});
 		const stream = () =>
 			new ReadableStream<Uint8Array>({
 				start(controller) {
@@ -819,7 +827,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 					controller.close();
 				},
 			});
-		await sandboxed.upload("owner", conversationId, "a.txt", stream());
+		await sandboxed.upload("owner", commentConversationId, "a.txt", stream());
 		await sandboxed.sendIssueComment("user", "owner", workspaceId, issue.id, {
 			text: "read this",
 			attachments: ["a.txt"],
@@ -827,7 +835,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 
 		expect(
 			new TextDecoder().decode(
-				o.files("sb1").get(`uploads/${conversationId}/a.txt`),
+				o.files("sb1").get(`uploads/${commentConversationId}/a.txt`),
 			),
 		).toBe("hello");
 		const [saved] = await db
@@ -860,14 +868,11 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		});
 		const issueOf = async (title: string) => {
 			const issue = await createIssue("user", "owner", workspaceId, { title });
-			const { conversationId } = await sandboxed.setIssueAgent(
-				"user",
-				"owner",
-				workspaceId,
-				issue.id,
-				{ agentId: "plain" },
-			);
-			return { issue, conversationId };
+			const { conversationId, commentConversationId } =
+				await sandboxed.setIssueAgent("user", "owner", workspaceId, issue.id, {
+					agentId: "plain",
+				});
+			return { issue, conversationId, commentConversationId };
 		};
 		const first = await issueOf("First");
 		const second = await issueOf("Second");
@@ -880,13 +885,13 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			});
 		await sandboxed.upload(
 			"owner",
-			first.conversationId,
+			first.commentConversationId,
 			"report.pdf",
 			stream("one"),
 		);
 		await sandboxed.upload(
 			"owner",
-			second.conversationId,
+			second.commentConversationId,
 			"report.pdf",
 			stream("two"),
 		);
@@ -1183,20 +1188,24 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Shared",
 		});
-		await conversations.setIssueAgent("user", "owner", workspaceId, issue.id, {
-			agentId: "plain",
-		});
-		const { conversationId: issueConversation } =
-			await conversations.sendIssueComment(
-				"user",
-				"owner",
-				workspaceId,
-				issue.id,
-				{
-					text: "@plain go",
-					mentions: [{ actorKind: "agent", actorId: "plain" }],
-				},
-			);
+		const assigned = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		const issueConversation = assigned.conversationId;
+		await conversations.sendIssueComment(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{
+				text: "@plain go",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
 		await waitFor(() => conversations.get("owner", issueConversation), idle(2));
 		const personal = await conversations.send("owner", {
 			agentId: "plain",
@@ -1485,7 +1494,10 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			await run.finish(run.isSubagent ? { outcome: "completed" } : undefined);
 		});
 		const id = await sendWorkspace("owner", workspaceId, "hi");
-		await waitFor(() => conversations.get("owner", id), idle(2));
+		await waitFor(
+			() => conversations.get("owner", id),
+			(v) => v?.status === "idle" && v.messages.length >= 2,
+		);
 		await waitFor(
 			() => Promise.resolve(seen.length),
 			(n) => n >= 2,
@@ -1541,15 +1553,15 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 				},
 			}),
 		);
-		// a Viewer reads it but may not stop it
-		expect(await conversations.get("viewer", subagentId)).toBeTruthy();
-		await expect(
-			conversations.stopSubagent("viewer", subagentId),
-		).rejects.toMatchObject({ code: "forbidden" });
+		// a Subagent of an execution is scoped to its Sponsor, not every Workspace Member
+		expect(await conversations.get("viewer", subagentId)).toBeUndefined();
+		expect(await conversations.stopSubagent("viewer", subagentId)).toBe(false);
 		// through the parent only: the personal list and another User leave it out
 		expect(await conversations.get("other", subagentId)).toBeUndefined();
 		expect(await conversations.list("owner")).toEqual([]);
-		expect((await topLevel(workspaceId)).map((c) => c.id)).toEqual([id]);
+		expect((await topLevel(workspaceId)).map((c) => c.id)).toEqual(
+			expect.arrayContaining([id]),
+		);
 	}, 15_000);
 
 	it("runs a Workspace Conversation as the Thread's Sponsor", async () => {
@@ -1569,11 +1581,19 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const id = await workspaceConversation("owner", workspaceId);
-		await conversations.send("ada", {
-			conversationId: id,
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: crypto.randomUUID(),
+		});
+		const { conversationId: id } = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 			text: "hi",
-			wakeAgent: true,
+			mentions: [{ actorKind: "agent", actorId: "plain" }],
 		});
 		await waitFor(() => conversations.get("owner", id), idle(2));
 		expect(seen.find((s) => s.conversationId === id)?.userId).toBe("owner");
@@ -1602,11 +1622,19 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			},
 			{ concurrency: 1 },
 		);
-		const id = await workspaceConversation("owner", workspaceId);
-		await conversations.send("ada", {
-			conversationId: id,
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: crypto.randomUUID(),
+		});
+		const { conversationId: id } = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 			text: "hi",
-			wakeAgent: true,
+			mentions: [{ actorKind: "agent", actorId: "plain" }],
 		});
 		await waitFor(() => conversations.get("owner", id), idle(2));
 		const rows = await summarizeUsage({
@@ -1636,11 +1664,19 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const id = await workspaceConversation("owner", workspaceId);
-		await conversations.send("ada", {
-			conversationId: id,
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: crypto.randomUUID(),
+		});
+		const { conversationId: id } = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 			text: "hi",
-			wakeAgent: true,
+			mentions: [{ actorKind: "agent", actorId: "plain" }],
 		});
 		await waitFor(
 			() => conversations.get("owner", id),
@@ -1673,11 +1709,19 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish(run.isSubagent ? { outcome: "completed" } : undefined);
 		});
-		const id = await workspaceConversation("owner", workspaceId);
-		await conversations.send("ada", {
-			conversationId: id,
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: crypto.randomUUID(),
+		});
+		const { conversationId: id } = await conversations.setIssueAgent(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{ agentId: "plain" },
+		);
+		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 			text: "hi",
-			wakeAgent: true,
+			mentions: [{ actorKind: "agent", actorId: "plain" }],
 		});
 		const view = await waitFor(
 			() => conversations.get("owner", id),

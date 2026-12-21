@@ -256,11 +256,24 @@ export type WorkspaceAgentRunMode =
 	| "ask_sensitive"
 	| "auto_until_review";
 
+/** What a Conversation is for: a personal or Subagent chat, an Issue's shared comments, or one Agent's execution. */
+export type ConversationPurpose =
+	| "conversation"
+	| "issue_comments"
+	| "issue_execution";
+
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
 	"conversation",
 	{
 		id: uuid("id").primaryKey().defaultRandom(),
+		// explicit purpose: Issue comment roots are shared, Issue execution roots belong to one Agent
+		purpose: text("purpose")
+			.$type<ConversationPurpose>()
+			.default("conversation")
+			.notNull(),
+		// set when an execution root's authority is gone (Agent removed, Sponsor revoked, Workspace archived); never cleared
+		revokedAt: timestamp("revoked_at", { withTimezone: true }),
 		// the owner's Polaris `sub`; Polaris owns the User pool, so there is no local user table
 		userId: text("user_id").notNull(),
 		// the User whose latest message started the Run, in a shared Workspace Conversation; null for a personal one. No foreign key
@@ -342,14 +355,36 @@ export const conversation = pgTable(
 			"conversation_issue_needs_workspace",
 			sql`${table.issueId} is null or ${table.workspaceId} is not null`,
 		),
-		// an Issue's comment Conversation, newest first
+		// an Issue's shared comment root and execution roots, newest first
 		index("conversation_issue_idx")
 			.on(table.issueId, table.createdAt.desc())
 			.where(sql`${table.issueId} is not null`),
-		// an Issue owns exactly one top-level comment Conversation
-		uniqueIndex("conversation_issue_unique")
+		// an Issue owns exactly one shared comment root
+		uniqueIndex("conversation_issue_comments_unique")
 			.on(table.issueId)
-			.where(sql`${table.issueId} is not null and ${table.parentId} is null`),
+			.where(sql`${table.purpose} = 'issue_comments'`),
+		// an Issue and Agent own at most one active execution root; revoked roots and sub-conversations do not count
+		uniqueIndex("conversation_issue_execution_active_unique")
+			.on(table.issueId, table.agentId)
+			.where(
+				sql`${table.purpose} = 'issue_execution' and ${table.revokedAt} is null`,
+			),
+		check(
+			"conversation_purpose",
+			sql`${table.purpose} in ('conversation', 'issue_comments', 'issue_execution')`,
+		),
+		check(
+			"conversation_issue_purpose",
+			sql`(
+				(${table.purpose} = 'conversation' and (${table.issueId} is null or ${table.parentId} is not null))
+				or (${table.purpose} = 'issue_comments' and ${table.issueId} is not null and ${table.parentId} is null and ${table.agentId} is null and ${table.revokedAt} is null)
+				or (${table.purpose} = 'issue_execution' and ${table.issueId} is not null and ${table.parentId} is null and ${table.agentId} is not null)
+			)`,
+		),
+		check(
+			"conversation_issue_execution_revoked",
+			sql`${table.revokedAt} is null or ${table.purpose} = 'issue_execution'`,
+		),
 		// the global Agents page's top-level Agent sessions, newest first
 		index("conversation_agent_idx")
 			.on(table.updatedAt.desc(), table.id.desc())
@@ -456,6 +491,15 @@ export const message = pgTable(
 		origin: text("origin").$type<InputOrigin>(),
 		// what Recall searches: a user or assistant message's text, without thinking or Tool calls; null for other messages
 		text: text("text").generatedAlwaysAs(sql`message_text(message)`),
+		// for a published Agent comment: the execution Conversation and message it came from
+		sourceConversationId: uuid("source_conversation_id").references(
+			() => conversation.id,
+			{ onDelete: "set null" },
+		),
+		sourceMessageId: integer("source_message_id").references(
+			(): AnyPgColumn => message.id,
+			{ onDelete: "set null" },
+		),
 		// the Issue comment this replies to; one reply level only, and a deleted parent leaves its replies top-level
 		replyToId: integer("reply_to_id").references(
 			(): AnyPgColumn => message.id,
@@ -468,6 +512,13 @@ export const message = pgTable(
 	(table) => [
 		index("message_conversationId_idx").on(table.conversationId),
 		index("message_replyToId_idx").on(table.replyToId),
+		// one published comment per source execution message, so retries never duplicate it
+		uniqueIndex("message_source_unique")
+			.on(table.sourceMessageId)
+			.where(sql`${table.sourceMessageId} is not null`),
+		index("message_source_conversation_idx")
+			.on(table.sourceConversationId)
+			.where(sql`${table.sourceConversationId} is not null`),
 		// ILIKE rather than tsvector, which does not segment Chinese
 		index("message_text_trgm_idx").using("gin", table.text.op("gin_trgm_ops")),
 	],

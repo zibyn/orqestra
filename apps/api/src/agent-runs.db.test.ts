@@ -118,7 +118,7 @@ async function workspace(call: ReturnType<typeof app>, name = "Paper") {
 	return workspaceId;
 }
 
-/** An Issue with its hidden comment Conversation assigned to `agentId`. */
+/** An Issue with its execution Conversation assigned to `agentId`. */
 async function issueConversation(
 	call: ReturnType<typeof app>,
 	workspaceId: string,
@@ -136,11 +136,11 @@ async function issueConversation(
 		{ agentId },
 	);
 	expect(assigned.status).toBe(200);
-	const comments = await call(
-		"GET",
-		`/api/workspaces/${workspaceId}/issues/${issue.id}/comments`,
-	);
-	return { issue, conversationId: comments.body.conversationId as string };
+	return {
+		issue,
+		conversationId: assigned.body.conversationId as string,
+		commentConversationId: assigned.body.commentConversationId as string,
+	};
 }
 
 describe.skipIf(!url)("Agent runs through the api", () => {

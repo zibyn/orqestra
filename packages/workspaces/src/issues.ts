@@ -488,6 +488,25 @@ export async function getIssue(
 	await requireMember(actorKind, actorId, workspaceId);
 	const found = await requireIssue(db, workspaceId, issueId);
 	const issueRecordId = found.id;
+	// an archived Workspace, removed Agent or revoked Sponsor invalidates its execution roots for good
+	const revoked = await db.execute<{ id: string }>(
+		sql`update conversation c set revoked_at = now()
+			where c.workspace_id = ${workspaceId} and c.issue_id = ${issueRecordId}
+				and c.purpose = 'issue_execution' and c.revoked_at is null
+				and (
+					not exists (select 1 from workspace w where w.id = c.workspace_id and w.state = 'active')
+					or not exists (
+						select 1 from workspace_member am
+						join workspace_member sp on sp.workspace_id = am.workspace_id
+							and sp.actor_kind = 'user' and sp.actor_id = am.sponsor_user_id
+							and sp.role in ('owner', 'editor')
+						where am.workspace_id = c.workspace_id and am.actor_kind = 'agent' and am.actor_id = c.agent_id
+					)
+				)
+			returning id`,
+	);
+	for (const row of revoked.rows)
+		await db.execute(sql`select pg_notify('conversation_stop', ${row.id})`);
 	const participants = (await participantsOf(db, [issueRecordId])).map(
 		({ issueId: _issueId, ...participant }) => participant,
 	);
@@ -526,9 +545,12 @@ export async function getIssue(
 			and(
 				eq(conversation.issueId, issueRecordId),
 				eq(conversation.workspaceId, workspaceId),
+				eq(conversation.purpose, "issue_execution"),
 				isNull(conversation.parentId),
+				isNull(conversation.revokedAt),
 			),
 		)
+		.orderBy(desc(conversation.updatedAt), desc(conversation.createdAt))
 		.limit(1);
 	const agentSummary: IssueAgentSummary | null = conv?.agentId
 		? {
@@ -734,6 +756,14 @@ export async function deleteIssue(
 				"workspace",
 				"archived",
 			);
+		// permission is settled: stop every root and descendant of the Issue before its rows go
+		const trees = await tx.execute<{ id: string }>(
+			sql`select id from conversation
+				where issue_id = ${current.id}
+					or root_id in (select id from conversation where issue_id = ${current.id})`,
+		);
+		for (const conv of trees.rows)
+			await tx.execute(sql`select pg_notify('conversation_stop', ${conv.id})`);
 		await tx
 			.delete(issueParticipant)
 			.where(eq(issueParticipant.issueId, issueId));

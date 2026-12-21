@@ -465,6 +465,22 @@ describe.skipIf(!url)(
 			await db.execute(
 				sql`truncate workspace, conversation, scheduled_task, usage, limits, push_subscription, "user", integration_installation cascade`,
 			);
+			// the baseline migration's general Agent is the default; other test files may have cleared the table
+			await db.execute(
+				sql`insert into agent (id, definition) values ('general', ${JSON.stringify(
+					{
+						name: "General",
+						description:
+							"A general-purpose assistant for everyday questions and tasks.",
+						instructions:
+							"You are a helpful, honest assistant. Answer clearly and concisely, ask a short\nclarifying question when a request is ambiguous, and say so when you are not sure.",
+						thinking: "low",
+						pickable: true,
+						default: true,
+					},
+				)}::jsonb)
+				on conflict (id) do update set definition = excluded.definition`,
+			);
 			spans.reset();
 			await start();
 		});
@@ -576,6 +592,69 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("issue_created");
 				expect(prompt).not.toContain("memory_instructions");
 			});
+
+			it("reads public comments with author, time and source, and publishes only its final reply", async () => {
+				const { workspaceId, issueId, threadId } = await fixture();
+				await db.insert(user).values({
+					id: "grace",
+					name: "Grace",
+					email: "grace@example.com",
+					lastActiveAt: new Date(),
+				});
+				await workspaces.addUserMember(userId, workspaceId, {
+					email: "grace@example.com",
+					role: "editor",
+				});
+				await conversations.sendIssueComment(
+					"user",
+					"grace",
+					workspaceId,
+					issueId,
+					{ text: "public note from Grace" },
+				);
+				let prompt = "";
+				script({
+					parent: [
+						(context) => {
+							prompt = promptOf(context);
+							return fauxAssistantMessage(
+								fauxToolCall("bash", { command: "echo secret-output" }),
+							);
+						},
+						fauxAssistantMessage("Final public answer"),
+					],
+				});
+
+				await ask(threadId);
+				const view = await waitFor(
+					() => conversations.get(userId, threadId),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.some((m) => m.message.role === "toolResult"),
+				);
+				const page = await conversations.listIssueComments(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
+				expect(prompt).toContain("<public-comments>");
+				expect(prompt).toContain("Grace");
+				expect(prompt).toContain("public note from Grace");
+				expect(
+					page.comments.find((c) => c.authorKind === "agent"),
+				).toMatchObject({
+					authorId: "faux",
+					text: "Final public answer",
+					sourceConversationId: threadId,
+				});
+				expect(JSON.stringify(page.comments)).not.toContain("secret-output");
+				expect(
+					view?.messages.find((m) => m.message.role === "toolResult"),
+				).toMatchObject({
+					message: expect.objectContaining({ role: "toolResult" }),
+				});
+			}, 15_000);
 
 			it("runs the Issue and its Subagent in the Workspace Sandbox under the Issue's directory", async () => {
 				const { workspaceId, threadId } = await fixture();

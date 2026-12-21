@@ -51,6 +51,18 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 			const text = messageText(row.message as Message);
 			return `- ${speaker}: ${inside(text).replaceAll("\n", " ")}`;
 		});
+	// the Issue's public discussion, with each comment's author, time and execution source
+	const publicComments = (run.issue?.comments ?? []).map((comment) => {
+		const author = nameOf(members, comment.authorKind, comment.authorId);
+		const source = comment.sourceConversationId
+			? ` (execution ${comment.sourceConversationId})`
+			: "";
+		const time =
+			comment.createdAt instanceof Date
+				? comment.createdAt.toISOString()
+				: String(comment.createdAt);
+		return `- [${time}] ${inside(author)}${source}: ${inside(comment.text).replaceAll("\n", " ")}`;
+	});
 	const issueBlock = issue
 		? `\n\n<issue title="${attribute(issue.issue.title)}" id="${issue.issue.id}">
 Status: ${inside(issue.issue.status)}
@@ -82,9 +94,11 @@ ${
 		nameOf(members, "user", agentMember.sponsorUserId) ??
 		agentMember.sponsorUserId;
 	return `\n\n<conversation>
-You are working in the Issue's comment conversation. Every Workspace Member can read it, and each message records its User or Agent author.${issueBlock}${
-		messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""
-	}
+You are working in your own execution conversation for this Issue. Your replies and Questions are published once into the Issue's shared discussion; tool results and intermediate steps stay here. Every Workspace Member can read the shared discussion, and each message records its User or Agent author.${issueBlock}${
+		publicComments.length
+			? `\n\n<public-comments>\n${publicComments.join("\n")}\n</public-comments>`
+			: ""
+	}${messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""}
 </conversation>
 
 <agent name="${attribute(agentMember.name)}" role="${agentMember.role}" sponsor="${attribute(sponsorName)}">
