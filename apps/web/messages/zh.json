@@ -1082,5 +1082,19 @@
   "comment_executions_failed": "{name} 运行失败。",
   "comment_executions_idle": "{name} 空闲。",
   "handoff_execution_failed": "运行失败",
-  "handoff_execution_question": "{name} 在等待：{question}"
+  "handoff_execution_question": "{name} 在等待：{question}",
+  "comment_agent_message_ask": "{from} 询问了 {to}",
+  "comment_agent_message_reply": "{from} 回复了 {to}",
+  "comment_agent_message_blocked": "已阻止",
+  "comment_agent_message_kind": "类型",
+  "comment_agent_message_kind_ask": "问题",
+  "comment_agent_message_kind_reply": "回复",
+  "comment_agent_message_time": "时间",
+  "comment_agent_message_from": "来自",
+  "comment_agent_message_to": "发给",
+  "comment_agent_message_request": "原请求",
+  "comment_stop_execution": "停止 {name}",
+  "comment_stop_all": "停止所有智能体",
+  "comment_executions_stopped": "{name} 已停止。",
+  "comment_stop_failed": "无法停止该智能体。"
 }

@@ -61,7 +61,15 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 			comment.createdAt instanceof Date
 				? comment.createdAt.toISOString()
 				: String(comment.createdAt);
-		return `- [${time}] ${inside(author)}${source}: ${inside(comment.text).replaceAll("\n", " ")}`;
+		const body = inside(comment.text).replaceAll("\n", " ");
+		if (comment.agentMessage) {
+			const { kind, toAgentId, requestId, status } = comment.agentMessage;
+			const to = nameOf(members, "agent", toAgentId);
+			const action = kind === "ask" ? `asked ${to}` : `replied to ${to}`;
+			const blocked = status === "blocked" ? ", blocked" : "";
+			return `- [${time}] ${inside(author)} ${action} (request ${requestId}${blocked}): ${body}`;
+		}
+		return `- [${time}] ${inside(author)}${source}: ${body}`;
 	});
 	const issueBlock = issue
 		? `\n\n<issue title="${attribute(issue.issue.title)}" id="${issue.issue.id}">

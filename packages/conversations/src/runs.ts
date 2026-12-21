@@ -137,6 +137,9 @@ async function executionRootAllowed(
 /** Subagents and Background Calls a tree's Agents may start, or Subagents continue, in all since the User's last message to its root, so Notifications cannot keep them delegating forever. */
 export const MAX_SUBAGENTS_PER_USER_MESSAGE = 16;
 
+/** Automatic Agent-to-Agent deliveries (asks and replies) one human instruction allows, in all and across restarts. */
+export const MAX_AGENT_DELIVERIES = 8;
+
 /** Starting or continuing these Subagents, or starting a Background Call, would spend more than the budget since the User's last message; `used` were already. */
 export class BudgetExceeded extends Error {
 	override name = "BudgetExceeded";
@@ -178,6 +181,8 @@ const notNotification = and(
 	isNull(inbox.subagentId),
 	isNull(inbox.backgroundCallId),
 );
+/** A User's own message, the only kind that answers a pending Question. */
+const userInput = and(notNotification, isNull(inbox.agentMessageId));
 
 /** Matches the `subagent` rows of a parent Conversation's Subagents. */
 export const subagentOf = (parentId: string) =>
@@ -430,6 +435,21 @@ export async function ensureRun(conversationId: string, hasInput = false) {
 		if (!conv || conv.status === "running") return undefined;
 		// an Issue's shared comment root never runs; a revoked or unauthorised execution does not either
 		if (conv.purpose === "issue_comments") return undefined;
+		if (conv.purpose === "issue_execution" && conv.stoppedAt) {
+			await tx.delete(inbox).where(eq(inbox.conversationId, conversationId));
+			return undefined;
+		}
+		if (conv.parentId) {
+			const [root] = await tx
+				.select({
+					purpose: conversation.purpose,
+					stoppedAt: conversation.stoppedAt,
+				})
+				.from(conversation)
+				.where(eq(conversation.id, conv.rootId));
+			if (root?.purpose === "issue_execution" && root.stoppedAt)
+				return undefined;
+		}
 		if (conv.purpose === "issue_execution" || conv.parentId) {
 			const allowed = await executionAllowed(tx, conv);
 			if (!allowed.allowed) {
@@ -452,8 +472,8 @@ export async function ensureRun(conversationId: string, hasInput = false) {
 						and(
 							eq(inbox.conversationId, conversationId),
 							eq(inbox.wake, true),
-							// a Question waits for the User: Notifications go with the reply
-							conv.awaitingReply ? notNotification : undefined,
+							// a Question waits for the User: Notifications and Agent messages go with the reply
+							conv.awaitingReply ? userInput : undefined,
 						),
 					)
 					.limit(1);
@@ -570,6 +590,18 @@ export async function notificationWakes(
 	conversationId: string,
 	kind: NotificationKind,
 ) {
+	const conv = await tx.query.conversation.findFirst({
+		columns: { stoppedAt: true, parentId: true, rootId: true },
+		where: eq(conversation.id, conversationId),
+	});
+	if (conv?.stoppedAt) return false;
+	if (conv?.parentId) {
+		const root = await tx.query.conversation.findFirst({
+			columns: { purpose: true, stoppedAt: true },
+			where: eq(conversation.id, conv.rootId),
+		});
+		if (root?.purpose === "issue_execution" && root.stoppedAt) return false;
+	}
 	return wakeFor(kind, await notificationTarget(tx, conversationId));
 }
 
@@ -1118,7 +1150,7 @@ export async function drain(
 						and(
 							eq(inbox.conversationId, conversationId),
 							eq(inbox.wake, true),
-							finish === "question" ? notNotification : undefined,
+							finish === "question" ? userInput : undefined,
 						),
 					)
 					.limit(1)

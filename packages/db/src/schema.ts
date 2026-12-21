@@ -225,6 +225,8 @@ export const issueHandoff = pgTable(
 				executions: { agentId: string; conversationId: string }[];
 			}>()
 			.notNull(),
+		// automatic Agent-to-Agent deliveries (asks and replies) counted under this human instruction
+		agentDeliveries: integer("agent_deliveries").default(0).notNull(),
 		createdAt: timestamp("created_at", { withTimezone: true })
 			.defaultNow()
 			.notNull(),
@@ -239,6 +241,10 @@ export const issueHandoff = pgTable(
 		check(
 			"issue_handoff_actor_kind",
 			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		check(
+			"issue_handoff_agent_deliveries",
+			sql`${table.agentDeliveries} between 0 and 8`,
 		),
 		index("issue_handoff_issue_idx").on(table.issueId, table.createdAt),
 	],
@@ -325,6 +331,17 @@ export const conversation = pgTable(
 			.notNull(),
 		// set when an execution root's authority is gone (Agent removed, Sponsor revoked, Workspace archived); never cleared
 		revokedAt: timestamp("revoked_at", { withTimezone: true }),
+		// an execution root a person enabled on this Issue; Agents cannot enable one themselves
+		humanEnabled: boolean("human_enabled").default(false).notNull(),
+		// the human instruction (handoff) whose automatic Agent-to-Agent delivery budget this execution acts under
+		handoffId: uuid("handoff_id").references(
+			(): AnyPgColumn => issueHandoff.id,
+			{
+				onDelete: "set null",
+			},
+		),
+		// set when the User stopped this execution root; late automatic work must not wake it, a new human instruction clears it
+		stoppedAt: timestamp("stopped_at", { withTimezone: true }),
 		// the owner's Polaris `sub`; Polaris owns the User pool, so there is no local user table
 		userId: text("user_id").notNull(),
 		// the User whose latest message started the Run, in a shared Workspace Conversation; null for a personal one. No foreign key
@@ -435,6 +452,10 @@ export const conversation = pgTable(
 		check(
 			"conversation_issue_execution_revoked",
 			sql`${table.revokedAt} is null or ${table.purpose} = 'issue_execution'`,
+		),
+		check(
+			"conversation_human_enabled",
+			sql`${table.humanEnabled} = false or ${table.purpose} = 'issue_execution'`,
 		),
 		// the global Agents page's top-level Agent sessions, newest first
 		index("conversation_agent_idx")
@@ -619,6 +640,86 @@ export const messageReference = pgTable(
 		),
 		unique().on(table.messageId, table.subjectKind, table.subjectId),
 		index("message_reference_message_idx").on(table.messageId),
+	],
+);
+
+/** One Agent-to-Agent targeted message inside an Issue: an ask or a reply bound to its ask. */
+export const issueAgentMessage = pgTable(
+	"issue_agent_message",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		// the human instruction whose delivery budget this message counts under
+		handoffId: uuid("handoff_id")
+			.notNull()
+			.references(() => issueHandoff.id, { onDelete: "cascade" }),
+		senderAgentId: text("sender_agent_id").notNull(),
+		senderConversationId: uuid("sender_conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		recipientAgentId: text("recipient_agent_id").notNull(),
+		recipientConversationId: uuid("recipient_conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		kind: text("kind").$type<"ask" | "reply">().notNull(),
+		// the original ask a reply answers
+		requestId: uuid("request_id").references(
+			(): AnyPgColumn => issueAgentMessage.id,
+			{
+				onDelete: "set null",
+			},
+		),
+		// stable per-sender delivery key (the Tool call id), so a replay inserts nothing twice
+		deliveryKey: text("delivery_key").notNull(),
+		body: text("body").notNull(),
+		status: text("status")
+			.$type<"delivered" | "blocked">()
+			.default("delivered")
+			.notNull(),
+		blockedReason: text("blocked_reason").$type<
+			"delivery_limit" | "target_stopped" | "target_unavailable"
+		>(),
+		// the public expandable record in the Issue's shared comment root
+		publicMessageId: integer("public_message_id").references(() => message.id, {
+			onDelete: "set null",
+		}),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_agent_message_delivery_unique").on(
+			table.senderConversationId,
+			table.deliveryKey,
+		),
+		index("issue_agent_message_issue_idx").on(
+			table.issueId,
+			table.createdAt,
+			table.id,
+		),
+		index("issue_agent_message_handoff_idx").on(table.handoffId),
+		check("issue_agent_message_kind", sql`${table.kind} in ('ask', 'reply')`),
+		check(
+			"issue_agent_message_status",
+			sql`${table.status} in ('delivered', 'blocked')`,
+		),
+		check(
+			"issue_agent_message_reply_request",
+			sql`(${table.kind} = 'ask' and ${table.requestId} is null) or (${table.kind} = 'reply' and ${table.requestId} is not null)`,
+		),
+		check(
+			"issue_agent_message_body_length",
+			sql`char_length(${table.body}) between 1 and 20000`,
+		),
+		check(
+			"issue_agent_message_blocked_reason",
+			sql`${table.blockedReason} is null or ${table.blockedReason} in ('delivery_limit', 'target_stopped', 'target_unavailable')`,
+		),
 	],
 );
 
@@ -957,6 +1058,11 @@ export const inbox = pgTable(
 		subagentId: uuid("subagent_id"),
 		// set: a Notification of how this Background Call ended
 		backgroundCallId: uuid("background_call_id"),
+		// set: a targeted message from another Agent working in the same Issue
+		agentMessageId: uuid("agent_message_id").references(
+			() => issueAgentMessage.id,
+			{ onDelete: "set null" },
+		),
 		// set: sent on the User's behalf by a Scheduled Task or from their Linear Agent Session, or delivered by a Timer
 		origin: text("origin").$type<InputOrigin>(),
 		// false: delivered by the next Run, but does not start one

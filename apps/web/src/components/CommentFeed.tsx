@@ -204,6 +204,13 @@ function CommentItem({
 	const mentionNames = comment.mentions
 		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
 		.filter(Boolean);
+	const directed = comment.agentMessage ?? null;
+	const directedFrom = directed
+		? memberName(members, "agent", directed.fromAgentId) || name
+		: "";
+	const directedTo = directed
+		? memberName(members, "agent", directed.toAgentId) || directed.toAgentId
+		: "";
 	return (
 		<Message align="start">
 			<MessageContent>
@@ -219,7 +226,62 @@ function CommentItem({
 					)}
 					<time>{time}</time>
 				</MessageHeader>
-				{agent ? (
+				{directed ? (
+					<div className="flex w-full flex-col items-start gap-2">
+						<Trace>
+							<TraceCollapsible>
+								<TraceCollapsibleTrigger>
+									<TraceLine
+										status={directed.status === "blocked" ? "error" : undefined}
+									>
+										<TraceIcon>
+											<BotIcon />
+										</TraceIcon>
+										<TraceTitle>
+											{directed.kind === "ask"
+												? m.comment_agent_message_ask({
+														from: directedFrom,
+														to: directedTo,
+													})
+												: m.comment_agent_message_reply({
+														from: directedFrom,
+														to: directedTo,
+													})}
+										</TraceTitle>
+										{directed.status === "blocked" && (
+											<Badge variant="destructive">
+												{m.comment_agent_message_blocked()}
+											</Badge>
+										)}
+									</TraceLine>
+								</TraceCollapsibleTrigger>
+								<TraceCollapsibleContent>
+									<dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 text-xs">
+										<dt>{m.comment_agent_message_kind()}</dt>
+										<dd>
+											{directed.kind === "ask"
+												? m.comment_agent_message_kind_ask()
+												: m.comment_agent_message_kind_reply()}
+										</dd>
+										<dt>{m.comment_agent_message_time()}</dt>
+										<dd>
+											<time>{time}</time>
+										</dd>
+										<dt>{m.comment_agent_message_from()}</dt>
+										<dd>{directedFrom}</dd>
+										<dt>{m.comment_agent_message_to()}</dt>
+										<dd>{directedTo}</dd>
+										<dt>{m.comment_agent_message_request()}</dt>
+										<dd>
+											<code className="font-mono">{directed.requestId}</code>
+										</dd>
+									</dl>
+									<MessageResponse>{comment.text}</MessageResponse>
+								</TraceCollapsibleContent>
+							</TraceCollapsible>
+						</Trace>
+					</div>
+				) : agent ? (
 					<div className="flex w-full flex-col items-start gap-3">
 						{replyText && <MessageResponse>{replyText}</MessageResponse>}
 						{activity?.question && (
@@ -342,6 +404,8 @@ export function IssueTimeline({
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [moreError, setMoreError] = useState("");
 	const [replyToId, setReplyToId] = useState<number | undefined>(undefined);
+	const [stopping, setStopping] = useState<string | null>(null);
+	const [stopError, setStopError] = useState("");
 	const pageRef = useRef(page);
 	const threads = groupComments(comments);
 	const threadById = new Map(
@@ -413,11 +477,65 @@ export function IssueTimeline({
 		}
 	}
 
+	async function stopExecution(conversationId: string) {
+		if (!canWrite || stopping !== null) return;
+		setStopping(conversationId);
+		setStopError("");
+		try {
+			await ok(
+				api()
+					.api.workspaces({ id: workspaceId })
+					.issues({ issueId })
+					.executions({ conversationId })
+					.stop.post(),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setStopError(issueErrorText(e));
+		} finally {
+			setStopping(null);
+		}
+	}
+
+	async function stopAll() {
+		if (!canWrite || stopping !== null) return;
+		setStopping("all");
+		setStopError("");
+		try {
+			await ok(
+				api()
+					.api.workspaces({ id: workspaceId })
+					.issues({ issueId })
+					.stop.post(),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setStopError(issueErrorText(e));
+		} finally {
+			setStopping(null);
+		}
+	}
+
 	return (
 		<section id="issue-discussion" className="flex flex-col gap-4">
-			<h2 className="text-sm font-medium text-muted-foreground">
-				{m.issue_activity()}
-			</h2>
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<h2 className="text-sm font-medium text-muted-foreground">
+					{m.issue_activity()}
+				</h2>
+				{canWrite &&
+					page.executions.some((execution) => !execution.stopped) && (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={stopping !== null}
+							onClick={() => void stopAll()}
+						>
+							{stopping === "all" && <Spinner data-icon="inline-start" />}
+							{m.comment_stop_all()}
+						</Button>
+					)}
+			</div>
 			{next && (
 				<div className="flex flex-col items-center gap-2">
 					<Button
@@ -515,38 +633,72 @@ export function IssueTimeline({
 					memberName(members, "agent", execution.agentId) ??
 					execution.agentId;
 				const status = commentStatus(execution);
+				const stopButton =
+					canWrite && !execution.stopped ? (
+						<Button
+							key={`stop-${execution.conversationId}`}
+							type="button"
+							variant="ghost"
+							size="sm"
+							disabled={stopping !== null}
+							onClick={() => void stopExecution(execution.conversationId)}
+						>
+							{stopping === execution.conversationId && (
+								<Spinner data-icon="inline-start" />
+							)}
+							{m.comment_stop_execution({ name })}
+						</Button>
+					) : null;
+				if (execution.stopped)
+					return (
+						<p
+							key={execution.conversationId}
+							className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+						>
+							<BotIcon className="size-4" />
+							{m.comment_executions_stopped({ name })}
+						</p>
+					);
 				if (execution.status === "failed")
 					return (
 						<p
 							key={execution.conversationId}
-							className="flex items-center gap-2 text-sm text-destructive"
+							className="flex flex-wrap items-center gap-2 text-sm text-destructive"
 						>
 							<BotIcon className="size-4" />
 							{m.comment_executions_failed({ name })}
+							{stopButton}
 						</p>
 					);
 				if (status === "working")
 					return (
 						<p
 							key={execution.conversationId}
-							className="flex items-center gap-2 text-sm text-muted-foreground"
+							className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
 						>
 							<Spinner className="text-signal" />
 							{m.comment_executions_working({ name })}
+							{stopButton}
 						</p>
 					);
 				if (status === "waiting")
 					return (
 						<p
 							key={execution.conversationId}
-							className="flex items-center gap-2 text-sm text-muted-foreground"
+							className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
 						>
 							<BotIcon className="size-4" />
 							{m.comment_executions_waiting({ name })}
+							{stopButton}
 						</p>
 					);
 				return null;
 			})}
+			{stopError && (
+				<Alert variant="destructive">
+					<AlertDescription>{stopError}</AlertDescription>
+				</Alert>
+			)}
 			{answerError && (
 				<Alert variant="destructive">
 					<AlertDescription>{answerError}</AlertDescription>

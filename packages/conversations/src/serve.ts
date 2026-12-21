@@ -93,7 +93,11 @@ import {
 	wakeAfter,
 } from "./runs.ts";
 import { ensureSandbox } from "./sandbox.ts";
-import { messageText } from "./shared.ts";
+import {
+	type AgentMessageMetadata,
+	agentMessageOf,
+	messageText,
+} from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { spendingLimitStatus } from "./spending.ts";
 import { fire } from "./tasks.ts";
@@ -177,6 +181,7 @@ export type PublicIssueComment = {
 	replyToId: number | null;
 	sourceConversationId: string | null;
 	createdAt: Date;
+	agentMessage?: AgentMessageMetadata | null;
 };
 
 /** One Run, as its handler sees it: what to reply to, and every way to save or show the reply. */
@@ -515,6 +520,15 @@ async function execute(
 				where: eq(conversation.id, conv.rootId),
 			})
 		: conv;
+	if (root?.purpose === "issue_execution" && root.stoppedAt) {
+		await db.delete(inbox).where(eq(inbox.conversationId, conversationId));
+		if (conv.parentId)
+			await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
+		else await endRun(conversationId, "idle", undefined, true, jobId ?? "");
+		if (prev) active.set(conversationId, prev);
+		else active.delete(conversationId);
+		return;
+	}
 	if (root?.purpose === "issue_execution") {
 		const allowed = await executionAllowed(db, root);
 		if (!allowed.allowed) {
@@ -904,9 +918,14 @@ async function open(
 						)
 				)[0]
 			: undefined;
-	const sponsorId = isThread
-		? (agentMemberRow?.sponsorUserId ?? rootThread?.userId ?? conv.userId)
-		: actorId;
+	const issueExecution = rootThread?.purpose === "issue_execution";
+	if (issueExecution && !agentMemberRow?.sponsorUserId)
+		throw new Error("This execution no longer has an authorised Sponsor");
+	const sponsorId = issueExecution
+		? (agentMemberRow?.sponsorUserId as string)
+		: isThread
+			? (agentMemberRow?.sponsorUserId ?? rootThread?.userId ?? conv.userId)
+			: actorId;
 	const issueView =
 		isThread && rootThread?.issueId
 			? await getIssue(
@@ -957,6 +976,7 @@ async function open(
 				replyToId: row.replyToId,
 				sourceConversationId: row.sourceConversationId,
 				createdAt: row.createdAt,
+				agentMessage: agentMessageOf(row.message),
 			}));
 		}
 	}

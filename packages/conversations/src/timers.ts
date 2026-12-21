@@ -1,7 +1,14 @@
 import { db } from "@orqestra/db";
 import { conversation, message, timer } from "@orqestra/db/schema";
 import { and, eq, sql } from "drizzle-orm";
-import { ensureRun, lockRoot, queueInput, runQueue, saved } from "./runs.ts";
+import {
+	ensureRun,
+	executionAllowed,
+	lockRoot,
+	queueInput,
+	runQueue,
+	saved,
+} from "./runs.ts";
 
 // A Timer is its `timer` row: cancelling deletes the row, and a job that finds it gone or replaced does nothing.
 
@@ -130,6 +137,16 @@ export async function ring(conversationId: string, ringsAt: number) {
 			)
 			.returning();
 		if (!row) return false;
+		const conv = await tx.query.conversation.findFirst({
+			where: eq(conversation.id, conversationId),
+		});
+		if (
+			conv?.purpose === "issue_execution" &&
+			(conv.stoppedAt ||
+				conv.revokedAt ||
+				!(await executionAllowed(tx, conv)).allowed)
+		)
+			return false;
 		await tx
 			.update(conversation)
 			.set({

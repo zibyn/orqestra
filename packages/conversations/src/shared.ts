@@ -34,3 +34,38 @@ export const messageText = (message: Message) =>
 	typeof message.content === "string"
 		? message.content
 		: message.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+
+/** A targeted Agent-to-Agent message inside an Issue, as its public expandable record carries it. */
+export type AgentMessageMetadata = {
+	id: string;
+	kind: "ask" | "reply";
+	fromAgentId: string;
+	toAgentId: string;
+	requestId: string;
+	status: "delivered" | "blocked";
+};
+
+/** The targeted-message metadata of a public Agent comment, if it is one. */
+export function agentMessageOf(value: unknown): AgentMessageMetadata | null {
+	const meta = (value as { agentMessage?: unknown } | null | undefined)
+		?.agentMessage;
+	if (!meta || typeof meta !== "object") return null;
+	const m = meta as Record<string, unknown>;
+	if (
+		typeof m.id !== "string" ||
+		(m.kind !== "ask" && m.kind !== "reply") ||
+		typeof m.fromAgentId !== "string" ||
+		typeof m.toAgentId !== "string" ||
+		typeof m.requestId !== "string" ||
+		(m.status !== "delivered" && m.status !== "blocked")
+	)
+		return null;
+	return {
+		id: m.id,
+		kind: m.kind,
+		fromAgentId: m.fromAgentId,
+		toAgentId: m.toAgentId,
+		requestId: m.requestId,
+		status: m.status,
+	};
+}

@@ -1082,5 +1082,19 @@
   "comment_executions_failed": "{name} failed.",
   "comment_executions_idle": "{name} is idle.",
   "handoff_execution_failed": "Run failed",
-  "handoff_execution_question": "{name} is waiting: {question}"
+  "handoff_execution_question": "{name} is waiting: {question}",
+  "comment_agent_message_ask": "{from} asked {to}",
+  "comment_agent_message_reply": "{from} replied to {to}",
+  "comment_agent_message_blocked": "Blocked",
+  "comment_agent_message_kind": "Kind",
+  "comment_agent_message_kind_ask": "Question",
+  "comment_agent_message_kind_reply": "Reply",
+  "comment_agent_message_time": "Time",
+  "comment_agent_message_from": "From",
+  "comment_agent_message_to": "To",
+  "comment_agent_message_request": "Request",
+  "comment_stop_execution": "Stop {name}",
+  "comment_stop_all": "Stop all Agents",
+  "comment_executions_stopped": "{name} was stopped.",
+  "comment_stop_failed": "Could not stop the Agent."
 }

@@ -28,13 +28,17 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
 /** The Issue assignment an Agent's Tools reach, as the Conversations service has it. */
-export type IssueAssignments = Pick<Conversations, "setIssueAgent">;
+export type IssueAssignments = Pick<
+	Conversations,
+	"setIssueAgent" | "listIssueAgentRecipients" | "sendIssueAgentMessage"
+>;
 
-/** Which Agent acts, in which Workspace, with what role. */
+/** Which Agent acts, in which Workspace, with what role, and from which execution conversation. */
 export type AgentContext = {
 	workspaceId: string;
 	agentId: string;
 	role: WorkspaceRole;
+	conversationId?: string;
 };
 
 const actor = obj({
@@ -209,7 +213,7 @@ export function issueTools(
 		name: "issue_assign_agent",
 		label: "Assign an Issue to an Agent",
 		description:
-			"Make a Workspace Agent the Issue's Agent; `wake` posts the Issue's title as a comment and starts a Run.",
+			"Make a Workspace Agent the Issue's Agent; `wake` posts the Issue's title as a comment and starts a Run. Only a person can enable a new Agent on an Issue or wake one this way; an Agent may not use this Tool to bypass that.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -292,6 +296,89 @@ export function issueTools(
 			return { content: text("Removed the Link."), details: undefined };
 		},
 	});
+	const senderConversation = () => {
+		if (!context.conversationId)
+			throw new Error("This conversation has no Issue execution context.");
+		return context.conversationId;
+	};
+	const agentList = tool({
+		name: "issue_agent_list",
+		label: "List Agents to ask",
+		description:
+			"List the other Agents working on this Issue that you may ask: only Agents a person enabled on this Issue, still executable, with the same Sponsor, excluding yourself.",
+		parameters: obj({}),
+		execute: async () => {
+			const recipients = await assignments.listIssueAgentRecipients(
+				senderConversation(),
+			);
+			return {
+				content: text(JSON.stringify(recipients, null, 2)),
+				details: { recipients },
+			};
+		},
+	});
+	const agentAsk = tool({
+		name: "issue_agent_ask",
+		label: "Ask another Agent",
+		description:
+			"Ask another Agent working on this Issue a question. Only Agents a person enabled on this Issue, still executable and sharing your Sponsor are allowed; call issue_agent_list to see them. Never pass a sender: your execution conversation is recorded as asker. The message carries you, the recipient, a request id and only the text you write; do not include credentials, full execution history or human approvals. The recipient reads it between steps if running, wakes if idle, or gets it queued if waiting for a person. You may end your reply after asking: the answer arrives as a message from that Agent and continues your work. Plain @ text does not send anything.",
+		parameters: obj({
+			to: str({ description: "The recipient Agent id from issue_agent_list" }),
+			message: str({ minLength: 1, maxLength: 20_000 }),
+		}),
+		execute: async (toolCallId, { to, message }) => {
+			const sent = await assignments.sendIssueAgentMessage(
+				senderConversation(),
+				{
+					deliveryKey: toolCallId,
+					kind: "ask",
+					to,
+					body: message,
+				},
+			);
+			return {
+				content: text(
+					`Sent to ${sent.toAgentId}; the request id is ${sent.requestId}. You may end your reply; an answer will arrive as a message from that Agent.`,
+				),
+				details: {
+					id: sent.id,
+					requestId: sent.requestId,
+					to: sent.toAgentId,
+				},
+			};
+		},
+	});
+	const agentReply = tool({
+		name: "issue_agent_reply",
+		label: "Reply to an Agent",
+		description:
+			"Reply to an earlier ask from another Agent by its request id. The reply is bound to that request and goes only to the Agent that asked; it never answers a person's Question. Include only the text you mean to send: no credentials or full execution history.",
+		parameters: obj({
+			requestId: str({ description: "The request id from the Agent's ask" }),
+			message: str({ minLength: 1, maxLength: 20_000 }),
+		}),
+		execute: async (toolCallId, { requestId, message }) => {
+			const sent = await assignments.sendIssueAgentMessage(
+				senderConversation(),
+				{
+					deliveryKey: toolCallId,
+					kind: "reply",
+					requestId,
+					body: message,
+				},
+			);
+			return {
+				content: text(
+					`Replied to ${sent.toAgentId} (request ${sent.requestId}).`,
+				),
+				details: {
+					id: sent.id,
+					requestId: sent.requestId,
+					to: sent.toAgentId,
+				},
+			};
+		},
+	});
 	return [
 		read,
 		create,
@@ -302,5 +389,8 @@ export function issueTools(
 		remove,
 		linkAdd,
 		linkRemove,
+		agentList,
+		agentAsk,
+		agentReply,
 	];
 }

@@ -241,6 +241,29 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
+			"/workspaces/:id/issues/:issueId/stop",
+			async ({ user, params }) => ({
+				stopped: await conversations.stopIssueExecutions(
+					user.id,
+					params.id,
+					params.issueId,
+				),
+			}),
+			{ params: issueParams },
+		)
+		.post(
+			"/workspaces/:id/issues/:issueId/executions/:conversationId/stop",
+			async ({ user, params }) => ({
+				stopped: await conversations.stopIssueExecution(
+					user.id,
+					params.id,
+					params.issueId,
+					params.conversationId,
+				),
+			}),
+			{ params: issueParams.extend({ conversationId: z.uuid() }) },
+		)
+		.post(
 			"/workspaces/:id/handoffs",
 			({ user, params, body }) =>
 				conversations.handoff("user", user.id, params.id, body),

@@ -81,6 +81,7 @@ const {
 	integrationAccount,
 	integrationInstallation,
 	integrationSession,
+	issueHandoff,
 	workspace,
 	workspaceEvent,
 	pushSubscription,
@@ -181,6 +182,14 @@ const skilledAgent: AgentDefinition = {
 const smallAgent: AgentDefinition = {
 	...fauxAgent,
 	id: "small",
+	tools: [],
+};
+// a second top-level Agent for Issue collaboration tests
+const reviewerAgent: AgentDefinition = {
+	...fauxAgent,
+	id: "reviewer",
+	name: "Reviewer",
+	instructions: "You are the reviewer.",
 	tools: [],
 };
 // an Agent that may use the MCP Server `slow`, whose `crunch` it puts in the background
@@ -372,9 +381,14 @@ function patch(loaded: Loaded) {
 	);
 	// a reload of another capability keeps the Agents
 	loaded.agents.push(
-		...[fauxAgent, skilledAgent, smallAgent, mcpAgent, mcpSubAgent].filter(
-			(a) => !loaded.agents.some((l) => l.id === a.id),
-		),
+		...[
+			fauxAgent,
+			skilledAgent,
+			smallAgent,
+			reviewerAgent,
+			mcpAgent,
+			mcpSubAgent,
+		].filter((a) => !loaded.agents.some((l) => l.id === a.id)),
 	);
 	loaded.mcpServers.slow = {
 		name: "Slow",
@@ -883,6 +897,192 @@ describe.skipIf(!url)(
 						sponsorOf.get(row.conversationId as string) as string,
 					);
 			}, 20_000);
+
+			it("drives an A to B to A ask and reply through the real queue and Tools without human forwarding", async () => {
+				await sponsor();
+				const workspaceId = await workspaces.createWorkspace(userId, {
+					name: "Paper",
+				});
+				for (const agentId of ["faux", "reviewer", "small"])
+					await workspaces.addAgentMember(userId, workspaceId, {
+						agentId,
+						role: "editor",
+					});
+				const issue = await workspaces.createIssue(
+					"user",
+					userId,
+					workspaceId,
+					{ title: "Pricing" },
+				);
+				const prompts: string[] = [];
+				const route = (context: Context) => {
+					const head = JSON.stringify(context.messages[0]);
+					if (head.includes("Write a title")) return fauxAssistantMessage("T");
+					const system = String(
+						(context.messages[0] as { content?: unknown } | undefined)
+							?.content ?? "",
+					);
+					prompts.push(system);
+					const last = context.messages.at(-1) as
+						| {
+								role?: string;
+								toolName?: string;
+								content?: unknown;
+						  }
+						| undefined;
+					const lastText =
+						typeof last?.content === "string"
+							? last.content
+							: JSON.stringify(last?.content ?? "");
+					const lastUser = [...context.messages]
+						.reverse()
+						.find((m) => m.role === "user") as
+						| { content?: unknown }
+						| undefined;
+					const userText =
+						typeof lastUser?.content === "string"
+							? lastUser.content
+							: JSON.stringify(lastUser?.content ?? "");
+					if (system.includes('<agent name="Faux"')) {
+						if (userText.includes('<agent-message kind="reply"'))
+							return fauxAssistantMessage("A summary: Team price 42");
+						if (last?.role === "toolResult") {
+							if (last.toolName === "issue_assign_agent")
+								return fauxAssistantMessage(
+									fauxToolCall("issue_agent_list", {}),
+								);
+							if (last.toolName === "issue_agent_list")
+								return fauxAssistantMessage(
+									fauxToolCall("issue_agent_ask", {
+										to: "reviewer",
+										message: "Which pricing tier?",
+									}),
+								);
+							if (last.toolName === "issue_agent_ask")
+								return fauxAssistantMessage(
+									"Asked Reviewer and paused. @Reviewer plain mention ignored.",
+								);
+						}
+						return fauxAssistantMessage(
+							fauxToolCall("issue_assign_agent", { agentId: "small" }),
+						);
+					}
+					if (system.includes('<agent name="Reviewer"')) {
+						if (
+							last?.role === "toolResult" &&
+							last.toolName === "issue_agent_reply"
+						)
+							return fauxAssistantMessage("Replied to Faux.");
+						if (userText.includes('<agent-message kind="ask"')) {
+							const requestId = /request="([^"]+)"/.exec(userText)?.[1] ?? "";
+							return fauxAssistantMessage(
+								fauxToolCall("issue_agent_reply", {
+									requestId,
+									message: "Team tier, $42.",
+								}),
+							);
+						}
+						return fauxAssistantMessage("Reviewer initial done.");
+					}
+					void lastText;
+					return fauxAssistantMessage("ok");
+				};
+				faux.setResponses(Array.from({ length: 40 }, () => route));
+				const handed = await conversations.handoff(
+					"user",
+					userId,
+					workspaceId,
+					{
+						submissionId: "agent-round",
+						issueId: issue.id,
+						instruction: "Compare pricing",
+						agentIds: ["faux", "reviewer"],
+					},
+				);
+				const a = handed.executions.find((e) => e.agentId === "faux")
+					?.conversationId as string;
+				const b = handed.executions.find((e) => e.agentId === "reviewer")
+					?.conversationId as string;
+				const page = await waitFor(
+					() =>
+						conversations.listIssueComments(
+							"user",
+							userId,
+							workspaceId,
+							issue.id,
+						),
+					(p) => p.comments.some((c) => c.text === "A summary: Team price 42"),
+				);
+				const records = page.comments.filter(
+					(c) => c.agentMessage as { kind?: string } | null | undefined,
+				);
+				const ask = records.find(
+					(c) => (c.agentMessage as { kind?: string }).kind === "ask",
+				);
+				const reply = records.find(
+					(c) => (c.agentMessage as { kind?: string }).kind === "reply",
+				);
+				expect(ask?.text).toBe("Which pricing tier?");
+				expect(ask?.agentMessage).toMatchObject({
+					fromAgentId: "faux",
+					toAgentId: "reviewer",
+				});
+				expect(reply?.text).toBe("Team tier, $42.");
+				expect(reply?.agentMessage).toMatchObject({
+					fromAgentId: "reviewer",
+					toAgentId: "faux",
+					requestId:
+						(ask?.agentMessage as { id?: string } | null | undefined)?.id ?? "",
+				});
+				expect(reply?.replyToId).toBe(ask?.id);
+				const [handoffRow] = await db
+					.select({ deliveries: issueHandoff.agentDeliveries })
+					.from(issueHandoff)
+					.where(eq(issueHandoff.issueId, issue.id));
+				expect(handoffRow?.deliveries).toBe(2);
+
+				const aView = await conversations.get(userId, a);
+				const bView = await conversations.get(userId, b);
+				const textOf = (view: typeof aView) =>
+					(view?.messages ?? [])
+						.map((m) => {
+							const content = (m.message as { content?: unknown }).content;
+							return typeof content === "string"
+								? content
+								: JSON.stringify(content ?? "");
+						})
+						.join("\n");
+				expect(textOf(aView)).toContain('<agent-message kind="reply"');
+				expect(textOf(aView)).toContain("Team tier, $42.");
+				expect(textOf(bView)).toContain('<agent-message kind="ask"');
+				const toolResults = (aView?.messages ?? []).filter(
+					(m) => m.message.role === "toolResult",
+				) as { message: ToolResultMessage }[];
+				const toolResultOf = (name: string) =>
+					toolResults.find(
+						(r) =>
+							(r.message as ToolResultMessage & { toolName?: string })
+								.toolName === name,
+					)?.message;
+				const assignResult = toolResultOf("issue_assign_agent");
+				expect(assignResult?.isError).toBe(true);
+				expect(
+					assignResult?.content
+						.map((c) => (c.type === "text" ? c.text : ""))
+						.join(""),
+				).toContain("Only a person can enable");
+				const listResult = toolResultOf("issue_agent_list");
+				expect(
+					listResult?.content
+						.map((c) => (c.type === "text" ? c.text : ""))
+						.join(""),
+				).toContain('"reviewer"');
+				expect(
+					listResult?.content
+						.map((c) => (c.type === "text" ? c.text : ""))
+						.join(""),
+				).not.toContain('"small"');
+			}, 30_000);
 
 			const offeredTo = async (role: "editor" | "viewer") => {
 				const { threadId } = await fixture({ role });

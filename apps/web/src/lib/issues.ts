@@ -72,6 +72,8 @@ export type IssueExecutionSummary = {
 	awaitingReply: boolean;
 	question: IssueAgentQuestion | null;
 	failure: "spending_limit" | "error" | null;
+	/** Set when a person stopped this execution root; the commented page summary carries it. */
+	stopped?: boolean;
 };
 
 export type IssueDetail = {

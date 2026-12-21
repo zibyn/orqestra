@@ -447,6 +447,7 @@ async function reply(
 						workspaceId: run.workspace.id,
 						agentId: run.agentMember.id,
 						role: run.agentMember.role,
+						conversationId: run.conversationId,
 					}
 				: undefined;
 		const agentTools = context

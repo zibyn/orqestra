@@ -1,5 +1,6 @@
 /** The shapes and pure logic of an Issue's comment feed: the api's comments page, reply nesting and run status. */
 
+import type { AgentMessageMetadata } from "@orqestra/conversations/shared";
 import type { IssueExecutionSummary } from "#/lib/issues";
 import {
 	type ActorRef,
@@ -24,6 +25,8 @@ export type Comment = {
 	/** The execution message this public comment came from, used to answer the right Agent's Question. */
 	sourceConversationId?: string | null;
 	sourceMessageId?: number | null;
+	/** The targeted Agent-to-Agent message record, when this public comment is one. */
+	agentMessage?: AgentMessageMetadata | null;
 	createdAt: Date | string;
 };
 
