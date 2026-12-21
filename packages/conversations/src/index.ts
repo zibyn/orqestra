@@ -1263,8 +1263,8 @@ export function createConversations({
 	/**
 	 * Sends one User message into an Issue's hidden comment Conversation. A comment is written with its author and
 	 * starts no Run; a comment that arrives while a Run goes waits in the inbox for its next step. Asking the
-	 * assigned Agent writes the message and starts the Run from it, so its author reaches `message`. Mentions are
-	 * recorded.
+	 * execution's Agent writes the message and starts the Run from it, so its author reaches `message`. Mentions
+	 * are recorded.
 	 */
 	async function sendThread(
 		userId: string,
@@ -1607,8 +1607,8 @@ export function createConversations({
 
 	/**
 	 * The Issue's comments newest-first, from its shared comment root only, with their authors, mentions, Attachments
-	 * and the single current Agent's status; a Viewer reads. Reading an Issue with no comments creates nothing and
-	 * returns an empty page.
+	 * and each execution's status; a Viewer reads. Reading an Issue with no comments creates nothing and returns an
+	 * empty page.
 	 */
 	async function listIssueComments(
 		actorKind: WorkspaceMemberKind,

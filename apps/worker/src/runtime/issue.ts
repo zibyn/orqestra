@@ -27,10 +27,10 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
-/** The Issue assignment an Agent's Tools reach, as the Conversations service has it. */
+/** The Issue collaboration operations an Agent's Tools reach, as the Conversations service has it. */
 export type IssueAssignments = Pick<
 	Conversations,
-	"setIssueAgent" | "listIssueAgentRecipients" | "sendIssueAgentMessage"
+	"listIssueAgentRecipients" | "sendIssueAgentMessage"
 >;
 
 /** Which Agent acts, in which Workspace, with what role, and from which execution conversation. */
@@ -200,37 +200,6 @@ export function issueTools(
 			return { content: text("Removed the Participant."), details: undefined };
 		},
 	});
-	const assign = tool({
-		name: "issue_assign_agent",
-		label: "Assign an Issue to an Agent",
-		description:
-			"Make a Workspace Agent the Issue's Agent; `wake` posts the Issue's title as a comment and starts a Run. Only a person can enable a new Agent on an Issue or wake one this way; an Agent may not use this Tool to bypass that.",
-		parameters: obj({
-			issueId: opt(
-				str({
-					description: "The Issue's id; this conversation's Issue otherwise",
-				}),
-			),
-			agentId: str({
-				description: "A pickable Agent Member of this Workspace",
-			}),
-			wake: opt(bool({ description: "Start the assigned Agent's Run now" })),
-		}),
-		execute: async (_id, input) => {
-			const id = input.issueId || runIssueId;
-			if (!id) throw new Error("This conversation has no Issue.");
-			const assigned = await assignments.setIssueAgent(...as, id, {
-				agentId: input.agentId,
-				wake: input.wake,
-			});
-			return {
-				content: text(
-					`Assigned the Issue to the Agent in its conversation ${assigned.conversationId}.`,
-				),
-				details: undefined,
-			};
-		},
-	});
 	const remove = tool({
 		name: "issue_delete",
 		label: "Delete an Issue",
@@ -376,7 +345,6 @@ export function issueTools(
 		update,
 		participantAdd,
 		participantRemove,
-		assign,
 		remove,
 		linkAdd,
 		linkRemove,

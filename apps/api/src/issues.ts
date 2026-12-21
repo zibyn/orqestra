@@ -98,7 +98,7 @@ const handoffBody = z.object({
 		.optional(),
 });
 
-/** The Issues, Comments, Participants, Assignments and Links of a Workspace. */
+/** The Issues, Comments, Participants, Handoffs and Links of a Workspace. */
 export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 	new Elysia()
 		.use(signedIn)

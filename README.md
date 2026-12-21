@@ -18,19 +18,19 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 
 ## Workspace 与协作
 
-Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条隐藏的评论对话；User 还可以围绕 Workspace 开多条私有对话，聊清楚之后再从对话创建议题。Workspace 没有状态更新对象；Issues 页的布局、分组、筛选和显示选项只是 URL 中的展示状态，不保存为命名视图。
+Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条按需创建的共享评论对话，每位在这里工作的 Agent Member 有自己的顶层执行对话；User 还可以围绕 Workspace 开多条私有对话，把选中的片段和文件交接进 Issue。Workspace 没有状态更新对象、看板或手动进度维护；Issues 页的列表布局、分组、筛选和显示选项只是 URL 中的展示状态，不保存为命名视图。
 
 - **Member**：Workspace 的成员，是 User 或 Agent，角色为 Owner、Editor 或 Viewer。Owner 恰好一个且必须是 User；Agent Member 有一个 Sponsor（同 Workspace 的 Owner 或 Editor），用 Sponsor 的 Spending Limit 与 Connections 运行，但身份、消息作者和 Activity actor 都是 Agent 自己。同角色同权。
-- **评论**：Issue 的评论流，顶层评论加一层回复；所有 Member 可读，Owner / Editor 可写，Viewer 只读。`Comment` 只发评论、不唤醒 Agent；`Ask agent` / `@agent` 才唤醒。评论记录作者（User 或 Agent），删除父评论后回复留在顶层。
-- **Issue**：带编号、标题、正文、固定 Status、Participants、Links 和评论的工作对象；可以从工作空间对话创建，也可以独立存在。没有 Issue Type、自定义字段、模板、关联或父子层级；删除 Issue 会删除它的评论对话，但保留来源对话。
-- **Participant**：挂在 Issue 上的 User 或 Agent，表示参与这份契约，不是权限边界。**Assign to Agent** 只是把 Agent 加为 Issue Participant 并确保它在 Issue 的评论对话里作答，不产生新对象。
-- **Status**：Issue 只有四个固定状态：`todo` / `doing` / `done` / `canceled`，界面显示为待办 / 进行中 / 完成 / 已取消。没有 Workspace 自定义 Status，也没有 `Review` 之类的自定义状态或模板；任意状态之间都可以直接移动。
+- **Issue**：一件事的长期记录：编号、标题、正文、open/closed 状态、创建者、Participants、Links、Activity、共享评论对话，以及每位接手 Agent 的独立执行对话。先从草稿开始或直接交接；没有 Issue Type、自定义字段、模板、关联或父子层级；删除 Issue 会删除它的评论和执行对话，但保留 Activity 与 Usage。
+- **Status**：Issue 只有 `open`（打开）与 `closed`（已关闭），只有人类 Owner/Editor 可以关闭或重新打开。存在运行中、排队中、待答问题、未结束后代或后台工作时拒绝关闭；关闭后仍可查阅和讨论，但不会启动新执行；重新打开本身不唤醒 Agent。旧的 `todo` / `doing` / `done` / `canceled` 只保留在历史 Activity 中，旧链接映射到 open/closed，旧看板链接回到列表。
+- **Participant / Handoff**：Participant 表示参与，不是权限边界。**交给智能体（Handoff）** 是明确的委派：写一条所有人可见的指令，可附带选中的空间文件、Sandbox 路径、私聊片段或文件及链接，为每位接收 Agent 创建或复用执行对话并唤醒一次；相同提交重试不会重复创建。仅添加 Participant 或普通评论不会启动执行。私聊只复制确认选中的内容，无痕内容不能交接，外部 URL 只是引用、不授予访问权限。
+- **评论、问题与交付**：共享评论流有顶层评论和一层回复，保留作者与来源；Agent 的工具步骤、模型内部内容和其他 Agent 的完整执行记录不进入公共流。每位 Agent 可以单独提问，回答绑定具体问题、Agent 与会话；明确用 `issue_deliver` 提交的文本、文件和链接形成可审阅成果，审阅、Run 结束、已读和 Issue 开闭互相独立。Agent 之间可在同一 Issue 定向求助并展开查看，自动投递次数按人类指令共享上限。
 - **共享上下文**：Workspace Brief、Files、Issue 评论和 Issue 本身。决策也不是独立对象：用 Issue 记录，或把结论写在 Issue 评论里。
-- **执行环境**：每个 Workspace 懒创建一个持久的 Sandbox，Workspace 内所有 Issue 评论对话及其 Subagent 共用，文件、仓库克隆和实验输出在 Run 之间保留。Issue 的 Run 从 `/workspace/issues/<编号>` 开始，Subagent 在其子目录，`/workspace` 仍存放共享仓库与数据；重要输出需要 commit/push 或 attach。删除 Issue 评论对话或归档 Workspace 不删除该 Sandbox，删除 Workspace 才删除。个人 Conversation 与 Integration Session 仍各自使用独立的 Sandbox，权限和凭据策略不变。
+- **执行环境**：每个 Workspace 懒创建一个持久的 Sandbox，Workspace 内所有 Issue 执行及其 Subagent 共用，文件、仓库克隆和实验输出在 Run 之间保留。每个执行根在 `/workspace/issues/<编号>/agents/<根会话 ID>` 工作，Subagent 在其子目录，`/workspace` 仍存放共享仓库与数据；重要输出需要 commit/push 或 attach。删除 Issue 或执行对话、归档 Workspace 不删除该 Sandbox，删除 Workspace 才删除。个人 Conversation 与 Integration Session 仍各自使用独立的 Sandbox，权限和凭据策略不变。
 - **Workspace 标签页**：任何 Member（包括 Viewer）都可以在 Workspace 页的「工作空间」标签页只读浏览持久 Sandbox 里的文件：目录列表、路径导航和 UTF-8 文本预览；预览上限 100,000 字节并提示已截断，二进制或非 UTF-8 文件拒绝预览。所有路径限制在 `/workspace` 内，`GET /api/workspaces/:id/workspace/files` 与 `/workspace/file` 只读且仅 Member 可访问（非 Member 返回 404，归档 Workspace 仍可读），没有写入、上传或删除接口。还没有 Sandbox 时显示空状态，说明环境在工作空间议题的第一次 Agent Run 时启动；只是打开标签页或读取文件不会创建 Sandbox，已停止的 Sandbox 会为读取而唤醒。
-- **Attention / Inbox**：每个 User 自己的注意力条目（mention、reply、assigned、question、run_failed）；My Work 汇总参与的 Issue 和 Sponsor 的 Agent 的 Issue 评论。Agent 没有 Inbox。
-- **Run 隔离**：Issue 评论对话里的 Run 不读写个人 Memory / Recall；私有工作空间对话也一样；个人 Conversation 的行为不变。
-- **Limits**：Admin 在 `/console/limits` 设置实例级上限。`maxWorkspacesPerUser`（默认 20）、`maxCollaboratorsPerWorkspace`（默认 20，计 User + Agent Member，界面称 Members）、`maxIssuesPerWorkspace`（默认 500，含 done / canceled）。Admin 在 `/console/workspaces` 只看到元数据与计数（Members、Agents、评论、Issues、未完成 Issues），看不到 Brief、评论或消息内容、Issue 标题或正文、File 或 Agent 内容；私有工作空间对话对 Admin 也不可见。
+- **工作台、My Work、Inbox 与 Attention**：默认工作台先展示需要我处理、正在推进和最近交付，支持分页并定位到具体问题、执行或成果；My Work 与 Inbox 复用同一查询语义。Attention 条目有 mention、reply、assigned、question、delivery、run_failed；Agent 没有 Inbox。旧列表保留用于按编号和标题检索。
+- **Run 隔离**：Issue 执行对话里的 Run 不读写个人 Memory / Recall，也不借用其他成员的身份或凭据；私有工作空间对话也一样；个人 Conversation 与外部 Integration Session 的权限、会话归属和回传范围保持不变。
+- **Limits**：Admin 在 `/console/limits` 设置实例级上限。`maxWorkspacesPerUser`（默认 20）、`maxCollaboratorsPerWorkspace`（默认 20，计 User + Agent Member，界面称 Members）、`maxIssuesPerWorkspace`（默认 500，含已关闭的 Issue）。Admin 在 `/console/workspaces` 只看到元数据与计数（Members、Agents、评论、Issues、未完成 Issues），看不到 Brief、评论或消息内容、Issue 标题或正文、File 或 Agent 内容；私有工作空间对话对 Admin 也不可见。
 
 ## 架构
 
@@ -65,6 +65,14 @@ docker compose up -d
 Compose 启动八个服务：`postgres`、`rustfs`（存放 Attachment 与 Skill 文件的对象存储）、`bucket`（创建 bucket 后退出）、`migrate`（执行数据库迁移后退出）、`api`、`web`、`worker` 和 `caddy`（唯一对外端口，默认 3000，可用 `PORT` 修改；`/api/*`、`/auth/*` 转给 api，其余转给 web）。默认拉取 `ghcr.io/zibyn/orqestra-api`、`ghcr.io/zibyn/orqestra-web`、`ghcr.io/zibyn/orqestra-worker` 与 `ghcr.io/zibyn/orqestra-migrate` 的 `latest` 镜像；用 `ORQESTRA_VERSION=0.1.0` 固定版本，或用 `docker compose up -d --build` 从源码构建。
 
 升级：`docker compose pull && docker compose up -d`，迁移会在 api 和 worker 启动前自动执行。
+
+从单人协作之前的版本（数据库迁移 0076 及以前）升级到多人协作版本前：
+
+1. **丢弃库演练，禁止在真实数据上试迁移。** 先在隔离数据库用 0076 样例和空库分别演练，并验证升级后会阻断、排空后成功、以及备份可恢复。
+2. **备份数据库。** 例如 `pg_dump -Fc -f orqestra-before-collaboration.dump "$DATABASE_URL"`，并确认备份文件可用 `pg_restore --list` 读取。
+3. **停止新输入并排空执行。** 暂停接收新的 Run、Inbox 投递、Subagent、后台调用和 Timer；确认没有 Issue 执行仍在运行、排队或等待回答。迁移 0077 在发现活跃工作或归属不清的待答/失败/停止状态时会报错并整体回滚，不要强行跳过。
+4. **执行迁移。** 运行 `pnpm db:migrate`（或 `docker compose up -d`，由 `migrate` 服务执行）。升级会保留原编号、评论作者与回复、附件、链接、参与者、Activity 和旧问题，并在 Activity 中记录旧状态到 open/closed 的映射依据。
+5. **失败时从备份恢复。** 若迁移报错（如仍有活跃队列），先恢复升级前的数据库备份 `pg_restore --clean --if-exists -d "$DATABASE_URL" orqestra-before-collaboration.dump`（或在新的空库恢复后切换连接），排空工作后再重试迁移。不要只回滚部分表。
 
 从各 User 自己连接 Integration 之前的版本升级时，已装好的 GitHub、Linear、飞书在 api 启动时各得到一个自己的 MCP Server（id 即 `github`、`linear`、`feishu`）。Admin 还需要：
 

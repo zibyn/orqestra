@@ -299,7 +299,7 @@ export function commentKind(comment: Comment): CommentKind {
 export const mentionTargets = (text: string, members: WorkspaceMember[]) =>
 	parseMentions(text, members);
 
-/** The mention an answer to a Question carries, so posting it wakes the Issue's Agent. */
+/** The mention an answer to a Question carries, so posting it wakes that Agent's execution. */
 export function questionAnswerMentions(
 	agentId: string | null | undefined,
 ): ActorRef[] {

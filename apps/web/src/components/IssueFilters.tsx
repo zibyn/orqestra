@@ -23,7 +23,7 @@ import type { IssueView } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
 /**
- * The List/Board toolbar's filters: a visible, debounced search plus Add filter for fixed Status and person.
+ * The Issue list toolbar's filters: a visible, debounced search plus Add filter for open/closed Status and person.
  * The active filters show as removable chips, and every change goes to the URL through `onChange`.
  */
 export function IssueFilters({

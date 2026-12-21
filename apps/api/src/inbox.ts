@@ -251,7 +251,7 @@ const participatingSql = `exists (
 	where ip.issue_id = i.id and ip.actor_kind = 'user' and ip.actor_id = $1
 )`;
 const createdSql = `(i.created_by_kind = 'user' and i.created_by_id = $1)`;
-/** A sponsored Agent takes part as creator, Participant, assigned conversation Agent or comment Author. */
+/** A sponsored Agent takes part as creator, Participant, executing Agent or comment Author. */
 const sponsoredSql = `exists (
 	select 1 from workspace_member sponsor
 	where sponsor.workspace_id = i.workspace_id

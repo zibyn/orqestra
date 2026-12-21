@@ -387,7 +387,7 @@ function CommentItem({
 
 /**
  * An Issue's Activity timeline: activity events and comments oldest first, with replies nested under their comment,
- * the Agent's status and one composer. A Viewer and an archived Workspace read it without the composer.
+ * each Agent's execution status and one composer. A Viewer and an archived Workspace read it without the composer.
  */
 export function IssueTimeline({
 	workspaceId,

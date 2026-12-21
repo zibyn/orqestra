@@ -946,10 +946,6 @@ describe.skipIf(!url)(
 						if (userText.includes('<agent-message kind="reply"'))
 							return fauxAssistantMessage("A summary: Team price 42");
 						if (last?.role === "toolResult") {
-							if (last.toolName === "issue_assign_agent")
-								return fauxAssistantMessage(
-									fauxToolCall("issue_agent_list", {}),
-								);
 							if (last.toolName === "issue_agent_list")
 								return fauxAssistantMessage(
 									fauxToolCall("issue_agent_ask", {
@@ -962,9 +958,7 @@ describe.skipIf(!url)(
 									"Asked Reviewer and paused. @Reviewer plain mention ignored.",
 								);
 						}
-						return fauxAssistantMessage(
-							fauxToolCall("issue_assign_agent", { agentId: "small" }),
-						);
+						return fauxAssistantMessage(fauxToolCall("issue_agent_list", {}));
 					}
 					if (system.includes('<agent name="Reviewer"')) {
 						if (
@@ -1063,13 +1057,6 @@ describe.skipIf(!url)(
 							(r.message as ToolResultMessage & { toolName?: string })
 								.toolName === name,
 					)?.message;
-				const assignResult = toolResultOf("issue_assign_agent");
-				expect(assignResult?.isError).toBe(true);
-				expect(
-					assignResult?.content
-						.map((c) => (c.type === "text" ? c.text : ""))
-						.join(""),
-				).toContain("Only a person can enable");
 				const listResult = toolResultOf("issue_agent_list");
 				expect(
 					listResult?.content
@@ -1112,7 +1099,6 @@ describe.skipIf(!url)(
 						"issue_update",
 						"issue_participant_add",
 						"issue_participant_remove",
-						"issue_assign_agent",
 						"issue_delete",
 						"link_add",
 						"link_remove",
@@ -1121,6 +1107,7 @@ describe.skipIf(!url)(
 					]),
 				);
 				expect(editor).not.toContain("issue_schema");
+				expect(editor).not.toContain("issue_assign_agent");
 
 				const viewer = await offeredTo("viewer");
 				expect(viewer).toEqual(expect.arrayContaining(["issue_read"]));
@@ -1130,7 +1117,6 @@ describe.skipIf(!url)(
 					"issue_update",
 					"issue_participant_add",
 					"issue_participant_remove",
-					"issue_assign_agent",
 					"issue_delete",
 					"link_add",
 					"link_remove",
@@ -1254,7 +1240,7 @@ describe.skipIf(!url)(
 				).toBe("closed");
 			});
 
-			it("adds and removes Issue Participants, and assigns the Issue to an Agent", async () => {
+			it("adds and removes Issue Participants", async () => {
 				const { workspaceId, issueId, threadId } = await fixture();
 				await db.insert(user).values({
 					id: "u2",
@@ -1270,7 +1256,6 @@ describe.skipIf(!url)(
 				await useTools(threadId, [
 					["issue_participant_add", { actorKind: "user", actorId: "u2" }],
 					["issue_participant_remove", { actorKind: "user", actorId: "u2" }],
-					["issue_assign_agent", { agentId: "faux" }],
 				]);
 
 				const view = await workspaces.getIssue(
@@ -2419,6 +2404,13 @@ describe.skipIf(!url)(
 				expect(
 					view?.messages.filter((m) => m.message.role === "user"),
 				).toHaveLength(1);
+				expect(
+					(
+						await db.execute<{ count: number }>(
+							sql`select count(*)::int as count from issue`,
+						)
+					).rows[0].count,
+				).toBe(0);
 			});
 			it("tells an unlinked author to connect, and opens no Conversation", async () => {
 				comments.reply.user_id = "ou_stranger";
@@ -2445,6 +2437,13 @@ describe.skipIf(!url)(
 					},
 				]);
 				expect(await conversations.list(userId)).toEqual([]);
+				expect(
+					(
+						await db.execute<{ count: number }>(
+							sql`select count(*)::int as count from issue`,
+						)
+					).rows[0].count,
+				).toBe(0);
 			});
 		});
 

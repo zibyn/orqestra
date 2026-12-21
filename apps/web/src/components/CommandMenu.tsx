@@ -59,7 +59,7 @@ export type CommandWorkspaceContext = {
 	members: WorkspaceMember[];
 	canWrite: boolean;
 	openCreateIssue: () => void;
-	/** The Issue highlighted in the list or board, if any. */
+	/** The Issue highlighted in the list, if any. */
 	highlightedIssueId: string | null;
 };
 

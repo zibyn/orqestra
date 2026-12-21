@@ -74,7 +74,7 @@ export type RuntimeDeps = {
 		| "limits"
 	>;
 	openToolbox: typeof openToolbox;
-	/** The Issue assignment a Workspace Agent's Tools reach; none disables the Issue Tools. */
+	/** The Issue collaboration operations a Workspace Agent's Tools reach; none disables the Issue Tools. */
 	threads?: IssueAssignments;
 	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
 	governor?: ToolGovernor;

@@ -85,7 +85,7 @@ export type IssueDetail = {
 	links: IssueLink[];
 };
 
-/** One Issue as the list and board read it: the card fields, without the detail's Activity or Links. */
+/** One Issue as the list reads it: the row fields, without the detail's Activity or Links. */
 export type IssueListSummary = IssueRecord & {
 	participants: IssueParticipant[];
 	linkCount: number;
@@ -123,7 +123,7 @@ export function issueStatusChangeText(payload: unknown): string | null {
 	});
 }
 
-/** How the Issue's Agent conversation currently stands, for the Issue header's status entry. */
+/** How one Agent execution on an Issue currently stands. */
 export type IssueAgentStatus = "idle" | "running" | "waiting" | "failed";
 
 export function issueAgentStatus(page: {

@@ -459,6 +459,76 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toHaveLength(1);
 	});
 
+	it("adds an external Link without granting access to the linked resource or this Issue", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Pricing draft",
+			})
+		).body.issue.id as string;
+		const bobWorkspace = (
+			await app(bob)("POST", "/api/workspaces", { name: "Bob's private work" })
+		).body.id as string;
+		const bobIssue = (
+			await app(bob)("POST", `/api/workspaces/${bobWorkspace}/issues`, {
+				title: "Bob's secret issue",
+			})
+		).body.issue.id as string;
+
+		const added = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues/${issueId}/links`,
+			{
+				url: `https://orqestra.example/workspaces/${bobWorkspace}/issues/${bobIssue}`,
+				title: "Private issue elsewhere",
+			},
+		);
+		expect(added.status).toBe(200);
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.body.links,
+		).toEqual([
+			expect.objectContaining({
+				url: `https://orqestra.example/workspaces/${bobWorkspace}/issues/${bobIssue}`,
+				title: "Private issue elsewhere",
+			}),
+		]);
+
+		// the link is only a reference: neither a non-member nor the editor of this Issue can read it
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(404);
+		expect(
+			(
+				await app(cara)(
+					"GET",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(404);
+		expect(
+			(await call("GET", `/api/workspaces/${bobWorkspace}/issues/${bobIssue}`))
+				.status,
+		).toBe(404);
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/workspaces/${bobWorkspace}/issues/${bobIssue}`,
+				)
+			).status,
+		).toBe(200);
+	});
+
 	it("refuses a client-supplied number on create and update, and returns the allocated number", async () => {
 		await addUser(ada);
 		const call = app(ada);
