@@ -871,7 +871,7 @@ export async function listWork(
 				from attention a
 				where a.user_id = ${userId} and a.reason = 'question'
 					and a.workspace_id = q.workspace_id
-					and a.conversation_id = q.conversation_id
+					and (a.conversation_id = q.conversation_id or a.conversation_id is null)
 					and (
 						(q.public_message_id is not null and a.subject_kind = 'message' and a.subject_id = q.public_message_id::text)
 						or (a.subject_kind = 'issue' and a.subject_id = q.issue_id::text)
@@ -925,7 +925,7 @@ export async function listWork(
 				from attention a
 				where a.user_id = ${userId} and a.reason = 'run_failed'
 					and a.workspace_id = c.workspace_id
-					and a.conversation_id = c.id
+					and (a.conversation_id = c.id or a.conversation_id is null)
 				order by a.created_at desc
 				limit 1
 			) att on true
@@ -977,7 +977,7 @@ export async function listWork(
 				from attention a
 				where a.user_id = ${userId} and a.reason = 'delivery'
 					and a.workspace_id = d.workspace_id
-					and a.conversation_id = d.conversation_id
+					and (a.conversation_id = d.conversation_id or a.conversation_id is null)
 					and (
 						(d.public_message_id is not null and a.subject_kind = 'message' and a.subject_id = d.public_message_id::text)
 						or (a.subject_kind = 'issue' and a.subject_id = d.issue_id::text)
