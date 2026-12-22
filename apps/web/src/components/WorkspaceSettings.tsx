@@ -832,7 +832,7 @@ function WorkspaceGeneral({
 								id="settings-workspace-name"
 								value={draft.name}
 								maxLength={100}
-								className="h-auto border-transparent px-2 py-1.5 text-base font-medium shadow-none hover:border-input focus-visible:border-ring"
+								className="h-auto px-2 py-1.5 text-base font-medium shadow-none focus-visible:border-ring"
 								onChange={(event) =>
 									change((current) => ({
 										...current,
@@ -851,7 +851,7 @@ function WorkspaceGeneral({
 								value={draft.description}
 								maxLength={500}
 								rows={3}
-								className="border-transparent px-2 py-1.5 shadow-none hover:border-input focus-visible:border-ring"
+								className="px-2 py-1.5 shadow-none focus-visible:border-ring"
 								onChange={(event) =>
 									change((current) => ({
 										...current,
