@@ -27,7 +27,6 @@ export type HandoffDraft = {
 	fileIds?: string[];
 	snippets?: HandoffSnippet[];
 	sandboxPaths?: string[];
-	links?: { url: string; title?: string }[];
 };
 
 type WorkspaceRoute = ReturnType<ReturnType<typeof api>["api"]["workspaces"]>;
@@ -72,12 +71,6 @@ export function buildHandoff(draft: HandoffDraft): HandoffBuild {
 	const sandboxPaths = [
 		...new Set((draft.sandboxPaths ?? []).map((p) => p.trim()).filter(Boolean)),
 	];
-	const links = (draft.links ?? [])
-		.map((link) => ({
-			url: link.url.trim(),
-			...(link.title?.trim() ? { title: link.title.trim() } : {}),
-		}))
-		.filter((link) => link.url);
 	let body: HandoffBody;
 	if (draft.issueId !== undefined && draft.issueId !== null) {
 		const issueId = draft.issueId.trim();
@@ -113,7 +106,6 @@ export function buildHandoff(draft: HandoffDraft): HandoffBuild {
 	if (fileIds.length) body.fileIds = fileIds;
 	if (snippets.length) body.snippets = snippets;
 	if (sandboxPaths.length) body.sandboxPaths = sandboxPaths;
-	if (links.length) body.links = links;
 	return { ok: true, body };
 }
 

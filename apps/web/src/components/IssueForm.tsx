@@ -546,10 +546,8 @@ export function IssueForm({
 
 export type HandoffMaterial = {
 	files?: { id: string; name: string }[];
-	fileIds?: string[];
 	sandboxPaths?: string[];
 	snippets?: HandoffSnippet[];
-	links?: { url: string; title?: string }[];
 	/** Private material copied from a personal Conversation. */
 	private?: boolean;
 };
@@ -622,13 +620,7 @@ export function HandoffDialog({
 			setBody("");
 			setAgentIds([]);
 			setInstruction("");
-			const chosen = material?.files
-				? material.files
-				: (material?.fileIds ?? []).map((id) => ({ id, name: id }));
-			const allowed = material?.fileIds ? new Set(material.fileIds) : undefined;
-			setFiles(
-				allowed ? chosen.filter((file) => allowed.has(file.id)) : chosen,
-			);
+			setFiles(material?.files ?? []);
 			setSandboxPaths(material?.sandboxPaths ?? []);
 			setSnippets(
 				(material?.snippets ?? []).map((snippet) => ({ ...snippet })),
@@ -683,7 +675,6 @@ export function HandoffDialog({
 			fileIds: files.map((file) => file.id),
 			sandboxPaths,
 			snippets,
-			links: material?.links,
 		});
 		if (!built.ok) {
 			setError(
