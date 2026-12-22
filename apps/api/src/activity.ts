@@ -1,3 +1,4 @@
+import type { ConversationError } from "@orqestra/conversations";
 import { listActivity, WorkspaceError } from "@orqestra/workspaces";
 import { Elysia } from "elysia";
 import { z } from "zod";
@@ -13,10 +14,25 @@ export function workspaceErrorStatus(error: WorkspaceError): number {
 	if (
 		error.code === "archived" ||
 		error.code === "deleting" ||
-		error.code === "sponsor_has_agents"
+		error.code === "sponsor_has_agents" ||
+		error.code === "active_work" ||
+		error.code === "issue_closed"
 	)
 		return 409;
 	// everything else the API can answer is a refused input: a malformed value, a viewer's write or an archived Workspace
+	return 422;
+}
+
+/** Maps a Conversation error onto the api's `{ errors: { field: { code } } }` body. */
+export function conversationErrorStatus(error: ConversationError): number {
+	if (error.code === "not_found") return 404;
+	if (error.code === "forbidden") return 403;
+	if (
+		error.code === "archived" ||
+		error.code === "active_work" ||
+		error.code === "issue_closed"
+	)
+		return 409;
 	return 422;
 }
 

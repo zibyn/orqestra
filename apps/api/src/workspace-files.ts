@@ -2,7 +2,7 @@ import { ConversationError, type Conversations } from "@orqestra/conversations";
 import { requireMember, WorkspaceError } from "@orqestra/workspaces";
 import { Elysia } from "elysia";
 import { z } from "zod";
-import { workspaceErrorStatus } from "./activity.ts";
+import { conversationErrorStatus, workspaceErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 
@@ -22,16 +22,9 @@ export const workspaceFileRoutes = (
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
 			if (error instanceof ConversationError)
-				return status(
-					error.code === "not_found"
-						? 404
-						: error.code === "forbidden"
-							? 403
-							: error.code === "archived"
-								? 409
-								: 422,
-					{ errors: { [error.field]: { code: error.code } } },
-				);
+				return status(conversationErrorStatus(error), {
+					errors: { [error.field]: { code: error.code } },
+				});
 			if (!(error instanceof WorkspaceError)) return;
 			return status(workspaceErrorStatus(error), {
 				errors: { [error.field]: { code: error.code } },

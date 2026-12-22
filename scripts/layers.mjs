@@ -31,10 +31,13 @@ const DIRS = ["apps", "packages", "services"];
 const INTEGRATIONS = "@orqestra/integrations";
 // assembly only: their tables are read and written by the capability packages, so their runtime code needs no drizzle-orm
 const APPS = ["@orqestra/api", "@orqestra/worker"];
+// direct database access in an app's runtime source: raw SQL or a table query through `db`
+const APP_DB_ACCESS = /\$client\b|\bdb\s*\./;
 
 /**
  * deps: { [package]: workspace dependencies }, webImports: @orqestra specifiers imported by web,
- * apps: { [app]: { dependencies: its runtime dependencies, imports: specifiers its non-test source imports } },
+ * apps: { [app]: { dependencies: its runtime dependencies, imports: specifiers its non-test source imports,
+ *   sources: its non-test source files } },
  * imports: { [package]: @orqestra specifiers its source imports }
  */
 function violations(deps, webImports, apps = {}, imports = {}) {
@@ -66,12 +69,15 @@ function violations(deps, webImports, apps = {}, imports = {}) {
 				found.push(`${pkg} is a standalone service and may import no @orqestra package, not ${s}`);
 			else if (s.startsWith(`${INTEGRATIONS}/`) && s.split("/").length > 3)
 				found.push(`${pkg} may import ${INTEGRATIONS} only through its entries, not ${s}`);
-	for (const [app, { dependencies, imports }] of Object.entries(apps)) {
+	for (const [app, { dependencies, imports, sources = [] }] of Object.entries(apps)) {
 		if (dependencies.includes("drizzle-orm"))
 			found.push(`${app} may list drizzle-orm only in devDependencies, for its tests`);
 		for (const s of imports)
 			if (s === "drizzle-orm" || s.startsWith("drizzle-orm/"))
 				found.push(`${app}'s runtime source may not import ${s}: a capability package reads and writes its tables`);
+		for (const { path, source } of sources)
+			if (APP_DB_ACCESS.test(source))
+				found.push(`${app}'s runtime source (${path}) may not use db.$client or read tables through db: a capability package reads and writes its tables`);
 	}
 	return found;
 }
@@ -83,7 +89,11 @@ function selfCheck() {
 		"@orqestra/api": ["@orqestra/conversations", "@orqestra/db"],
 	};
 	const okApp = {
-		"@orqestra/worker": { dependencies: ["@orqestra/db"], imports: ["@orqestra/db", "bullmq"] },
+		"@orqestra/worker": {
+			dependencies: ["@orqestra/db"],
+			imports: ["@orqestra/db", "bullmq"],
+			sources: [{ path: "src/index.ts", source: "const config = createCapabilities(db, store);" }],
+		},
 	};
 	const okImports = {
 		"@orqestra/tools": [INTEGRATIONS, `${INTEGRATIONS}/orrery`, `${INTEGRATIONS}/testing`, `${INTEGRATIONS}/sources`],
@@ -114,6 +124,38 @@ function selfCheck() {
 		appImportsDrizzle: [{}, [], { "@orqestra/worker": { dependencies: [], imports: ["drizzle-orm"] } }],
 		appImportsDrizzleEntry: [{}, [], { "@orqestra/api": { dependencies: [], imports: ["drizzle-orm/pg-core"] } }],
 		appDependsOnDrizzle: [{}, [], { "@orqestra/worker": { dependencies: ["drizzle-orm"], imports: [] } }],
+		appUsesClient: [
+			{},
+			[],
+			{
+				"@orqestra/api": {
+					dependencies: [],
+					imports: [],
+					sources: [
+						{
+							path: "src/inbox.ts",
+							source: "await db.$client.query('select 1')",
+						},
+					],
+				},
+			},
+		],
+		appReadsTable: [
+			{},
+			[],
+			{
+				"@orqestra/worker": {
+					dependencies: [],
+					imports: [],
+					sources: [
+						{
+							path: "src/index.ts",
+							source: "await db.select().from(issue)",
+						},
+					],
+				},
+			},
+		],
 	};
 	const badImports = {
 		intoAdapterDir: { "@orqestra/tools": [`${INTEGRATIONS}/orrery/client.ts`] },
@@ -172,33 +214,47 @@ function workspace(root) {
 	return deps;
 }
 
-/** The bare specifiers imported under `dir`, skipping files `skip` matches. */
-function importsIn(dir, skip = /^$/) {
+/** The source files under `dir`, skipping files `skip` matches, with paths relative to `base`. */
+function sourcesIn(dir, skip = /^$/, base = dir) {
 	const found = [];
 	for (const e of readdirSync(dir, { withFileTypes: true })) {
 		if (e.name === "node_modules" || e.name.startsWith(".")) continue;
 		const path = join(dir, e.name);
-		if (e.isDirectory()) found.push(...importsIn(path, skip));
+		if (e.isDirectory()) found.push(...sourcesIn(path, skip, base));
 		else if (/\.[cm]?[jt]sx?$/.test(e.name) && !skip.test(e.name))
-			for (const m of readFileSync(path, "utf8").matchAll(
-				/(?:from|import)\s*\(?\s*["']([^."'/][^"']*)["']/g,
-			))
-				found.push(m[1]);
+			found.push({
+				path: path.slice(base.length + 1),
+				source: readFileSync(path, "utf8"),
+			});
 	}
 	return found;
 }
 
-// what each app's runtime loads: test files and the test-only env setup excluded
-const TEST_FILE = /\.test\.[cm]?[jt]sx?$|^test-env\.ts$/;
+/** The bare specifiers imported under `dir`, skipping files `skip` matches. */
+function importsIn(dir, skip = /^$/) {
+	const found = [];
+	for (const { source } of sourcesIn(dir, skip))
+		for (const m of source.matchAll(
+			/(?:from|import)\s*\(?\s*["']([^."'/][^"']*)["']/g,
+		))
+			found.push(m[1]);
+	return found;
+}
+
+// what each app's runtime loads: test files and the test-only env and agent helpers excluded
+const TEST_FILE = /\.test\.[cm]?[jt]sx?$|^test-(?:env|agent)\.ts$/;
 function apps(root) {
 	const found = {};
 	for (const name of readdirSync(join(root, "apps"))) {
 		const p = JSON.parse(readFileSync(join(root, "apps", name, "package.json"), "utf8"));
-		if (APPS.includes(p.name))
+		if (APPS.includes(p.name)) {
+			const src = join(root, "apps", name, "src");
 			found[p.name] = {
 				dependencies: Object.keys({ ...p.dependencies, ...p.peerDependencies }),
-				imports: importsIn(join(root, "apps", name, "src"), TEST_FILE),
+				imports: importsIn(src, TEST_FILE),
+				sources: sourcesIn(src, TEST_FILE),
 			};
+		}
 	}
 	return found;
 }
