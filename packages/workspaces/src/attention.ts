@@ -774,45 +774,70 @@ export async function listWork(
 	const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_LIMIT);
 	const cursor = decodeCursor(query.cursor);
 
-	const visible = sql`(
-		w.state <> 'deleting'
-		and exists (
-			select 1 from workspace_member wm
-			where wm.workspace_id = w.id and wm.actor_kind = 'user' and wm.actor_id = ${userId}
-		)
-	)`;
-	const related = (agentId: SQL, conversationId: SQL | null): SQL => sql`(
-		(i.created_by_kind = 'user' and i.created_by_id = ${userId})
-		or exists (
-			select 1 from issue_participant ip
-			where ip.issue_id = i.id and ip.actor_kind = 'user' and ip.actor_id = ${userId}
-		)
-		or (${agentId} is not null and exists (
-			select 1 from workspace_member am
-			where am.workspace_id = i.workspace_id and am.actor_kind = 'agent'
-				and am.actor_id = ${agentId} and am.sponsor_user_id = ${userId}
-		))
-		${
-			conversationId
-				? sql`or exists (
-			select 1 from attention ax
-			where ax.user_id = ${userId} and ax.workspace_id = i.workspace_id
-				and ax.conversation_id = ${conversationId}
-		)`
-				: sql``
-		}
-	)`;
-	const relatedWhere = (agentId: SQL, conversationId: SQL | null) =>
-		scope === "mine" ? sql`and ${related(agentId, conversationId)}` : sql``;
-	const scopeWhere =
-		scope === "workspace"
-			? sql`and w.id = ${query.workspaceId}`
-			: query.workspaceId
-				? sql`and w.id = ${query.workspaceId}`
-				: sql``;
-
 	const rows = await db.execute<RawWorkRow>(sql`
-		with items as (
+		with visible_workspaces as (
+			select w.id as workspace_id
+			from workspace w
+			where w.state <> 'deleting'
+				and exists (
+					select 1 from workspace_member wm
+					where wm.workspace_id = w.id
+						and wm.actor_kind = 'user' and wm.actor_id = ${userId}
+				)
+		),
+		issue_scope as (
+			select
+				i.id as issue_id,
+				i.workspace_id,
+				(
+					(i.created_by_kind = 'user' and i.created_by_id = ${userId})
+					or exists (
+						select 1 from issue_participant ip
+						where ip.issue_id = i.id and ip.actor_kind = 'user' and ip.actor_id = ${userId}
+					)
+				) as directly_related,
+				exists (
+					select 1 from workspace_member am
+					where am.workspace_id = i.workspace_id
+						and am.actor_kind = 'agent' and am.sponsor_user_id = ${userId}
+						and (
+							exists (
+								select 1 from issue_participant ipa
+								where ipa.issue_id = i.id and ipa.actor_kind = 'agent' and ipa.actor_id = am.actor_id
+							)
+							or exists (
+								select 1 from conversation ca
+								where ca.issue_id = i.id and ca.workspace_id = i.workspace_id
+									and ca.parent_id is null and ca.agent_id = am.actor_id
+									and ca.purpose = 'issue_execution' and ca.revoked_at is null
+							)
+						)
+				) as agent_related,
+				exists (
+					select 1 from attention ax
+					where ax.user_id = ${userId} and ax.workspace_id = i.workspace_id
+						and (
+							(ax.subject_kind = 'issue' and ax.subject_id = i.id::text)
+							or exists (
+								select 1 from conversation ac
+								where ac.id = ax.conversation_id and ac.issue_id = i.id
+									and ac.workspace_id = i.workspace_id
+							)
+						)
+				) as issue_attention_related
+			from issue i
+		),
+		sponsored_agents as (
+			select am.workspace_id, am.actor_id as agent_id
+			from workspace_member am
+			where am.actor_kind = 'agent' and am.sponsor_user_id = ${userId}
+		),
+		attention_conversations as (
+			select distinct a.workspace_id, a.conversation_id
+			from attention a
+			where a.user_id = ${userId} and a.conversation_id is not null and a.workspace_id is not null
+		),
+		items as (
 			select
 				'question'::text as kind,
 				q.id as source_id,
@@ -861,9 +886,7 @@ export async function listWork(
 				order by a.created_at desc
 				limit 1
 			) att on true
-			where q.status = 'pending' and ${visible}
-				${relatedWhere(sql`q.agent_id`, sql`q.conversation_id`)}
-				${scopeWhere}
+			where q.status = 'pending'
 
 			union all
 
@@ -913,9 +936,6 @@ export async function listWork(
 			) att on true
 			where c.purpose = 'issue_execution' and c.parent_id is null
 				and c.revoked_at is null and c.status = 'failed'
-				and ${visible}
-				${relatedWhere(sql`c.agent_id`, sql`c.id`)}
-				${scopeWhere}
 
 			union all
 
@@ -967,9 +987,6 @@ export async function listWork(
 				order by a.created_at desc
 				limit 1
 			) att on true
-			where ${visible}
-				${relatedWhere(sql`d.agent_id`, sql`d.conversation_id`)}
-				${scopeWhere}
 
 			union all
 
@@ -1014,9 +1031,6 @@ export async function listWork(
 					select 1 from issue_question q
 					where q.conversation_id = c.id and q.status = 'pending'
 				)
-				and ${visible}
-				${relatedWhere(sql`c.agent_id`, sql`c.id`)}
-				${scopeWhere}
 
 			union all
 
@@ -1067,8 +1081,6 @@ export async function listWork(
 			where a.user_id = ${userId}
 				and a.reason in ('mention', 'reply', 'assigned')
 				and a.workspace_id is not null
-				and ${visible}
-				${scopeWhere}
 
 			union all
 
@@ -1111,66 +1123,71 @@ export async function listWork(
 			join workspace w on w.id = i.workspace_id
 			left join "user" cu on i.created_by_kind = 'user' and cu.id = i.created_by_id
 			left join agent cag on i.created_by_kind = 'agent' and cag.id = i.created_by_id
-			where i.status = 'open' and ${visible}
+			where i.status = 'open'
 				and not exists (
 					select 1 from conversation c
 					where c.issue_id = i.id and c.workspace_id = i.workspace_id
 						and c.purpose = 'issue_execution' and c.parent_id is null
 						and c.revoked_at is null
 				)
-				and (
-					(i.created_by_kind = 'user' and i.created_by_id = ${userId})
-					or exists (
-						select 1 from issue_participant ip
-						where ip.issue_id = i.id and ip.actor_kind = 'user' and ip.actor_id = ${userId}
-					)
-					or exists (
-						select 1 from workspace_member am
-						where am.workspace_id = i.workspace_id and am.actor_kind = 'agent'
-							and am.sponsor_user_id = ${userId}
-							and (
-								exists (
-									select 1 from issue_participant ipa
-									where ipa.issue_id = i.id and ipa.actor_kind = 'agent' and ipa.actor_id = am.actor_id
-								)
-								or exists (
-									select 1 from conversation ca
-									where ca.issue_id = i.id and ca.workspace_id = i.workspace_id
-										and ca.parent_id is null and ca.agent_id = am.actor_id
-								)
-							)
-					)
-				)
-				${scopeWhere}
+
 		)
-		select *, to_char(sort_at, 'YYYY-MM-DD HH24:MI:SS.US') as cursor_at
+		select items.*, to_char(items.sort_at, 'YYYY-MM-DD HH24:MI:SS.US') as cursor_at
 		from items
+		join visible_workspaces vw on vw.workspace_id = items.workspace_id
+		left join issue_scope scope on scope.issue_id = items.issue_id
 		where true
 			${
+				scope === "mine"
+					? sql`and (
+						items.kind in ('mention', 'reply', 'assigned')
+						or scope.directly_related
+						or (
+							items.kind = 'draft'
+							and (scope.agent_related or scope.issue_attention_related)
+						)
+						or (
+							items.kind <> 'draft'
+							and (
+								exists (
+									select 1 from sponsored_agents sa
+									where sa.workspace_id = items.workspace_id and sa.agent_id = items.agent_id
+								)
+								or exists (
+									select 1 from attention_conversations ac
+									where ac.workspace_id = items.workspace_id
+										and ac.conversation_id = items.conversation_id
+								)
+							)
+						)
+					)`
+					: sql``
+			}
+			${
 				query.category === "needs_me"
-					? sql`and needs_me`
+					? sql`and items.needs_me`
 					: query.category === "in_progress"
-						? sql`and in_progress`
+						? sql`and items.in_progress`
 						: query.category === "delivery"
-							? sql`and delivery`
+							? sql`and items.delivery`
 							: sql``
 			}
 			${workKindFilter(query.kind, query.reason)}
-			${query.workspaceId ? sql`and workspace_id = ${query.workspaceId}` : sql``}
+			${query.workspaceId ? sql`and items.workspace_id = ${query.workspaceId}` : sql``}
 			${
 				query.unread === true
-					? sql`and attention_id is not null and read_at is null`
+					? sql`and items.attention_id is not null and items.read_at is null`
 					: query.unread === false
-						? sql`and attention_id is not null and read_at is not null`
+						? sql`and items.attention_id is not null and items.read_at is not null`
 						: sql``
 			}
-			${query.group === "priority" ? sql`and needs_me` : query.group === "other" ? sql`and not needs_me` : sql``}
+			${query.group === "priority" ? sql`and items.needs_me` : query.group === "other" ? sql`and not items.needs_me` : sql``}
 			${
 				cursor
-					? sql`and (sort_at, source_id) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`
+					? sql`and (items.sort_at, items.source_id) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`
 					: sql``
 			}
-		order by sort_at desc, source_id desc
+		order by items.sort_at desc, items.source_id desc
 		limit ${limit + 1}
 	`);
 	const page = rows.rows.slice(0, limit);

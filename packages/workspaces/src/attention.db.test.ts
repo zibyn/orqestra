@@ -1253,4 +1253,51 @@ describe.skipIf(!url)("Workspace Work aggregation (Postgres)", () => {
 		}
 		expect(seen).toEqual([...ids].reverse());
 	});
+
+	it("validates reason and relates draft Issues through consistent rules", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addUser("ada", "ada@x.io");
+		await addUserMember("owner", workspaceId, {
+			email: "ada@x.io",
+			role: "editor",
+		});
+		await addAgent("helper", "Helper");
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		const revoked = await createIssue("user", "owner", workspaceId, {
+			title: "Revoked draft",
+		});
+		await executionRoot(workspaceId, revoked.id, "helper", "owner", {
+			revokedAt: new Date(),
+		});
+		const participant = await createIssue("user", "owner", workspaceId, {
+			title: "Agent participant draft",
+			participantIds: [{ actorKind: "agent", actorId: "helper" }],
+		});
+		const withAttention = await createIssue("user", "owner", workspaceId, {
+			title: "Attention draft",
+		});
+		await recordAttention("ada", {
+			workspaceId,
+			reason: "assigned",
+			subjectKind: "issue",
+			subjectId: withAttention.id,
+			actorKind: "user",
+			actorId: "owner",
+		});
+		const drafts = (await listWork("ada")).items
+			.filter((item) => item.kind === "draft")
+			.map((item) => item.issueId);
+		expect(drafts).toEqual(
+			expect.arrayContaining([participant.id, withAttention.id]),
+		);
+		expect(drafts).not.toContain(revoked.id);
+		await expect(listWork("ada", { reason: "nope" })).rejects.toMatchObject({
+			field: "reason",
+			code: "invalid",
+		});
+	});
 });
