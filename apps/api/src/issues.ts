@@ -10,14 +10,12 @@ import {
 	addLink,
 	addParticipant,
 	createIssue,
-	deleteIssue,
 	getIssue,
 	ISSUE_STATUSES,
 	listIssues,
 	listLinks,
 	removeLink,
 	removeParticipant,
-	requireIssueDeletion,
 	updateIssue,
 	WorkspaceError,
 } from "@orqestra/workspaces";
@@ -72,8 +70,8 @@ const linkInput = handoffLinkInput;
 const handoffBody = handoffInputSchema;
 
 /**
- * The Issue detail after Conversations settles lapsed execution authority through its own revocation path:
- * each invalid root's Run, Timer, Background Call and Subagents stop before the hidden root is left out.
+ * The Issue detail after Conversations settles lapsed execution authority explicitly: each invalid root's Run,
+ * Timer, Background Call and Subagents stop before the hidden root is left out.
  */
 async function issueDetail(
 	conversations: Conversations,
@@ -81,9 +79,12 @@ async function issueDetail(
 	workspaceId: string,
 	issueId: string,
 ) {
-	await conversations.listIssueComments("user", userId, workspaceId, issueId, {
-		limit: 1,
-	});
+	await conversations.settleIssueExecutions(
+		"user",
+		userId,
+		workspaceId,
+		issueId,
+	);
 	return getIssue("user", userId, workspaceId, issueId);
 }
 
@@ -146,13 +147,13 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		)
 		.delete(
 			"/workspaces/:id/issues/:issueId",
-			async ({ user, params }) => {
-				// check permission before stopping work, so a refused delete changes nothing; then let
-				// Conversations stop its Runs, Timers, Background Calls and Subagents before the rows go
-				await requireIssueDeletion("user", user.id, params.id, params.issueId);
-				await conversations.stopIssueWork(params.id, params.issueId);
-				return deleteIssue("user", user.id, params.id, params.issueId);
-			},
+			({ user, params }) =>
+				conversations.deleteIssueWithWork(
+					"user",
+					user.id,
+					params.id,
+					params.issueId,
+				),
 			{ params: issueParams },
 		)
 		.post(

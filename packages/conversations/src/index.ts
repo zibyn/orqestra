@@ -62,6 +62,7 @@ import { mcpServerOf, mcpToolRef, type ToolRef } from "@orqestra/tools/shared";
 import {
 	addParticipantIn,
 	createIssueIn,
+	deleteIssue,
 	finishPurge,
 	getWorkspace,
 	getWorkspaceAgentConfig,
@@ -69,6 +70,7 @@ import {
 	lockIssue,
 	recordMentionAttention,
 	recordReplyAttention,
+	requireIssueDeletion,
 	requireMember,
 	requireWriter,
 	WorkspaceError,
@@ -936,6 +938,32 @@ export function createConversations({
 		const rows = await activeIssueExecutions(workspaceId, issueId);
 		for (const row of rows) await stopConversation(row);
 		return rows.length;
+	}
+
+	/**
+	 * Deletes an Issue after checking permission first, so a refused delete changes nothing: stops its active
+	 * execution roots, then deletes the Issue.
+	 */
+	async function deleteIssueWithWork(
+		actorKind: WorkspaceMemberKind,
+		actorId: string,
+		workspaceId: string,
+		issueId: string,
+	) {
+		await requireIssueDeletion(actorKind, actorId, workspaceId, issueId);
+		await stopIssueWork(workspaceId, issueId);
+		await deleteIssue(actorKind, actorId, workspaceId, issueId);
+	}
+
+	/** Settles lapsed Issue execution authority for a Member: revokes invalid roots and stops their work. */
+	async function settleIssueExecutions(
+		actorKind: WorkspaceMemberKind,
+		actorId: string,
+		workspaceId: string,
+		issueId: string,
+	) {
+		await requireMember(actorKind, actorId, workspaceId);
+		return revokeInvalidExecutions(workspaceId, issueId);
 	}
 
 	/** Stops every active execution root of an Issue at a Writer's request. */
@@ -3803,6 +3831,8 @@ export function createConversations({
 		stopIssueExecution,
 		stopIssueExecutions,
 		stopIssueWork,
+		deleteIssueWithWork,
+		settleIssueExecutions,
 
 		async get(userId: string, id: string) {
 			// one statement, so one snapshot: a write across tables shows whole or not at all, such as a Background Call's end and its Notification

@@ -37,7 +37,7 @@ import { testMemoryService } from "@orqestra/memory/testing";
 import { zip } from "@orqestra/skills/test-zip";
 import { otelTelemetry, tracing } from "../tracing.ts";
 import { runAgent, titlesSettled } from "./index.ts";
-import type { IssueAssignments } from "./issue.ts";
+import type { IssueCollaboration } from "./issue.ts";
 import { memoryMessage, toLlm } from "./memory.ts";
 import { openToolbox } from "./toolbox.ts";
 
@@ -2793,12 +2793,13 @@ describe("runAgent in a Workspace", () => {
 		const unused = async (): Promise<never> => {
 			throw new Error("a Subagent reaches no Issue Tool");
 		};
-		const threads = {
+		const issueOps: IssueCollaboration = {
 			listIssueAgentRecipients: unused,
 			sendIssueAgentMessage: unused,
-		} as unknown as IssueAssignments;
+			deleteIssueWithWork: unused,
+		};
 
-		await runAgent(m.run, { ...deps(), threads });
+		await runAgent(m.run, { ...deps(), issueOps });
 
 		const offered = JSON.stringify(
 			(context?.messages[0] as { toolsAdded?: unknown } | undefined)

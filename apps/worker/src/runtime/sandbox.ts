@@ -66,11 +66,12 @@ const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
  * Conversation keeps the Workspace root and `/workspace/subagents/`.
  */
 export const workdir = (
-	run: Pick<RunHandle, "isSubagent" | "conversationId" | "issue"> & {
-		rootConversationId?: string | null;
-	},
+	run: Pick<
+		RunHandle,
+		"isSubagent" | "conversationId" | "rootConversationId" | "issue"
+	>,
 ) => {
-	const root = run.rootConversationId ?? run.conversationId;
+	const root = run.rootConversationId;
 	return run.issue
 		? run.isSubagent
 			? `/workspace/issues/${run.issue.number}/agents/${root}/subagents/${run.conversationId}`

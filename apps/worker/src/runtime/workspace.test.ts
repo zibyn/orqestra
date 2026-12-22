@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { workdir } from "./sandbox.ts";
 import { workspacePrompt } from "./workspace.ts";
 
 describe("workspacePrompt", () => {
@@ -29,17 +30,58 @@ describe("workspacePrompt", () => {
 
 	it("tells the Agent that /workspace is the Workspace's shared persistent Sandbox and its Issue working directory", () => {
 		const prompt = workspacePrompt("Paper", "Goal.", {
-			workdir: "/workspace/issues/3/agents/root/agents/root",
+			workdir: "/workspace/issues/3/agents/root",
 		});
 		expect(prompt).toContain("/workspace");
 		expect(prompt).toContain("shared persistent Sandbox");
 		expect(prompt).toContain("other Members and Runs");
-		expect(prompt).toContain("/workspace/issues/3/agents/root");
 		expect(prompt).toContain(
-			"Issue working directory is /workspace/issues/3/agents/root",
+			"Issue working directory is /workspace/issues/3/agents/root;",
 		);
 		expect(prompt).toContain("Commit and push");
 		expect(prompt).toContain("attach");
+	});
+
+	it("builds the full workdir from the root conversation, for a root and its Subagent", () => {
+		const issue = {
+			id: "issue-1",
+			number: 3,
+			title: "Issue",
+			status: "open" as const,
+			participants: [],
+			links: [],
+			activity: [],
+		};
+		expect(
+			workdir({
+				isSubagent: false,
+				conversationId: "root",
+				rootConversationId: "root",
+				issue,
+			}),
+		).toBe("/workspace/issues/3/agents/root");
+		expect(
+			workdir({
+				isSubagent: true,
+				conversationId: "child",
+				rootConversationId: "root",
+				issue,
+			}),
+		).toBe("/workspace/issues/3/agents/root/subagents/child");
+		expect(
+			workdir({
+				isSubagent: true,
+				conversationId: "child",
+				rootConversationId: "root",
+			}),
+		).toBe("/workspace/subagents/child");
+		expect(
+			workdir({
+				isSubagent: false,
+				conversationId: "root",
+				rootConversationId: "root",
+			}),
+		).toBe("/workspace");
 	});
 
 	it("describes each runMode as guidance and omits an empty guidance", () => {
