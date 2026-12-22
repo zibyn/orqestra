@@ -109,7 +109,11 @@ describe.skipIf(!url)("Issue material sharing (Postgres)", () => {
 		});
 		const [personal] = await db
 			.insert(schema.conversation)
-			.values({ userId: "ada", actorId: "ada" })
+			.values({
+				userId: "ada",
+				actorId: "ada",
+				title: "Ada private notes",
+			})
 			.returning({ id: schema.conversation.id });
 		const [source] = await db
 			.insert(schema.message)
@@ -192,6 +196,12 @@ describe.skipIf(!url)("Issue material sharing (Postgres)", () => {
 			);
 		expect(copies).toHaveLength(1);
 		expect(copies[0].id).not.toBe(fileId);
+		const listed = await conversations.listFiles("owner", { workspaceId });
+		expect(listed?.files).toEqual([
+			expect.objectContaining({ name: "notes.txt", conversation: null }),
+		]);
+		expect(JSON.stringify(listed)).not.toContain(personal.id);
+		expect(JSON.stringify(listed)).not.toContain("Ada private notes");
 		const opened = await conversations.openFile(
 			"owner",
 			page.conversationId as string,
@@ -222,6 +232,112 @@ describe.skipIf(!url)("Issue material sharing (Postgres)", () => {
 				.where(eq(schema.libraryFile.workspaceId, workspaceId)),
 		).toHaveLength(1);
 		expect(runs).toBe(0);
+	}, 20_000);
+
+	it("replays a committed share when its source material is gone", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Replay target",
+		});
+		const [personal] = await db
+			.insert(schema.conversation)
+			.values({ userId: "ada", actorId: "ada" })
+			.returning({ id: schema.conversation.id });
+		const [source] = await db
+			.insert(schema.message)
+			.values({
+				conversationId: personal.id,
+				authorKind: "user",
+				authorId: "ada",
+				message: { role: "user", content: "KEEP this snippet." },
+				model: "plain/x",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+		const input = {
+			submissionId: "share-replay-gone",
+			issueId: issue.id,
+			snippets: [
+				{
+					conversationId: personal.id,
+					messageId: source.id,
+					text: "KEEP this snippet.",
+				},
+			],
+		};
+		const first = await conversations.shareIssueMaterial(
+			"ada",
+			workspaceId,
+			input,
+		);
+		await db
+			.delete(schema.conversation)
+			.where(eq(schema.conversation.id, personal.id));
+
+		const retried = await conversations.shareIssueMaterial(
+			"ada",
+			workspaceId,
+			input,
+		);
+		expect(retried).toEqual(first);
+		expect(
+			(
+				await conversations.listIssueComments(
+					"user",
+					"owner",
+					workspaceId,
+					issue.id,
+				)
+			).comments,
+		).toHaveLength(1);
+	}, 20_000);
+
+	it("turns two concurrent submissions with one submission id into one comment and one copy", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Concurrent share",
+		});
+		const fileId = crypto.randomUUID();
+		const key = `files/${fileId}`;
+		await storage.store.put(key, new Blob(["ada file"]).stream());
+		await db.insert(schema.libraryFile).values({
+			id: fileId,
+			userId: "ada",
+			workspaceId: null,
+			name: "concurrent.txt",
+			size: 8,
+			key,
+			origin: "upload",
+			scope: "library",
+		});
+		const input = {
+			submissionId: "share-concurrent",
+			issueId: issue.id,
+			fileIds: [fileId],
+			links: [{ url: "https://example.com/concurrent", title: "Concurrent" }],
+		};
+
+		const [first, second] = await Promise.all([
+			conversations.shareIssueMaterial("ada", workspaceId, input),
+			conversations.shareIssueMaterial("ada", workspaceId, input),
+		]);
+		expect(second).toEqual(first);
+		expect(
+			(
+				await conversations.listIssueComments(
+					"user",
+					"owner",
+					workspaceId,
+					issue.id,
+				)
+			).comments,
+		).toHaveLength(1);
+		expect(
+			await db
+				.select()
+				.from(schema.libraryFile)
+				.where(eq(schema.libraryFile.workspaceId, workspaceId)),
+		).toHaveLength(1);
 	}, 20_000);
 
 	it("references only existing restricted Sandbox files and refuses paths outside the Workspace", async () => {

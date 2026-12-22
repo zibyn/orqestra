@@ -2676,7 +2676,7 @@ export function createConversations({
 							key,
 							origin: file.origin,
 							scope: "library",
-							sourceConversationId: file.sourceConversationId,
+							sourceConversationId: null,
 						});
 						targetFileId = newId;
 					}
@@ -3003,6 +3003,18 @@ export function createConversations({
 				"submissionId",
 				"too_long",
 			);
+		const [existing] = await db
+			.select({ result: issueShare.result })
+			.from(issueShare)
+			.where(
+				and(
+					eq(issueShare.workspaceId, workspaceId),
+					eq(issueShare.actorKind, "user"),
+					eq(issueShare.actorId, userId),
+					eq(issueShare.submissionId, submissionId),
+				),
+			);
+		if (existing) return existing.result;
 		if (input.issueId && input.issue)
 			throw new ConversationError(
 				"Choose an existing Issue or a new one, not both",
@@ -3300,7 +3312,7 @@ export function createConversations({
 							key,
 							origin: file.origin,
 							scope: "library",
-							sourceConversationId: file.sourceConversationId,
+							sourceConversationId: null,
 						});
 						targetFileId = newId;
 					}

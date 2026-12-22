@@ -1192,12 +1192,19 @@ describe.skipIf(!url)(
 					| undefined;
 				if (!details) throw new Error("The created Issue has no id");
 				const issueId = details.issueId;
+				const createdView = await workspaces.getIssue(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
 				const updated = await useTools(threadId, [
 					[
 						"issue_update",
 						{
 							issueId,
 							body: "Done page.",
+							bodyVersion: createdView.issue.bodyVersion,
 						},
 					],
 				]);

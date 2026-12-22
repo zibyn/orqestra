@@ -97,6 +97,13 @@ const stream = (...chunks: string[]) =>
 			c.close();
 		},
 	});
+const rawStream = (...chunks: Uint8Array[]) =>
+	new ReadableStream<Uint8Array>({
+		start(c) {
+			for (const chunk of chunks) c.enqueue(chunk);
+			c.close();
+		},
+	});
 
 const user = (content: string) => ({
 	role: "user" as const,
@@ -523,6 +530,96 @@ describeDb("Workspace Runs (Postgres)", () => {
 		await expect(
 			open.execute("call", { name: "pending.txt" } as never),
 		).rejects.toThrow();
+	});
+
+	it("previews UTF-8 Issue Attachments up to 100,000 bytes and reports binary ones", async () => {
+		const context = await workspace();
+		const sharedId = await conversations.ensureIssueConversation(
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+		);
+		const longText = "a".repeat(100_000);
+		await conversations.upload(
+			"owner",
+			sharedId,
+			"long.txt",
+			stream(`${longText}AFTER_LIMIT`),
+		);
+		await conversations.upload(
+			"owner",
+			sharedId,
+			"nul.bin",
+			rawStream(new Uint8Array([0x68, 0x69, 0x00, 0x21])),
+		);
+		await conversations.upload(
+			"owner",
+			sharedId,
+			"invalid.bin",
+			rawStream(new Uint8Array([0xff, 0xfe, 0xfd])),
+		);
+		await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{
+				text: "files",
+				attachments: ["long.txt", "nul.bin", "invalid.bin"],
+			},
+		);
+		const tools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "editor",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const open = tools.find((tool) => tool.name === "issue_attachment");
+		if (!open) throw new Error("The issue_attachment Tool is missing");
+
+		const truncated = await open.execute("call", {
+			name: "long.txt",
+		} as never);
+		const truncatedText = (truncated.content as { text: string }[])[0].text;
+		expect(truncatedText).toBe(
+			`${longText}\n\n[truncated after 100,000 bytes]`,
+		);
+		expect(truncatedText).not.toContain("AFTER_LIMIT");
+		const longPreview = await conversations.readIssueAttachment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			"long.txt",
+		);
+		expect(longPreview).toMatchObject({
+			name: "long.txt",
+			text: longText,
+			truncated: true,
+		});
+
+		for (const [name, size] of [
+			["nul.bin", 4],
+			["invalid.bin", 3],
+		] as const) {
+			const binary = await open.execute("call", { name } as never);
+			expect((binary.content as { text: string }[])[0].text).toBe(
+				`The Attachment "${name}" (${size} bytes) is binary or not UTF-8 text and cannot be previewed.`,
+			);
+			const preview = await conversations.readIssueAttachment(
+				"user",
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+				name,
+			);
+			expect(preview).toMatchObject({ name, size, truncated: false });
+			expect(preview?.text).toBeUndefined();
+		}
 	});
 
 	it("opens a public Deliverable by id on the Issue and refuses another Issue's id", async () => {
