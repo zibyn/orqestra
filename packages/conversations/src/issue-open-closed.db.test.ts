@@ -208,6 +208,16 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 			field: "conversationId",
 			code: "not_executable",
 		});
+		// so is one into the shared comment root
+		await expect(
+			conversations.send("owner", {
+				conversationId: discussed.conversationId,
+				text: "not here",
+			}),
+		).rejects.toMatchObject({
+			field: "conversationId",
+			code: "not_executable",
+		});
 
 		const unchanged = await conversations.listIssueComments(
 			"user",
