@@ -152,6 +152,7 @@ import {
 } from "./runs.ts";
 import {
 	listWorkspaceFiles as listWorkspaceFilesOf,
+	MAX_WORKSPACE_FILE_BYTES,
 	readWorkspaceFile as readWorkspaceFileOf,
 	resolveWorkspaceFilePaths,
 } from "./sandbox.ts";
@@ -1166,6 +1167,93 @@ export function createConversations({
 			await reader.cancel().catch(() => {});
 		}
 		return new TextDecoder().decode(Buffer.concat(chunks));
+	}
+
+	/** An Attachment's UTF-8 text, capped at MAX_WORKSPACE_FILE_BYTES; `text` undefined when binary or absent. */
+	async function attachmentPreview(key: string) {
+		const object = await store.get(key);
+		if (!object) return undefined;
+		const reader = object.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let size = 0;
+		let truncated = false;
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				const room = MAX_WORKSPACE_FILE_BYTES - size;
+				if (value.byteLength > room) {
+					if (room > 0) chunks.push(value.subarray(0, room));
+					size += room;
+					truncated = true;
+					break;
+				}
+				chunks.push(value);
+				size += value.byteLength;
+			}
+		} finally {
+			await reader.cancel().catch(() => {});
+		}
+		if (chunks.some((chunk) => chunk.includes(0)))
+			return { text: undefined, truncated };
+		const decoder = new TextDecoder("utf-8", { fatal: true });
+		let text = "";
+		try {
+			for (const chunk of chunks)
+				text += decoder.decode(chunk, { stream: true });
+			if (!truncated) text += decoder.decode();
+		} catch {
+			return { text: undefined, truncated };
+		}
+		return { text, truncated };
+	}
+
+	/**
+	 * Opens one public Attachment of an Issue's shared comments as a Workspace Member: its UTF-8 text, capped.
+	 * Only an Attachment named by a public comment of the Issue is readable; execution internals, pending uploads,
+	 * other Conversations' files and non-Members' reads find nothing.
+	 */
+	async function readIssueAttachment(
+		actorKind: WorkspaceMemberKind,
+		actorId: string,
+		workspaceId: string,
+		issueId: string,
+		name: string,
+	): Promise<
+		| { name: string; size: number; text?: string; truncated: boolean }
+		| undefined
+	> {
+		await requireMember(actorKind, actorId, workspaceId);
+		const sharedId = await sharedCommentsId(db, workspaceId, issueId);
+		if (!sharedId) return undefined;
+		const [publicComment] = await db
+			.select({ id: message.id })
+			.from(message)
+			.where(
+				and(
+					eq(message.conversationId, sharedId),
+					isNotNull(message.authorKind),
+					sql`${message.message}->'attachments' @> ${JSON.stringify([{ name }])}::jsonb`,
+				),
+			)
+			.limit(1);
+		if (!publicComment) return undefined;
+		const [row] = await db
+			.select({
+				name: attachment.name,
+				size: libraryFile.size,
+				key: libraryFile.key,
+			})
+			.from(attachment)
+			.innerJoin(libraryFile, eq(libraryFile.id, attachment.fileId))
+			.where(
+				and(eq(attachment.conversationId, sharedId), eq(attachment.name, name)),
+			)
+			.limit(1);
+		if (!row) return undefined;
+		const preview = await attachmentPreview(row.key);
+		if (!preview) return undefined;
+		return { name: row.name, size: row.size, ...preview };
 	}
 
 	/**
@@ -3794,6 +3882,7 @@ export function createConversations({
 		detachAgent,
 		ensureIssueConversation,
 		listIssueComments,
+		readIssueAttachment,
 		sendIssueComment,
 		answerIssueQuestion,
 		reviewIssueDeliverable,

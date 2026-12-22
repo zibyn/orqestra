@@ -192,7 +192,16 @@ export type PublicIssueComment = {
 	replyToId: number | null;
 	sourceConversationId: string | null;
 	createdAt: Date;
+	attachments?: { name: string; path: string }[];
 	agentMessage?: AgentMessageMetadata | null;
+};
+
+/** The files a public comment was sent with. */
+const publicCommentAttachments = (value: unknown) => {
+	const attachments = (
+		value as { attachments?: { name: string; path: string }[] } | null
+	)?.attachments;
+	return Array.isArray(attachments) ? attachments : [];
 };
 
 /** One Run, as its handler sees it: what to reply to, and every way to save or show the reply. */
@@ -1161,6 +1170,7 @@ async function open(
 				replyToId: row.replyToId,
 				sourceConversationId: row.sourceConversationId,
 				createdAt: row.createdAt,
+				attachments: publicCommentAttachments(row.message),
 				agentMessage: agentMessageOf(row.message),
 			}));
 		}

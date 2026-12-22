@@ -2,6 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
 	arr,
 	bool,
+	int,
 	lit,
 	obj,
 	opt,
@@ -16,6 +17,7 @@ import {
 	addParticipant,
 	createIssue,
 	getIssue,
+	listMembers,
 	removeLink,
 	removeParticipant,
 	updateIssue,
@@ -28,7 +30,11 @@ const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 /** The Issue collaboration operations an Agent's Tools reach, as the Conversations service has it. */
 export type IssueCollaboration = Pick<
 	Conversations,
-	"listIssueAgentRecipients" | "sendIssueAgentMessage" | "deleteIssueWithWork"
+	| "listIssueComments"
+	| "readIssueAttachment"
+	| "listIssueAgentRecipients"
+	| "sendIssueAgentMessage"
+	| "deleteIssueWithWork"
 >;
 
 /** Which Agent acts, in which Workspace, with what role, and from which execution conversation. */
@@ -80,7 +86,139 @@ export function issueTools(
 			};
 		},
 	});
-	if (readOnly(role)) return [read];
+	const comments = tool({
+		name: "issue_comments",
+		label: "Read Issue comments",
+		description:
+			"Read the Issue's public comments one page at a time, newest first, with each author, reply relation, execution source, Attachments and Deliverable. The latest comments are already in your context; pass the `next` cursor from a page to read older comments. Never returns execution internals, pending uploads or attachments of other Conversations.",
+		parameters: obj({
+			issueId: opt(
+				str({
+					description: "The Issue's id; this conversation's Issue otherwise",
+				}),
+			),
+			cursor: opt(
+				str({
+					description:
+						"The `next` cursor from the previous page; omit for the latest comments",
+				}),
+			),
+			limit: opt(
+				int({
+					minimum: 1,
+					maximum: 100,
+					description: "Comments per page, 20 by default",
+				}),
+			),
+		}),
+		execute: async (_id, { issueId, cursor, limit }) => {
+			const id = issueId || runIssueId;
+			if (!id) throw new Error("This conversation has no Issue.");
+			const page = await issueOps.listIssueComments(
+				"agent",
+				agentId,
+				workspaceId,
+				id,
+				{ cursor, limit: limit ?? 20 },
+			);
+			const members = await listMembers(workspaceId);
+			const authorName = (
+				actorKind: "user" | "agent" | null,
+				actorId: string | null,
+			) =>
+				members.find(
+					(member) =>
+						member.actorKind === actorKind && member.actorId === actorId,
+				)?.name ??
+				actorId ??
+				"";
+			return {
+				content: text(
+					JSON.stringify(
+						{
+							conversationId: page.conversationId,
+							comments: page.comments.map((comment) => ({
+								...comment,
+								authorName: authorName(comment.authorKind, comment.authorId),
+							})),
+							deliverables: page.deliverables,
+							next: page.next,
+						},
+						null,
+						2,
+					),
+				),
+				details: undefined,
+			};
+		},
+	});
+	const attachment = tool({
+		name: "issue_attachment",
+		label: "Open a public Issue Attachment",
+		description:
+			"Open a public Attachment of this Issue's comments by its name, as listed on a comment or in `issue_comments`. Returns its UTF-8 text (up to 100,000 bytes); binary files report their name and size only. Only Attachments referenced by public comments of this Issue are readable; execution-private files, pending uploads and other Conversations' files are not.",
+		parameters: obj({
+			issueId: opt(
+				str({
+					description: "The Issue's id; this conversation's Issue otherwise",
+				}),
+			),
+			name: str({
+				description: "The Attachment's name from a public comment",
+			}),
+		}),
+		execute: async (_id, { issueId, name }) => {
+			const id = issueId || runIssueId;
+			if (!id) throw new Error("This conversation has no Issue.");
+			const file = await issueOps.readIssueAttachment(
+				"agent",
+				agentId,
+				workspaceId,
+				id,
+				name,
+			);
+			if (!file)
+				throw new Error(`No public Attachment named ${name} on this Issue.`);
+			const body =
+				file.text === undefined
+					? `The Attachment "${file.name}" (${file.size} bytes) is binary or not UTF-8 text and cannot be previewed.`
+					: `${file.text}${file.truncated ? "\n\n[truncated after 100,000 bytes]" : ""}`;
+			return { content: text(body), details: undefined };
+		},
+	});
+	const deliverable = tool({
+		name: "issue_deliverable",
+		label: "Open a public Deliverable",
+		description:
+			"Open one public Deliverable of this Issue by its id (from `issue_read` or `issue_comments`): its delivered text, links, Attachments and review state. Only Deliverables of this Issue in this Workspace are readable.",
+		parameters: obj({
+			issueId: opt(
+				str({
+					description: "The Issue's id; this conversation's Issue otherwise",
+				}),
+			),
+			deliverableId: str({ description: "The Deliverable's id" }),
+		}),
+		execute: async (_id, { issueId, deliverableId }) => {
+			const id = issueId || runIssueId;
+			if (!id) throw new Error("This conversation has no Issue.");
+			const page = await issueOps.listIssueComments(
+				"agent",
+				agentId,
+				workspaceId,
+				id,
+				{ limit: 1 },
+			);
+			const found = page.deliverables.find((item) => item.id === deliverableId);
+			if (!found)
+				throw new Error(`No Deliverable ${deliverableId} on this Issue.`);
+			return {
+				content: text(JSON.stringify(found, null, 2)),
+				details: undefined,
+			};
+		},
+	});
+	if (readOnly(role)) return [read, comments, attachment, deliverable];
 
 	const create = tool({
 		name: "issue_create",
@@ -316,6 +454,9 @@ export function issueTools(
 	});
 	return [
 		read,
+		comments,
+		attachment,
+		deliverable,
 		create,
 		update,
 		participantAdd,

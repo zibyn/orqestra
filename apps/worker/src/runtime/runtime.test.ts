@@ -2786,6 +2786,8 @@ describe("runAgent in a Workspace", () => {
 			throw new Error("a Subagent reaches no Issue Tool");
 		};
 		const issueOps: IssueCollaboration = {
+			listIssueComments: unused,
+			readIssueAttachment: unused,
 			listIssueAgentRecipients: unused,
 			sendIssueAgentMessage: unused,
 			deleteIssueWithWork: unused,
