@@ -38,10 +38,10 @@ import {
 	getIssue,
 	getWorkspace,
 	getWorkspaceAgentConfig,
+	lockIssue,
 	recordAgentAttention,
 	requireOpenIssue,
 	updateWorkspace,
-	lockIssue,
 	type WorkspaceAgentRunMode,
 	WorkspaceError,
 	type WorkspaceRole,
@@ -106,11 +106,11 @@ import {
 	parseDeliverySubmission,
 	publicMessageText,
 } from "./shared.ts";
+import { sharedCommentsId } from "./shared-comments.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { spendingLimitStatus } from "./spending.ts";
 import { fire } from "./tasks.ts";
 import { cancelTimer, ring, setTimer, TIMERS_QUEUE } from "./timers.ts";
-import { sharedCommentsId } from "./shared-comments.ts";
 import {
 	freeName,
 	storeAttachment,
@@ -554,11 +554,7 @@ async function execute(
 		return;
 	}
 	// a closed Issue never executes: a late wake input is dropped and the Run ends without a handler
-	if (
-		root?.purpose === "issue_execution" &&
-		root.issueId &&
-		root.workspaceId
-	) {
+	if (root?.purpose === "issue_execution" && root.issueId && root.workspaceId) {
 		let open = true;
 		try {
 			await requireOpenIssue(db, root.workspaceId, root.issueId);
@@ -791,12 +787,9 @@ async function publishAssistantToComments(
 	const assistant = publicAssistantMessage(m);
 	if (!assistant) return undefined;
 	// serialize publication so concurrent Agents pick distinct Attachment names
-	const sharedId = await sharedCommentsId(
-		tx,
-		conv.workspaceId,
-		conv.issueId,
-		{ forUpdate: true },
-	);
+	const sharedId = await sharedCommentsId(tx, conv.workspaceId, conv.issueId, {
+		forUpdate: true,
+	});
 	if (!sharedId) return undefined;
 	if (assistant.delivery) {
 		const [prior] = await tx
@@ -1323,9 +1316,7 @@ async function open(
 						})
 						.from(conversation)
 						.where(eq(conversation.id, conv.rootId));
-					const state = root
-						? await executionState(tx, root)
-						: undefined;
+					const state = root ? await executionState(tx, root) : undefined;
 					let issueOpen = false;
 					if (root?.issueId && root.workspaceId) {
 						try {
@@ -1335,8 +1326,7 @@ async function open(
 							if (
 								!(
 									error instanceof WorkspaceError &&
-									(error.code === "issue_closed" ||
-										error.code === "not_found")
+									(error.code === "issue_closed" || error.code === "not_found")
 								)
 							)
 								throw error;

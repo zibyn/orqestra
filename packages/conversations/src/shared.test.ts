@@ -51,7 +51,6 @@ describe("publicMessageText", () => {
 	});
 });
 
-
 describe("delivery parsing", () => {
 	it("accepts a valid delivery and normalises its links", () => {
 		expect(
@@ -110,7 +109,10 @@ describe("delivery parsing", () => {
 
 	it("parses handoff links without normalising their URL", () => {
 		expect(
-			parseDeliveryLink({ url: "https://example.com/x" }, { normalizeUrl: false }),
+			parseDeliveryLink(
+				{ url: "https://example.com/x" },
+				{ normalizeUrl: false },
+			),
 		).toEqual({
 			ok: true,
 			link: { url: "https://example.com/x", title: "" },

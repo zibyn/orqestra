@@ -1,10 +1,13 @@
 // No Node imports: browser code can use this module (as @orqestra/conversations/shared)
 import type { Message } from "@earendil-works/pi-ai";
-import { askedQuestion, messageAsksQuestion } from "@orqestra/workspaces/shared";
+import {
+	askedQuestion,
+	messageAsksQuestion,
+} from "@orqestra/workspaces/shared";
 import { z } from "zod";
 
-export { askedQuestion, messageAsksQuestion };
 export type { AskedQuestion } from "@orqestra/workspaces/shared";
+export { askedQuestion, messageAsksQuestion };
 
 /** A Spending Limit: none, or so many dollars a calendar month; $0 lets nothing be spent. */
 export const spendingLimit = z.discriminatedUnion("mode", [
@@ -71,7 +74,8 @@ export function parseDeliveryLink(
 	raw: unknown,
 	{ normalizeUrl = true }: { normalizeUrl?: boolean } = {},
 ): DeliveryLinkParse {
-	if (!raw || typeof raw !== "object") return { ok: false, error: "invalid_url" };
+	if (!raw || typeof raw !== "object")
+		return { ok: false, error: "invalid_url" };
 	const item = raw as { url?: unknown; title?: unknown };
 	if (typeof item.url !== "string") return { ok: false, error: "invalid_url" };
 	const trimmed = item.url.trim();
@@ -110,9 +114,7 @@ export function parseDeliveryText(raw: unknown): string | undefined {
 export function parseDeliveryContent(raw: {
 	text?: unknown;
 	links?: unknown;
-}):
-	| { text: string; links: DeliveryLink[] }
-	| undefined {
+}): { text: string; links: DeliveryLink[] } | undefined {
 	const text = parseDeliveryText(raw.text);
 	if (text === undefined) return undefined;
 	const rawLinks = raw.links ?? [];
@@ -131,9 +133,7 @@ export function parseDeliveryContent(raw: {
 export function parseDeliverySubmission(call: {
 	id?: unknown;
 	arguments?: unknown;
-}):
-	| { deliveryKey: string; text: string; links: DeliveryLink[] }
-	| undefined {
+}): { deliveryKey: string; text: string; links: DeliveryLink[] } | undefined {
 	const deliveryKey = typeof call.id === "string" ? call.id.trim() : "";
 	if (!deliveryKey || deliveryKey.length > DELIVERY_LIMITS.deliveryKey)
 		return undefined;

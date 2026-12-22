@@ -452,9 +452,7 @@ async function reply(
 					}
 				: undefined;
 		const agentTools =
-			context && issueOps
-				? issueTools(context, issueOps, run.issue?.id)
-				: [];
+			context && issueOps ? issueTools(context, issueOps, run.issue?.id) : [];
 		// the Brief is the Agent's to change only as far as its own role allows; a Viewer gets no Brief Tool
 		const brief =
 			workspace &&

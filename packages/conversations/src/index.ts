@@ -66,14 +66,17 @@ import {
 	finishPurge,
 	getWorkspace,
 	getWorkspaceAgentConfig,
+	type IssueDeliverableSummary,
+	type IssueExecutionSummary,
+	type IssueQuestionSummary,
 	issueClosedError,
 	issueDeliverablesOf,
 	issueExecutionQuestion,
 	issueExecutionSummary,
 	issueQuestionsOf,
 	lastAskedQuestion,
-	readableWorkspace,
 	lockIssue,
+	readableWorkspace,
 	recordMentionAttention,
 	recordReplyAttention,
 	requireIssueDeletion,
@@ -81,9 +84,6 @@ import {
 	requireOpenIssue,
 	requireWriter,
 	WorkspaceError,
-	type IssueDeliverableSummary,
-	type IssueExecutionSummary,
-	type IssueQuestionSummary,
 	type WorkspaceMemberKind,
 	workspaceAccessChannel,
 	workspaceRole,
@@ -119,12 +119,12 @@ import {
 	runningCalls,
 } from "./background-calls.ts";
 import { ConversationError } from "./errors.ts";
-import type { HandoffInput } from "./handoff-input.ts";
 import {
 	deleteLibraryFile as deleteLibraryFileOf,
 	listFiles as listFilesOf,
 	openLibraryFile as openLibraryFileOf,
 } from "./files.ts";
+import type { HandoffInput } from "./handoff-input.ts";
 import {
 	type ReferenceInput,
 	referenceOptionsOf,
@@ -168,9 +168,9 @@ import {
 	parseDeliveryLink,
 	publicMessageText,
 } from "./shared.ts";
+import { sharedCommentsId } from "./shared-comments.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { SPENDING_LIMIT_USED_UP, spendingLimitStatus } from "./spending.ts";
-import { sharedCommentsId } from "./shared-comments.ts";
 import { tasksOf } from "./tasks.ts";
 import { cancelTimer } from "./timers.ts";
 import {
@@ -192,6 +192,13 @@ export type {
 } from "./agent-runs.ts";
 export { ConversationError } from "./errors.ts";
 export {
+	type HandoffInput,
+	handoffInputSchema,
+	handoffIssueInput,
+	handoffLinkInput,
+	handoffParticipant,
+} from "./handoff-input.ts";
+export {
 	createLimits,
 	DEFAULT_LIMITS,
 	type Limits,
@@ -203,19 +210,11 @@ export {
 	type Recall,
 	type Recalled,
 } from "./recall.ts";
-export {
-	type HandoffInput,
-	handoffInputSchema,
-	handoffIssueInput,
-	handoffLinkInput,
-	handoffParticipant,
-} from "./handoff-input.ts";
 export type {
 	ReferenceChip,
 	ReferenceInput,
 	ReferenceOptions,
 } from "./references.ts";
-export { sharedCommentsId } from "./shared-comments.ts";
 export type { ConversationEvent, Ended } from "./runs.ts";
 export {
 	BudgetExceeded,
@@ -256,6 +255,7 @@ export {
 	reportingToSessions,
 	reportSessionFailure,
 } from "./sessions.ts";
+export { sharedCommentsId } from "./shared-comments.ts";
 export { type Snapshots, snapshots } from "./snapshots.ts";
 export {
 	SpendingLimitReached,
@@ -2807,11 +2807,7 @@ export function createConversations({
 			);
 		const cfg = await config();
 		const senderState = await executionState(db, sender, cfg);
-		if (
-			senderState.revoked ||
-			senderState.stopped ||
-			!senderState.humanEnabled
-		)
+		if (senderState.revoked || senderState.stopped || !senderState.humanEnabled)
 			throw new ConversationError(
 				"This execution is no longer active",
 				"conversationId",
@@ -3065,23 +3061,16 @@ export function createConversations({
 							isNull(conversation.revokedAt),
 						),
 					);
-				const targetState = row
-					? await executionState(tx, row, cfg)
-					: undefined;
-				if (
-					!row ||
-					!targetState ||
-					!targetState.humanEnabled ||
-					targetState.stopped
-				)
-					return {
-						type: "error",
-						error: new ConversationError(
-							"This Agent is not enabled and executable on this Issue.",
-							"to",
-							"agent_unavailable",
-						),
-					};
+				const notEnabledError = () =>
+					new ConversationError(
+						"This Agent is not enabled and executable on this Issue.",
+						"to",
+						"agent_unavailable",
+					);
+				if (!row) return { type: "error", error: notEnabledError() };
+				const targetState = await executionState(tx, row, cfg);
+				if (!targetState.humanEnabled || targetState.stopped)
+					return { type: "error", error: notEnabledError() };
 				if (!targetState.allowed || !targetState.sponsorUserId) {
 					if (row.revokedAt === null)
 						await tx
@@ -3234,9 +3223,7 @@ export function createConversations({
 						blockedReason: reason,
 						requestId: ask.id,
 						recordRequestId: ask.id,
-						...(ask.publicMessageId
-							? { replyToId: ask.publicMessageId }
-							: {}),
+						...(ask.publicMessageId ? { replyToId: ask.publicMessageId } : {}),
 						...(row &&
 						!blockedReason &&
 						targetState &&
@@ -3286,9 +3273,7 @@ export function createConversations({
 						handoffId: ask.handoffId,
 						requestId: ask.id,
 						recordRequestId: ask.id,
-						...(ask.publicMessageId
-							? { replyToId: ask.publicMessageId }
-							: {}),
+						...(ask.publicMessageId ? { replyToId: ask.publicMessageId } : {}),
 					};
 				}
 			}
@@ -3357,9 +3342,7 @@ export function createConversations({
 				body,
 				model: senderLast?.model ?? "unknown",
 				thinkingLevel: senderLast?.thinkingLevel ?? "off",
-				...(plan.replyToId !== undefined
-					? { replyToId: plan.replyToId }
-					: {}),
+				...(plan.replyToId !== undefined ? { replyToId: plan.replyToId } : {}),
 			});
 			await tx.insert(issueAgentMessage).values({
 				id: deliveryId,

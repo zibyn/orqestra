@@ -105,9 +105,7 @@ type ExecutionConversation = Pick<
 		>
 	>;
 
-const executionDenied = (
-	reason: ExecutionState["reason"],
-): ExecutionState => ({
+const executionDenied = (reason: ExecutionState["reason"]): ExecutionState => ({
 	allowed: false,
 	reason,
 	agentMember: false,
@@ -177,8 +175,7 @@ async function executionRootState(
 			}
 		}
 	}
-	const allowed =
-		!revoked && workspaceActive && agentMember && sponsorValid;
+	const allowed = !revoked && workspaceActive && agentMember && sponsorValid;
 	const reason: ExecutionState["reason"] = revoked
 		? "revoked"
 		: !conv.workspaceId || !conv.agentId

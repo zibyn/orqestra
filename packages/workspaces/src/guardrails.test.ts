@@ -13,9 +13,9 @@ const uploads = read("packages/conversations/src/uploads.ts");
 
 describe("shared helper guardrails", () => {
 	it("keeps the Issue advisory lock in one place", () => {
-		expect(issues.match(/hashtextextended\(\$\{`issue:\$\{issueId\}`\}/g)).toHaveLength(
-			1,
-		);
+		expect(
+			issues.match(/hashtextextended\(\$\{`issue:\$\{issueId\}`\}/g),
+		).toHaveLength(1);
 		expect(conversations).not.toContain("hashtextextended(`${`issue:");
 		expect(serve).not.toContain("hashtextextended(`${`issue:");
 	});
@@ -29,7 +29,9 @@ describe("shared helper guardrails", () => {
 	it("keeps the ask_user parser in one module", () => {
 		expect(shared.match(/export function askedQuestion\(/g)).toHaveLength(1);
 		expect(conversationsShared).not.toMatch(/function askedQuestion\(/);
-		expect(conversations).not.toMatch(/function (askedQuestion|askedQuestionOf)\(/);
+		expect(conversations).not.toMatch(
+			/function (askedQuestion|askedQuestionOf)\(/,
+		);
 		expect(serve).not.toMatch(/function (askedQuestion|askedQuestionOf)\(/);
 	});
 
@@ -59,7 +61,9 @@ describe("shared helper guardrails", () => {
 	});
 
 	it("keeps the closed Issue message behind issueClosedError", () => {
-		expect(issues).toContain('"This Issue is closed. Reopen it before starting work."');
+		expect(issues).toContain(
+			'"This Issue is closed. Reopen it before starting work."',
+		);
 		expect(conversations).not.toContain('"This Issue is closed.');
 		expect(serve).not.toContain('"This Issue is closed.');
 	});

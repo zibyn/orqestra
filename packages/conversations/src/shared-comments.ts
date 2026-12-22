@@ -1,4 +1,4 @@
-import { db, type Tx } from "@orqestra/db";
+import type { db, Tx } from "@orqestra/db";
 import { conversation } from "@orqestra/db/schema";
 import { and, eq } from "drizzle-orm";
 

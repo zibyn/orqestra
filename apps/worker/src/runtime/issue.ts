@@ -268,15 +268,12 @@ export function issueTools(
 			message: str({ minLength: 1, maxLength: 20_000 }),
 		}),
 		execute: async (toolCallId, { to, message }) => {
-			const sent = await issueOps.sendIssueAgentMessage(
-				senderConversation(),
-				{
-					deliveryKey: toolCallId,
-					kind: "ask",
-					to,
-					body: message,
-				},
-			);
+			const sent = await issueOps.sendIssueAgentMessage(senderConversation(), {
+				deliveryKey: toolCallId,
+				kind: "ask",
+				to,
+				body: message,
+			});
 			return {
 				content: text(
 					`Sent to ${sent.toAgentId}; the request id is ${sent.requestId}. You may end your reply; an answer will arrive as a message from that Agent.`,
@@ -299,15 +296,12 @@ export function issueTools(
 			message: str({ minLength: 1, maxLength: 20_000 }),
 		}),
 		execute: async (toolCallId, { requestId, message }) => {
-			const sent = await issueOps.sendIssueAgentMessage(
-				senderConversation(),
-				{
-					deliveryKey: toolCallId,
-					kind: "reply",
-					requestId,
-					body: message,
-				},
-			);
+			const sent = await issueOps.sendIssueAgentMessage(senderConversation(), {
+				deliveryKey: toolCallId,
+				kind: "reply",
+				requestId,
+				body: message,
+			});
 			return {
 				content: text(
 					`Replied to ${sent.toAgentId} (request ${sent.requestId}).`,

@@ -15,10 +15,13 @@ describe("askedQuestion", () => {
 		[{}, null],
 		[message([]), null],
 		[message([{ type: "text", text: "hi" }]), null],
-		[message([call("ask_user", { question: "Which?" })]), {
-			question: "Which?",
-			suggestions: [],
-		}],
+		[
+			message([call("ask_user", { question: "Which?" })]),
+			{
+				question: "Which?",
+				suggestions: [],
+			},
+		],
 		[
 			message([
 				call("ask_user", {

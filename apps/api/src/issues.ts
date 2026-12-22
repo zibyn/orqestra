@@ -159,13 +159,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		.post(
 			"/workspaces/:id/issues/:issueId/participants",
 			async ({ user, params, body }) => {
-				return addParticipant(
-					"user",
-					user.id,
-					params.id,
-					params.issueId,
-					body,
-				);
+				return addParticipant("user", user.id, params.id, params.issueId, body);
 			},
 			{ params: issueParams, body: participant },
 		)

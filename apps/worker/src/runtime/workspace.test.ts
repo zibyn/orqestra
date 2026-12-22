@@ -112,7 +112,6 @@ describe("workspacePrompt", () => {
 	});
 });
 
-
 describe("issue_deliver validation parity", () => {
 	const tool = () =>
 		issueDeliverTool({
