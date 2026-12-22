@@ -1,3 +1,5 @@
+import type { Message as PiMessage } from "@earendil-works/pi-ai";
+import { messageText } from "@orqestra/conversations/shared";
 import { useRouter } from "@tanstack/react-router";
 import {
 	BotIcon,
@@ -80,7 +82,6 @@ import {
 import { errorText } from "#/lib/save-errors";
 import {
 	memberName,
-	messageText,
 	threadTime,
 	type WorkspaceMember,
 } from "#/lib/threads";
@@ -216,7 +217,7 @@ function CommentItem({
 	const time = threadTime(comment.createdAt, locale, timeZone);
 	const agent = comment.authorKind === "agent";
 	const activity = agent ? commentActivity(comment) : undefined;
-	const replyText = agent ? messageText(comment.message) : "";
+	const replyText = agent ? messageText(comment.message as PiMessage) : "";
 	const mentionNames = comment.mentions
 		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
 		.filter(Boolean);

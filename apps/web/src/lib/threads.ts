@@ -100,27 +100,3 @@ export function parseMentions(
 			actorId: member.actorId,
 		}));
 }
-
-/** The files a Message was sent with. */
-export const messageAttachments = (message: unknown) => {
-	const attachments = (
-		message as { attachments?: { name: string; path: string }[] }
-	).attachments;
-	return Array.isArray(attachments) ? attachments : [];
-};
-
-/** The text of a pi Message, without thinking or tool calls. */
-export const messageText = (message: unknown) => {
-	const content = (message as { content?: unknown }).content;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.map((part) =>
-			part &&
-			typeof part === "object" &&
-			(part as { type?: string }).type === "text"
-				? String((part as { text?: unknown }).text ?? "")
-				: "",
-		)
-		.join("");
-};
