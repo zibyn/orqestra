@@ -1,5 +1,12 @@
 /** The collaboration shapes the Issue comments and the Inbox read: Members, Actors and Issues. */
 
+import type { api } from "#/lib/api";
+
+type WorkspaceRoute = ReturnType<ReturnType<typeof api>["api"]["workspaces"]>;
+type ActivityPage = NonNullable<
+	Awaited<ReturnType<WorkspaceRoute["activity"]["get"]>>["data"]
+>;
+
 export type ActorKind = "user" | "agent";
 
 export type ActorRef = { actorKind: ActorKind; actorId: string };
@@ -26,16 +33,7 @@ export type ThreadParticipant = ActorRef & {
 	createdAt?: Date | string;
 };
 
-export type ActivityEvent = {
-	id: string;
-	actorKind: ActorKind | "system";
-	actorId: string;
-	kind: string;
-	subjectKind: "thread" | "issue" | "link" | "member";
-	subjectId: string;
-	payload: unknown;
-	createdAt: Date | string;
-};
+export type ActivityEvent = ActivityPage["events"][number];
 
 /** A Member's display name: their name, email or id, whichever is there. */
 export const memberName = (

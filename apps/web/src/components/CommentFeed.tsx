@@ -79,6 +79,7 @@ import {
 	issueHash,
 	issueStatusChangeText,
 } from "#/lib/issues";
+import { activityKindLabel } from "#/lib/labels";
 import { errorText } from "#/lib/save-errors";
 import {
 	memberName,
@@ -88,16 +89,6 @@ import {
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-const eventLabels: Record<string, () => string> = {
-	issue_created: m.activity_issue_created,
-	issue_deleted: m.activity_issue_deleted,
-	status_changed: m.activity_status_changed,
-	issue_participant_added: m.activity_issue_participant_added,
-	issue_participant_removed: m.activity_issue_participant_removed,
-	link_added: m.activity_link_added,
-	link_removed: m.activity_link_removed,
-};
 
 /** The mention token `@` starts before the caret, if the caret sits in one. */
 function mentionAt(text: string, caret: number | null) {
@@ -606,9 +597,7 @@ export function IssueTimeline({
 									{item.event.kind === "status_changed"
 										? (issueStatusChangeText(item.event.payload) ??
 											m.activity_status_changed())
-										: (
-												eventLabels[item.event.kind] ?? (() => item.event.kind)
-											)()}
+										: activityKindLabel(item.event.kind)}
 								</span>
 								<time className="ml-auto text-xs text-muted-foreground">
 									{threadTime(item.event.createdAt, locale, timeZone)}
