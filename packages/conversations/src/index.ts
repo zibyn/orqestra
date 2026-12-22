@@ -502,6 +502,12 @@ const agentDeliveryLimitError = () =>
 		"agent_delivery_limit",
 	);
 
+/** The refusal for a targeted message whose recipient can no longer be reached. */
+const agentUnavailableError = (
+	field: string,
+	message = "This Agent can no longer be reached: its execution was stopped or is unavailable.",
+) => new ConversationError(message, field, "agent_unavailable");
+
 /** The stable result of one handoff submission. */
 export type HandoffResult = (typeof issueHandoff.$inferSelect)["result"];
 
@@ -3046,6 +3052,25 @@ export function createConversations({
 					targetId?: string;
 			  };
 
+		type Plan = {
+			status: "delivered" | "blocked";
+			kind: "ask" | "reply";
+			recipientAgentId: string;
+			recipientConversationId: string;
+			targetConversationId?: string;
+			recipientId?: string;
+			recipientName?: string;
+			recipientTurn?: NonNullable<ReturnType<typeof resolveTurn>>;
+			recipientRow?: ExecutionRow;
+			handoffId: string;
+			blockedReason?: "target_stopped" | "target_unavailable";
+			requestId: string;
+			recordRequestId: string | null;
+			replyToId?: number;
+			revokeTarget?: string;
+			error?: ConversationError;
+		};
+
 		const outcome = await db.transaction(async (tx): Promise<Outcome> => {
 			await tx.execute(
 				sql`select pg_advisory_xact_lock(hashtextextended(${`${sender.id}:${deliveryKey}`}, 0))`,
@@ -3077,16 +3102,8 @@ export function createConversations({
 						type: "replay-blocked",
 						error:
 							reason === "delivery_limit"
-								? new ConversationError(
-										`Automatic Agent-to-Agent delivery limit (${MAX_AGENT_DELIVERIES}) for this human instruction is used up; the message was not delivered. Tell the user what is blocked and continue with what you have.`,
-										"message",
-										"agent_delivery_limit",
-									)
-								: new ConversationError(
-										"This Agent can no longer be reached: its execution was stopped or is unavailable.",
-										"to",
-										"agent_unavailable",
-									),
+								? agentDeliveryLimitError()
+								: agentUnavailableError("to"),
 					};
 				}
 				const requestId =
@@ -3109,14 +3126,7 @@ export function createConversations({
 			}
 			await requireOpenIssue(tx, workspaceId, issueId);
 
-			let recipientId: string;
-			let recipientAgentId: string;
-			let recipientName: string;
-			let recipientTurn: NonNullable<ReturnType<typeof resolveTurn>>;
-			let recipientRow: ExecutionRow;
-			let original: typeof issueAgentMessage.$inferSelect | undefined;
-			let handoffId: string;
-
+			let plan: Plan;
 			if (input.kind === "ask") {
 				const to = input.to?.trim() ?? "";
 				if (!to)
@@ -3218,12 +3228,20 @@ export function createConversations({
 							"agent_unavailable",
 						),
 					};
-				recipientId = row.id;
-				recipientAgentId = to;
-				recipientName = targetState.turn.agent.name;
-				recipientTurn = targetState.turn;
-				recipientRow = row;
-				handoffId = sender.handoffId as string;
+				plan = {
+					status: "delivered",
+					kind: "ask",
+					recipientAgentId: to,
+					recipientConversationId: row.id,
+					targetConversationId: row.id,
+					recipientId: row.id,
+					recipientName: targetState.turn.agent.name,
+					recipientTurn: targetState.turn,
+					recipientRow: row,
+					handoffId: sender.handoffId as string,
+					requestId: "",
+					recordRequestId: null,
+				};
 			} else {
 				const askedId = input.requestId?.trim() ?? "";
 				if (!askedId)
@@ -3268,8 +3286,6 @@ export function createConversations({
 							"invalid_target",
 						),
 					};
-				original = ask;
-				handoffId = ask.handoffId;
 				const [row] = await tx
 					.select(executionColumns)
 					.from(conversation)
@@ -3286,7 +3302,7 @@ export function createConversations({
 				const targetState = row
 					? await executionState(tx, row, cfg)
 					: undefined;
-				const blockedReason =
+				const blockedReason: "target_stopped" | "target_unavailable" | null =
 					!row || !targetState
 						? "target_unavailable"
 						: targetState.stopped
@@ -3302,140 +3318,98 @@ export function createConversations({
 					!targetState.sponsorUserId ||
 					targetState.sponsorUserId !== senderSponsor
 				) {
-					const roots = [sender.id, ...(row ? [row.id] : [])].sort();
-					await tx
-						.select({ id: conversation.id })
-						.from(conversation)
-						.where(inArray(conversation.id, roots))
-						.orderBy(asc(conversation.id))
-						.for("update");
-					if (
-						row &&
-						targetState &&
+					const reason = blockedReason ?? "target_unavailable";
+					plan = {
+						status: "blocked",
+						kind: "reply",
+						recipientAgentId: ask.senderAgentId,
+						recipientConversationId: row?.id ?? ask.senderConversationId,
+						...(row ? { targetConversationId: row.id } : {}),
+						handoffId: ask.handoffId,
+						blockedReason: reason,
+						requestId: ask.id,
+						recordRequestId: ask.id,
+						...(ask.publicMessageId
+							? { replyToId: ask.publicMessageId }
+							: {}),
+						...(row &&
 						!blockedReason &&
+						targetState &&
 						!targetState.allowed &&
 						row.revokedAt === null
-					)
-						await tx
-							.update(conversation)
-							.set({ revokedAt: new Date() })
-							.where(eq(conversation.id, row.id));
-					const [scope] = await tx
-						.select()
-						.from(issueHandoff)
-						.where(eq(issueHandoff.id, handoffId))
-						.for("update");
-					if (
-						!scope ||
-						scope.workspaceId !== workspaceId ||
-						scope.issueId !== issueId
-					)
+							? { revokeTarget: row.id }
+							: {}),
+						error: agentUnavailableError(
+							"requestId",
+							reason === "target_stopped"
+								? "This Agent was stopped, so the reply cannot wake it."
+								: undefined,
+						),
+					};
+				} else {
+					if (!targetState.agentMember || targetState.agentRole === "viewer")
+						return {
+							type: "error",
+							error:
+								targetState.agentRole === "viewer"
+									? new ConversationError(
+											"This Agent is read-only and cannot receive replies.",
+											"requestId",
+											"read_only",
+										)
+									: agentUnavailableError("requestId"),
+						};
+					if (!targetState.turn?.agent.pickable)
 						return {
 							type: "error",
 							error: new ConversationError(
-								"This Agent was not enabled by a human instruction on this Issue.",
-								"conversationId",
-								"agent_not_enabled",
+								"This Agent is offline or disabled.",
+								"requestId",
+								"agent_unavailable",
 							),
 						};
-					// blocked attempts share the instruction's delivery budget and stay bounded
-					if (scope.agentDeliveries >= MAX_AGENT_DELIVERIES)
-						return { type: "error", error: agentDeliveryLimitError() };
-					await tx
-						.update(issueHandoff)
-						.set({
-							agentDeliveries: sql`${issueHandoff.agentDeliveries} + 1`,
-						})
-						.where(eq(issueHandoff.id, handoffId));
-					const reason = blockedReason ?? "target_unavailable";
-					const sharedId = await ensureIssueShared(tx, sender, cfg);
-					const deliveryId = crypto.randomUUID();
-					const senderLast = await lastModel(tx, sender.id);
-					const publicMessageId = await publishAgentMessageRecord(tx, {
-						sharedId,
-						senderConversationId: sender.id,
-						deliveryId,
+					plan = {
+						status: "delivered",
 						kind: "reply",
-						fromAgentId: senderAgentId,
-						toAgentId: ask.senderAgentId,
-						requestId: ask.id,
-						status: "blocked",
-						body,
-						model: senderLast?.model ?? "unknown",
-						thinkingLevel: senderLast?.thinkingLevel ?? "off",
-						...(ask.publicMessageId ? { replyToId: ask.publicMessageId } : {}),
-					});
-					await tx.insert(issueAgentMessage).values({
-						id: deliveryId,
-						workspaceId,
-						issueId,
-						handoffId,
-						senderAgentId,
-						senderConversationId: sender.id,
 						recipientAgentId: ask.senderAgentId,
-						recipientConversationId: row?.id ?? ask.senderConversationId,
-						kind: "reply",
+						recipientConversationId: row.id,
+						targetConversationId: row.id,
+						recipientId: row.id,
+						recipientName: targetState.turn.agent.name,
+						recipientTurn: targetState.turn,
+						recipientRow: row,
+						handoffId: ask.handoffId,
 						requestId: ask.id,
-						deliveryKey,
-						body,
-						status: "blocked",
-						blockedReason: reason,
-						publicMessageId,
-					});
-					return {
-						type: "blocked",
-						sharedId,
-						error: new ConversationError(
-							reason === "target_stopped"
-								? "This Agent was stopped, so the reply cannot wake it."
-								: "This Agent can no longer be reached: its execution was stopped or is unavailable.",
-							"requestId",
-							"agent_unavailable",
-						),
+						recordRequestId: ask.id,
+						...(ask.publicMessageId
+							? { replyToId: ask.publicMessageId }
+							: {}),
 					};
 				}
-				if (!row || !targetState) throw new Error("unreachable"); // guarded above
-				if (!targetState.agentMember || targetState.agentRole === "viewer")
-					return {
-						type: "error",
-						error: new ConversationError(
-							targetState.agentRole === "viewer"
-								? "This Agent is read-only and cannot receive replies."
-								: "This Agent can no longer be reached: its execution was stopped or is unavailable.",
-							"requestId",
-							targetState.agentRole === "viewer"
-								? "read_only"
-								: "agent_unavailable",
-						),
-					};
-				if (!targetState.turn?.agent.pickable)
-					return {
-						type: "error",
-						error: new ConversationError(
-							"This Agent is offline or disabled.",
-							"requestId",
-							"agent_unavailable",
-						),
-					};
-				recipientId = row.id;
-				recipientAgentId = ask.senderAgentId;
-				recipientName = targetState.turn.agent.name;
-				recipientTurn = targetState.turn;
-				recipientRow = row;
 			}
 
 			// lock the affected execution roots before the handoff row, matching a Run's conversation update order
-			const roots = [sender.id, recipientId].sort();
+			const rootIds = [
+				...new Set([
+					sender.id,
+					...(plan.targetConversationId ? [plan.targetConversationId] : []),
+				]),
+			].sort();
 			await tx
 				.select({ id: conversation.id })
 				.from(conversation)
-				.where(inArray(conversation.id, roots))
+				.where(inArray(conversation.id, rootIds))
 				.orderBy(asc(conversation.id))
 				.for("update");
+			if (plan.revokeTarget)
+				await tx
+					.update(conversation)
+					.set({ revokedAt: new Date() })
+					.where(eq(conversation.id, plan.revokeTarget));
 			const [scope] = await tx
 				.select()
 				.from(issueHandoff)
-				.where(eq(issueHandoff.id, handoffId))
+				.where(eq(issueHandoff.id, plan.handoffId))
 				.for("update");
 			if (
 				!scope ||
@@ -3450,8 +3424,7 @@ export function createConversations({
 						"agent_not_enabled",
 					),
 				};
-			const sharedId = await ensureIssueShared(tx, sender, cfg);
-			const senderLast = await lastModel(tx, sender.id);
+			// blocked attempts share the instruction's delivery budget and stay bounded
 			if (scope.agentDeliveries >= MAX_AGENT_DELIVERIES)
 				return { type: "error", error: agentDeliveryLimitError() };
 			await tx
@@ -3459,76 +3432,96 @@ export function createConversations({
 				.set({
 					agentDeliveries: sql`${issueHandoff.agentDeliveries} + 1`,
 				})
-				.where(eq(issueHandoff.id, handoffId));
+				.where(eq(issueHandoff.id, plan.handoffId));
+			const sharedId = await ensureIssueShared(tx, sender, cfg);
+			const senderLast = await lastModel(tx, sender.id);
 			const deliveryId = crypto.randomUUID();
 			const resultRequestId =
-				input.kind === "ask" ? deliveryId : (original?.id as string);
+				plan.kind === "ask" && plan.status === "delivered"
+					? deliveryId
+					: plan.requestId;
 			const publicMessageId = await publishAgentMessageRecord(tx, {
 				sharedId,
 				senderConversationId: sender.id,
 				deliveryId,
-				kind: input.kind,
+				kind: plan.kind,
 				fromAgentId: senderAgentId,
-				toAgentId: recipientAgentId,
+				toAgentId: plan.recipientAgentId,
 				requestId: resultRequestId,
-				status: "delivered",
+				status: plan.status,
 				body,
 				model: senderLast?.model ?? "unknown",
 				thinkingLevel: senderLast?.thinkingLevel ?? "off",
-				...(original?.publicMessageId
-					? { replyToId: original.publicMessageId }
+				...(plan.replyToId !== undefined
+					? { replyToId: plan.replyToId }
 					: {}),
 			});
 			await tx.insert(issueAgentMessage).values({
 				id: deliveryId,
 				workspaceId,
 				issueId,
-				handoffId,
+				handoffId: plan.handoffId,
 				senderAgentId,
 				senderConversationId: sender.id,
-				recipientAgentId,
-				recipientConversationId: recipientId,
-				kind: input.kind,
-				requestId: original?.id ?? null,
+				recipientAgentId: plan.recipientAgentId,
+				recipientConversationId: plan.recipientConversationId,
+				kind: plan.kind,
+				requestId: plan.recordRequestId,
 				deliveryKey,
 				body,
-				status: "delivered",
+				status: plan.status,
+				...(plan.status === "blocked"
+					? { blockedReason: plan.blockedReason }
+					: {}),
 				publicMessageId,
 			});
+			if (plan.status === "blocked") {
+				if (!plan.error) throw new Error("unreachable");
+				return { type: "blocked", sharedId, error: plan.error };
+			}
+			const recipientId = plan.recipientId;
+			if (
+				!recipientId ||
+				!plan.recipientRow ||
+				!plan.recipientTurn ||
+				!plan.recipientName
+			)
+				throw new Error("unreachable");
 			const targetLast = await lastModel(tx, recipientId);
+			const wake = !plan.recipientRow.awaitingReply;
 			await tx.insert(inbox).values({
 				conversationId: recipientId,
 				message: {
 					role: "user",
 					content: agentMessageFrame({
-						kind: input.kind,
+						kind: plan.kind,
 						requestId: resultRequestId,
 						fromAgentId: senderAgentId,
 						fromName: senderName,
-						toAgentId: recipientAgentId,
-						toName: recipientName,
+						toAgentId: plan.recipientAgentId,
+						toName: plan.recipientName,
 						body,
 					}),
 					timestamp: Date.now(),
 				},
-				model: targetLast?.model ?? modelRef(recipientTurn.model),
-				thinkingLevel: targetLast?.thinkingLevel ?? recipientTurn.thinking,
+				model: targetLast?.model ?? modelRef(plan.recipientTurn.model),
+				thinkingLevel: targetLast?.thinkingLevel ?? plan.recipientTurn.thinking,
 				agentMessageId: deliveryId,
-				wake: !recipientRow.awaitingReply,
+				wake,
 			});
 			return {
 				type: "delivered",
 				result: {
 					id: deliveryId,
-					kind: input.kind,
+					kind: plan.kind,
 					fromAgentId: senderAgentId,
-					toAgentId: recipientAgentId,
+					toAgentId: plan.recipientAgentId,
 					requestId: resultRequestId,
 					status: "delivered",
 				},
 				sharedId,
 				targetId: recipientId,
-				wake: !recipientRow.awaitingReply,
+				wake,
 			};
 		});
 
