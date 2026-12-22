@@ -354,7 +354,7 @@ type Shown = Pick<
 	| "origin"
 > & { queued: boolean };
 
-/** The files a message was sent with, as the web's `messageAttachments` reads them. */
+/** The files a message was sent with. */
 const commentAttachments = (value: unknown) => {
 	const attachments = (
 		value as { attachments?: { name: string; path: string }[] }
