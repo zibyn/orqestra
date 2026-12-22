@@ -88,6 +88,7 @@ export function IssueProperties({
 	canWrite,
 	draft,
 	onChange,
+	statusDisabled,
 	fieldError,
 	peopleBusy,
 	peopleError,
@@ -99,6 +100,7 @@ export function IssueProperties({
 	canWrite: boolean;
 	draft: IssueDraft;
 	onChange: (patch: Partial<IssueDraft>) => void;
+	statusDisabled: boolean;
 	fieldError: string;
 	peopleBusy: boolean;
 	peopleError: string;
@@ -200,6 +202,7 @@ export function IssueProperties({
 								label: statusLabels[status](),
 							}))}
 							value={draft.status}
+							disabled={statusDisabled}
 							onValueChange={(value) =>
 								value && onChange({ status: value as IssueStatus })
 							}
