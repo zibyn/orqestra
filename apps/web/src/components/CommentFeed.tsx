@@ -177,6 +177,44 @@ export function AgentQuestionCard({
 	);
 }
 
+/** The Attachments of a comment or deliverable, linked to the Conversation's files. */
+function CommentAttachments({
+	attachments,
+	conversationId,
+}: {
+	attachments: Comment["attachments"];
+	conversationId: string | null;
+}) {
+	if (!attachments.length) return null;
+	return (
+		<AttachmentGroup aria-label={m.attachments()} role="list">
+			{attachments.map((attachment) => (
+				<Attachment key={attachment.path} size="xs" role="listitem">
+					<AttachmentMedia>
+						<FileIcon />
+					</AttachmentMedia>
+					<AttachmentContent>
+						<AttachmentTitle>
+							{conversationId ? (
+								<a
+									href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
+										{ name: attachment.name },
+									)}`}
+									className="hover:underline"
+								>
+									{attachment.name}
+								</a>
+							) : (
+								attachment.name
+							)}
+						</AttachmentTitle>
+					</AttachmentContent>
+				</Attachment>
+			))}
+		</AttachmentGroup>
+	);
+}
+
 /** One comment: its author, text with mentions highlighted, Attachments and reply control, all left-aligned. */
 function CommentItem({
 	comment,
@@ -335,33 +373,10 @@ function CommentItem({
 						mentionNames={mentionNames}
 					/>
 				)}
-				{comment.attachments.length > 0 && (
-					<AttachmentGroup aria-label={m.attachments()} role="list">
-						{comment.attachments.map((attachment) => (
-							<Attachment key={attachment.path} size="xs" role="listitem">
-								<AttachmentMedia>
-									<FileIcon />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>
-										{conversationId ? (
-											<a
-												href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
-													{ name: attachment.name },
-												)}`}
-												className="hover:underline"
-											>
-												{attachment.name}
-											</a>
-										) : (
-											attachment.name
-										)}
-									</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
-						))}
-					</AttachmentGroup>
-				)}
+				<CommentAttachments
+					attachments={comment.attachments}
+					conversationId={conversationId}
+				/>
 				<MessageFooter className="px-0">
 					<Button
 						type="button"
@@ -869,33 +884,10 @@ export function DeliverableList({
 							{deliverable.text && (
 								<MessageResponse>{deliverable.text}</MessageResponse>
 							)}
-							{deliverable.attachments.length > 0 && (
-								<AttachmentGroup aria-label={m.attachments()} role="list">
-									{deliverable.attachments.map((attachment) => (
-										<Attachment key={attachment.path} size="xs" role="listitem">
-											<AttachmentMedia>
-												<FileIcon />
-											</AttachmentMedia>
-											<AttachmentContent>
-												<AttachmentTitle>
-													{conversationId ? (
-														<a
-															href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
-																{ name: attachment.name },
-															)}`}
-															className="hover:underline"
-														>
-															{attachment.name}
-														</a>
-													) : (
-														attachment.name
-													)}
-												</AttachmentTitle>
-											</AttachmentContent>
-										</Attachment>
-									))}
-								</AttachmentGroup>
-							)}
+							<CommentAttachments
+								attachments={deliverable.attachments}
+								conversationId={conversationId}
+							/>
 							{deliverable.links.length > 0 && (
 								<ul className="flex flex-col gap-1 text-sm">
 									{deliverable.links.map((link) => (
