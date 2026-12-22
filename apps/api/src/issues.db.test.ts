@@ -1578,11 +1578,13 @@ describe.skipIf(!url)("Issues through the api", () => {
 		const commentsUrl = `${detailUrl}/comments`;
 		expect((await call("GET", detailUrl)).body.executions).toEqual([]);
 
+		const quietBaseline = (await call("GET", detailUrl)).body.issue.bodyVersion;
 		expect(
 			(
 				await call("PATCH", detailUrl, {
 					title: "Quiet issue edited",
 					body: "Edited body",
+					bodyVersion: quietBaseline,
 				})
 			).status,
 		).toBe(200);
@@ -2260,6 +2262,111 @@ describe.skipIf(!url)("Issues through the api", () => {
 				)
 			).status,
 		).toBe(200);
+	});
+
+	it("accepts only the first body write from the same read baseline and rejects a stale one", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Shared body",
+				body: "Base",
+			},
+		);
+		const issueId = created.body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const readerA = await call("GET", detailUrl);
+		const readerB = await call("GET", detailUrl);
+		const baselineA = readerA.body.issue.bodyVersion;
+		const baselineB = readerB.body.issue.bodyVersion;
+		expect(typeof baselineA).toBe("number");
+		expect(baselineB).toBe(baselineA);
+
+		const first = await call("PATCH", detailUrl, {
+			body: "First",
+			bodyVersion: baselineA,
+		});
+		expect(first.status).toBe(200);
+		expect(first.body.issue.body).toBe("First");
+		expect(first.body.issue.bodyVersion).not.toBe(baselineA);
+
+		expect(
+			await call("PATCH", detailUrl, {
+				body: "Second",
+				bodyVersion: baselineB,
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { bodyVersion: { code: "body_conflict" } } },
+		});
+		expect((await call("GET", detailUrl)).body.issue).toMatchObject({
+			body: "First",
+			bodyVersion: first.body.issue.bodyVersion,
+		});
+
+		// an explicit re-read gives the new baseline; only then can the new text be saved
+		const latest = await call("GET", detailUrl);
+		const retried = await call("PATCH", detailUrl, {
+			body: "Second",
+			bodyVersion: latest.body.issue.bodyVersion,
+		});
+		expect(retried.status).toBe(200);
+		expect(retried.body.issue.body).toBe("Second");
+	});
+
+	it("requires the read baseline for body updates without changing non-body PATCH rules", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Guarded body",
+				body: "Base",
+			},
+		);
+		const issueId = created.body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const baseline = created.body.issue.bodyVersion;
+		expect(typeof baseline).toBe("number");
+
+		expect(await call("PATCH", detailUrl, { body: "No baseline" })).toEqual({
+			status: 422,
+			body: { errors: { bodyVersion: { code: "body_version_required" } } },
+		});
+		expect((await call("GET", detailUrl)).body.issue).toMatchObject({
+			body: "Base",
+			bodyVersion: baseline,
+		});
+
+		// non-body PATCHes keep their rules and leave the body baseline untouched
+		expect(await call("PATCH", detailUrl, { title: "Renamed" })).toMatchObject({
+			status: 200,
+			body: {
+				issue: { title: "Renamed", body: "Base", bodyVersion: baseline },
+			},
+		});
+		expect(await call("PATCH", detailUrl, { status: "closed" })).toMatchObject({
+			status: 200,
+			body: {
+				issue: { status: "closed", body: "Base", bodyVersion: baseline },
+			},
+		});
+		expect((await call("PATCH", detailUrl, { status: "open" })).status).toBe(
+			200,
+		);
+
+		const saved = await call("PATCH", detailUrl, {
+			body: "Now",
+			bodyVersion: baseline,
+		});
+		expect(saved.status).toBe(200);
+		expect(saved.body.issue.body).toBe("Now");
+		expect(saved.body.issue.bodyVersion).not.toBe(baseline);
 	});
 
 	it("has no Issue relation endpoints", async () => {

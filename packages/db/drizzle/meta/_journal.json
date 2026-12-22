@@ -589,6 +589,13 @@
       "when": 1797921185073,
       "tag": "0083_issue_invitations",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797922863973,
+      "tag": "0084_issue_body_version",
+      "breakpoints": true
     }
   ]
 }

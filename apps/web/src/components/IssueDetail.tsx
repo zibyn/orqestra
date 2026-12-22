@@ -43,6 +43,7 @@ import {
 	commentActivity,
 	questionAnswer,
 } from "#/lib/comments";
+import { firstErrorCode } from "#/lib/form-errors";
 import {
 	editorDraft,
 	type IssueDraft,
@@ -118,6 +119,9 @@ export function IssueDetailView({
 	const [saveState, setSaveState] = useState<SaveState>("idle");
 	const [saveError, setSaveError] = useState("");
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
+	const [bodyConflict, setBodyConflict] = useState(false);
+	const [latestDetail, setLatestDetail] = useState<IssueDetail | null>(null);
+	const [latestLoading, setLatestLoading] = useState(false);
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
 	const [takeOverError, setTakeOverError] = useState("");
@@ -126,6 +130,8 @@ export function IssueDetailView({
 	const [peopleError, setPeopleError] = useState("");
 	const draftRef = useRef(draft);
 	const savedRef = useRef(draft);
+	const bodyVersionRef = useRef(detail.issue.bodyVersion);
+	const conflictRef = useRef(false);
 	const savingRef = useRef(false);
 	const queuedRef = useRef(false);
 	const timerRef = useRef<number | undefined>(undefined);
@@ -172,7 +178,7 @@ export function IssueDetailView({
 	);
 
 	const save = useCallback(async () => {
-		if (!canWrite) return;
+		if (!canWrite || conflictRef.current) return;
 		if (savingRef.current) {
 			queuedRef.current = true;
 			return;
@@ -181,7 +187,11 @@ export function IssueDetailView({
 			window.clearTimeout(timerRef.current);
 			timerRef.current = undefined;
 		}
-		const plan = issueSavePlan(savedRef.current, draftRef.current);
+		const plan = issueSavePlan(
+			savedRef.current,
+			draftRef.current,
+			bodyVersionRef.current,
+		);
 		if (plan.kind === "noop") return;
 		if (plan.kind === "invalid") {
 			setSaveState("failed");
@@ -195,19 +205,30 @@ export function IssueDetailView({
 		setSaveError("");
 		setSaveErrorTarget("");
 		try {
-			await ok(
+			const saved = await ok(
 				api()
 					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.patch(plan.patch),
 			);
 			savedRef.current = snapshot;
+			bodyVersionRef.current = saved.issue.bodyVersion;
+			conflictRef.current = false;
+			setBodyConflict(false);
+			setLatestDetail(null);
 			setSaveState("saved");
 			await router.invalidate();
 		} catch (e) {
+			const conflict = firstErrorCode(e) === "body_conflict";
 			setSaveState("failed");
 			setSaveError(issueErrorText(e));
-			setSaveErrorTarget(errorTarget(plan.patch));
+			setSaveErrorTarget(conflict ? "body" : errorTarget(plan.patch));
+			if (conflict) {
+				conflictRef.current = true;
+				setBodyConflict(true);
+				setLatestDetail(null);
+				queuedRef.current = false;
+			}
 			revertProperties(plan.patch, savedRef.current);
 		} finally {
 			savingRef.current = false;
@@ -226,6 +247,8 @@ export function IssueDetailView({
 		(patch: Partial<IssueDraft>, mode: "immediate" | "debounced") => {
 			if (!canWrite) return;
 			updateDraft({ ...draftRef.current, ...patch });
+			// a body conflict stays unresolved until the user views and chooses the latest body
+			if (conflictRef.current) return;
 			setSaveError("");
 			setSaveErrorTarget("");
 			if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -238,16 +261,59 @@ export function IssueDetailView({
 		[canWrite, updateDraft],
 	);
 
-	// the server's copy replaces the draft only while nothing local is unsaved
+	// the server's copy replaces the draft only while nothing local is unsaved; a stale baseline
+	// stays in place until the user explicitly views and chooses the latest body
 	useEffect(() => {
 		if (savingRef.current) return;
-		const plan = issueSavePlan(savedRef.current, draftRef.current);
+		const plan = issueSavePlan(
+			savedRef.current,
+			draftRef.current,
+			bodyVersionRef.current,
+		);
 		if (plan.kind !== "noop") return;
 		const next = editorDraft(detail);
 		savedRef.current = next;
 		draftRef.current = next;
+		bodyVersionRef.current = detail.issue.bodyVersion;
 		setDraftState(next);
+		conflictRef.current = false;
+		setBodyConflict(false);
+		setLatestDetail(null);
 	}, [detail]);
+
+	async function loadLatestBody() {
+		if (latestLoading) return;
+		setLatestLoading(true);
+		try {
+			const next = await ok(
+				api()
+					.api.workspaces({ id: workspace.id })
+					.issues({ issueId: issue.id })
+					.get(),
+			);
+			setLatestDetail(next);
+		} catch (e) {
+			setSaveError(issueErrorText(e));
+		} finally {
+			setLatestLoading(false);
+		}
+	}
+
+	function applyLatestBody() {
+		if (!latestDetail) return;
+		const next = editorDraft(latestDetail);
+		savedRef.current = next;
+		draftRef.current = next;
+		bodyVersionRef.current = latestDetail.issue.bodyVersion;
+		setDraftState(next);
+		conflictRef.current = false;
+		setBodyConflict(false);
+		setLatestDetail(null);
+		setSaveState("idle");
+		setSaveError("");
+		setSaveErrorTarget("");
+		void router.invalidate();
+	}
 
 	useEffect(
 		() => () => {
@@ -541,7 +607,7 @@ export function IssueDetailView({
 											: m.issue_save_failed()}
 								</span>
 							)}
-							{saveState === "failed" && (
+							{saveState === "failed" && !bodyConflict && (
 								<Button
 									variant="ghost"
 									size="sm"
@@ -713,10 +779,56 @@ export function IssueDetailView({
 									ariaInvalid={saveErrorTarget === "body"}
 									minHeight="5.5rem"
 									onChange={(body) => commit({ body }, "debounced")}
-									onBlur={() => void saveRef.current()}
+									onBlur={() => {
+										if (!conflictRef.current) void saveRef.current();
+									}}
 								/>
 								{saveErrorTarget === "body" && saveError && (
 									<FieldError>{saveError}</FieldError>
+								)}
+								{bodyConflict && (
+									<Alert>
+										<AlertDescription className="flex flex-col gap-2">
+											<span>{m.issue_body_conflict_kept()}</span>
+											{latestDetail ? (
+												<>
+													<span className="text-xs text-muted-foreground">
+														{m.issue_body_conflict_latest()}
+													</span>
+													<MarkdownEditor
+														value={latestDetail.issue.body}
+														onChange={() => {}}
+														readOnly
+														minHeight="3rem"
+													/>
+													<div>
+														<Button
+															type="button"
+															variant="outline"
+															size="sm"
+															onClick={applyLatestBody}
+														>
+															{m.issue_body_conflict_use_latest()}
+														</Button>
+													</div>
+												</>
+											) : (
+												<div>
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														disabled={latestLoading}
+														onClick={() => void loadLatestBody()}
+													>
+														{latestLoading
+															? m.issue_saving()
+															: m.issue_body_conflict_view_latest()}
+													</Button>
+												</div>
+											)}
+										</AlertDescription>
+									</Alert>
 								)}
 							</Field>
 						) : issue.body ? (

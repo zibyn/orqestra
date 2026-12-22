@@ -174,6 +174,8 @@ export const issue = pgTable(
 		number: integer("number").notNull(),
 		title: text("title").notNull(),
 		body: text("body").default("").notNull(),
+		// increments on every body write, so a stale body edit is refused atomically
+		bodyVersion: integer("body_version").default(0).notNull(),
 		status: text("status").$type<IssueStatus>().default("open").notNull(),
 		createdByKind: text("created_by_kind")
 			.$type<WorkspaceMemberKind>()

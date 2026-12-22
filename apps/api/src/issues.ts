@@ -61,6 +61,8 @@ const issuePatch = handoffIssueInput
 	.pick({ title: true, body: true, status: true })
 	.partial()
 	.extend({
+		// required with a body update; a stale value is refused atomically
+		bodyVersion: z.number().int().min(0).optional(),
 		// immutable; refused if supplied
 		number: z.never().optional(),
 	});

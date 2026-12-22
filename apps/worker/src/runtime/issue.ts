@@ -21,6 +21,7 @@ import {
 	removeLink,
 	removeParticipant,
 	updateIssue,
+	WorkspaceError,
 } from "@orqestra/workspaces";
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
@@ -250,10 +251,17 @@ export function issueTools(
 		name: "issue_update",
 		label: "Update an Issue",
 		description:
-			"Change an Issue's Title or Body. Only a person can open or close an Issue; this Tool never changes whether it is open or closed.",
+			"Change an Issue's Title or Body. When changing the body, pass the bodyVersion from the latest issue_read. If the body changed since that read, the update is refused; call issue_read to read the latest body and its bodyVersion, or suggest the change in a comment instead of blindly retrying. Only a person can open or close an Issue; this Tool never changes whether it is open or closed.",
 		parameters: obj({
 			title: opt(str({ minLength: 1, maxLength: 200 })),
 			body: opt(str({ maxLength: 20_000 })),
+			bodyVersion: opt(
+				int({
+					minimum: 0,
+					description:
+						"The Issue's bodyVersion from the latest issue_read; required when changing the body",
+				}),
+			),
 			issueId: opt(
 				str({
 					description: "The Issue's id; this conversation's Issue otherwise",
@@ -266,6 +274,13 @@ export function issueTools(
 			const saved = await updateIssue(...as, id, {
 				title: input.title,
 				body: input.body,
+				bodyVersion: input.bodyVersion,
+			}).catch((error: unknown) => {
+				if (error instanceof WorkspaceError && error.code === "body_conflict")
+					throw new Error(
+						"This Issue's body changed since you read it, so the update was refused and the newer body is intact. Call issue_read to read the latest body and its bodyVersion, or suggest the change in a comment; do not blindly retry the old draft.",
+					);
+				throw error;
 			});
 			return {
 				content: text(

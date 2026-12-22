@@ -16,7 +16,8 @@ export function workspaceErrorStatus(error: WorkspaceError): number {
 		error.code === "deleting" ||
 		error.code === "sponsor_has_agents" ||
 		error.code === "active_work" ||
-		error.code === "issue_closed"
+		error.code === "issue_closed" ||
+		error.code === "body_conflict"
 	)
 		return 409;
 	// everything else the API can answer is a refused input: a malformed value, a viewer's write or an archived Workspace
@@ -30,7 +31,8 @@ export function conversationErrorStatus(error: ConversationError): number {
 	if (
 		error.code === "archived" ||
 		error.code === "active_work" ||
-		error.code === "issue_closed"
+		error.code === "issue_closed" ||
+		error.code === "body_conflict"
 	)
 		return 409;
 	return 422;

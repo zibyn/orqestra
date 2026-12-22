@@ -11,6 +11,7 @@ const {
 	addUserMember,
 	createIssue,
 	createWorkspace,
+	getIssue,
 	listAttention,
 	updateIssue,
 } = await import("@orqestra/workspaces");
@@ -617,6 +618,9 @@ describeDb("Workspace Runs (Postgres)", () => {
 		const context = await workspace();
 		await updateIssue("user", "owner", context.workspaceId, context.issue.id, {
 			body: "Old goal",
+			bodyVersion: (
+				await getIssue("user", "owner", context.workspaceId, context.issue.id)
+			).issue.bodyVersion,
 		});
 		const sharedId = await conversations.ensureIssueConversation(
 			"owner",
@@ -670,6 +674,9 @@ describeDb("Workspace Runs (Postgres)", () => {
 		});
 		await updateIssue("user", "owner", context.workspaceId, context.issue.id, {
 			body: "Current constraints: paired t-test with at least 20 samples.",
+			bodyVersion: (
+				await getIssue("user", "owner", context.workspaceId, context.issue.id)
+			).issue.bodyVersion,
 		});
 		const [otherThread] = await db
 			.insert(schema.conversation)
@@ -841,6 +848,62 @@ describeDb("Workspace Runs (Postgres)", () => {
 		await expect(
 			open.execute("call", { name: "../private.txt" } as never),
 		).rejects.toThrow();
+	});
+
+	it("lets an Agent save a body only from the Issue read baseline and guides it to re-read on conflict", async () => {
+		const context = await workspace();
+		const tools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "editor",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const read = tools.find((tool) => tool.name === "issue_read");
+		const update = tools.find((tool) => tool.name === "issue_update");
+		if (!read || !update) throw new Error("The Issue Tools are missing");
+		const readView = async () => {
+			const result = await read.execute("call", {} as never);
+			const content = result.content as { type: string; text?: string }[];
+			return JSON.parse(content[0]?.text ?? "null") as {
+				issue: { body: string; bodyVersion: number };
+			};
+		};
+
+		const readerA = await readView();
+		const readerB = await readView();
+		expect(typeof readerA.issue.bodyVersion).toBe("number");
+		expect(readerB.issue.bodyVersion).toBe(readerA.issue.bodyVersion);
+
+		await update.execute("call", {
+			body: "Agent body",
+			bodyVersion: readerA.issue.bodyVersion,
+		} as never);
+		const saved = await readView();
+		expect(saved.issue.body).toBe("Agent body");
+		expect(saved.issue.bodyVersion).not.toBe(readerA.issue.bodyVersion);
+
+		await expect(
+			update.execute("call", {
+				body: "Stale body",
+				bodyVersion: readerB.issue.bodyVersion,
+			} as never),
+		).rejects.toThrow(/issue_read/);
+		expect((await readView()).issue.body).toBe("Agent body");
+
+		await expect(
+			update.execute("call", { body: "No baseline" } as never),
+		).rejects.toThrow();
+		expect((await readView()).issue.body).toBe("Agent body");
+
+		await update.execute("call", {
+			body: "Fresh body",
+			bodyVersion: saved.issue.bodyVersion,
+		} as never);
+		expect((await readView()).issue.body).toBe("Fresh body");
 	});
 
 	it("records assigned Attention for User Participants added by the Issue Tools", async () => {

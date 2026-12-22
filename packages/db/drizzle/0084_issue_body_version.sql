@@ -1,0 +1,1 @@
+ALTER TABLE "issue" ADD COLUMN "body_version" integer DEFAULT 0 NOT NULL;

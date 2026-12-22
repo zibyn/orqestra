@@ -9,32 +9,34 @@ const saved: IssueDraft = {
 
 describe("issueSavePlan", () => {
 	it("sends only the changed title", () => {
-		expect(issueSavePlan(saved, { ...saved, title: "Ship it now" })).toEqual({
-			kind: "save",
-			patch: { title: "Ship it now" },
-		});
+		expect(issueSavePlan(saved, { ...saved, title: "Ship it now" }, 7)).toEqual(
+			{
+				kind: "save",
+				patch: { title: "Ship it now" },
+			},
+		);
 	});
 
 	it("sends only the changed body or status", () => {
-		expect(issueSavePlan(saved, { ...saved, body: "Second" })).toEqual({
+		expect(issueSavePlan(saved, { ...saved, body: "Second" }, 7)).toEqual({
 			kind: "save",
-			patch: { body: "Second" },
+			patch: { body: "Second", bodyVersion: 7 },
 		});
-		expect(issueSavePlan(saved, { ...saved, status: "closed" })).toEqual({
+		expect(issueSavePlan(saved, { ...saved, status: "closed" }, 7)).toEqual({
 			kind: "save",
 			patch: { status: "closed" },
 		});
 	});
 
 	it("does not send an empty title", () => {
-		expect(issueSavePlan(saved, { ...saved, title: "   " })).toEqual({
+		expect(issueSavePlan(saved, { ...saved, title: "   " }, 7)).toEqual({
 			kind: "invalid",
 			titleRequired: true,
 		});
 	});
 
 	it("does nothing when the draft matches the saved Issue", () => {
-		expect(issueSavePlan(saved, { ...saved })).toEqual({ kind: "noop" });
+		expect(issueSavePlan(saved, { ...saved }, 7)).toEqual({ kind: "noop" });
 	});
 });
 

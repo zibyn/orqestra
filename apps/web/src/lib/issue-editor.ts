@@ -14,6 +14,7 @@ export type IssueDraft = {
 export type IssuePatch = {
 	title?: string;
 	body?: string;
+	bodyVersion?: number;
 	status?: IssueStatus;
 };
 
@@ -34,10 +35,11 @@ export function editorDraft(detail: {
 	};
 }
 
-/** The PATCH that turns `saved` into `draft`. */
+/** The PATCH that turns `saved` into `draft`, carrying the saved body baseline for a body change. */
 export function issueSavePlan(
 	saved: IssueDraft,
 	draft: IssueDraft,
+	bodyVersion: number,
 ): IssueSavePlan {
 	const patch: IssuePatch = {};
 	const title = draft.title.trim();
@@ -45,7 +47,10 @@ export function issueSavePlan(
 		if (!title) return { kind: "invalid", titleRequired: true };
 		patch.title = title;
 	}
-	if (draft.body !== saved.body) patch.body = draft.body;
+	if (draft.body !== saved.body) {
+		patch.body = draft.body;
+		patch.bodyVersion = bodyVersion;
+	}
 	if (draft.status !== saved.status) patch.status = draft.status;
 	if (!Object.keys(patch).length) return { kind: "noop" };
 	return { kind: "save", patch };

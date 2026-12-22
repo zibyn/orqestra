@@ -57,6 +57,7 @@ const issue = (
 	number: 1,
 	title: `Issue ${id}`,
 	body: "",
+	bodyVersion: 0,
 	status: "open",
 	createdByKind: "user",
 	createdById: "user-1",
