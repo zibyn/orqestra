@@ -82,7 +82,7 @@ import {
 	enqueue,
 	enqueueWorkspacePurge,
 	ensureRun,
-	executionAllowed,
+	executionState,
 	FIRINGS_QUEUE,
 	failRun,
 	lastModel,
@@ -539,7 +539,11 @@ async function execute(
 				where: eq(conversation.id, conv.rootId),
 			})
 		: conv;
-	if (root?.purpose === "issue_execution" && root.stoppedAt) {
+	const rootState =
+		root?.purpose === "issue_execution"
+			? await executionState(db, root)
+			: undefined;
+	if (rootState?.stopped) {
 		await db.delete(inbox).where(eq(inbox.conversationId, conversationId));
 		if (conv.parentId)
 			await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
@@ -578,8 +582,7 @@ async function execute(
 		}
 	}
 	if (root?.purpose === "issue_execution") {
-		const allowed = await executionAllowed(db, root);
-		if (!allowed.allowed) {
+		if (!rootState?.allowed) {
 			if (root.revokedAt === null)
 				await db
 					.update(conversation)
@@ -1363,9 +1366,9 @@ async function open(
 						})
 						.from(conversation)
 						.where(eq(conversation.id, conv.rootId));
-					const allowed = root
-						? await executionAllowed(tx, root)
-						: { allowed: false };
+					const state = root
+						? await executionState(tx, root)
+						: undefined;
 					let issueOpen = false;
 					if (root?.issueId && root.workspaceId) {
 						try {
@@ -1385,10 +1388,11 @@ async function open(
 					publish =
 						!!root &&
 						root.purpose === "issue_execution" &&
-						!root.stoppedAt &&
-						!root.revokedAt &&
-						root.humanEnabled &&
-						allowed.allowed &&
+						!!state &&
+						state.allowed &&
+						!state.stopped &&
+						!state.revoked &&
+						state.humanEnabled &&
 						issueOpen;
 				}
 				const [row] = await tx
