@@ -8,6 +8,7 @@ import {
 	firing,
 	type InputOrigin,
 	inbox,
+	MAX_AGENT_DELIVERIES,
 	message,
 	messageMention,
 	messageReference,
@@ -137,8 +138,7 @@ async function executionRootAllowed(
 /** Subagents and Background Calls a tree's Agents may start, or Subagents continue, in all since the User's last message to its root, so Notifications cannot keep them delegating forever. */
 export const MAX_SUBAGENTS_PER_USER_MESSAGE = 16;
 
-/** Automatic Agent-to-Agent deliveries (asks and replies) one human instruction allows, in all and across restarts. */
-export const MAX_AGENT_DELIVERIES = 8;
+export { MAX_AGENT_DELIVERIES };
 
 /** Starting or continuing these Subagents, or starting a Background Call, would spend more than the budget since the User's last message; `used` were already. */
 export class BudgetExceeded extends Error {

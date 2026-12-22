@@ -41,6 +41,7 @@ import {
 	getWorkspaceAgentConfig,
 	recordAgentAttention,
 	updateWorkspace,
+	lockIssue,
 	type WorkspaceAgentRunMode,
 	WorkspaceError,
 	type WorkspaceRole,
@@ -107,7 +108,13 @@ import type { Snapshots } from "./snapshots.ts";
 import { spendingLimitStatus } from "./spending.ts";
 import { fire } from "./tasks.ts";
 import { cancelTimer, ring, setTimer, TIMERS_QUEUE } from "./timers.ts";
-import { storeAttachment, sweepPendingFiles, uploadPath } from "./uploads.ts";
+import { sharedCommentsId } from "./shared-comments.ts";
+import {
+	freeName,
+	storeAttachment,
+	sweepPendingFiles,
+	uploadPath,
+} from "./uploads.ts";
 
 export class NoSuchSubagent extends Error {
 	override name = "NoSuchSubagent";
@@ -574,18 +581,11 @@ async function execute(
 	}
 	let commentConversationId: string | undefined;
 	if (root?.purpose === "issue_execution" && root.issueId && root.workspaceId) {
-		const [shared] = await db
-			.select({ id: conversation.id })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.issueId, root.issueId),
-					eq(conversation.workspaceId, root.workspaceId),
-					eq(conversation.purpose, "issue_comments"),
-				),
-			)
-			.limit(1);
-		commentConversationId = shared?.id;
+		commentConversationId = await sharedCommentsId(
+			db,
+			root.workspaceId,
+			root.issueId,
+		);
 	}
 	// a Subagent's events go to its root's page; public-safe events also wake the Issue's comment feed
 	const emit = async (event: ConversationEvent) => {
@@ -798,18 +798,6 @@ function publicAssistantMessage(
 	};
 }
 
-/** `name`, or `stem (n).ext` with the first n not taken. */
-function freeAttachmentName(name: string, taken: Set<string>) {
-	if (!taken.has(name)) return name;
-	const dot = name.lastIndexOf(".");
-	const stem = dot > 0 ? name.slice(0, dot) : name;
-	const ext = dot > 0 ? name.slice(dot) : "";
-	for (let n = 1; ; n++) {
-		const candidate = `${stem} (${n})${ext}`;
-		if (!taken.has(candidate)) return candidate;
-	}
-}
-
 type PublishedAssistant =
 	| {
 			kind: "question";
@@ -847,20 +835,14 @@ async function publishAssistantToComments(
 		return undefined;
 	const assistant = publicAssistantMessage(m);
 	if (!assistant) return undefined;
-	const [shared] = await tx
-		.select({ id: conversation.id })
-		.from(conversation)
-		.where(
-			and(
-				eq(conversation.issueId, conv.issueId),
-				eq(conversation.workspaceId, conv.workspaceId),
-				eq(conversation.purpose, "issue_comments"),
-			),
-		)
-		.limit(1)
-		// serialize publication so concurrent Agents pick distinct Attachment names
-		.for("update");
-	if (!shared) return undefined;
+	// serialize publication so concurrent Agents pick distinct Attachment names
+	const sharedId = await sharedCommentsId(
+		tx,
+		conv.workspaceId,
+		conv.issueId,
+		{ forUpdate: true },
+	);
+	if (!sharedId) return undefined;
 	if (assistant.delivery) {
 		const [prior] = await tx
 			.select({
@@ -898,7 +880,7 @@ async function publishAssistantToComments(
 		.from(message)
 		.where(
 			and(
-				eq(message.conversationId, shared.id),
+				eq(message.conversationId, sharedId),
 				eq(message.sourceConversationId, conv.id),
 			),
 		);
@@ -934,10 +916,10 @@ async function publishAssistantToComments(
 	const takenRows = await tx
 		.select({ name: attachment.name })
 		.from(attachment)
-		.where(eq(attachment.conversationId, shared.id));
+		.where(eq(attachment.conversationId, sharedId));
 	const taken = new Set(takenRows.map((row) => row.name));
 	const attachmentsOut = executionAttachments.map((row) => {
-		const name = freeAttachmentName(row.name, taken);
+		const name = freeName(row.name, taken);
 		taken.add(name);
 		return { fileId: row.fileId, name };
 	});
@@ -947,7 +929,7 @@ async function publishAssistantToComments(
 			? {
 					attachments: attachmentsOut.map((row) => ({
 						name: row.name,
-						path: uploadPath(row.name, shared.id),
+						path: uploadPath(row.name, sharedId),
 						fileId: row.fileId,
 					})),
 				}
@@ -958,7 +940,7 @@ async function publishAssistantToComments(
 		const [published] = await tx
 			.insert(message)
 			.values({
-				conversationId: shared.id,
+				conversationId: sharedId,
 				authorKind: "agent",
 				authorId: conv.agentId,
 				message: {
@@ -979,7 +961,7 @@ async function publishAssistantToComments(
 		if (attachmentsOut.length)
 			await tx.insert(attachment).values(
 				attachmentsOut.map((row) => ({
-					conversationId: shared.id,
+					conversationId: sharedId,
 					fileId: row.fileId,
 					name: row.name,
 					messageId: published.id,
@@ -1023,7 +1005,7 @@ async function publishAssistantToComments(
 	const [published] = await tx
 		.insert(message)
 		.values({
-			conversationId: shared.id,
+			conversationId: sharedId,
 			authorKind: "agent",
 			authorId: conv.agentId,
 			message: value,
@@ -1038,7 +1020,7 @@ async function publishAssistantToComments(
 	if (attachmentsOut.length)
 		await tx.insert(attachment).values(
 			attachmentsOut.map((row) => ({
-				conversationId: shared.id,
+				conversationId: sharedId,
 				fileId: row.fileId,
 				name: row.name,
 				messageId: published.id,
@@ -1201,18 +1183,12 @@ async function open(
 			: undefined;
 	let issueComments: PublicIssueComment[] | undefined;
 	if (isThread && rootThread?.issueId && workspaceId) {
-		const [shared] = await db
-			.select({ id: conversation.id })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.issueId, rootThread.issueId),
-					eq(conversation.workspaceId, workspaceId),
-					eq(conversation.purpose, "issue_comments"),
-				),
-			)
-			.limit(1);
-		if (shared) {
+		const sharedId = await sharedCommentsId(
+			db,
+			workspaceId,
+			rootThread.issueId,
+		);
+		if (sharedId) {
 			const rows = await db
 				.select({
 					id: message.id,
@@ -1226,7 +1202,7 @@ async function open(
 				.from(message)
 				.where(
 					and(
-						eq(message.conversationId, shared.id),
+						eq(message.conversationId, sharedId),
 						isNotNull(message.authorKind),
 					),
 				)
@@ -1375,9 +1351,7 @@ async function open(
 					conv.purpose === "issue_execution" && !sub && m.role === "assistant";
 				if (publish && conv.issueId && conv.workspaceId && conv.agentId) {
 					// serialize publication with closing/reopening, Stop and revocation, then decide from the locked root
-					await tx.execute(
-						sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${conv.issueId}`}, 0))`,
-					);
+					await lockIssue(tx, conv.issueId);
 					await lockRoot(tx, conversationId);
 					const [root] = await tx
 						.select({

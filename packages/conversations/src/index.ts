@@ -68,6 +68,7 @@ import {
 	getWorkspaceAgentConfig,
 	readableWorkspace,
 	recordAssignedAttention,
+	lockIssue,
 	recordMentionAttention,
 	recordReplyAttention,
 	requireMember,
@@ -156,10 +157,12 @@ import {
 } from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { SPENDING_LIMIT_USED_UP, spendingLimitStatus } from "./spending.ts";
+import { sharedCommentsId } from "./shared-comments.ts";
 import { tasksOf } from "./tasks.ts";
 import { cancelTimer } from "./timers.ts";
 import {
 	deleteKeys,
+	freeName,
 	MAX_QUOTED_BYTES,
 	sendAttachments,
 	storeAttachment,
@@ -192,6 +195,7 @@ export type {
 	ReferenceInput,
 	ReferenceOptions,
 } from "./references.ts";
+export { sharedCommentsId } from "./shared-comments.ts";
 export type { ConversationEvent, Ended } from "./runs.ts";
 export {
 	BudgetExceeded,
@@ -528,24 +532,6 @@ const agentDeliveryLimitError = () =>
 		"agent_delivery_limit",
 	);
 
-/** Serializes work on one Issue with closing/reopening and other deliveries, without blocking Run row updates. */
-const lockIssue = (tx: Tx, issueId: string) =>
-	tx.execute(
-		sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${issueId}`}, 0))`,
-	);
-
-/** `name`, or `stem (n).ext` with the first n not taken. */
-function freeFileName(name: string, taken: Set<string>) {
-	if (!taken.has(name)) return name;
-	const dot = name.lastIndexOf(".");
-	const stem = dot > 0 ? name.slice(0, dot) : name;
-	const ext = dot > 0 ? name.slice(dot) : "";
-	for (let n = 1; ; n++) {
-		const candidate = `${stem} (${n})${ext}`;
-		if (!taken.has(candidate)) return candidate;
-	}
-}
-
 /** What one handoff submission asks for. */
 export type HandoffInput = {
 	/** Stable id of the submission; retrying it replays the first result. */
@@ -575,12 +561,7 @@ export type HandoffInput = {
 };
 
 /** The stable result of one handoff submission. */
-export type HandoffResult = {
-	issueId: string;
-	commentConversationId: string;
-	commentId: number | null;
-	executions: { agentId: string; conversationId: string }[];
-};
+export type HandoffResult = (typeof issueHandoff.$inferSelect)["result"];
 
 /** One human-facing Question on an Issue, with its exact id, Agent, Conversation and Answer state. */
 export type IssueQuestionSummary = {
@@ -958,18 +939,8 @@ export function createConversations({
 		workspaceId: string,
 		issueId: string,
 	) {
-		const [existing] = await tx
-			.select({ id: conversation.id })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.issueId, issueId),
-					eq(conversation.workspaceId, workspaceId),
-					eq(conversation.purpose, "issue_comments"),
-				),
-			)
-			.limit(1);
-		if (existing) return existing.id;
+		const existing = await sharedCommentsId(tx, workspaceId, issueId);
+		if (existing) return existing;
 		const [created] = await tx
 			.insert(conversation)
 			.values({
@@ -1417,18 +1388,8 @@ export function createConversations({
 					};
 				}),
 		);
-		const [conv] = await db
-			.select({ id: conversation.id })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.issueId, issueId),
-					eq(conversation.workspaceId, workspaceId),
-					eq(conversation.purpose, "issue_comments"),
-				),
-			)
-			.limit(1);
-		if (!conv)
+		const convId = await sharedCommentsId(db, workspaceId, issueId);
+		if (!convId)
 			return {
 				conversationId: null,
 				executions,
@@ -1452,7 +1413,7 @@ export function createConversations({
 			.from(message)
 			.where(
 				and(
-					eq(message.conversationId, conv.id),
+					eq(message.conversationId, convId),
 					isNotNull(message.authorKind),
 					cursor !== undefined && Number.isInteger(cursor)
 						? lt(message.id, cursor)
@@ -1487,7 +1448,7 @@ export function createConversations({
 			if (q.publicMessageId !== null)
 				questionByPublicMessage.set(q.publicMessageId, q);
 		return {
-			conversationId: conv.id,
+			conversationId: convId,
 			executions,
 			questions,
 			deliverables,
@@ -2468,7 +2429,7 @@ export function createConversations({
 					);
 				if (prior)
 					return {
-						replay: prior.result as HandoffResult,
+						replay: prior.result,
 						instructionMessageId: prior.instructionMessageId,
 					};
 				let issueRecord: typeof issue.$inferSelect;
@@ -2657,7 +2618,7 @@ export function createConversations({
 						});
 						targetFileId = newId;
 					}
-					const name = freeFileName(file.name, taken);
+					const name = freeName(file.name, taken);
 					taken.add(name);
 					attachmentRows.push({ fileId: targetFileId, name });
 					attachments.push({
@@ -3304,17 +3265,7 @@ export function createConversations({
 				}
 				const requestId =
 					prior.kind === "ask" ? prior.id : (prior.requestId as string);
-				const [shared] = await tx
-					.select({ id: conversation.id })
-					.from(conversation)
-					.where(
-						and(
-							eq(conversation.issueId, issueId),
-							eq(conversation.workspaceId, workspaceId),
-							eq(conversation.purpose, "issue_comments"),
-						),
-					)
-					.limit(1);
+				const sharedId = await sharedCommentsId(tx, workspaceId, issueId);
 				return {
 					type: "replay",
 					result: {
@@ -3325,7 +3276,7 @@ export function createConversations({
 						requestId,
 						status: "delivered",
 					},
-					sharedId: shared?.id ?? "",
+					sharedId: sharedId ?? "",
 					targetId: prior.recipientConversationId,
 					wake: true,
 				};
@@ -3808,18 +3759,12 @@ export function createConversations({
 		sender: typeof conversation.$inferSelect,
 		_cfg: Snapshots,
 	) {
-		const [shared] = await tx
-			.select({ id: conversation.id })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.issueId, sender.issueId as string),
-					eq(conversation.workspaceId, sender.workspaceId as string),
-					eq(conversation.purpose, "issue_comments"),
-				),
-			)
-			.limit(1);
-		if (shared) return shared.id;
+		const shared = await sharedCommentsId(
+			tx,
+			sender.workspaceId as string,
+			sender.issueId as string,
+		);
+		if (shared) return shared;
 		return ensureSharedCommentsIn(
 			tx,
 			sender.userId,

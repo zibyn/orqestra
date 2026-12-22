@@ -78,6 +78,7 @@ export {
 	deleteIssue,
 	getIssue,
 	listIssues,
+	lockIssue,
 	removeParticipant,
 	requireIssueDeletion,
 	updateIssue,

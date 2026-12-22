@@ -220,6 +220,13 @@ function issueStatus(raw: IssueStatus): IssueStatus {
 	return raw;
 }
 
+/** Serializes work on one Issue with closing/reopening and other deliveries, without blocking Run row updates. */
+export async function lockIssue(tx: Tx, issueId: string) {
+	await tx.execute(
+		sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${issueId}`}, 0))`,
+	);
+}
+
 /** Whether an Issue still has queued, running, waiting, descendant, background or timed work. */
 async function hasActiveIssueWork(
 	tx: Executor,
@@ -789,9 +796,7 @@ export async function updateIssue(
 	await requireWriter(actorKind, actorId, workspaceId);
 	return db.transaction(async (tx) => {
 		// serializes closing/reopening with deliveries and starts on this Issue
-		await tx.execute(
-			sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${issueId}`}, 0))`,
-		);
+		await lockIssue(tx, issueId);
 		const [current] = await tx
 			.select()
 			.from(issue)

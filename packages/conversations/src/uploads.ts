@@ -54,7 +54,7 @@ export function safeFileName(name: string) {
 }
 
 /** `name`, or `stem (n).ext` with the first n not taken. */
-function freeName(name: string, taken: Set<string>) {
+export function freeName(name: string, taken: Set<string>) {
 	const [stem, ext] = splitName(name);
 	let free = name;
 	for (let n = 1; taken.has(free); n++) free = `${stem} (${n})${ext}`;
