@@ -8,6 +8,20 @@ import { z } from "zod";
 
 export type { AskedQuestion } from "@orqestra/workspaces/shared";
 export { askedQuestion, messageAsksQuestion };
+export {
+	ATTENTION_REASONS,
+	ISSUE_STATUSES,
+	WORK_CATEGORIES,
+	WORK_KIND_FILTERS,
+	WORK_KINDS,
+} from "@orqestra/workspaces/shared";
+export type {
+	AttentionReason,
+	IssueStatus,
+	WorkCategory,
+	WorkKind,
+	WorkKindFilter,
+} from "@orqestra/workspaces/shared";
 
 /** A Spending Limit: none, or so many dollars a calendar month; $0 lets nothing be spent. */
 export const spendingLimit = z.discriminatedUnion("mode", [

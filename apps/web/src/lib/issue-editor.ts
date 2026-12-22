@@ -1,6 +1,7 @@
 /** The editor's working copy of an Issue and the partial PATCH its draft produces. */
 
-import type { IssueDetail, IssueStatus } from "./issues";
+import type { IssueStatus } from "@orqestra/conversations/shared";
+import type { IssueDetail } from "./issues";
 
 /** The editor's working copy: the Issue's title, body and fixed Status. */
 export type IssueDraft = {

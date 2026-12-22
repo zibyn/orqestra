@@ -20,12 +20,13 @@ import {
 } from "#/components/ui/item";
 import { Spinner } from "#/components/ui/spinner";
 import { useTimeZone } from "#/hooks/use-time-zone";
-import { api, ok } from "#/lib/api";
 import {
 	type WorkCategory,
-	type WorkItem,
-	workItemHash,
-} from "#/lib/collaboration";
+	type WorkKind,
+	WORK_CATEGORIES,
+} from "@orqestra/conversations/shared";
+import { api, ok } from "#/lib/api";
+import { type WorkItem, workItemHash } from "#/lib/collaboration";
 import { threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
@@ -45,9 +46,8 @@ export async function loadWorkSections(
 		limit?: number;
 	} = {},
 ): Promise<WorkSectionPage[]> {
-	const categories: WorkCategory[] = ["needs_me", "in_progress", "delivery"];
 	return Promise.all(
-		categories.map(async (category) => {
+		WORK_CATEGORIES.map(async (category) => {
 			const page = await ok(
 				api().api.work.get({
 					query: {
@@ -71,26 +71,24 @@ export async function loadWorkSections(
 	);
 }
 
+const workKindLabels: Record<
+	WorkKind,
+	(item: Pick<WorkItem, "reviewedAt">) => string
+> = {
+	question: () => m.work_kind_question(),
+	run_failed: () => m.attention_run_failed(),
+	delivery: (item) =>
+		item.reviewedAt ? m.work_kind_delivery() : m.work_kind_review(),
+	execution: () => m.work_kind_execution(),
+	mention: () => m.attention_mention(),
+	reply: () => m.attention_reply(),
+	assigned: () => m.attention_assigned(),
+	draft: () => m.work_kind_draft(),
+};
+
 /** What a work row says happened or waits for, from the API's kind and review state. */
 export function workKindLabel(item: Pick<WorkItem, "kind" | "reviewedAt">) {
-	switch (item.kind) {
-		case "question":
-			return m.work_kind_question();
-		case "run_failed":
-			return m.attention_run_failed();
-		case "delivery":
-			return item.reviewedAt ? m.work_kind_delivery() : m.work_kind_review();
-		case "execution":
-			return m.work_kind_execution();
-		case "mention":
-			return m.attention_mention();
-		case "reply":
-			return m.attention_reply();
-		case "assigned":
-			return m.attention_assigned();
-		case "draft":
-			return m.work_kind_draft();
-	}
+	return workKindLabels[item.kind](item);
 }
 
 /** One shared Work row: the exact Issue link, its executor or actor, state and time. */

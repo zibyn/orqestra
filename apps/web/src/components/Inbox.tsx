@@ -23,12 +23,12 @@ import {
 } from "#/components/ui/select";
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
-import { api } from "#/lib/api";
 import {
+	ATTENTION_REASONS,
 	type AttentionReason,
-	attentionReasonLabels,
-	type WorkItem,
-} from "#/lib/collaboration";
+} from "@orqestra/conversations/shared";
+import { api } from "#/lib/api";
+import { attentionReasonLabels, type WorkItem } from "#/lib/collaboration";
 import { m } from "#/paraglide/messages";
 
 export type InboxFilter = {
@@ -181,12 +181,10 @@ export function InboxView({
 				<Select
 					items={[
 						{ value: all, label: m.inbox_filter_all_reasons() },
-						...(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
-							(reason) => ({
-								value: reason,
-								label: attentionReasonLabels[reason](),
-							}),
-						),
+						...ATTENTION_REASONS.map((reason) => ({
+							value: reason,
+							label: attentionReasonLabels[reason](),
+						})),
 					]}
 					value={filter.reason ?? all}
 					onValueChange={(value) =>
@@ -207,13 +205,11 @@ export function InboxView({
 							<SelectItem value={all}>
 								{m.inbox_filter_all_reasons()}
 							</SelectItem>
-							{(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
-								(reason) => (
-									<SelectItem key={reason} value={reason}>
-										{attentionReasonLabels[reason]()}
-									</SelectItem>
-								),
-							)}
+							{ATTENTION_REASONS.map((reason) => (
+								<SelectItem key={reason} value={reason}>
+									{attentionReasonLabels[reason]()}
+								</SelectItem>
+							))}
 						</SelectGroup>
 					</SelectContent>
 				</Select>

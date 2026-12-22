@@ -1,5 +1,6 @@
 /** The Issue shapes the web reads: the api's Issues, Links and the Issue Detail view. */
 
+import { ISSUE_STATUSES, type IssueStatus } from "@orqestra/conversations/shared";
 import type {
 	ActorKind,
 	ThreadParticipant,
@@ -9,8 +10,7 @@ import { m } from "#/paraglide/messages";
 
 export type { WorkspaceMember } from "#/lib/threads";
 
-export type IssueStatus = "open" | "closed";
-export const issueStatuses: IssueStatus[] = ["open", "closed"];
+export const issueStatuses = ISSUE_STATUSES;
 export type LegacyIssueStatus = "todo" | "doing" | "done" | "canceled";
 export type IssueParticipant = ThreadParticipant & {
 	name: string | null;

@@ -1,29 +1,13 @@
 /** The Work query's Inbox shapes, and the error texts of Members. */
 
+import {
+	ATTENTION_REASONS,
+	type AttentionReason,
+	type WorkCategory,
+	type WorkKind,
+} from "@orqestra/conversations/shared";
 import type { ActorKind } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
-
-export type AttentionReason =
-	| "mention"
-	| "reply"
-	| "assigned"
-	| "question"
-	| "delivery"
-	| "run_failed";
-
-/** One kind of actionable work the API's shared Work query returns. */
-export type WorkKind =
-	| "question"
-	| "run_failed"
-	| "delivery"
-	| "execution"
-	| "mention"
-	| "reply"
-	| "assigned"
-	| "draft";
-
-/** The Workbench sections: waiting on a person, running, or recently delivered. */
-export type WorkCategory = "needs_me" | "in_progress" | "delivery";
 
 export type WorkItem = {
 	id: string;
@@ -95,11 +79,10 @@ export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	run_failed: m.attention_run_failed,
 };
 
-const reasonNames = Object.keys(attentionReasonLabels) as AttentionReason[];
-
 /** Whether a search value is an Attention reason. */
 export const isAttentionReason = (value: unknown): value is AttentionReason =>
-	typeof value === "string" && (reasonNames as string[]).includes(value);
+	typeof value === "string" &&
+	(ATTENTION_REASONS as readonly string[]).includes(value);
 
 type ErrorLike =
 	| { value?: { errors?: Record<string, { code?: string }> } }

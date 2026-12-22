@@ -30,10 +30,10 @@ import {
 } from "#/components/ui/select";
 import { Separator } from "#/components/ui/separator";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import type { IssueStatus } from "@orqestra/conversations/shared";
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
-	type IssueStatus,
 	issueAgentStatus,
 	issueStatuses,
 	memberLabel,

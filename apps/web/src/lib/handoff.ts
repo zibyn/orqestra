@@ -1,6 +1,6 @@
 /** The pure draft and payload logic of one handoff submission. */
 
-import type { IssueStatus } from "#/lib/issues";
+import type { IssueStatus } from "@orqestra/conversations/shared";
 import { m } from "#/paraglide/messages";
 
 export type HandoffSnippet = {

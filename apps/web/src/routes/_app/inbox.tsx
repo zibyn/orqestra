@@ -1,12 +1,9 @@
+import type { AttentionReason } from "@orqestra/conversations/shared";
 import { createFileRoute, getRouteApi } from "@tanstack/react-router";
 import { useState } from "react";
 import { InboxView } from "#/components/Inbox";
 import { api, ok } from "#/lib/api";
-import {
-	type AttentionReason,
-	isAttentionReason,
-	type WorkItem,
-} from "#/lib/collaboration";
+import { isAttentionReason, type WorkItem } from "#/lib/collaboration";
 import { m } from "#/paraglide/messages";
 
 type InboxGroup = "priority" | "other";

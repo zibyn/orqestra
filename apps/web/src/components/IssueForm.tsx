@@ -58,8 +58,8 @@ import {
 	handoffVisibility,
 	toggleAgent,
 } from "#/lib/handoff";
+import type { IssueStatus } from "@orqestra/conversations/shared";
 import {
-	type IssueStatus,
 	issueErrorText,
 	issueStatuses,
 	memberLabel,
