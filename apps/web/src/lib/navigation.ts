@@ -73,7 +73,6 @@ export type NavigationAction = {
 	keywords: string;
 	route:
 		| "/inbox"
-		| "/my-work"
 		| "/agents"
 		| "/workspaces"
 		| "/library"
@@ -98,12 +97,6 @@ export function navigationActions(): NavigationAction[] {
 			label: m.inbox_page(),
 			keywords: "inbox",
 			route: "/inbox",
-		},
-		{
-			id: "go-my-work",
-			label: m.my_work_page(),
-			keywords: "my work",
-			route: "/my-work",
 		},
 		{
 			id: "go-agents",

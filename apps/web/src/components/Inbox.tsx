@@ -1,3 +1,7 @@
+import {
+	ATTENTION_REASONS,
+	type AttentionReason,
+} from "@orqestra/conversations/shared";
 import { useRouter } from "@tanstack/react-router";
 import { CheckCheckIcon, InboxIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
@@ -25,8 +29,8 @@ import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { api } from "#/lib/api";
 import {
-	type AttentionReason,
 	attentionReasonLabels,
+	type InboxGroup,
 	type WorkItem,
 } from "#/lib/collaboration";
 import { m } from "#/paraglide/messages";
@@ -36,8 +40,6 @@ export type InboxFilter = {
 	reason?: AttentionReason;
 	unread?: boolean;
 };
-
-export type InboxGroup = "priority" | "other";
 
 const all = "all";
 
@@ -181,12 +183,10 @@ export function InboxView({
 				<Select
 					items={[
 						{ value: all, label: m.inbox_filter_all_reasons() },
-						...(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
-							(reason) => ({
-								value: reason,
-								label: attentionReasonLabels[reason](),
-							}),
-						),
+						...ATTENTION_REASONS.map((reason) => ({
+							value: reason,
+							label: attentionReasonLabels[reason](),
+						})),
 					]}
 					value={filter.reason ?? all}
 					onValueChange={(value) =>
@@ -207,13 +207,11 @@ export function InboxView({
 							<SelectItem value={all}>
 								{m.inbox_filter_all_reasons()}
 							</SelectItem>
-							{(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
-								(reason) => (
-									<SelectItem key={reason} value={reason}>
-										{attentionReasonLabels[reason]()}
-									</SelectItem>
-								),
-							)}
+							{ATTENTION_REASONS.map((reason) => (
+								<SelectItem key={reason} value={reason}>
+									{attentionReasonLabels[reason]()}
+								</SelectItem>
+							))}
 						</SelectGroup>
 					</SelectContent>
 				</Select>

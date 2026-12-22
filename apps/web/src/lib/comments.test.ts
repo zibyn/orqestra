@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	type Comment,
 	commentActivity,
-	commentStatus,
 	groupComments,
 	hasStoppableExecutions,
 	mentionTargets,
@@ -55,20 +54,6 @@ describe("replyTarget", () => {
 	it("answers a reply on its parent, keeping one level", () => {
 		expect(replyTarget(comment(1))).toBe(1);
 		expect(replyTarget(comment(2, 1))).toBe(1);
-	});
-});
-
-describe("commentStatus", () => {
-	it("reports the Agent working, waiting, or idle", () => {
-		expect(commentStatus({ status: "running", awaitingReply: false })).toBe(
-			"working",
-		);
-		expect(commentStatus({ status: "idle", awaitingReply: true })).toBe(
-			"waiting",
-		);
-		expect(commentStatus({ status: "idle", awaitingReply: false })).toBe(
-			"idle",
-		);
 	});
 });
 
@@ -214,12 +199,12 @@ describe("multi-executor question targeting", () => {
 				failure: null,
 			},
 		];
-		const states = questionStates([a, b], executions);
+		const states = questionStates([a, b], executions, []);
 		expect(states.get(1)).toBe("waiting");
 		expect(states.get(2)).toBe("waiting");
 		// only the latest question of one execution answers older ones
 		const newerA = asked(3, "plain", "conv-a", 43, "A again?");
-		const next = questionStates([a, b, newerA], executions);
+		const next = questionStates([a, b, newerA], executions, []);
 		expect(next.get(1)).toBe("answered");
 		expect(next.get(3)).toBe("waiting");
 		expect(next.get(2)).toBe("waiting");

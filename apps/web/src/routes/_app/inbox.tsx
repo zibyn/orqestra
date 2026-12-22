@@ -1,15 +1,15 @@
+import type { AttentionReason } from "@orqestra/conversations/shared";
 import { createFileRoute, getRouteApi } from "@tanstack/react-router";
-import { useState } from "react";
 import { InboxView } from "#/components/Inbox";
 import { api, ok } from "#/lib/api";
 import {
-	type AttentionReason,
+	type InboxGroup,
 	isAttentionReason,
-	type WorkItem,
+	isInboxGroup,
+	workQuery,
 } from "#/lib/collaboration";
+import { useCursorPages } from "#/lib/cursor-pages";
 import { m } from "#/paraglide/messages";
-
-type InboxGroup = "priority" | "other";
 
 type InboxSearch = {
 	workspaceId?: string;
@@ -17,9 +17,6 @@ type InboxSearch = {
 	unread?: boolean;
 	inboxGroup?: InboxGroup;
 };
-
-const isInboxGroup = (value: unknown): value is InboxGroup =>
-	value === "priority" || value === "other";
 
 export const Route = createFileRoute("/_app/inbox")({
 	validateSearch: (search): InboxSearch => ({
@@ -38,19 +35,16 @@ export const Route = createFileRoute("/_app/inbox")({
 	loader: async ({ deps }) => {
 		const work = await ok(
 			api().api.work.get({
-				query: {
+				query: workQuery({
 					workspaceId: deps.workspaceId,
 					reason: deps.reason,
-					unread: deps.unread ? true : undefined,
+					unread: deps.unread,
 					group: deps.group,
 					limit: 50,
-				},
+				}),
 			}),
 		);
-		return {
-			items: work.items as unknown as WorkItem[],
-			next: work.next as string | undefined,
-		};
+		return { items: work.items, next: work.next };
 	},
 	component: InboxPage,
 });
@@ -62,68 +56,27 @@ function InboxPage() {
 	const { workspaces } = app.useLoaderData();
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
-	const [more, setMore] = useState<{
-		base: typeof data;
-		items: WorkItem[];
-		next?: string;
-		loading: boolean;
-		error: string;
-	} | null>(null);
-	const active = more && more.base === data ? more : null;
-	const items = active ? [...data.items, ...active.items] : data.items;
-	const next = active ? active.next : data.next;
-
-	const loadMore = async () => {
-		if (!next || active?.loading) return;
-		const base = data;
-		const cursor = next;
-		const loaded = active?.items ?? [];
-		setMore({
-			base,
-			items: loaded,
-			next: cursor,
-			loading: true,
-			error: "",
-		});
-		try {
+	const { items, next, loading, error, loadMore } = useCursorPages({
+		base: data,
+		items: data.items,
+		next: data.next,
+		loadPage: async (cursor) => {
 			const page = await ok(
 				api().api.work.get({
-					query: {
+					query: workQuery({
 						workspaceId: search.workspaceId,
 						reason: search.reason,
-						unread: search.unread ? true : undefined,
+						unread: search.unread,
 						group: search.inboxGroup ?? "priority",
 						cursor,
 						limit: 50,
-					},
+					}),
 				}),
 			);
-			setMore((current) =>
-				current?.base === base
-					? {
-							base,
-							items: [
-								...current.items,
-								...(page.items as unknown as WorkItem[]),
-							],
-							next: page.next as string | undefined,
-							loading: false,
-							error: "",
-						}
-					: current,
-			);
-		} catch {
-			setMore((current) =>
-				current?.base === base
-					? {
-							...current,
-							loading: false,
-							error: m.my_work_load_failed(),
-						}
-					: current,
-			);
-		}
-	};
+			return { items: page.items, next: page.next };
+		},
+		errorText: m.my_work_load_failed(),
+	});
 
 	return (
 		<InboxView
@@ -155,9 +108,9 @@ function InboxPage() {
 				})
 			}
 			hasMore={!!next}
-			loadingMore={active?.loading ?? false}
-			loadError={active?.error ?? ""}
-			onLoadMore={() => void loadMore()}
+			loadingMore={loading}
+			loadError={error}
+			onLoadMore={loadMore}
 		/>
 	);
 }

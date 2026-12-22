@@ -95,12 +95,6 @@ describe("navigationActions", () => {
 				search: undefined,
 			},
 			{
-				id: "go-my-work",
-				label: m.my_work_page(),
-				route: "/my-work",
-				search: undefined,
-			},
-			{
 				id: "go-agents",
 				label: m.agents_page(),
 				route: "/agents",

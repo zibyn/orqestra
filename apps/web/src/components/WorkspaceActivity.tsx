@@ -9,6 +9,7 @@ import {
 	issueStatusChangeText,
 	statusLabels,
 } from "#/lib/issues";
+import { activityKindLabel } from "#/lib/labels";
 import {
 	type ActivityEvent,
 	memberName,
@@ -17,25 +18,6 @@ import {
 } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-const kindLabels: Record<string, () => string> = {
-	issue_created: m.activity_issue_created,
-	issue_deleted: m.activity_issue_deleted,
-	status_changed: m.activity_status_changed,
-	issue_participant_added: m.activity_issue_participant_added,
-	issue_participant_removed: m.activity_issue_participant_removed,
-	link_added: m.activity_link_added,
-	link_removed: m.activity_link_removed,
-	run_started: m.activity_run_started,
-	run_ended: m.activity_run_ended,
-	member_added: m.activity_member_added,
-	member_removed: m.activity_member_removed,
-	member_role_changed: m.activity_member_role_changed,
-	agent_config_changed: m.activity_agent_config_changed,
-};
-
-export const activityKindLabel = (kind: string) =>
-	(kindLabels[kind] ?? (() => kind))();
 
 /** What an Activity row is about: an Issue title, a Member or a Link. */
 export function activitySubjectTitle(
@@ -61,8 +43,7 @@ export function activitySubjectTitle(
 						? null
 						: event.actorKind,
 				event.subjectId,
-			) ??
-			event.subjectId
+			)
 		);
 	return (
 		(payload.title as string | undefined) ??
@@ -102,7 +83,6 @@ export function WorkspaceActivity({
 	const groups = useMemo(() => {
 		const byIssue = new Map<string, ActivityEvent[]>();
 		for (const event of events) {
-			if (event.subjectKind === "thread") continue;
 			const issueId = eventIssueId(event);
 			if (!issueId) continue;
 			const list = byIssue.get(issueId);

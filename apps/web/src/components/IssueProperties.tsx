@@ -1,3 +1,4 @@
+import type { IssueStatus } from "@orqestra/conversations/shared";
 import { BotIcon, PlusIcon, XIcon } from "lucide-react";
 import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { Links } from "#/components/Links";
@@ -30,13 +31,11 @@ import {
 } from "#/components/ui/select";
 import { Separator } from "#/components/ui/separator";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import { agentStatus } from "#/lib/agents";
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
-	type IssueStatus,
-	issueAgentStatus,
 	issueStatuses,
-	memberLabel,
 	statusLabels,
 	type WorkspaceMember,
 } from "#/lib/issues";
@@ -60,17 +59,13 @@ function people(detail: IssueDetail, members: WorkspaceMember[]): Person[] {
 			(member) => member.actorKind === "agent" && member.actorId === agentId,
 		);
 		if (!agentMember?.sponsorUserId) return null;
-		return memberName(members, "user", agentMember.sponsorUserId) || null;
+		return memberName(members, "user", agentMember.sponsorUserId);
 	};
 	return detail.participants.map((participant) => ({
 		key: `${participant.actorKind}:${participant.actorId}`,
 		actorKind: participant.actorKind,
 		actorId: participant.actorId,
-		name:
-			memberName(members, participant.actorKind, participant.actorId) ||
-			participant.name ||
-			participant.email ||
-			participant.actorId,
+		name: memberName(members, participant.actorKind, participant.actorId),
 		sponsor:
 			participant.actorKind === "agent" ? sponsorOf(participant.actorId) : null,
 		replies:
@@ -125,18 +120,15 @@ export function IssueProperties({
 						item.actorKind === "user" && item.actorId === member.sponsorUserId,
 				) ?? null)
 			: null;
-		const name =
-			execution.name ??
-			member?.name ??
-			member?.email ??
-			memberName(members, "agent", execution.agentId) ??
-			execution.agentId;
+		const name = memberName(members, "agent", execution.agentId);
 		return {
 			execution,
 			name,
-			sponsor: sponsorMember?.name ?? sponsorMember?.email ?? null,
-			stopped: execution.stopped === true,
-			status: issueAgentStatus(execution),
+			sponsor: sponsorMember
+				? memberName(members, sponsorMember.actorKind, sponsorMember.actorId)
+				: null,
+			stopped: execution.stopped,
+			status: agentStatus(execution),
 			failure:
 				execution.status === "failed" && execution.failure
 					? execution.failure === "spending_limit"
@@ -145,9 +137,7 @@ export function IssueProperties({
 					: "",
 		};
 	});
-	const createdBy =
-		memberName(members, issue.createdByKind, issue.createdById) ||
-		m.issue_unknown();
+	const createdBy = memberName(members, issue.createdByKind, issue.createdById);
 	return (
 		<aside
 			aria-labelledby="issue-properties-heading"
@@ -293,7 +283,7 @@ export function IssueProperties({
 												onClick={() => onAddParticipant(member)}
 											>
 												{member.actorKind === "agent" && <BotIcon />}
-												{memberLabel(member)}
+												{memberName(members, member.actorKind, member.actorId)}
 											</DropdownMenuItem>
 										))}
 										{addable.length === 0 && (

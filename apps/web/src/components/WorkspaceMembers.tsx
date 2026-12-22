@@ -71,12 +71,9 @@ import {
 	type FormErrors,
 	formErrorMessage,
 } from "#/lib/form-errors";
-import {
-	memberLabel,
-	throwEdenError,
-	type WorkspaceMember,
-} from "#/lib/issues";
+import { throwEdenError, type WorkspaceMember } from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
+import { memberName } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
 type MemberRole = "editor" | "viewer";
@@ -179,11 +176,8 @@ export function WorkspaceMembers({
 
 	const canManage = isOwner && canWrite;
 	const userMembers = members.filter((member) => member.actorKind === "user");
-	const sponsorName = (id: string | null) => {
-		if (!id) return "";
-		const member = userMembers.find((row) => row.actorId === id);
-		return member ? memberLabel(member) : id;
-	};
+	const sponsorName = (id: string | null) =>
+		id ? memberName(userMembers, "user", id) : "";
 
 	async function changeRole(member: WorkspaceMember, role: MemberRole) {
 		if (busy) return;
@@ -295,12 +289,18 @@ export function WorkspaceMembers({
 										{member.actorKind === "agent" ? (
 											<BotIcon aria-hidden="true" className="size-4" />
 										) : (
-											memberLabel(member).charAt(0)
+											memberName(
+												members,
+												member.actorKind,
+												member.actorId,
+											).charAt(0)
 										)}
 									</AvatarFallback>
 								</Avatar>
 								<div className="min-w-0 flex-1">
-									<p className="truncate font-medium">{memberLabel(member)}</p>
+									<p className="truncate font-medium">
+										{memberName(members, member.actorKind, member.actorId)}
+									</p>
 									<p className="truncate text-xs text-muted-foreground">
 										{member.description ?? member.email ?? member.actorId}
 									</p>
@@ -403,7 +403,11 @@ export function WorkspaceMembers({
 							<DialogTitle>{m.member_transfer()}</DialogTitle>
 							<DialogDescription>
 								{m.member_transfer_confirm({
-									name: memberLabel(dialog.member),
+									name: memberName(
+										members,
+										dialog.member.actorKind,
+										dialog.member.actorId,
+									),
 								})}
 							</DialogDescription>
 						</DialogHeader>
@@ -444,7 +448,13 @@ export function WorkspaceMembers({
 						<AlertDialogHeader>
 							<AlertDialogTitle>{m.member_remove()}</AlertDialogTitle>
 							<AlertDialogDescription>
-								{m.member_remove_confirm({ name: memberLabel(dialog.member) })}
+								{m.member_remove_confirm({
+									name: memberName(
+										members,
+										dialog.member.actorKind,
+										dialog.member.actorId,
+									),
+								})}
 							</AlertDialogDescription>
 						</AlertDialogHeader>
 						{dialogError && (
@@ -837,7 +847,11 @@ function AddMemberDialog({
 													<Select
 														items={sponsors.map((member) => ({
 															value: member.actorId,
-															label: memberLabel(member),
+															label: memberName(
+																members,
+																member.actorKind,
+																member.actorId,
+															),
 														}))}
 														value={sponsorValue || null}
 														disabled={isSubmitting || sponsors.length === 0}
@@ -859,7 +873,11 @@ function AddMemberDialog({
 																		key={member.actorId}
 																		value={member.actorId}
 																	>
-																		{memberLabel(member)}
+																		{memberName(
+																			members,
+																			member.actorKind,
+																			member.actorId,
+																		)}
 																	</SelectItem>
 																))}
 															</SelectGroup>

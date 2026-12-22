@@ -1,32 +1,21 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { loadWorkSections, WorkbenchView } from "#/components/MyWork";
-import { PageFrame } from "#/components/PageFrame";
-import { m } from "#/paraglide/messages";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 type MyWorkSearch = {
+	compose?: boolean;
 	workspaceId?: string;
 };
 
+// My Work was merged into the one Workbench at /; old links forward with their query.
 export const Route = createFileRoute("/_app/my-work")({
-	validateSearch: (search): MyWorkSearch => ({
+	validateSearch: (search: Record<string, unknown>): MyWorkSearch => ({
+		compose:
+			search.compose === true || search.compose === "true" ? true : undefined,
 		workspaceId:
 			typeof search.workspaceId === "string" && search.workspaceId
 				? search.workspaceId
 				: undefined,
 	}),
-	loaderDeps: ({ search: { workspaceId } }) => ({ workspaceId }),
-	loader: async ({ deps }) => ({
-		sections: await loadWorkSections({ workspaceId: deps.workspaceId }),
-	}),
-	component: MyWorkPage,
+	beforeLoad: () => {
+		throw redirect({ to: "/", search: true });
+	},
 });
-
-function MyWorkPage() {
-	const data = Route.useLoaderData();
-	const search = Route.useSearch();
-	return (
-		<PageFrame title={m.my_work_page()} description={m.my_work_hint()}>
-			<WorkbenchView initial={data.sections} workspaceId={search.workspaceId} />
-		</PageFrame>
-	);
-}

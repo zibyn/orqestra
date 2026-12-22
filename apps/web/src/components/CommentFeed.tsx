@@ -1,3 +1,5 @@
+import type { Message as PiMessage } from "@earendil-works/pi-ai";
+import { messageText } from "@orqestra/conversations/shared";
 import { useRouter } from "@tanstack/react-router";
 import {
 	BotIcon,
@@ -56,13 +58,13 @@ import {
 	TraceTitle,
 } from "#/components/ui/trace";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import { agentStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
 	type CommentPage,
 	commentActivity,
 	commentAuthor,
-	commentStatus,
 	groupComments,
 	hasStoppableExecutions,
 	type IssueDeliverable,
@@ -74,28 +76,15 @@ import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
 import {
 	type IssueEvent,
 	issueErrorText,
+	issueHash,
 	issueStatusChangeText,
 } from "#/lib/issues";
+import { activityKindLabel } from "#/lib/labels";
 import { errorText } from "#/lib/save-errors";
-import {
-	memberName,
-	messageText,
-	threadTime,
-	type WorkspaceMember,
-} from "#/lib/threads";
+import { memberName, threadTime, type WorkspaceMember } from "#/lib/threads";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-const eventLabels: Record<string, () => string> = {
-	issue_created: m.activity_issue_created,
-	issue_deleted: m.activity_issue_deleted,
-	status_changed: m.activity_status_changed,
-	issue_participant_added: m.activity_issue_participant_added,
-	issue_participant_removed: m.activity_issue_participant_removed,
-	link_added: m.activity_link_added,
-	link_removed: m.activity_link_removed,
-};
 
 /** The mention token `@` starts before the caret, if the caret sits in one. */
 function mentionAt(text: string, caret: number | null) {
@@ -184,6 +173,44 @@ export function AgentQuestionCard({
 	);
 }
 
+/** The Attachments of a comment or deliverable, linked to the Conversation's files. */
+function CommentAttachments({
+	attachments,
+	conversationId,
+}: {
+	attachments: Comment["attachments"];
+	conversationId: string | null;
+}) {
+	if (!attachments.length) return null;
+	return (
+		<AttachmentGroup aria-label={m.attachments()} role="list">
+			{attachments.map((attachment) => (
+				<Attachment key={attachment.path} size="xs" role="listitem">
+					<AttachmentMedia>
+						<FileIcon />
+					</AttachmentMedia>
+					<AttachmentContent>
+						<AttachmentTitle>
+							{conversationId ? (
+								<a
+									href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
+										{ name: attachment.name },
+									)}`}
+									className="hover:underline"
+								>
+									{attachment.name}
+								</a>
+							) : (
+								attachment.name
+							)}
+						</AttachmentTitle>
+					</AttachmentContent>
+				</Attachment>
+			))}
+		</AttachmentGroup>
+	);
+}
+
 /** One comment: its author, text with mentions highlighted, Attachments and reply control, all left-aligned. */
 function CommentItem({
 	comment,
@@ -215,16 +242,16 @@ function CommentItem({
 	const time = threadTime(comment.createdAt, locale, timeZone);
 	const agent = comment.authorKind === "agent";
 	const activity = agent ? commentActivity(comment) : undefined;
-	const replyText = agent ? messageText(comment.message) : "";
+	const replyText = agent ? messageText(comment.message as PiMessage) : "";
 	const mentionNames = comment.mentions
 		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
 		.filter(Boolean);
 	const directed = comment.agentMessage ?? null;
 	const directedFrom = directed
-		? memberName(members, "agent", directed.fromAgentId) || name
+		? memberName(members, "agent", directed.fromAgentId)
 		: "";
 	const directedTo = directed
-		? memberName(members, "agent", directed.toAgentId) || directed.toAgentId
+		? memberName(members, "agent", directed.toAgentId)
 		: "";
 	return (
 		<Message align="start">
@@ -342,33 +369,10 @@ function CommentItem({
 						mentionNames={mentionNames}
 					/>
 				)}
-				{comment.attachments.length > 0 && (
-					<AttachmentGroup aria-label={m.attachments()} role="list">
-						{comment.attachments.map((attachment) => (
-							<Attachment key={attachment.path} size="xs" role="listitem">
-								<AttachmentMedia>
-									<FileIcon />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>
-										{conversationId ? (
-											<a
-												href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
-													{ name: attachment.name },
-												)}`}
-												className="hover:underline"
-											>
-												{attachment.name}
-											</a>
-										) : (
-											attachment.name
-										)}
-									</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
-						))}
-					</AttachmentGroup>
-				)}
+				<CommentAttachments
+					attachments={comment.attachments}
+					conversationId={conversationId}
+				/>
 				<MessageFooter className="px-0">
 					<Button
 						type="button"
@@ -424,7 +428,7 @@ export function IssueTimeline({
 	const [stopping, setStopping] = useState<string | null>(null);
 	const [stopError, setStopError] = useState("");
 	const pageRef = useRef(page);
-	const questions = page.questions ?? [];
+	const questions = page.questions;
 	const hasQuestionPanel = questions.some(
 		(question) => question.status === "pending",
 	);
@@ -604,9 +608,7 @@ export function IssueTimeline({
 									{item.event.kind === "status_changed"
 										? (issueStatusChangeText(item.event.payload) ??
 											m.activity_status_changed())
-										: (
-												eventLabels[item.event.kind] ?? (() => item.event.kind)
-											)()}
+										: activityKindLabel(item.event.kind)}
 								</span>
 								<time className="ml-auto text-xs text-muted-foreground">
 									{threadTime(item.event.createdAt, locale, timeZone)}
@@ -666,11 +668,8 @@ export function IssueTimeline({
 				)}
 			</MessageGroup>
 			{page.executions.map((execution) => {
-				const name =
-					execution.name ??
-					memberName(members, "agent", execution.agentId) ??
-					execution.agentId;
-				const status = commentStatus(execution);
+				const name = execution.name;
+				const status = agentStatus(execution);
 				const stopButton =
 					canWrite && !execution.stopped ? (
 						<Button
@@ -702,7 +701,7 @@ export function IssueTimeline({
 					) : null;
 				const anchor = {
 					key: execution.conversationId,
-					id: `issue-execution-${execution.conversationId}`,
+					id: issueHash("execution", execution.conversationId),
 					tabIndex: -1,
 					className:
 						"flex scroll-mt-24 flex-wrap items-center gap-2 text-sm outline-none",
@@ -717,7 +716,7 @@ export function IssueTimeline({
 							{m.comment_executions_stopped({ name })}
 						</p>
 					);
-				if (execution.status === "failed")
+				if (status === "failed")
 					return (
 						<p {...anchor} className={`${anchor.className} text-destructive`}>
 							<BotIcon className="size-4" />
@@ -726,7 +725,7 @@ export function IssueTimeline({
 							{stopButton}
 						</p>
 					);
-				if (status === "working")
+				if (status === "running")
 					return (
 						<p
 							{...anchor}
@@ -846,17 +845,17 @@ export function DeliverableList({
 			)}
 			<div className="flex flex-col gap-4">
 				{deliverables.map((deliverable) => {
-					const deliverer =
-						memberName(members, "agent", deliverable.agentId) ||
-						deliverable.agentId;
+					const deliverer = memberName(members, "agent", deliverable.agentId);
 					const reviewer = deliverable.reviewedById
-						? memberName(members, "user", deliverable.reviewedById) ||
-							deliverable.reviewedById
+						? memberName(members, "user", deliverable.reviewedById)
 						: "";
 					return (
 						<article
 							key={deliverable.id}
-							id={`issue-delivery-${deliverable.publicMessageId ?? deliverable.id}`}
+							id={issueHash(
+								"delivery",
+								deliverable.publicMessageId ?? deliverable.id,
+							)}
 							tabIndex={-1}
 							className="flex scroll-mt-24 flex-col gap-3 rounded-xl border bg-muted/10 p-4 outline-none"
 						>
@@ -884,33 +883,10 @@ export function DeliverableList({
 							{deliverable.text && (
 								<MessageResponse>{deliverable.text}</MessageResponse>
 							)}
-							{deliverable.attachments.length > 0 && (
-								<AttachmentGroup aria-label={m.attachments()} role="list">
-									{deliverable.attachments.map((attachment) => (
-										<Attachment key={attachment.path} size="xs" role="listitem">
-											<AttachmentMedia>
-												<FileIcon />
-											</AttachmentMedia>
-											<AttachmentContent>
-												<AttachmentTitle>
-													{conversationId ? (
-														<a
-															href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
-																{ name: attachment.name },
-															)}`}
-															className="hover:underline"
-														>
-															{attachment.name}
-														</a>
-													) : (
-														attachment.name
-													)}
-												</AttachmentTitle>
-											</AttachmentContent>
-										</Attachment>
-									))}
-								</AttachmentGroup>
-							)}
+							<CommentAttachments
+								attachments={deliverable.attachments}
+								conversationId={conversationId}
+							/>
 							{deliverable.links.length > 0 && (
 								<ul className="flex flex-col gap-1 text-sm">
 									{deliverable.links.map((link) => (

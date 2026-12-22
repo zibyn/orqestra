@@ -1,6 +1,8 @@
 /** The pure draft and payload logic of one handoff submission. */
 
-import type { IssueStatus } from "#/lib/issues";
+import type { IssueStatus } from "@orqestra/conversations/shared";
+import type { api } from "#/lib/api";
+import { firstFieldErrorText } from "#/lib/form-errors";
 import { m } from "#/paraglide/messages";
 
 export type HandoffSnippet = {
@@ -26,28 +28,18 @@ export type HandoffDraft = {
 	fileIds?: string[];
 	snippets?: HandoffSnippet[];
 	sandboxPaths?: string[];
-	links?: { url: string; title?: string }[];
 };
 
-export type HandoffBody = {
-	issueId?: string;
-	issue?: {
-		title: string;
-		body?: string;
-		status?: IssueStatus;
-		participantIds?: HandoffParticipant[];
-	};
-	instruction: string;
-	agentIds: string[];
-	fileIds?: string[];
-	snippets?: HandoffSnippet[];
-	sandboxPaths?: string[];
-	links?: { url: string; title?: string }[];
-};
+type WorkspaceRoute = ReturnType<ReturnType<typeof api>["api"]["workspaces"]>;
+type HandoffRequest = Parameters<WorkspaceRoute["handoffs"]["post"]>[0];
+
+export type HandoffBody = Omit<HandoffRequest, "submissionId">;
+
+export type HandoffField = "targets" | "instruction" | "title" | "issue";
 
 export type HandoffBuild =
 	| { ok: true; body: HandoffBody }
-	| { ok: false; field: "targets" | "instruction" | "title" | "issue" };
+	| { ok: false; field: HandoffField };
 
 /** Whether this Conversation's messages may be handed off: only a personal, non-Incognito Conversation. */
 export function canHandOffConversation(conversation: {
@@ -69,6 +61,15 @@ export function toggleAgent(selected: string[], agentId: string): string[] {
 		: [...selected, agentId];
 }
 
+/** Reads one Issue participant key (`kind:id`) back into its Actor ref. */
+export function parseParticipantKey(key: string): HandoffParticipant {
+	const [actorKind, ...id] = key.split(":");
+	return {
+		actorKind: actorKind as HandoffParticipant["actorKind"],
+		actorId: id.join(":"),
+	};
+}
+
 /** Turns a handoff draft into the submission body, refusing what the server would refuse first. */
 export function buildHandoff(draft: HandoffDraft): HandoffBuild {
 	const agentIds = [
@@ -82,12 +83,6 @@ export function buildHandoff(draft: HandoffDraft): HandoffBuild {
 	const sandboxPaths = [
 		...new Set((draft.sandboxPaths ?? []).map((p) => p.trim()).filter(Boolean)),
 	];
-	const links = (draft.links ?? [])
-		.map((link) => ({
-			url: link.url.trim(),
-			...(link.title?.trim() ? { title: link.title.trim() } : {}),
-		}))
-		.filter((link) => link.url);
 	let body: HandoffBody;
 	if (draft.issueId !== undefined && draft.issueId !== null) {
 		const issueId = draft.issueId.trim();
@@ -123,8 +118,21 @@ export function buildHandoff(draft: HandoffDraft): HandoffBuild {
 	if (fileIds.length) body.fileIds = fileIds;
 	if (snippets.length) body.snippets = snippets;
 	if (sandboxPaths.length) body.sandboxPaths = sandboxPaths;
-	if (links.length) body.links = links;
 	return { ok: true, body };
+}
+
+/** What to show when a handoff draft is missing a required field. */
+export function handoffFieldError(field: HandoffField): string {
+	switch (field) {
+		case "targets":
+			return m.handoff_need_recipients();
+		case "instruction":
+			return m.handoff_need_instruction();
+		case "title":
+			return m.handoff_need_title();
+		case "issue":
+			return m.handoff_need_issue();
+	}
 }
 
 /** That only the selected material is copied into the target Workspace and its Members can see it. */
@@ -151,9 +159,5 @@ const errorTexts: Record<string, () => string> = {
 
 /** What to show for a failed handoff request. */
 export function handoffErrorText(error: unknown): string {
-	const errors = (
-		error as { value?: { errors?: Record<string, { code?: string }> } } | null
-	)?.value?.errors;
-	const code = errors && Object.values(errors)[0]?.code;
-	return (code && errorTexts[code]?.()) || m.handoff_error_unknown();
+	return firstFieldErrorText(error, errorTexts, m.handoff_error_unknown);
 }

@@ -1,5 +1,6 @@
+import type { IssueStatus } from "@orqestra/conversations/shared";
 import { m } from "#/paraglide/messages";
-import type { IssueListSummary, IssueStatus, WorkspaceMember } from "./issues";
+import type { IssueListSummary, WorkspaceMember } from "./issues";
 import { issueStatuses, statusLabels } from "./issues";
 import { memberName } from "./threads";
 

@@ -31,6 +31,27 @@ export function formErrors(errors: SaveErrors): FormErrors {
 	return form ? { form, fields } : { fields };
 }
 
+type FieldErrorLike =
+	| { value?: { errors?: Record<string, { code?: string }> } }
+	| null
+	| undefined;
+
+/** The code of the first field error Eden returns. */
+export function firstErrorCode(error: unknown): string | undefined {
+	const errors = (error as FieldErrorLike)?.value?.errors;
+	return errors && Object.values(errors)[0]?.code;
+}
+
+/** The first field error's translated text, or the fallback when there is none. */
+export function firstFieldErrorText(
+	error: unknown,
+	texts: Record<string, () => string>,
+	fallback: () => string,
+): string {
+	const code = firstErrorCode(error);
+	return (code && texts[code]?.()) || fallback();
+}
+
 /** The message of a form-level error from `form.state.errorMap.onSubmit`, when it has one. */
 export function formErrorMessage(error: unknown): string | undefined {
 	return typeof error === "object" &&

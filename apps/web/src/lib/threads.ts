@@ -1,5 +1,12 @@
 /** The collaboration shapes the Issue comments and the Inbox read: Members, Actors and Issues. */
 
+import type { api } from "#/lib/api";
+
+type WorkspaceRoute = ReturnType<ReturnType<typeof api>["api"]["workspaces"]>;
+type ActivityPage = NonNullable<
+	Awaited<ReturnType<WorkspaceRoute["activity"]["get"]>>["data"]
+>;
+
 export type ActorKind = "user" | "agent";
 
 export type ActorRef = { actorKind: ActorKind; actorId: string };
@@ -26,16 +33,7 @@ export type ThreadParticipant = ActorRef & {
 	createdAt?: Date | string;
 };
 
-export type ActivityEvent = {
-	id: string;
-	actorKind: ActorKind | "system";
-	actorId: string;
-	kind: string;
-	subjectKind: "thread" | "issue" | "link" | "member";
-	subjectId: string;
-	payload: unknown;
-	createdAt: Date | string;
-};
+export type ActivityEvent = ActivityPage["events"][number];
 
 /** A Member's display name: their name, email or id, whichever is there. */
 export const memberName = (
@@ -100,27 +98,3 @@ export function parseMentions(
 			actorId: member.actorId,
 		}));
 }
-
-/** The files a Message was sent with. */
-export const messageAttachments = (message: unknown) => {
-	const attachments = (
-		message as { attachments?: { name: string; path: string }[] }
-	).attachments;
-	return Array.isArray(attachments) ? attachments : [];
-};
-
-/** The text of a pi Message, without thinking or tool calls. */
-export const messageText = (message: unknown) => {
-	const content = (message as { content?: unknown }).content;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.map((part) =>
-			part &&
-			typeof part === "object" &&
-			(part as { type?: string }).type === "text"
-				? String((part as { text?: unknown }).text ?? "")
-				: "",
-		)
-		.join("");
-};

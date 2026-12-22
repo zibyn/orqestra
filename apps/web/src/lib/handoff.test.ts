@@ -67,7 +67,6 @@ describe("buildHandoff", () => {
 					},
 				],
 				sandboxPaths: ["/workspace/out/data.csv"],
-				links: [{ url: "https://example.com", title: "Ref" }],
 			}),
 		).toEqual({
 			ok: true,
@@ -80,7 +79,6 @@ describe("buildHandoff", () => {
 					{ conversationId: "c1", messageId: 7, text: "selected text" },
 				],
 				sandboxPaths: ["/workspace/out/data.csv"],
-				links: [{ url: "https://example.com", title: "Ref" }],
 			},
 		});
 	});

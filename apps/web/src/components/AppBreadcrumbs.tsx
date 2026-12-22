@@ -13,7 +13,6 @@ type WorkspaceSummary = { id: string; name: string };
 
 const sectionLabels: Record<string, () => string> = {
 	"/_app/inbox": m.sidebar_group_work,
-	"/_app/my-work": m.sidebar_group_work,
 	"/_app/agents": m.sidebar_group_work,
 	"/_app/library": m.sidebar_group_tools,
 	"/_app/tasks": m.sidebar_group_tools,
@@ -26,7 +25,6 @@ const sectionLabels: Record<string, () => string> = {
 
 const pageLabels: Record<string, () => string> = {
 	"/_app/inbox": m.inbox_page,
-	"/_app/my-work": m.my_work_page,
 	"/_app/agents": m.agents_page,
 	"/_app/library": m.library_page,
 	"/_app/tasks": m.tasks_page,
@@ -34,7 +32,7 @@ const pageLabels: Record<string, () => string> = {
 	"/_app/connections": m.connections_page,
 	"/_app/usage": m.usage_page,
 	"/_app/workspaces": m.sidebar_all_workspaces,
-	"/_app/": m.new_conversation,
+	"/_app/": m.workbench_page,
 };
 
 /**

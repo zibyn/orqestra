@@ -1,6 +1,6 @@
 /** The shapes and pure logic of an Issue's comment feed: the api's comments page, reply nesting and run status. */
 
-import type { AgentMessageMetadata } from "@orqestra/conversations/shared";
+import type { api } from "#/lib/api";
 import type { IssueExecutionSummary } from "#/lib/issues";
 import {
 	type ActorRef,
@@ -9,85 +9,26 @@ import {
 	type WorkspaceMember,
 } from "#/lib/threads";
 
-export type CommentAttachment = { name: string; path: string };
-
-export type DeliverableLink = { id: string; url: string; title: string };
-
-export type CommentDeliverable = { id: string; deliveryKey: string };
-
-/** One human-facing Question as the api returns it, with its exact id and state. */
-export type IssueQuestion = {
-	id: string;
-	issueId: string;
-	agentId: string;
-	conversationId: string;
-	sourceMessageId: number | null;
-	publicMessageId: number | null;
-	question: string;
-	suggestions: string[];
-	status: "pending" | "answered" | "withdrawn";
-	answerCommentId: number | null;
-	answeredAt: Date | string | null;
-	withdrawnAt: Date | string | null;
-	createdAt: Date | string;
-};
-
-/** One explicit deliverable as the api returns it: its public comment, files, links and review state. */
-export type IssueDeliverable = {
-	id: string;
-	issueId: string;
-	agentId: string;
-	conversationId: string;
-	sourceMessageId: number | null;
-	publicMessageId: number | null;
-	deliveryKey: string;
-	links: DeliverableLink[];
-	reviewedAt: Date | string | null;
-	reviewedById: string | null;
-	createdAt: Date | string;
-	text: string;
-	attachments: CommentAttachment[];
-};
-
-/** One comment as the api returns it, with the pi message's text and Attachments flattened. */
-export type Comment = {
-	id: number;
-	authorKind: ActorRef["actorKind"] | null;
-	authorId: string | null;
-	text: string;
-	/** The raw pi message, so the feed can render an Agent reply's content and tool calls. */
-	message: unknown;
-	mentions: ActorRef[];
-	attachments: CommentAttachment[];
-	replyToId: number | null;
-	/** The execution message this public comment came from, used to answer the right Agent's Question. */
-	sourceConversationId?: string | null;
-	sourceMessageId?: number | null;
-	/** The targeted Agent-to-Agent message record, when this public comment is one. */
-	agentMessage?: AgentMessageMetadata | null;
-	/** The recorded Question this public comment asked, when it is one. */
-	questionId?: string;
-	questionStatus?: IssueQuestion["status"];
-	/** The explicit delivery record this public comment is, when it is one. */
-	deliverable?: CommentDeliverable | null;
-	createdAt: Date | string;
-};
+type IssueRoute = ReturnType<
+	ReturnType<ReturnType<typeof api>["api"]["workspaces"]>["issues"]
+>;
 
 /** `GET /workspaces/:id/issues/:issueId/comments`: the Issue's shared Conversation, each execution summary and comments. */
-export type CommentPage = {
-	conversationId: string | null;
-	executions: IssueExecutionSummary[];
-	questions?: IssueQuestion[];
-	deliverables?: IssueDeliverable[];
-	comments: Comment[];
-	next?: string;
-};
+export type CommentPage = NonNullable<
+	Awaited<ReturnType<IssueRoute["comments"]["get"]>>["data"]
+>;
+
+/** One human-facing Question as the api returns it, with its exact id and state. */
+export type IssueQuestion = CommentPage["questions"][number];
+
+/** One explicit deliverable as the api returns it: its public comment, files, links and review state. */
+export type IssueDeliverable = CommentPage["deliverables"][number];
+
+/** One comment as the api returns it, with the pi message's text and Attachments flattened. */
+export type Comment = CommentPage["comments"][number];
 
 /** A top-level comment and the replies shown under it, oldest first. */
 export type CommentThread = { comment: Comment; replies: Comment[] };
-
-/** What the Agent is doing, as the feed's status line says it. */
-export type CommentStatus = "working" | "waiting" | "idle";
 
 /**
  * The comments grouped for display: top-level comments stay in the api's newest-first order, each followed by its
@@ -116,20 +57,12 @@ export function groupComments(comments: Comment[]): CommentThread[] {
 export const replyTarget = (comment: Comment) =>
 	comment.replyToId ?? comment.id;
 
-/** One execution's state, for a status line. */
-export function commentStatus(
-	page: Pick<IssueExecutionSummary, "status" | "awaitingReply">,
-): CommentStatus {
-	if (page.status === "running") return "working";
-	if (page.awaitingReply) return "waiting";
-	return "idle";
-}
-
 /** Whether an Issue has any execution running, waiting or failed that Stop all should stop. */
 export function hasStoppableExecutions(
-	executions: (Pick<IssueExecutionSummary, "status" | "awaitingReply"> & {
-		stopped?: boolean;
-	})[],
+	executions: Pick<
+		IssueExecutionSummary,
+		"status" | "awaitingReply" | "stopped"
+	>[],
 ): boolean {
 	return executions.some(
 		(execution) =>
@@ -144,11 +77,14 @@ export function hasStoppableExecutions(
  */
 export function questionStates(
 	comments: Comment[],
-	executions: IssueExecutionSummary[],
-	questions?: IssueQuestion[],
+	executions: Pick<
+		IssueExecutionSummary,
+		"agentId" | "conversationId" | "awaitingReply"
+	>[],
+	questions: IssueQuestion[],
 ): Map<number, "waiting" | "answered" | "withdrawn"> {
 	const recorded = new Map<string, IssueQuestion>();
-	for (const question of questions ?? []) {
+	for (const question of questions) {
 		recorded.set(question.id, question);
 		if (question.publicMessageId !== null)
 			recorded.set(String(question.publicMessageId), question);

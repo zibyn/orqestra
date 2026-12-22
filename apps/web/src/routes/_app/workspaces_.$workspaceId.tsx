@@ -32,7 +32,7 @@ import {
 	settingsSections,
 	WorkspaceSettings,
 } from "#/components/WorkspaceSettings";
-import type { AgentMember, AgentRunStatus } from "#/lib/agents";
+import type { AgentMember, AgentStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import type { IssueListSummary } from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
@@ -96,7 +96,7 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 		);
 		// Agent status is presence only: a failed read leaves the Overview working, with every Agent idle
 		const agentMembersCall = ok(api().api.agents.members.get()).then(
-			(rows) => rows as unknown as AgentMember[],
+			(rows) => rows,
 			() => [] as AgentMember[],
 		);
 		void agentConfigsCall.catch(() => {});
@@ -114,7 +114,7 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 				}),
 			]);
 		const issues: IssueListSummary[] = issuePage.issues;
-		const agentStatuses: Record<string, AgentRunStatus> = {};
+		const agentStatuses: Record<string, AgentStatus> = {};
 		for (const member of agentMembers)
 			if (member.workspaceId === params.workspaceId)
 				agentStatuses[member.agentId] = member.status;

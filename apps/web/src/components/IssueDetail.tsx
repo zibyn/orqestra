@@ -53,6 +53,7 @@ import {
 	canTriggerIssueWork,
 	type IssueDetail,
 	issueErrorText,
+	issueHash,
 	issueHashTarget,
 	shouldStopOnTakeOver,
 	type WorkspaceMember,
@@ -131,7 +132,7 @@ export function IssueDetailView({
 	const saveRef = useRef<() => Promise<void>>(async () => {});
 
 	// Each recorded pending Question appears in the question area; legacy Questions still answer through their Agent
-	const recordedQuestions = comments.questions ?? [];
+	const recordedQuestions = comments.questions;
 	const pendingQuestions = recordedQuestions.filter(
 		(question) => question.status === "pending",
 	);
@@ -741,15 +742,15 @@ export function IssueDetailView({
 								{pendingQuestions.map((question) => (
 									<div
 										key={question.id}
-										id={`issue-question-${question.publicMessageId ?? question.id}`}
+										id={issueHash(
+											"question",
+											question.publicMessageId ?? question.id,
+										)}
 										tabIndex={-1}
 										className="scroll-mt-24 outline-none"
 									>
 										<AgentQuestionCard
-											author={
-												memberName(members, "agent", question.agentId) ||
-												question.agentId
-											}
+											author={memberName(members, "agent", question.agentId)}
 											question={question.question}
 											suggestions={question.suggestions}
 											status="waiting"
@@ -766,16 +767,15 @@ export function IssueDetailView({
 								{fallbackQuestions.map((execution) => (
 									<div
 										key={execution.conversationId}
-										id={`issue-question-${execution.question?.messageId ?? execution.conversationId}`}
+										id={issueHash(
+											"question",
+											execution.question?.messageId ?? execution.conversationId,
+										)}
 										tabIndex={-1}
 										className="scroll-mt-24 outline-none"
 									>
 										<AgentQuestionCard
-											author={
-												execution.name ??
-												memberName(members, "agent", execution.agentId) ??
-												execution.agentId
-											}
+											author={memberName(members, "agent", execution.agentId)}
 											question={execution.question?.question ?? ""}
 											suggestions={execution.question?.suggestions ?? []}
 											status="waiting"
@@ -801,7 +801,7 @@ export function IssueDetailView({
 							workspaceId={workspace.id}
 							issueId={issue.id}
 							conversationId={comments.conversationId}
-							deliverables={comments.deliverables ?? []}
+							deliverables={comments.deliverables}
 							members={members}
 							canWrite={canWrite}
 							canTrigger={canTrigger}
