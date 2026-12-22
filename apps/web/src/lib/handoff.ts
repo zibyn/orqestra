@@ -34,9 +34,11 @@ type HandoffRequest = Parameters<WorkspaceRoute["handoffs"]["post"]>[0];
 
 export type HandoffBody = Omit<HandoffRequest, "submissionId">;
 
+export type HandoffField = "targets" | "instruction" | "title" | "issue";
+
 export type HandoffBuild =
 	| { ok: true; body: HandoffBody }
-	| { ok: false; field: "targets" | "instruction" | "title" | "issue" };
+	| { ok: false; field: HandoffField };
 
 /** Whether this Conversation's messages may be handed off: only a personal, non-Incognito Conversation. */
 export function canHandOffConversation(conversation: {
@@ -56,6 +58,15 @@ export function toggleAgent(selected: string[], agentId: string): string[] {
 	return selected.includes(agentId)
 		? selected.filter((id) => id !== agentId)
 		: [...selected, agentId];
+}
+
+/** Reads one Issue participant key (`kind:id`) back into its Actor ref. */
+export function parseParticipantKey(key: string): HandoffParticipant {
+	const [actorKind, ...id] = key.split(":");
+	return {
+		actorKind: actorKind as HandoffParticipant["actorKind"],
+		actorId: id.join(":"),
+	};
 }
 
 /** Turns a handoff draft into the submission body, refusing what the server would refuse first. */
@@ -107,6 +118,20 @@ export function buildHandoff(draft: HandoffDraft): HandoffBuild {
 	if (snippets.length) body.snippets = snippets;
 	if (sandboxPaths.length) body.sandboxPaths = sandboxPaths;
 	return { ok: true, body };
+}
+
+/** What to show when a handoff draft is missing a required field. */
+export function handoffFieldError(field: HandoffField): string {
+	switch (field) {
+		case "targets":
+			return m.handoff_need_recipients();
+		case "instruction":
+			return m.handoff_need_instruction();
+		case "title":
+			return m.handoff_need_title();
+		case "issue":
+			return m.handoff_need_issue();
+	}
 }
 
 /** That only the selected material is copied into the target Workspace and its Members can see it. */
