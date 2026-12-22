@@ -1343,13 +1343,12 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			});
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 			guidance: "Always ask before deleting.",
-			runMode: "plan_first",
 			allowedSkillIds: ["pdf"],
 		});
 		const seen = new Map<
 			string,
 			{
-				workspace?: { guidance: string; runMode: string };
+				workspace?: { guidance: string };
 				skills: string[];
 			}
 		>();
@@ -1358,7 +1357,6 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 				...(run.workspace && {
 					workspace: {
 						guidance: run.workspace.guidance,
-						runMode: run.workspace.runMode,
 					},
 				}),
 				skills: run.turn.agent.skills,
@@ -1383,7 +1381,6 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		expect(seen.get(workspace)).toEqual({
 			workspace: {
 				guidance: "Always ask before deleting.",
-				runMode: "plan_first",
 			},
 			skills: ["pdf"],
 		});
@@ -1426,25 +1423,21 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			});
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 			guidance: "First guidance.",
-			runMode: "ask_sensitive",
 			allowedSkillIds: null,
 		});
 		const seen: {
 			guidance?: string;
-			runMode?: string;
 			skills: string[];
-			afterEdit?: { guidance?: string; runMode?: string };
+			afterEdit?: { guidance?: string };
 		}[] = [];
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
 			const current = {
 				guidance: run.workspace?.guidance,
-				runMode: run.workspace?.runMode,
 				skills: run.turn.agent.skills,
 			};
 			if (seen.length === 0) {
 				await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 					guidance: "Second guidance.",
-					runMode: "auto_until_review",
 					allowedSkillIds: ["doc"],
 				});
 				// the Run keeps the config it started with
@@ -1452,7 +1445,6 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 					...current,
 					afterEdit: {
 						guidance: run.workspace?.guidance,
-						runMode: run.workspace?.runMode,
 					},
 				});
 			} else seen.push(current);
@@ -1481,22 +1473,19 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		expect(seen).toEqual([
 			{
 				guidance: "First guidance.",
-				runMode: "ask_sensitive",
 				skills: ["pdf", "doc"],
 				afterEdit: {
 					guidance: "First guidance.",
-					runMode: "ask_sensitive",
 				},
 			},
 			{
 				guidance: "Second guidance.",
-				runMode: "auto_until_review",
 				skills: ["doc"],
 			},
 		]);
 	});
 
-	it("carries Workspace guidance and runMode into a Subagent while its template keeps its own Skills", async () => {
+	it("carries Workspace guidance into a Subagent while its template keeps its own Skills", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		await addAgentMember("owner", workspaceId, {
 			agentId: "plain",
@@ -1530,21 +1519,18 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			});
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 			guidance: "Parent guidance.",
-			runMode: "plan_first",
 			allowedSkillIds: ["pdf"],
 		});
 		let started = false;
 		const seen: {
 			sub: boolean;
 			guidance?: string;
-			runMode?: string;
 			skills: string[];
 		}[] = [];
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
 			seen.push({
 				sub: run.isSubagent,
 				guidance: run.workspace?.guidance,
-				runMode: run.workspace?.runMode,
 				skills: run.turn.agent.skills,
 			});
 			if (!run.isSubagent && run.subagents && !started) {
@@ -1569,13 +1555,11 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		expect(seen.find((entry) => !entry.sub)).toEqual({
 			sub: false,
 			guidance: "Parent guidance.",
-			runMode: "plan_first",
 			skills: ["pdf"],
 		});
 		expect(seen.find((entry) => entry.sub)).toEqual({
 			sub: true,
 			guidance: "Parent guidance.",
-			runMode: "plan_first",
 			skills: ["pdf", "doc"],
 		});
 	}, 15_000);

@@ -575,6 +575,34 @@
       "when": 1797862809607,
       "tag": "0081_issue_open_closed",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797919382865,
+      "tag": "0082_drop_workspace_agent_run_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797921185073,
+      "tag": "0083_issue_invitations",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797922863973,
+      "tag": "0084_issue_body_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797923561069,
+      "tag": "0085_issue_shares",
+      "breakpoints": true
     }
   ]
 }

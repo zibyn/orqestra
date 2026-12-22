@@ -18,7 +18,6 @@ import {
 	DeliverableList,
 	IssueTimeline,
 } from "#/components/CommentFeed";
-import { HandoffDialog } from "#/components/IssueForm";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -43,11 +42,13 @@ import {
 	commentActivity,
 	questionAnswer,
 } from "#/lib/comments";
+import { firstErrorCode } from "#/lib/form-errors";
 import {
 	editorDraft,
 	type IssueDraft,
 	type IssuePatch,
 	issueSavePlan,
+	reconcilePatchBaseline,
 } from "#/lib/issue-editor";
 import {
 	canTriggerIssueWork,
@@ -118,14 +119,18 @@ export function IssueDetailView({
 	const [saveState, setSaveState] = useState<SaveState>("idle");
 	const [saveError, setSaveError] = useState("");
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
+	const [bodyConflict, setBodyConflict] = useState(false);
+	const [latestDetail, setLatestDetail] = useState<IssueDetail | null>(null);
+	const [latestLoading, setLatestLoading] = useState(false);
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
 	const [takeOverError, setTakeOverError] = useState("");
-	const [handoffOpen, setHandoffOpen] = useState(false);
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
 	const draftRef = useRef(draft);
 	const savedRef = useRef(draft);
+	const bodyVersionRef = useRef(detail.issue.bodyVersion);
+	const conflictRef = useRef(false);
 	const savingRef = useRef(false);
 	const queuedRef = useRef(false);
 	const timerRef = useRef<number | undefined>(undefined);
@@ -172,7 +177,7 @@ export function IssueDetailView({
 	);
 
 	const save = useCallback(async () => {
-		if (!canWrite) return;
+		if (!canWrite || conflictRef.current) return;
 		if (savingRef.current) {
 			queuedRef.current = true;
 			return;
@@ -181,7 +186,11 @@ export function IssueDetailView({
 			window.clearTimeout(timerRef.current);
 			timerRef.current = undefined;
 		}
-		const plan = issueSavePlan(savedRef.current, draftRef.current);
+		const plan = issueSavePlan(
+			savedRef.current,
+			draftRef.current,
+			bodyVersionRef.current,
+		);
 		if (plan.kind === "noop") return;
 		if (plan.kind === "invalid") {
 			setSaveState("failed");
@@ -195,19 +204,43 @@ export function IssueDetailView({
 		setSaveError("");
 		setSaveErrorTarget("");
 		try {
-			await ok(
+			const result = await ok(
 				api()
 					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.patch(plan.patch),
 			);
-			savedRef.current = snapshot;
+			const next = reconcilePatchBaseline({
+				previous: {
+					saved: savedRef.current,
+					bodyVersion: bodyVersionRef.current,
+				},
+				snapshot,
+				current: draftRef.current,
+				returned: {
+					body: result.issue.body,
+					bodyVersion: result.issue.bodyVersion,
+				},
+			});
+			savedRef.current = next.baseline.saved;
+			bodyVersionRef.current = next.baseline.bodyVersion;
+			if (next.draft !== draftRef.current) updateDraft(next.draft);
+			conflictRef.current = false;
+			setBodyConflict(false);
+			setLatestDetail(null);
 			setSaveState("saved");
 			await router.invalidate();
 		} catch (e) {
+			const conflict = firstErrorCode(e) === "body_conflict";
 			setSaveState("failed");
 			setSaveError(issueErrorText(e));
-			setSaveErrorTarget(errorTarget(plan.patch));
+			setSaveErrorTarget(conflict ? "body" : errorTarget(plan.patch));
+			if (conflict) {
+				conflictRef.current = true;
+				setBodyConflict(true);
+				setLatestDetail(null);
+				queuedRef.current = false;
+			}
 			revertProperties(plan.patch, savedRef.current);
 		} finally {
 			savingRef.current = false;
@@ -216,7 +249,7 @@ export function IssueDetailView({
 				void saveRef.current();
 			}
 		}
-	}, [canWrite, issue.id, workspace.id, revertProperties, router]);
+	}, [canWrite, issue.id, workspace.id, revertProperties, router, updateDraft]);
 
 	useEffect(() => {
 		saveRef.current = save;
@@ -225,7 +258,14 @@ export function IssueDetailView({
 	const commit = useCallback(
 		(patch: Partial<IssueDraft>, mode: "immediate" | "debounced") => {
 			if (!canWrite) return;
+			if (
+				conflictRef.current &&
+				(patch.title !== undefined || patch.status !== undefined)
+			)
+				return;
 			updateDraft({ ...draftRef.current, ...patch });
+			// a body conflict stays unresolved until the user views and chooses the latest body
+			if (conflictRef.current) return;
 			setSaveError("");
 			setSaveErrorTarget("");
 			if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -238,16 +278,59 @@ export function IssueDetailView({
 		[canWrite, updateDraft],
 	);
 
-	// the server's copy replaces the draft only while nothing local is unsaved
+	// the server's copy replaces the draft only while nothing local is unsaved; a stale baseline
+	// stays in place until the user explicitly views and chooses the latest body
 	useEffect(() => {
 		if (savingRef.current) return;
-		const plan = issueSavePlan(savedRef.current, draftRef.current);
+		const plan = issueSavePlan(
+			savedRef.current,
+			draftRef.current,
+			bodyVersionRef.current,
+		);
 		if (plan.kind !== "noop") return;
 		const next = editorDraft(detail);
 		savedRef.current = next;
 		draftRef.current = next;
+		bodyVersionRef.current = detail.issue.bodyVersion;
 		setDraftState(next);
+		conflictRef.current = false;
+		setBodyConflict(false);
+		setLatestDetail(null);
 	}, [detail]);
+
+	async function loadLatestBody() {
+		if (latestLoading) return;
+		setLatestLoading(true);
+		try {
+			const next = await ok(
+				api()
+					.api.workspaces({ id: workspace.id })
+					.issues({ issueId: issue.id })
+					.get(),
+			);
+			setLatestDetail(next);
+		} catch (e) {
+			setSaveError(issueErrorText(e));
+		} finally {
+			setLatestLoading(false);
+		}
+	}
+
+	function applyLatestBody() {
+		if (!latestDetail) return;
+		const next = editorDraft(latestDetail);
+		savedRef.current = next;
+		draftRef.current = next;
+		bodyVersionRef.current = latestDetail.issue.bodyVersion;
+		setDraftState(next);
+		conflictRef.current = false;
+		setBodyConflict(false);
+		setLatestDetail(null);
+		setSaveState("idle");
+		setSaveError("");
+		setSaveErrorTarget("");
+		void router.invalidate();
+	}
 
 	useEffect(
 		() => () => {
@@ -432,8 +515,15 @@ export function IssueDetailView({
 		}
 	}
 
+	/** Brings the Issue's comment composer into view so continuing goes through comments or an existing @. */
+	function focusComment() {
+		const composer = document.getElementById("issue-comment-composer");
+		composer?.scrollIntoView({ block: "center" });
+		composer?.querySelector("textarea")?.focus();
+	}
+
 	// taking over stops the selected current execution root and its descendants through the existing stop entry;
-	// a historical delivery's execution is already gone, so it opens the handoff directly
+	// continuing stays in the Issue's comments and existing @ rather than starting an Agent automatically
 	async function takeOver(conversationId: string) {
 		if (!canTrigger) return;
 		setTakeOverError("");
@@ -448,7 +538,7 @@ export function IssueDetailView({
 				);
 				await router.invalidate();
 			}
-			setHandoffOpen(true);
+			focusComment();
 		} catch (e) {
 			setTakeOverError(issueErrorText(e));
 		}
@@ -541,7 +631,7 @@ export function IssueDetailView({
 											: m.issue_save_failed()}
 								</span>
 							)}
-							{saveState === "failed" && (
+							{saveState === "failed" && !bodyConflict && (
 								<Button
 									variant="ghost"
 									size="sm"
@@ -571,15 +661,6 @@ export function IssueDetailView({
 							>
 								<ChevronDownIcon />
 							</Button>
-							{canTrigger && (
-								<Button
-									variant="outline"
-									size="sm"
-									onClick={() => setHandoffOpen(true)}
-								>
-									{m.handoff_action()}
-								</Button>
-							)}
 							<Button variant="ghost" size="sm" onClick={() => void copyLink()}>
 								{copied ? (
 									<CheckIcon data-icon="inline-start" />
@@ -637,6 +718,7 @@ export function IssueDetailView({
 								<Button
 									variant="outline"
 									size="sm"
+									disabled={bodyConflict}
 									onClick={() => commit({ status: "open" }, "immediate")}
 								>
 									{m.issue_reopen()}
@@ -674,6 +756,7 @@ export function IssueDetailView({
 										id="issue-detail-title"
 										value={draft.title}
 										maxLength={200}
+										disabled={bodyConflict}
 										aria-invalid={
 											saveErrorTarget === "title" ? true : undefined
 										}
@@ -713,10 +796,57 @@ export function IssueDetailView({
 									ariaInvalid={saveErrorTarget === "body"}
 									minHeight="5.5rem"
 									onChange={(body) => commit({ body }, "debounced")}
-									onBlur={() => void saveRef.current()}
+									onBlur={() => {
+										if (!conflictRef.current) void saveRef.current();
+									}}
 								/>
 								{saveErrorTarget === "body" && saveError && (
 									<FieldError>{saveError}</FieldError>
+								)}
+								{bodyConflict && (
+									<Alert>
+										<AlertDescription className="flex flex-col gap-2">
+											<span>{m.issue_body_conflict_kept()}</span>
+											<span>{m.issue_body_conflict_fields_locked()}</span>
+											{latestDetail ? (
+												<>
+													<span className="text-xs text-muted-foreground">
+														{m.issue_body_conflict_latest()}
+													</span>
+													<MarkdownEditor
+														value={latestDetail.issue.body}
+														onChange={() => {}}
+														readOnly
+														minHeight="3rem"
+													/>
+													<div>
+														<Button
+															type="button"
+															variant="outline"
+															size="sm"
+															onClick={applyLatestBody}
+														>
+															{m.issue_body_conflict_use_latest()}
+														</Button>
+													</div>
+												</>
+											) : (
+												<div>
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														disabled={latestLoading}
+														onClick={() => void loadLatestBody()}
+													>
+														{latestLoading
+															? m.issue_saving()
+															: m.issue_body_conflict_view_latest()}
+													</Button>
+												</div>
+											)}
+										</AlertDescription>
+									</Alert>
 								)}
 							</Field>
 						) : issue.body ? (
@@ -805,7 +935,7 @@ export function IssueDetailView({
 							members={members}
 							canWrite={canWrite}
 							canTrigger={canTrigger}
-							onContinue={() => setHandoffOpen(true)}
+							onContinue={focusComment}
 							onTakeOver={(deliverable) =>
 								void takeOver(deliverable.conversationId)
 							}
@@ -838,24 +968,15 @@ export function IssueDetailView({
 						canWrite={canWrite}
 						draft={draft}
 						onChange={(patch) => commit(patch, "immediate")}
+						statusDisabled={bodyConflict}
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
 						peopleBusy={peopleBusy}
 						peopleError={peopleError}
 						onAddParticipant={(member) => void addParticipant(member)}
 						onRemoveParticipant={(person) => void removeParticipant(person)}
-						onHandOff={() => setHandoffOpen(true)}
 					/>
 				</div>
 			</article>
-			{canTrigger && (
-				<HandoffDialog
-					open={handoffOpen}
-					onOpenChange={setHandoffOpen}
-					workspaceId={workspace.id}
-					issueId={issue.id}
-					onDone={() => void router.invalidate()}
-				/>
-			)}
 		</div>
 	);
 }

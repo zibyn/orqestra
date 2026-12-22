@@ -585,17 +585,16 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		begun = new Promise<void>((resolve) => {
 			markBegun = resolve;
 		});
-		const handed = await call(
+		const invited = await call(
 			"POST",
-			`/api/workspaces/${workspaceId}/handoffs`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}/invitations`,
 			{
 				submissionId: "archive-running",
-				issueId,
-				instruction: "hi",
-				agentIds: ["faux"],
+				agentId: "faux",
 			},
 		);
-		const id = handed.body.executions[0].conversationId as string;
+		expect(invited.status).toBe(200);
+		const id = invited.body.conversationId as string;
 		// the worker really has the Run, not merely a queued job
 		await begun;
 		expect((await call("GET", `/api/conversations/${id}`)).body.status).toBe(
@@ -1107,7 +1106,7 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		});
 	});
 
-	it("serves the Agent Definition preview only to Workspace Members, even while no Model is enabled", async () => {
+	it("serves only skill choices from the Agent Definition to Members, even while no Model is enabled", async () => {
 		const call = app(ada);
 		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
 			.id as string;
@@ -1150,12 +1149,12 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				allMcpServers: { github: { name: "GitHub" } },
 			},
 			async () => {
-				// no Model: the global options are empty and offer no Definition preview
+				// no Model: the global options are empty
 				expect(await app(ada)("GET", "/api/agent-options")).toEqual({
 					status: 200,
 					body: [],
 				});
-				// a non-Member cannot read the preview through the Workspace route
+				// a non-Member cannot read the configuration
 				expect(
 					await app({
 						id: "eve",
@@ -1167,21 +1166,18 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 					status: 404,
 					body: { errors: { workspace: { code: "not_found" } } },
 				});
-				// a Workspace Member gets the preview, including the Definition's instructions and allowed Skills
+				// Members get skill choices without instructions, tools or connection names
 				expect(await app(ada)("GET", path)).toEqual({
 					status: 200,
 					body: expect.objectContaining({
 						workspaceId: id,
 						agentId: "faux",
 						definition: {
-							instructions: "You are Faux.",
 							allowedSkills: ["pdf", "doc"],
 							skills: [
 								{ name: "pdf", description: "PDFs" },
 								{ name: "doc", description: "Docs" },
 							],
-							tools: ["search", "GitHub"],
-							mcpServers: ["GitHub"],
 						},
 					}),
 				});
@@ -1200,11 +1196,8 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		});
 		await addAgentRow("faux", "Faux", "test Agent", ["pdf", "doc"]);
 		const definition = {
-			instructions: "",
 			allowedSkills: [],
 			skills: [],
-			tools: [],
-			mcpServers: [],
 		};
 
 		expect(
@@ -1215,7 +1208,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				workspaceId: id,
 				agentId: "faux",
 				guidance: "",
-				runMode: "ask_sensitive",
 				allowedSkillIds: null,
 				configured: false,
 				updatedByUserId: null,
@@ -1228,7 +1220,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 			`/api/workspaces/${id}/agents/faux/config`,
 			{
 				guidance: "Cite primary sources.",
-				runMode: "plan_first",
 				allowedSkillIds: ["pdf"],
 			},
 		);
@@ -1238,7 +1229,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				workspaceId: id,
 				agentId: "faux",
 				guidance: "Cite primary sources.",
-				runMode: "plan_first",
 				allowedSkillIds: ["pdf"],
 				configured: true,
 				updatedByUserId: "ada",
@@ -1260,7 +1250,7 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 						subjectId: "faux",
 						payload: {
 							agentId: "faux",
-							changed: ["guidance", "runMode", "allowedSkillIds"],
+							changed: ["guidance", "allowedSkillIds"],
 						},
 					}),
 				]),
@@ -1327,12 +1317,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 			body: { errors: { workspace: { code: "not_found" } } },
 		});
 
-		expect(await call("PUT", path, { runMode: "always" })).toEqual({
-			status: 422,
-			body: {
-				errors: { runMode: { code: "invalid", detail: expect.any(String) } },
-			},
-		});
 		expect(await call("PUT", path, { guidance: "x".repeat(20_001) })).toEqual({
 			status: 422,
 			body: {

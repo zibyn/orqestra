@@ -14,6 +14,7 @@ export type IssueDraft = {
 export type IssuePatch = {
 	title?: string;
 	body?: string;
+	bodyVersion?: number;
 	status?: IssueStatus;
 };
 
@@ -34,10 +35,64 @@ export function editorDraft(detail: {
 	};
 }
 
-/** The PATCH that turns `saved` into `draft`. */
+/** One Issue's saved editor baseline and the body version that matches its body. */
+export type IssueBaseline = {
+	saved: IssueDraft;
+	bodyVersion: number;
+};
+
+/**
+ * Applies a successful PATCH response to the saved baseline. Body and bodyVersion advance only as a
+ * matched pair: a title or Status save can return a body another writer changed meanwhile, so adopt
+ * it only when the local editor has no body draft; otherwise keep the old pair so the next body
+ * PATCH is refused with body_conflict instead of overwriting the other writer's body.
+ */
+export function reconcilePatchBaseline({
+	previous,
+	snapshot,
+	current,
+	returned,
+}: {
+	previous: IssueBaseline;
+	snapshot: IssueDraft;
+	current: IssueDraft;
+	returned: { body: string; bodyVersion: number };
+}): { baseline: IssueBaseline; draft: IssueDraft } {
+	if (returned.body === snapshot.body) {
+		return {
+			baseline: {
+				saved: { ...snapshot, body: returned.body },
+				bodyVersion: returned.bodyVersion,
+			},
+			draft: current,
+		};
+	}
+	const localBodyDraft =
+		current.body !== previous.saved.body ||
+		snapshot.body !== previous.saved.body;
+	if (!localBodyDraft) {
+		return {
+			baseline: {
+				saved: { ...snapshot, body: returned.body },
+				bodyVersion: returned.bodyVersion,
+			},
+			draft: { ...current, body: returned.body },
+		};
+	}
+	return {
+		baseline: {
+			saved: { ...snapshot, body: previous.saved.body },
+			bodyVersion: previous.bodyVersion,
+		},
+		draft: current,
+	};
+}
+
+/** The PATCH that turns `saved` into `draft`, carrying the saved body baseline for a body change. */
 export function issueSavePlan(
 	saved: IssueDraft,
 	draft: IssueDraft,
+	bodyVersion: number,
 ): IssueSavePlan {
 	const patch: IssuePatch = {};
 	const title = draft.title.trim();
@@ -45,7 +100,10 @@ export function issueSavePlan(
 		if (!title) return { kind: "invalid", titleRequired: true };
 		patch.title = title;
 	}
-	if (draft.body !== saved.body) patch.body = draft.body;
+	if (draft.body !== saved.body) {
+		patch.body = draft.body;
+		patch.bodyVersion = bodyVersion;
+	}
 	if (draft.status !== saved.status) patch.status = draft.status;
 	if (!Object.keys(patch).length) return { kind: "noop" };
 	return { kind: "save", patch };

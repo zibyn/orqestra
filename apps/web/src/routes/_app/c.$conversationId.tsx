@@ -32,6 +32,7 @@ import {
 	EyeOffIcon,
 	FileIcon,
 	RotateCcwIcon,
+	Share2Icon,
 	SquareIcon,
 	Undo2Icon,
 	WrenchIcon,
@@ -51,7 +52,7 @@ import { MessageResponse } from "#/components/ai-elements/message";
 import { Reasoning } from "#/components/ai-elements/reasoning";
 import { type Choice, Composer } from "#/components/Composer";
 import { FormSheet, useSheet } from "#/components/ConsolePage";
-import { HandoffDialog } from "#/components/IssueForm";
+import { ShareDialog } from "#/components/IssueForm";
 import { TaskForm } from "#/components/TaskForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
@@ -118,8 +119,8 @@ import {
 	referenceLabel,
 } from "#/lib/conversation-references";
 import { fileSize } from "#/lib/format";
-import { canHandOffConversation } from "#/lib/handoff";
 import { dateInZone, useCron, useNextFirings } from "#/lib/next-firing";
+import { canShareConversation } from "#/lib/share";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
 import { uploadFiles } from "#/lib/uploads";
@@ -262,7 +263,7 @@ function ConversationView() {
 	const { user } = app.useRouteContext();
 	const router = useRouter();
 	const navigate = useNavigate();
-	const [handoff, setHandoff] = useState<{
+	const [share, setShare] = useState<{
 		messageId: number;
 		text: string;
 		files: { id: string; name: string }[];
@@ -282,8 +283,8 @@ function ConversationView() {
 		!conversation.workspace ||
 		(conversation.workspace.state === "active" &&
 			conversation.workspace.role !== "viewer");
-	// a Workspace Conversation's messages are not personal snippets the handoff API accepts
-	const messageHandOff = canWrite && canHandOffConversation(conversation);
+	// a Workspace Conversation's messages are not personal snippets the share API accepts
+	const messageShare = canWrite && canShareConversation(conversation);
 	// the personal Files and readable Workspaces' Issues and Files this Conversation may reference
 	const referenceOptions = useQuery({
 		queryKey: ["reference-options"],
@@ -344,11 +345,11 @@ function ConversationView() {
 		await router.invalidate();
 	};
 
-	const startHandoff = (row: {
+	const startShare = (row: {
 		id: number;
 		message: { role?: string; content?: unknown; attachments?: unknown };
 	}) => {
-		if (!canHandOffConversation(conversation)) return;
+		if (!canShareConversation(conversation)) return;
 		const message = row.message as PiMessage;
 		const full = messageText(message);
 		const selection =
@@ -370,7 +371,7 @@ function ConversationView() {
 				name: attachment.name,
 			}));
 		if (!text.trim() && !files.length) return;
-		setHandoff({ messageId: row.id, text, files });
+		setShare({ messageId: row.id, text, files });
 	};
 
 	// opening it, or a reply landing while it is open, is seeing it
@@ -437,20 +438,18 @@ function ConversationView() {
 									<UserMessage
 										message={row.message}
 										origin={row.origin}
-										onHandOff={
-											messageHandOff
-												? () =>
-														startHandoff({ id: row.id, message: row.message })
+										onShare={
+											messageShare
+												? () => startShare({ id: row.id, message: row.message })
 												: undefined
 										}
 									/>
 								) : row.message.role === "assistant" ? (
 									<AgentReply
 										message={row.message}
-										onHandOff={
-											messageHandOff
-												? () =>
-														startHandoff({ id: row.id, message: row.message })
+										onShare={
+											messageShare
+												? () => startShare({ id: row.id, message: row.message })
 												: undefined
 										}
 										results={results}
@@ -597,10 +596,10 @@ function ConversationView() {
 					canWrite={canWrite}
 					onClose={() => setPanel((p) => p && { ...p, open: false })}
 				/>
-				<HandoffDialog
-					open={!!handoff}
+				<ShareDialog
+					open={!!share}
 					onOpenChange={(open) => {
-						if (!open) setHandoff(null);
+						if (!open) setShare(null);
 					}}
 					workspaces={workspaces.map((workspace) => ({
 						id: workspace.id,
@@ -610,19 +609,19 @@ function ConversationView() {
 					}))}
 					material={{
 						private: true,
-						files: handoff?.files,
-						snippets: handoff?.text.trim()
+						files: share?.files,
+						snippets: share?.text.trim()
 							? [
 									{
 										conversationId: conversation.id,
-										messageId: handoff.messageId,
-										text: handoff.text,
+										messageId: share.messageId,
+										text: share.text,
 									},
 								]
 							: [],
 					}}
 					onDone={({ issueId, workspaceId }) => {
-						setHandoff(null);
+						setShare(null);
 						void navigate({
 							to: "/workspaces/$workspaceId/issues/$issueId",
 							params: { workspaceId, issueId },
@@ -1084,7 +1083,9 @@ function MemoryChange({
 									.api.conversations({ id: conversationId })
 									["memory-undo"].post({ toolCallId: call.id });
 								const code =
-									error?.status === 422 && error.value.errors.toolCallId?.code;
+									error?.status === 422 && "errors" in error.value
+										? error.value.errors.toolCallId?.code
+										: undefined;
 								if (error)
 									setError(
 										code === "changed"
@@ -1486,15 +1487,15 @@ function UserMessage({
 	message,
 	origin,
 	queued,
-	onHandOff,
+	onShare,
 }: {
 	message: PiMessage;
 	/** Sent from elsewhere on the User's behalf: Linear's is marked. */
 	origin?: string | null;
 	/** Still in the inbox. */
 	queued?: boolean;
-	/** Offers this message's text and files to a handoff; hidden for Incognito. */
-	onHandOff?: () => void;
+	/** Offers this message's text and files to share; hidden for Incognito. */
+	onShare?: () => void;
 }) {
 	const { attachments } = message as {
 		attachments?: { name: string; path: string }[];
@@ -1542,21 +1543,21 @@ function UserMessage({
 						))}
 					</AttachmentGroup>
 				)}
-				{(queued || origin === "linear" || onHandOff) && (
+				{(queued || origin === "linear" || onShare) && (
 					<MessageFooter className="flex-wrap gap-2">
 						{[origin === "linear" && m.from_linear(), queued && m.queued()]
 							.filter(Boolean)
 							.join(" · ")}
-						{onHandOff && (
+						{onShare && (
 							<Button
 								type="button"
 								variant="ghost"
 								size="sm"
 								onMouseDown={(event) => event.preventDefault()}
-								onClick={onHandOff}
+								onClick={onShare}
 							>
-								<BotIcon data-icon="inline-start" />
-								{m.handoff_action()}
+								<Share2Icon data-icon="inline-start" />
+								{m.share_action()}
 							</Button>
 						)}
 					</MessageFooter>
@@ -1573,12 +1574,12 @@ function AgentReply({
 	answer,
 	openDraft,
 	canRetry,
-	onHandOff,
+	onShare,
 }: {
 	message: AssistantMessage;
 	results: Results;
-	/** Offers this reply's text and files to a handoff; hidden for Incognito. */
-	onHandOff?: () => void;
+	/** Offers this reply's text and files to share; hidden for Incognito. */
+	onShare?: () => void;
 	/** Opens a Task Draft's drawer; only the top-level Agent drafts. */
 	openDraft?: (draft: Drafted) => void;
 	/** Whose Sandbox the files it attached are in; older Subagents kept in a Tool result have none. */
@@ -1677,17 +1678,17 @@ function AgentReply({
 						</AlertDescription>
 					</Alert>
 				)}
-				{onHandOff && (
+				{onShare && (
 					<MessageFooter className="px-0">
 						<Button
 							type="button"
 							variant="ghost"
 							size="sm"
 							onMouseDown={(event) => event.preventDefault()}
-							onClick={onHandOff}
+							onClick={onShare}
 						>
-							<BotIcon data-icon="inline-start" />
-							{m.handoff_action()}
+							<Share2Icon data-icon="inline-start" />
+							{m.share_action()}
 						</Button>
 					</MessageFooter>
 				)}

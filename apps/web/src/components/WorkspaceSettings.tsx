@@ -67,9 +67,7 @@ import { Textarea } from "#/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { WorkspaceMembers } from "#/components/WorkspaceMembers";
 import {
-	agentRunModes,
 	type WorkspaceAgentConfig,
-	type WorkspaceAgentRunMode,
 	workspaceAgentConfigInput,
 } from "#/lib/agent-config";
 import { api, ok } from "#/lib/api";
@@ -97,7 +95,6 @@ type SettingsWorkspace = {
 	id: string;
 	name: string;
 	description: string | null;
-	brief: string;
 	myRole: WorkspaceMember["role"];
 	state: "active" | "archived" | "deleting";
 };
@@ -283,9 +280,9 @@ export function WorkspaceSettings({
 					{activeSection === "agents" && (
 						<WorkspaceAgentsSettings
 							workspaceId={workspace.id}
-							brief={workspace.brief}
 							members={members}
 							configs={agentConfigs}
+							onManageMembers={() => selectSection("members")}
 							canWrite={canWrite}
 							readOnlyNotice={
 								archived
@@ -340,31 +337,19 @@ const agentRoleLabels: Record<WorkspaceMember["role"], () => string> = {
 	viewer: m.workspace_role_viewer,
 };
 
-const runModeLabels: Record<WorkspaceAgentRunMode, () => string> = {
-	plan_first: m.workspace_agents_run_mode_plan_first,
-	ask_sensitive: m.workspace_agents_run_mode_ask_sensitive,
-	auto_until_review: m.workspace_agents_run_mode_auto_until_review,
-};
-
-const runModeDescriptions: Record<WorkspaceAgentRunMode, () => string> = {
-	plan_first: m.workspace_agents_run_mode_plan_first_desc,
-	ask_sensitive: m.workspace_agents_run_mode_ask_sensitive_desc,
-	auto_until_review: m.workspace_agents_run_mode_auto_until_review_desc,
-};
-
-/** Settings → Agents: the Workspace's Agent Members, their config editor and an effective-context preview. */
+/** Settings → Agents: the Workspace's Agent Members and their config editor. */
 function WorkspaceAgentsSettings({
 	workspaceId,
-	brief,
 	members,
 	configs,
+	onManageMembers,
 	canWrite,
 	readOnlyNotice,
 }: {
 	workspaceId: string;
-	brief: string;
 	members: WorkspaceMember[];
 	configs: Record<string, WorkspaceAgentConfig>;
+	onManageMembers: () => void;
 	canWrite: boolean;
 	readOnlyNotice?: string;
 }) {
@@ -393,6 +378,11 @@ function WorkspaceAgentsSettings({
 						<EmptyHeader>
 							<EmptyTitle>{m.workspace_agents_empty()}</EmptyTitle>
 						</EmptyHeader>
+						{canWrite && (
+							<Button type="button" onClick={onManageMembers}>
+								{m.workspace_agents_manage_members()}
+							</Button>
+						)}
 					</Empty>
 				) : (
 					<Tabs
@@ -451,7 +441,6 @@ function WorkspaceAgentsSettings({
 									member={selected}
 									members={members}
 									config={configs[selected.actorId]}
-									brief={brief}
 									canWrite={canWrite}
 								/>
 							</TabsContent>
@@ -463,20 +452,17 @@ function WorkspaceAgentsSettings({
 	);
 }
 
-/** One Agent Member's config form plus the read-only preview of the context its next Run receives. */
 function AgentConfigEditor({
 	workspaceId,
 	member,
 	members,
 	config,
-	brief,
 	canWrite,
 }: {
 	workspaceId: string;
 	member: WorkspaceMember;
 	members: WorkspaceMember[];
 	config?: WorkspaceAgentConfig;
-	brief: string;
 	canWrite: boolean;
 }) {
 	const router = useRouter();
@@ -484,7 +470,6 @@ function AgentConfigEditor({
 		workspaceId,
 		agentId: member.actorId,
 		guidance: "",
-		runMode: "ask_sensitive" as WorkspaceAgentRunMode,
 		allowedSkillIds: null,
 		configured: false,
 		updatedByUserId: null,
@@ -496,8 +481,6 @@ function AgentConfigEditor({
 	const skillDescriptions = new Map(
 		(definition?.skills ?? []).map((skill) => [skill.name, skill.description]),
 	);
-	const toolNames = definition?.tools ?? [];
-	const connectionNames = definition?.mcpServers ?? [];
 	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">(
 		"idle",
 	);
@@ -505,7 +488,6 @@ function AgentConfigEditor({
 	const form = useForm({
 		defaultValues: {
 			guidance: initial.guidance,
-			runMode: initial.runMode,
 			inherit: initial.allowedSkillIds === null,
 			selectedSkills: initial.allowedSkillIds ?? [],
 		},
@@ -514,9 +496,6 @@ function AgentConfigEditor({
 				guidance: z
 					.string()
 					.refine((value) => value.length <= 20_000, m.issue_error_too_long()),
-				runMode: z.enum(agentRunModes, {
-					error: m.workspace_agents_error_run_mode(),
-				}),
 				inherit: z.boolean(),
 				selectedSkills: z.array(z.string()),
 			}),
@@ -535,7 +514,6 @@ function AgentConfigEditor({
 				formApi.setErrorMap({
 					onSubmit: workspaceFormErrors(e, {
 						guidance: "guidance",
-						runMode: "runMode",
 						allowedSkillIds: "selectedSkills",
 					}),
 				});
@@ -546,7 +524,6 @@ function AgentConfigEditor({
 			await router.invalidate();
 		},
 	});
-	const guidance = useSelector(form.store, (state) => state.values.guidance);
 	const formError = useSelector(form.store, (state) =>
 		formErrorMessage(state.errorMap.onSubmit),
 	);
@@ -604,7 +581,7 @@ function AgentConfigEditor({
 										ariaInvalid={isInvalid}
 										placeholder={m.workspace_agents_guidance_placeholder()}
 										maxLength={20_000}
-										rows={8}
+										rows={5}
 										readOnly={!canWrite}
 										disabled={fieldsDisabled}
 									/>
@@ -617,68 +594,15 @@ function AgentConfigEditor({
 						}}
 					</form.Field>
 
-					<form.Field name="runMode">
-						{(field) => {
-							const isInvalid =
-								field.state.meta.isTouched && !field.state.meta.isValid;
-							return (
-								<Field
-									data-invalid={isInvalid || undefined}
-									data-disabled={fieldsDisabled || undefined}
-								>
-									<FieldLabel htmlFor={`agent-run-mode-${member.actorId}`}>
-										{m.workspace_agents_run_mode()}
-									</FieldLabel>
-									<Select
-										items={agentRunModes.map((value) => ({
-											value,
-											label: runModeLabels[value](),
-										}))}
-										value={field.state.value}
-										disabled={fieldsDisabled}
-										onValueChange={(value) => {
-											if (!value) return;
-											field.handleChange(value as WorkspaceAgentRunMode);
-											touch();
-										}}
-									>
-										<SelectTrigger
-											id={`agent-run-mode-${member.actorId}`}
-											className="w-full max-w-md"
-											aria-label={m.workspace_agents_run_mode()}
-											aria-invalid={isInvalid}
-										>
-											<SelectValue />
-										</SelectTrigger>
-										<SelectContent>
-											<SelectGroup>
-												{agentRunModes.map((value) => (
-													<SelectItem key={value} value={value}>
-														{runModeLabels[value]()}
-													</SelectItem>
-												))}
-											</SelectGroup>
-										</SelectContent>
-									</Select>
-									<FieldDescription>
-										{m.workspace_agents_run_mode_hint()}
-									</FieldDescription>
-									<p className="text-xs text-muted-foreground">
-										{runModeDescriptions[field.state.value]()}
-									</p>
-									<FieldError errors={field.state.meta.errors} />
-								</Field>
-							);
-						}}
-					</form.Field>
-
 					<FieldSet>
 						<FieldLegend variant="label">
 							{m.workspace_agents_skills()}
 						</FieldLegend>
-						<FieldDescription>
-							{m.workspace_agents_skills_hint()}
-						</FieldDescription>
+						{parentSkills.length > 0 && (
+							<FieldDescription>
+								{m.workspace_agents_skills_hint()}
+							</FieldDescription>
+						)}
 						{!definition ? (
 							<p className="text-sm text-muted-foreground">
 								{m.workspace_agents_skills_unavailable()}
@@ -712,21 +636,34 @@ function AgentConfigEditor({
 																	type="button"
 																	variant="outline"
 																	size="sm"
+																	disabled={fieldsDisabled}
 																	onClick={() => {
 																		inheritField.handleChange(false);
-																		if (!skillsField.state.value.length)
-																			skillsField.handleChange([
-																				...parentSkills,
-																			]);
+																		skillsField.handleChange([...parentSkills]);
 																		touch();
 																	}}
 																>
 																	{m.workspace_agents_skills_custom()}
 																</Button>
 															)}
+															<div className="flex w-full flex-wrap gap-1.5">
+																{parentSkills.map((name) => (
+																	<Badge key={name} variant="secondary">
+																		{name}
+																	</Badge>
+																))}
+															</div>
 														</div>
 													) : (
 														<div className="flex flex-col gap-3">
+															<p className="text-sm font-medium">
+																{m.workspace_agents_selected({
+																	count: parentSkills.filter((name) =>
+																		skillsField.state.value.includes(name),
+																	).length,
+																	total: parentSkills.length,
+																})}
+															</p>
 															<FieldGroup className="gap-3">
 																{parentSkills.map((name) => {
 																	const description =
@@ -783,6 +720,7 @@ function AgentConfigEditor({
 																	variant="outline"
 																	size="sm"
 																	className="w-fit"
+																	disabled={fieldsDisabled}
 																	onClick={() => {
 																		inheritField.handleChange(true);
 																		touch();
@@ -830,71 +768,6 @@ function AgentConfigEditor({
 					</div>
 				)}
 			</form>
-
-			<Card size="sm">
-				<CardHeader>
-					<CardTitle>{m.workspace_agents_preview()}</CardTitle>
-					<CardDescription>{m.workspace_agents_preview_hint()}</CardDescription>
-				</CardHeader>
-				<CardContent>
-					<dl className="flex flex-col gap-3">
-						<PreviewBlock
-							label={m.workspace_agents_preview_instructions()}
-							text={definition?.instructions ?? ""}
-						/>
-						<PreviewBlock
-							label={m.workspace_agents_preview_brief()}
-							text={brief}
-						/>
-						<PreviewBlock
-							label={m.workspace_agents_preview_guidance()}
-							text={guidance}
-						/>
-						<PreviewList
-							label={m.workspace_agents_preview_tools()}
-							names={toolNames}
-						/>
-						<PreviewList
-							label={m.workspace_agents_preview_connections()}
-							names={connectionNames}
-						/>
-					</dl>
-				</CardContent>
-			</Card>
-		</div>
-	);
-}
-
-function PreviewBlock({ label, text }: { label: string; text: string }) {
-	return (
-		<div className="flex flex-col gap-1">
-			<dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-				{label}
-			</dt>
-			<dd className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-background px-2.5 py-2 text-xs text-muted-foreground">
-				{text.trim() ? text : "—"}
-			</dd>
-		</div>
-	);
-}
-
-function PreviewList({ label, names }: { label: string; names: string[] }) {
-	return (
-		<div className="flex flex-col gap-1">
-			<dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-				{label}
-			</dt>
-			<dd className="flex flex-wrap gap-1.5">
-				{names.length ? (
-					names.map((name) => (
-						<Badge key={name} variant="outline">
-							{name}
-						</Badge>
-					))
-				) : (
-					<span className="text-xs text-muted-foreground">—</span>
-				)}
-			</dd>
 		</div>
 	);
 }

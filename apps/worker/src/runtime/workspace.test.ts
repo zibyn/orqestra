@@ -15,19 +15,19 @@ describe("workspacePrompt", () => {
 		const prompt = workspacePrompt("Paper", "");
 		expect(prompt).toContain("Paper");
 		expect(prompt).not.toContain("workspace_brief");
+		expect(prompt).not.toContain("workspace_guidance");
+		expect(prompt).not.toContain("ask_user");
 	});
 
-	it("appends the Agent Member's guidance and runMode after the Brief", () => {
+	it("appends the Agent Member's guidance after the Brief", () => {
 		const prompt = workspacePrompt("Paper", "Goal: reproduce the result.", {
 			guidance: "Cite primary sources.",
-			runMode: "plan_first",
 		});
 		expect(prompt.indexOf("Cite primary sources.")).toBeGreaterThan(
 			prompt.indexOf("Goal: reproduce the result."),
 		);
-		expect(prompt).toContain("plan_first");
-		expect(prompt).toContain("ask_user");
-		expect(prompt).toContain("Question");
+		expect(prompt).not.toContain("workspace_run_mode");
+		expect(prompt).not.toContain("ask_user");
 	});
 
 	it("tells the Agent that /workspace is the Workspace's shared persistent Sandbox and its Issue working directory", () => {
@@ -84,31 +84,6 @@ describe("workspacePrompt", () => {
 				rootConversationId: "root",
 			}),
 		).toBe("/workspace");
-	});
-
-	it("describes each runMode as guidance and omits an empty guidance", () => {
-		const plan = workspacePrompt("Paper", "", {
-			guidance: "",
-			runMode: "plan_first",
-		});
-		const ask = workspacePrompt("Paper", "", {
-			guidance: "",
-			runMode: "ask_sensitive",
-		});
-		const auto = workspacePrompt("Paper", "", {
-			guidance: "",
-			runMode: "auto_until_review",
-		});
-		expect(plan).not.toContain("workspace_guidance");
-		for (const [prompt, mode, keyword] of [
-			[plan, "plan_first", "plan"],
-			[ask, "ask_sensitive", "sensitive"],
-			[auto, "auto_until_review", "review"],
-		] as const) {
-			expect(prompt).toContain(mode);
-			expect(prompt).toContain(keyword);
-			expect(prompt).toContain("ask_user");
-		}
 	});
 });
 

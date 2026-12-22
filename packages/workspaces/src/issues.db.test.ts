@@ -544,6 +544,7 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		const updated = await updateIssue("user", "owner", workspaceId, issue.id, {
 			title: " After ",
 			body: "Body",
+			bodyVersion: issue.bodyVersion,
 			status: "closed",
 		});
 

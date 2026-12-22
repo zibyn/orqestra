@@ -62,18 +62,22 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 				? comment.createdAt.toISOString()
 				: String(comment.createdAt);
 		const body = inside(comment.text).replaceAll("\n", " ");
+		const files = comment.attachments?.length
+			? ` [attachments: ${comment.attachments.map((file) => inside(file.name)).join(", ")}]`
+			: "";
 		if (comment.agentMessage) {
 			const { kind, toAgentId, requestId, status } = comment.agentMessage;
 			const to = nameOf(members, "agent", toAgentId);
 			const action = kind === "ask" ? `asked ${to}` : `replied to ${to}`;
 			const blocked = status === "blocked" ? ", blocked" : "";
-			return `- [${time}] ${inside(author)} ${action} (request ${requestId}${blocked}): ${body}`;
+			return `- [${time}] ${inside(author)} ${action} (request ${requestId}${blocked}): ${body}${files}`;
 		}
-		return `- [${time}] ${inside(author)}${source}: ${body}`;
+		return `- [${time}] ${inside(author)}${source}: ${body}${files}`;
 	});
 	const issueBlock = issue
 		? `\n\n<issue title="${attribute(issue.issue.title)}" id="${issue.issue.id}">
 Status: ${inside(issue.issue.status)}
+Body version: ${issue.issue.bodyVersion}
 Participants: ${
 				issue.participants
 					.map((p) => nameOf(members, p.actorKind, p.actorId))
@@ -105,6 +109,10 @@ ${
 You are working in your own execution conversation for this Issue. Your replies and Questions are published once into the Issue's shared discussion; tool results and intermediate steps stay here. Use issue_deliver for a finished human-facing result you want reviewed (text, links and files added with attach); an ordinary final reply is only a comment. Every Workspace Member can read the shared discussion, and each message records its User or Agent author.${issueBlock}${
 		publicComments.length
 			? `\n\n<public-comments>\n${publicComments.join("\n")}\n</public-comments>`
+			: ""
+	}${
+		issue
+			? "\n\nThe latest public comments are shown above, not all history or files. Use issue_comments to page older public comments, issue_deliverable to open a Deliverable listed by issue_read, and issue_attachment to open an Attachment named on a public comment. Before changing the body, read issue_read for its latest bodyVersion; a stale bodyVersion is refused so the newer body is never overwritten."
 			: ""
 	}${messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""}
 </conversation>

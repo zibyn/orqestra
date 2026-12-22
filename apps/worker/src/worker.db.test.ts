@@ -581,9 +581,16 @@ describe.skipIf(!url)(
 
 			it("is told the Brief, the Issue's Conversation and its own place among the Members", async () => {
 				const { workspaceId, issueId, threadId } = await fixture();
+				const current = await workspaces.getIssue(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
 				await workspaces.updateIssue("user", userId, workspaceId, issueId, {
 					title: "Write the intro",
 					body: "Cover the background.",
+					bodyVersion: current.issue.bodyVersion,
 				});
 				let prompt = "";
 				script({
@@ -1185,12 +1192,19 @@ describe.skipIf(!url)(
 					| undefined;
 				if (!details) throw new Error("The created Issue has no id");
 				const issueId = details.issueId;
+				const createdView = await workspaces.getIssue(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
 				const updated = await useTools(threadId, [
 					[
 						"issue_update",
 						{
 							issueId,
 							body: "Done page.",
+							bodyVersion: createdView.issue.bodyVersion,
 						},
 					],
 				]);

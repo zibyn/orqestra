@@ -15,13 +15,16 @@ import {
 	type InputOrigin,
 	type IntegrationKind,
 	ISSUE_STATUSES,
+	type IssueInvitationReceipt,
 	inbox,
 	integrationSession,
 	issue,
 	issueAgentMessage,
 	issueDeliverable,
 	issueHandoff,
+	issueInvitation,
 	issueQuestion,
+	issueShare,
 	libraryFile,
 	link,
 	message,
@@ -124,7 +127,7 @@ import {
 	listFiles as listFilesOf,
 	openLibraryFile as openLibraryFileOf,
 } from "./files.ts";
-import type { HandoffInput } from "./handoff-input.ts";
+import type { HandoffInput, ShareInput } from "./handoff-input.ts";
 import {
 	type ReferenceInput,
 	referenceOptionsOf,
@@ -150,6 +153,7 @@ import {
 } from "./runs.ts";
 import {
 	listWorkspaceFiles as listWorkspaceFilesOf,
+	MAX_WORKSPACE_FILE_BYTES,
 	readWorkspaceFile as readWorkspaceFileOf,
 	resolveWorkspaceFilePaths,
 } from "./sandbox.ts";
@@ -184,6 +188,10 @@ import {
 } from "./uploads.ts";
 
 export type {
+	IssueInvitationReceipt,
+	IssueShareReceipt,
+} from "@orqestra/db/schema";
+export type {
 	AgentRun,
 	AgentRunPage,
 	AgentRunStatus,
@@ -193,10 +201,12 @@ export type {
 export { ConversationError } from "./errors.ts";
 export {
 	type HandoffInput,
-	handoffInputSchema,
 	handoffIssueInput,
 	handoffLinkInput,
 	handoffParticipant,
+	type ShareInput,
+	shareInputSchema,
+	shareSnippetInput,
 } from "./handoff-input.ts";
 export {
 	createLimits,
@@ -465,27 +475,16 @@ async function writableWorkspaceOrThrow(userId: string, workspaceId: string) {
 	);
 }
 
-/** An Agent Definition's Tools as display names, an MCP Server by name, and the MCP Servers among them. */
+/** Tool display names, including MCP servers by name. */
 function toolSummary(
 	cfg: Snapshots,
 	agent: Pick<AgentDefinition, "tools">,
 	available: readonly ToolRef[],
 ) {
-	const tools = effectiveTools(agent, available);
-	return {
-		tools: tools.map((tool) => {
-			const server = mcpServerOf(tool);
-			return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
-		}),
-		mcpServers: [
-			...new Set(
-				tools.flatMap((tool) => {
-					const server = mcpServerOf(tool);
-					return server ? [cfg.allMcpServers[server]?.name ?? server] : [];
-				}),
-			),
-		],
-	};
+	return effectiveTools(agent, available).map((tool) => {
+		const server = mcpServerOf(tool);
+		return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
+	});
 }
 
 /** What a Conversation's list shows. */
@@ -518,6 +517,9 @@ const agentUnavailableError = (
 
 /** The stable result of one handoff submission. */
 export type HandoffResult = (typeof issueHandoff.$inferSelect)["result"];
+
+/** The stable result of one material share submission. */
+export type ShareResult = (typeof issueShare.$inferSelect)["result"];
 
 export type {
 	IssueDeliverableSummary,
@@ -1174,6 +1176,93 @@ export function createConversations({
 			await reader.cancel().catch(() => {});
 		}
 		return new TextDecoder().decode(Buffer.concat(chunks));
+	}
+
+	/** An Attachment's UTF-8 text, capped at MAX_WORKSPACE_FILE_BYTES; `text` undefined when binary or absent. */
+	async function attachmentPreview(key: string) {
+		const object = await store.get(key);
+		if (!object) return undefined;
+		const reader = object.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let size = 0;
+		let truncated = false;
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				const room = MAX_WORKSPACE_FILE_BYTES - size;
+				if (value.byteLength > room) {
+					if (room > 0) chunks.push(value.subarray(0, room));
+					size += room;
+					truncated = true;
+					break;
+				}
+				chunks.push(value);
+				size += value.byteLength;
+			}
+		} finally {
+			await reader.cancel().catch(() => {});
+		}
+		if (chunks.some((chunk) => chunk.includes(0)))
+			return { text: undefined, truncated };
+		const decoder = new TextDecoder("utf-8", { fatal: true });
+		let text = "";
+		try {
+			for (const chunk of chunks)
+				text += decoder.decode(chunk, { stream: true });
+			if (!truncated) text += decoder.decode();
+		} catch {
+			return { text: undefined, truncated };
+		}
+		return { text, truncated };
+	}
+
+	/**
+	 * Opens one public Attachment of an Issue's shared comments as a Workspace Member: its UTF-8 text, capped.
+	 * Only an Attachment named by a public comment of the Issue is readable; execution internals, pending uploads,
+	 * other Conversations' files and non-Members' reads find nothing.
+	 */
+	async function readIssueAttachment(
+		actorKind: WorkspaceMemberKind,
+		actorId: string,
+		workspaceId: string,
+		issueId: string,
+		name: string,
+	): Promise<
+		| { name: string; size: number; text?: string; truncated: boolean }
+		| undefined
+	> {
+		await requireMember(actorKind, actorId, workspaceId);
+		const sharedId = await sharedCommentsId(db, workspaceId, issueId);
+		if (!sharedId) return undefined;
+		const [publicComment] = await db
+			.select({ id: message.id })
+			.from(message)
+			.where(
+				and(
+					eq(message.conversationId, sharedId),
+					isNotNull(message.authorKind),
+					sql`${message.message}->'attachments' @> ${JSON.stringify([{ name }])}::jsonb`,
+				),
+			)
+			.limit(1);
+		if (!publicComment) return undefined;
+		const [row] = await db
+			.select({
+				name: attachment.name,
+				size: libraryFile.size,
+				key: libraryFile.key,
+			})
+			.from(attachment)
+			.innerJoin(libraryFile, eq(libraryFile.id, attachment.fileId))
+			.where(
+				and(eq(attachment.conversationId, sharedId), eq(attachment.name, name)),
+			)
+			.limit(1);
+		if (!row) return undefined;
+		const preview = await attachmentPreview(row.key);
+		if (!preview) return undefined;
+		return { name: row.name, size: row.size, ...preview };
 	}
 
 	/**
@@ -1938,6 +2027,200 @@ export function createConversations({
 		});
 	}
 
+	/** A person's explicit invitation of one Agent Member to an existing Issue: starts its execution once, with no public instruction comment. */
+	async function inviteIssueAgent(
+		userId: string,
+		workspaceId: string,
+		issueId: string,
+		input: { submissionId: string; agentId: string },
+	): Promise<IssueInvitationReceipt> {
+		await requireWriter("user", userId, workspaceId);
+		const submissionId = input.submissionId?.trim() ?? "";
+		if (!submissionId)
+			throw new ConversationError(
+				"A submission id is required",
+				"submissionId",
+				"required",
+			);
+		if (submissionId.length > 200)
+			throw new ConversationError(
+				"The submission id is too long",
+				"submissionId",
+				"too_long",
+			);
+		const agentId = input.agentId?.trim() ?? "";
+		if (!agentId)
+			throw new ConversationError(
+				"An Agent is required",
+				"agentId",
+				"required",
+			);
+		const cfg = await config();
+		const state = await executionState(
+			db,
+			{
+				id: "",
+				purpose: "issue_execution",
+				workspaceId,
+				issueId: null,
+				agentId,
+				parentId: null,
+				rootId: "",
+				revokedAt: null,
+				stoppedAt: null,
+				humanEnabled: true,
+				handoffId: null,
+			},
+			cfg,
+		);
+		if (!state.agentMember)
+			throw new ConversationError(
+				"This Agent is not a Member of the Workspace",
+				"agentId",
+				"agent_not_pickable",
+			);
+		if (!state.turn)
+			throw new ConversationError(
+				"This Agent is offline",
+				"agentId",
+				"agent_offline",
+			);
+		if (!state.pickable)
+			throw new ConversationError(
+				"This Agent cannot be picked",
+				"agentId",
+				"agent_not_pickable",
+			);
+		if (!state.sponsorValid || !state.sponsorUserId)
+			throw new ConversationError(
+				"This Agent has no valid Sponsor",
+				"agentId",
+				"agent_offline",
+			);
+		if ((await spendingLimitStatus(state.sponsorUserId))?.reached)
+			throw new ConversationError(
+				SPENDING_LIMIT_USED_UP,
+				"agentId",
+				"spending_limit_reached",
+			);
+		const sponsorUserId = state.sponsorUserId;
+		const turn = state.turn;
+		const lockKey = `invitation:${workspaceId}:user:${userId}:${submissionId}`;
+		const result = await db.transaction(async (tx) => {
+			await tx.execute(
+				sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+			);
+			await lockIssue(tx, issueId);
+			const [prior] = await tx
+				.select({ result: issueInvitation.result })
+				.from(issueInvitation)
+				.where(
+					and(
+						eq(issueInvitation.workspaceId, workspaceId),
+						eq(issueInvitation.actorKind, "user"),
+						eq(issueInvitation.actorId, userId),
+						eq(issueInvitation.submissionId, submissionId),
+					),
+				);
+			if (prior) return { replay: prior.result };
+			const issueRecord = await requireOpenIssue(tx, workspaceId, issueId);
+			await addParticipantIn(tx, "user", userId, workspaceId, issueId, {
+				actorKind: "agent",
+				actorId: agentId,
+			});
+			await ensureSharedCommentsIn(tx, userId, userId, workspaceId, issueId);
+			const [existingRoot] = await tx
+				.select(executionColumns)
+				.from(conversation)
+				.where(
+					and(
+						eq(conversation.workspaceId, workspaceId),
+						eq(conversation.issueId, issueId),
+						eq(conversation.purpose, "issue_execution"),
+						eq(conversation.agentId, agentId),
+						isNull(conversation.parentId),
+						isNull(conversation.revokedAt),
+					),
+				)
+				.for("update");
+			let conversationId: string;
+			let started = false;
+			if (existingRoot) {
+				const existingState = await executionState(tx, existingRoot, cfg);
+				if (!existingState.allowed)
+					throw new ConversationError(
+						"This Agent can no longer work on this Issue",
+						"agentId",
+						"agent_offline",
+					);
+				conversationId = existingRoot.id;
+			} else {
+				const [inserted] = await tx
+					.insert(conversation)
+					.values({
+						userId: sponsorUserId,
+						actorId: userId,
+						workspaceId,
+						issueId,
+						agentId,
+						purpose: "issue_execution",
+					})
+					.returning({ id: conversation.id });
+				conversationId = inserted.id;
+				await tx
+					.update(conversation)
+					.set({
+						actorId: userId,
+						userId: sponsorUserId,
+						subagentsSinceUser: 0,
+						timerRingsSinceUser: 0,
+						awaitingReply: false,
+						unattended: false,
+						humanEnabled: true,
+						stoppedAt: null,
+					})
+					.where(eq(conversation.id, conversationId));
+				await tx.insert(inbox).values({
+					conversationId,
+					message: {
+						role: "user",
+						content:
+							"A person invited you to participate in this Issue. Read the current Issue and its shared discussion, then contribute what is useful; no next step was given.",
+						timestamp: Date.now(),
+					},
+					model: modelRef(turn.model),
+					thinkingLevel: turn.thinking,
+					wake: true,
+				});
+				started = true;
+			}
+			const receipt: IssueInvitationReceipt = {
+				issueId: issueRecord.id,
+				agentId,
+				conversationId,
+				started,
+			};
+			await tx.insert(issueInvitation).values({
+				workspaceId,
+				issueId,
+				submissionId,
+				actorKind: "user",
+				actorId: userId,
+				agentId,
+				conversationId,
+				result: receipt,
+			});
+			return { fresh: receipt };
+		});
+		if ("replay" in result && result.replay) {
+			if (result.replay.started) await ensureRun(result.replay.conversationId);
+			return result.replay;
+		}
+		const receipt = result.fresh;
+		if (receipt.started) await ensureRun(receipt.conversationId);
+		return receipt;
+	}
+
 	/**
 	 * Hands one human instruction to one or more explicit Agent recipients on an existing or new Issue: creates the
 	 * shared instruction once, gives each Agent its execution root and directed wake input, attaches only selected
@@ -2393,7 +2676,7 @@ export function createConversations({
 							key,
 							origin: file.origin,
 							scope: "library",
-							sourceConversationId: file.sourceConversationId,
+							sourceConversationId: null,
 						});
 						targetFileId = newId;
 					}
@@ -2690,6 +2973,446 @@ export function createConversations({
 			for (const execution of result.fresh.result.executions)
 				await ensureRun(execution.conversationId);
 			return result.fresh.result;
+		} catch (error) {
+			if (!committed && copiedKeys.length) await deleteKeys(store, copiedKeys);
+			throw error;
+		}
+	}
+
+	/**
+	 * Shares explicitly selected material into an existing or new Issue: writes one public comment with the selected
+	 * snippets, Links, Workspace file references and copied personal Files, and starts or wakes no execution. Retrying
+	 * a submission id returns the first result without copying or commenting twice.
+	 */
+	async function shareIssueMaterial(
+		userId: string,
+		workspaceId: string,
+		input: ShareInput,
+	): Promise<ShareResult> {
+		await requireWriter("user", userId, workspaceId);
+		const submissionId = input.submissionId?.trim();
+		if (!submissionId)
+			throw new ConversationError(
+				"A submission id is required",
+				"submissionId",
+				"required",
+			);
+		if (submissionId.length > 200)
+			throw new ConversationError(
+				"The submission id is too long",
+				"submissionId",
+				"too_long",
+			);
+		const [existing] = await db
+			.select({ result: issueShare.result })
+			.from(issueShare)
+			.where(
+				and(
+					eq(issueShare.workspaceId, workspaceId),
+					eq(issueShare.actorKind, "user"),
+					eq(issueShare.actorId, userId),
+					eq(issueShare.submissionId, submissionId),
+				),
+			);
+		if (existing) return existing.result;
+		if (input.issueId && input.issue)
+			throw new ConversationError(
+				"Choose an existing Issue or a new one, not both",
+				"issueId",
+				"invalid",
+			);
+		if (!input.issueId && !input.issue)
+			throw new ConversationError(
+				"An Issue is required",
+				"issueId",
+				"required",
+			);
+		if (input.issue) {
+			if (!input.issue.title?.trim())
+				throw new ConversationError(
+					"The title is required",
+					"title",
+					"required",
+				);
+			if (input.issue.title.trim().length > 200)
+				throw new ConversationError(
+					"The title is at most 200 characters",
+					"title",
+					"too_long",
+				);
+			if ((input.issue.body ?? "").length > 20_000)
+				throw new ConversationError(
+					"The body is at most 20000 characters",
+					"body",
+					"too_long",
+				);
+			if (
+				input.issue.status !== undefined &&
+				!(ISSUE_STATUSES as readonly string[]).includes(input.issue.status)
+			)
+				throw new WorkspaceError(
+					"The status must be open or closed",
+					"status",
+					"invalid_status",
+				);
+		}
+		const fileIds = [...new Set(input.fileIds ?? [])];
+		const snippets: {
+			conversationId: string;
+			messageId: number;
+			text: string;
+		}[] = [];
+		for (const snippet of input.snippets ?? []) {
+			const text = snippet.text ?? "";
+			if (!text.trim() || text.length > 20_000)
+				throw new ConversationError(
+					"A selected snippet must be non-empty and at most 20000 characters",
+					"snippets",
+					"invalid",
+				);
+			if (!Number.isInteger(snippet.messageId) || snippet.messageId <= 0)
+				throw new ConversationError(
+					"Select a message from the conversation",
+					"snippets",
+					"invalid",
+				);
+			const [source] = await db
+				.select({
+					id: conversation.id,
+					userId: conversation.userId,
+					workspaceId: conversation.workspaceId,
+					parentId: conversation.parentId,
+					incognito: conversation.incognito,
+					purpose: conversation.purpose,
+				})
+				.from(conversation)
+				.where(eq(conversation.id, snippet.conversationId));
+			if (!source)
+				throw new ConversationError(
+					"Conversation not found",
+					"snippets",
+					"not_found",
+				);
+			if (source.incognito)
+				throw new ConversationError(
+					"Incognito content cannot be shared",
+					"snippets",
+					"incognito",
+				);
+			if (
+				source.userId !== userId ||
+				source.workspaceId !== null ||
+				source.parentId !== null ||
+				source.purpose !== "conversation"
+			)
+				throw new ConversationError(
+					"Conversation not found",
+					"snippets",
+					"not_found",
+				);
+			const [sourceMessage] = await db
+				.select({ id: message.id, message: message.message })
+				.from(message)
+				.where(
+					and(
+						eq(message.id, snippet.messageId),
+						eq(message.conversationId, source.id),
+					),
+				);
+			if (!sourceMessage)
+				throw new ConversationError(
+					"Source message not found",
+					"snippets",
+					"not_found",
+				);
+			if (!messageText(sourceMessage.message as Message).includes(text))
+				throw new ConversationError(
+					"Only the selected text may be copied",
+					"snippets",
+					"not_selected",
+				);
+			snippets.push({
+				conversationId: source.id,
+				messageId: sourceMessage.id,
+				text,
+			});
+		}
+		const links: { url: string; title: string }[] = [];
+		for (const item of input.links ?? []) {
+			const parsed = parseDeliveryLink(item, { normalizeUrl: false });
+			if (!parsed.ok) {
+				if (parsed.error === "title")
+					throw new WorkspaceError(
+						"The title is at most 200 characters",
+						"links",
+						"too_long",
+					);
+				throw new WorkspaceError(
+					parsed.error === "protocol"
+						? "The URL must be http or https"
+						: "The URL is not valid",
+					"links",
+					"invalid_link",
+				);
+			}
+			links.push(parsed.link);
+		}
+		const cfg = await config();
+		const sandboxPaths = input.sandboxPaths?.length
+			? [
+					...new Set(
+						await resolveWorkspaceFilePaths(
+							workspaceId,
+							cfg.sandboxProvider ? orrery(cfg.sandboxProvider) : undefined,
+							input.sandboxPaths,
+						),
+					),
+				]
+			: [];
+		if (
+			!fileIds.length &&
+			!snippets.length &&
+			!sandboxPaths.length &&
+			!links.length
+		)
+			throw new ConversationError(
+				"Select material to share",
+				"materials",
+				"required",
+			);
+		const fallback = defaultModelOf(cfg);
+		const defaultTurn = resolveTurn(cfg, cfg.defaultAgent?.id);
+		const messageModel = defaultTurn
+			? modelRef(defaultTurn.model)
+			: fallback
+				? modelRef(fallback)
+				: "unknown";
+		const messageThinking = defaultTurn
+			? defaultTurn.thinking
+			: fallback
+				? resolveThinking(fallback).default
+				: ("off" as const);
+		const lockKey = `share:${workspaceId}:user:${userId}:${submissionId}`;
+		const copiedKeys: string[] = [];
+		let committed = false;
+		try {
+			const result = await db.transaction(async (tx) => {
+				await tx.execute(
+					sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+				);
+				if (input.issueId) await lockIssue(tx, input.issueId);
+				const [prior] = await tx
+					.select({ result: issueShare.result })
+					.from(issueShare)
+					.where(
+						and(
+							eq(issueShare.workspaceId, workspaceId),
+							eq(issueShare.actorKind, "user"),
+							eq(issueShare.actorId, userId),
+							eq(issueShare.submissionId, submissionId),
+						),
+					);
+				if (prior) return { replay: prior.result };
+				let issueRecord: typeof issue.$inferSelect;
+				if (input.issueId) {
+					const [found] = await tx
+						.select()
+						.from(issue)
+						.where(
+							and(
+								eq(issue.id, input.issueId),
+								eq(issue.workspaceId, workspaceId),
+							),
+						);
+					if (!found)
+						throw new WorkspaceError("Issue not found", "issueId", "not_found");
+					issueRecord = found;
+				} else {
+					issueRecord = await createIssueIn(tx, "user", userId, workspaceId, {
+						title: input.issue?.title ?? "",
+						body: input.issue?.body,
+						status: input.issue?.status,
+						participantIds: input.issue?.participantIds,
+					});
+				}
+				const issueId = issueRecord.id;
+				const sharedId = await ensureSharedCommentsIn(
+					tx,
+					userId,
+					userId,
+					workspaceId,
+					issueId,
+				);
+				const taken = new Set(
+					(
+						await tx
+							.select({ name: attachment.name })
+							.from(attachment)
+							.where(eq(attachment.conversationId, sharedId))
+					).map((row) => row.name),
+				);
+				const attachments: { name: string; path: string; fileId: string }[] =
+					[];
+				const attachmentRows: { fileId: string; name: string }[] = [];
+				for (const fileId of fileIds) {
+					const [file] = await tx
+						.select()
+						.from(libraryFile)
+						.where(eq(libraryFile.id, fileId))
+						.for("update");
+					if (!file)
+						throw new ConversationError(
+							"File not found",
+							"fileIds",
+							"not_found",
+						);
+					if (file.scope === "conversation")
+						throw new ConversationError(
+							"Incognito files cannot be shared",
+							"fileIds",
+							"incognito",
+						);
+					if (file.scope !== "library")
+						throw new ConversationError(
+							"File not found",
+							"fileIds",
+							"not_found",
+						);
+					if (file.workspaceId !== null && file.workspaceId !== workspaceId)
+						throw new ConversationError(
+							"File not found",
+							"fileIds",
+							"not_found",
+						);
+					let targetFileId = file.id;
+					if (file.workspaceId === null) {
+						if (file.userId !== userId)
+							throw new ConversationError(
+								"File not found",
+								"fileIds",
+								"not_found",
+							);
+						const object = await store.get(file.key);
+						if (!object)
+							throw new ConversationError(
+								"File not found",
+								"fileIds",
+								"not_found",
+							);
+						const newId = crypto.randomUUID();
+						const key = `files/${newId}`;
+						await store.put(key, object.body);
+						copiedKeys.push(key);
+						await tx.insert(libraryFile).values({
+							id: newId,
+							userId,
+							workspaceId,
+							name: file.name,
+							size: file.size,
+							key,
+							origin: file.origin,
+							scope: "library",
+							sourceConversationId: null,
+						});
+						targetFileId = newId;
+					}
+					const name = freeName(file.name, taken);
+					taken.add(name);
+					attachmentRows.push({ fileId: targetFileId, name });
+					attachments.push({
+						name,
+						path: uploadPath(name, sharedId),
+						fileId: targetFileId,
+					});
+				}
+				const parts: string[] = [];
+				for (const snippet of snippets)
+					parts.push(`Selected from an earlier conversation:\n${snippet.text}`);
+				if (sandboxPaths.length)
+					parts.push(
+						`Selected workspace files:\n${sandboxPaths
+							.map((path) => `- ${path}`)
+							.join("\n")}`,
+					);
+				if (links.length)
+					parts.push(
+						`Links:\n${links.map((item) => `- ${item.url}`).join("\n")}`,
+					);
+				const messageValue = {
+					role: "user" as const,
+					content: parts.join("\n\n"),
+					...(attachments.length ? { attachments } : {}),
+					timestamp: Date.now(),
+				};
+				const [commentRow] = await tx
+					.insert(message)
+					.values({
+						conversationId: sharedId,
+						authorKind: "user",
+						authorId: userId,
+						message: messageValue,
+						model: messageModel,
+						thinkingLevel: messageThinking,
+					})
+					.returning({ id: message.id });
+				if (attachmentRows.length)
+					await tx.insert(attachment).values(
+						attachmentRows.map((row) => ({
+							conversationId: sharedId,
+							fileId: row.fileId,
+							name: row.name,
+							messageId: commentRow.id,
+						})),
+					);
+				if (links.length) {
+					const insertedLinks = await tx
+						.insert(link)
+						.values(
+							links.map((item) => ({
+								workspaceId,
+								subjectKind: "issue" as const,
+								subjectId: issueId,
+								url: item.url,
+								title: item.title,
+								createdByKind: "user" as const,
+								createdById: userId,
+							})),
+						)
+						.returning({ id: link.id });
+					for (const row of insertedLinks)
+						await tx.insert(workspaceEvent).values({
+							workspaceId,
+							actorKind: "user",
+							actorId: userId,
+							kind: "link_added",
+							subjectKind: "link",
+							subjectId: row.id,
+							payload: { subjectKind: "issue", subjectId: issueId },
+							createdAt: sql`clock_timestamp()`,
+						});
+				}
+				const receipt: ShareResult = {
+					issueId,
+					commentConversationId: sharedId,
+					commentId: commentRow.id,
+				};
+				await tx.insert(issueShare).values({
+					workspaceId,
+					issueId,
+					submissionId,
+					actorKind: "user",
+					actorId: userId,
+					commentConversationId: sharedId,
+					commentMessageId: commentRow.id,
+					result: receipt,
+				});
+				return { fresh: receipt };
+			});
+			committed = true;
+			if ("replay" in result && result.replay) return result.replay;
+			const receipt = result.fresh;
+			await saved(receipt.commentConversationId);
+			return receipt;
 		} catch (error) {
 			if (!committed && copiedKeys.length) await deleteKeys(store, copiedKeys);
 			throw error;
@@ -3535,11 +4258,11 @@ export function createConversations({
 					description,
 				})),
 				// omitted `tools` means every Tool available now; an MCP Server shows by name
-				tools: toolSummary(cfg, a, available).tools,
+				tools: toolSummary(cfg, a, available),
 			}));
 		},
 
-		/** An Agent Member's Workspace config plus the read-only preview of its Agent Definition; Members only. */
+		/** An Agent Member's Workspace config and skill choices; Members only. */
 		async workspaceAgentConfig(
 			userId: string,
 			workspaceId: string,
@@ -3552,14 +4275,12 @@ export function createConversations({
 			return {
 				...base,
 				definition: {
-					instructions: definition.instructions,
 					// every Skill the Agent Definition allows, even when unavailable now
 					allowedSkills: [...definition.skills],
 					skills: turnSkills(cfg, definition).map(({ name, description }) => ({
 						name,
 						description,
 					})),
-					...toolSummary(cfg, definition, availableTools(cfg)),
 				},
 			};
 		},
@@ -3610,9 +4331,12 @@ export function createConversations({
 		detachAgent,
 		ensureIssueConversation,
 		listIssueComments,
+		readIssueAttachment,
 		sendIssueComment,
 		answerIssueQuestion,
 		reviewIssueDeliverable,
+		inviteIssueAgent,
+		shareIssueMaterial,
 		handoff,
 		listIssueAgentRecipients,
 		sendIssueAgentMessage,

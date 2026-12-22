@@ -781,7 +781,7 @@ export function IssueTimeline({
 	);
 }
 
-/** The Issue's explicit human-facing deliveries: public comments, files and links with review and handoff actions. */
+/** The Issue's explicit human-facing deliveries: public comments, files and links with review and continuation actions. */
 export function DeliverableList({
 	workspaceId,
 	issueId,
@@ -986,6 +986,15 @@ export function CommentComposer({
 	const [error, setError] = useState("");
 	const replyTo = comments.find((comment) => comment.id === replyToId);
 	const replyName = replyTo ? commentAuthor(replyTo, members) : "";
+	const invitedAgentIds = new Set(
+		page.executions.map((execution) => execution.agentId),
+	);
+	const uninvitedMentions = mentionTargets(text, members)
+		.filter(
+			(mention) =>
+				mention.actorKind === "agent" && !invitedAgentIds.has(mention.actorId),
+		)
+		.map((mention) => memberName(members, "agent", mention.actorId));
 	const matches = mention
 		? members.filter((member) =>
 				memberName(members, member.actorKind, member.actorId)
@@ -1050,7 +1059,7 @@ export function CommentComposer({
 		.filter(Boolean);
 
 	return (
-		<div className="flex flex-col gap-2">
+		<div id="issue-comment-composer" className="flex flex-col gap-2">
 			{replyToId !== undefined && (
 				<div className="flex items-center gap-2 text-sm text-muted-foreground">
 					<ReplyIcon className="size-4" />
@@ -1156,6 +1165,12 @@ export function CommentComposer({
 																	member.actorId,
 																)}
 															</span>
+															{member.actorKind === "agent" &&
+																!invitedAgentIds.has(member.actorId) && (
+																	<span className="ml-auto text-xs text-muted-foreground">
+																		{m.comment_mention_invite_first_badge()}
+																	</span>
+																)}
 														</CommandItem>
 													))}
 												</CommandGroup>
@@ -1164,6 +1179,15 @@ export function CommentComposer({
 									</div>
 								</PopoverContent>
 							</Popover>
+						)}
+						{uninvitedMentions.length > 0 && (
+							<Alert>
+								<AlertDescription>
+									{m.comment_mention_invite_first({
+										names: uninvitedMentions.join("、"),
+									})}
+								</AlertDescription>
+							</Alert>
 						)}
 						{files.length > 0 && (
 							<AttachmentGroup>

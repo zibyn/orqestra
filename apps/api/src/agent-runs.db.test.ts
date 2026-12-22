@@ -140,14 +140,16 @@ async function issueConversation(
 			title,
 		})
 	).body.issue as { id: string; number: number; title: string };
-	const handed = await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
-		submissionId: `agent-run-${crypto.randomUUID()}`,
-		issueId: issue.id,
-		instruction: "work",
-		agentIds: [agentId],
-	});
-	expect(handed.status).toBe(200);
-	const conversationId = handed.body.executions[0].conversationId as string;
+	const invited = await call(
+		"POST",
+		`/api/workspaces/${workspaceId}/issues/${issue.id}/invitations`,
+		{
+			submissionId: `agent-run-${crypto.randomUUID()}`,
+			agentId,
+		},
+	);
+	expect(invited.status).toBe(200);
+	const conversationId = invited.body.conversationId as string;
 	const [owner] = await db
 		.select({ userId: schema.conversation.userId })
 		.from(schema.conversation)
@@ -156,10 +158,14 @@ async function issueConversation(
 		() => conversations.get(owner.userId, conversationId),
 		(view) => view?.status === "idle" && !!view.messages.length,
 	);
+	const comments = await call(
+		"GET",
+		`/api/workspaces/${workspaceId}/issues/${issue.id}/comments`,
+	);
 	return {
 		issue,
 		conversationId,
-		commentConversationId: handed.body.commentConversationId as string,
+		commentConversationId: comments.body.conversationId as string,
 	};
 }
 

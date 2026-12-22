@@ -53,6 +53,8 @@ export type CreateIssueInput = {
 export type UpdateIssueInput = {
 	title?: string;
 	body?: string;
+	/** The Issue's bodyVersion from a read; required whenever body is updated. */
+	bodyVersion?: number;
 	status?: IssueStatus;
 };
 
@@ -788,6 +790,7 @@ export async function listIssues(
 			number: issue.number,
 			title: issue.title,
 			body: issue.body,
+			bodyVersion: issue.bodyVersion,
 			status: issue.status,
 			createdByKind: issue.createdByKind,
 			createdById: issue.createdById,
@@ -861,7 +864,18 @@ export async function updateIssue(
 			throw new WorkspaceError("Issue not found", "issueId", "not_found");
 		const changes: Partial<typeof issue.$inferInsert> = {};
 		if (input.title !== undefined) changes.title = issueTitle(input.title);
-		if (input.body !== undefined) changes.body = issueBody(input.body);
+		let expectedBodyVersion: number | undefined;
+		if (input.body !== undefined) {
+			changes.body = issueBody(input.body);
+			changes.bodyVersion = sql`${issue.bodyVersion} + 1` as never;
+			if (input.bodyVersion === undefined)
+				throw new WorkspaceError(
+					"Changing the body requires the bodyVersion from reading the Issue. Read the Issue again before saving.",
+					"bodyVersion",
+					"body_version_required",
+				);
+			expectedBodyVersion = input.bodyVersion;
+		}
 		if (input.status !== undefined) {
 			const next = issueStatus(input.status);
 			if (actorKind !== "user")
@@ -886,8 +900,24 @@ export async function updateIssue(
 		const [saved] = await tx
 			.update(issue)
 			.set(changes)
-			.where(eq(issue.id, current.id))
+			.where(
+				expectedBodyVersion === undefined
+					? eq(issue.id, current.id)
+					: and(
+							eq(issue.id, current.id),
+							eq(issue.bodyVersion, expectedBodyVersion),
+						),
+			)
 			.returning();
+		if (!saved) {
+			if (expectedBodyVersion !== undefined)
+				throw new WorkspaceError(
+					"This Issue's body changed since you read it. Read the latest body before deciding how to save; no draft was overwritten.",
+					"bodyVersion",
+					"body_conflict",
+				);
+			throw new WorkspaceError("Issue not found", "issueId", "not_found");
+		}
 		if (changes.status !== undefined && changes.status !== current.status)
 			await recordIssueEvent(
 				tx,

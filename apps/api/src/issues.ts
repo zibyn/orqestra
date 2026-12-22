@@ -1,10 +1,10 @@
 import {
 	ConversationError,
 	type Conversations,
-	handoffInputSchema,
 	handoffIssueInput,
 	handoffLinkInput,
 	handoffParticipant,
+	shareInputSchema,
 } from "@orqestra/conversations";
 import {
 	addLink,
@@ -61,13 +61,19 @@ const issuePatch = handoffIssueInput
 	.pick({ title: true, body: true, status: true })
 	.partial()
 	.extend({
+		// required with a body update; a stale value is refused atomically
+		bodyVersion: z.number().int().min(0).optional(),
 		// immutable; refused if supplied
 		number: z.never().optional(),
 	});
 
 const linkInput = handoffLinkInput;
 
-const handoffBody = handoffInputSchema;
+const shareBody = shareInputSchema;
+const invitationBody = z.object({
+	submissionId: z.string().trim().min(1).max(200),
+	agentId: z.string().trim().min(1).max(200),
+});
 
 /**
  * The Issue detail after Conversations settles lapsed execution authority explicitly: each invalid root's Run,
@@ -88,13 +94,13 @@ async function issueDetail(
 	return getIssue("user", userId, workspaceId, issueId);
 }
 
-/** The Issues, Comments, Participants, Handoffs and Links of a Workspace. */
+/** The Issues, Comments, Participants, Shares and Links of a Workspace. */
 export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 	new Elysia()
 		.use(signedIn)
 		.derive(signedInOnly)
 		.onError(({ error, status }) => {
-			// Issue execution and handoff speak in Conversations' errors too
+			// Issue execution and material sharing speak in Conversations' errors too
 			if (error instanceof ConversationError)
 				return status(conversationErrorStatus(error), {
 					errors: { [error.field]: { code: error.code } },
@@ -257,19 +263,30 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{ params: issueParams.extend({ conversationId: z.uuid() }) },
 		)
 		.post(
-			"/workspaces/:id/handoffs",
+			"/workspaces/:id/issues/:issueId/invitations",
 			({ user, params, body }) =>
-				conversations.handoff("user", user.id, params.id, body),
-			{ params: idParams, body: handoffBody },
+				conversations.inviteIssueAgent(
+					user.id,
+					params.id,
+					params.issueId,
+					body,
+				),
+			{ params: issueParams, body: invitationBody },
 		)
 		.post(
-			"/workspaces/:id/issues/:issueId/handoffs",
+			"/workspaces/:id/shares",
 			({ user, params, body }) =>
-				conversations.handoff("user", user.id, params.id, {
+				conversations.shareIssueMaterial(user.id, params.id, body),
+			{ params: idParams, body: shareBody },
+		)
+		.post(
+			"/workspaces/:id/issues/:issueId/shares",
+			({ user, params, body }) =>
+				conversations.shareIssueMaterial(user.id, params.id, {
 					...body,
 					issueId: params.issueId,
 				}),
-			{ params: issueParams, body: handoffBody },
+			{ params: issueParams, body: shareBody },
 		)
 		.get(
 			"/workspaces/:id/links",

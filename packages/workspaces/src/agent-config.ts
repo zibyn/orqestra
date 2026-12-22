@@ -1,7 +1,6 @@
 import { db } from "@orqestra/db";
 import {
 	agent,
-	type WorkspaceAgentRunMode,
 	workspaceAgentConfig,
 	workspaceEvent,
 	workspaceMember,
@@ -9,14 +8,11 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { requireMember, requireWriter, WorkspaceError } from "./index.ts";
 
-export type { WorkspaceAgentRunMode } from "@orqestra/db/schema";
-
 /** The effective config of one Workspace Agent Member; `configured` is false while only the defaults apply. */
 export type WorkspaceAgentConfig = {
 	workspaceId: string;
 	agentId: string;
 	guidance: string;
-	runMode: WorkspaceAgentRunMode;
 	allowedSkillIds: string[] | null;
 	configured: boolean;
 	updatedByUserId: string | null;
@@ -46,16 +42,8 @@ async function requireAgentMember(workspaceId: string, agentId: string) {
 /** What an Owner or Editor may change; absent fields keep their stored or default value. */
 export type UpdateWorkspaceAgentConfigInput = {
 	guidance?: string;
-	runMode?: WorkspaceAgentRunMode;
 	allowedSkillIds?: string[] | null;
 };
-
-const RUN_MODES = new Set<WorkspaceAgentRunMode>([
-	"plan_first",
-	"ask_sensitive",
-	"auto_until_review",
-]);
-const MAX_GUIDANCE = 20_000;
 
 /** The Skills the Agent Definition currently allows, as stored; none when the Definition is gone. */
 async function definitionSkills(agentId: string): Promise<string[]> {
@@ -68,6 +56,8 @@ async function definitionSkills(agentId: string): Promise<string[]> {
 		? skills.filter((name): name is string => typeof name === "string")
 		: [];
 }
+
+const MAX_GUIDANCE = 20_000;
 
 function validateGuidance(guidance: unknown): string {
 	if (typeof guidance !== "string")
@@ -83,19 +73,6 @@ function validateGuidance(guidance: unknown): string {
 			"too_long",
 		);
 	return guidance;
-}
-
-function validateRunMode(runMode: unknown): WorkspaceAgentRunMode {
-	if (
-		typeof runMode !== "string" ||
-		!RUN_MODES.has(runMode as WorkspaceAgentRunMode)
-	)
-		throw new WorkspaceError(
-			"The runMode must be plan_first, ask_sensitive or auto_until_review",
-			"runMode",
-			"invalid_run_mode",
-		);
-	return runMode as WorkspaceAgentRunMode;
 }
 
 function validateAllowedSkillIds(
@@ -149,9 +126,8 @@ export async function getWorkspaceAgentConfig(
 			workspaceId: row.workspaceId,
 			agentId: row.agentId,
 			guidance: row.guidance,
-			runMode: row.runMode,
 			allowedSkillIds: row.allowedSkillIds,
-			configured: true,
+			configured: !!row.guidance || row.allowedSkillIds !== null,
 			updatedByUserId: row.updatedByUserId,
 			updatedAt: row.updatedAt,
 		};
@@ -159,7 +135,6 @@ export async function getWorkspaceAgentConfig(
 		workspaceId,
 		agentId,
 		guidance: "",
-		runMode: "ask_sensitive",
 		allowedSkillIds: null,
 		configured: false,
 		updatedByUserId: null,
@@ -190,17 +165,12 @@ export async function updateWorkspaceAgentConfig(
 		);
 	const previous = {
 		guidance: existing?.guidance ?? "",
-		runMode: existing?.runMode ?? ("ask_sensitive" as const),
 		allowedSkillIds: existing?.allowedSkillIds ?? null,
 	};
 	const guidance =
 		input.guidance === undefined
 			? previous.guidance
 			: validateGuidance(input.guidance);
-	const runMode =
-		input.runMode === undefined
-			? previous.runMode
-			: validateRunMode(input.runMode);
 	const allowedSkillIds =
 		input.allowedSkillIds === undefined
 			? previous.allowedSkillIds
@@ -210,7 +180,6 @@ export async function updateWorkspaceAgentConfig(
 				);
 	const changed: string[] = [];
 	if (guidance !== previous.guidance) changed.push("guidance");
-	if (runMode !== previous.runMode) changed.push("runMode");
 	if (!sameSkillIds(allowedSkillIds, previous.allowedSkillIds))
 		changed.push("allowedSkillIds");
 	return db.transaction(async (tx) => {
@@ -220,7 +189,6 @@ export async function updateWorkspaceAgentConfig(
 				workspaceId,
 				agentId,
 				guidance,
-				runMode,
 				allowedSkillIds,
 				updatedByUserId: userId,
 				updatedAt: sql`clock_timestamp()`,
@@ -232,7 +200,6 @@ export async function updateWorkspaceAgentConfig(
 				],
 				set: {
 					guidance,
-					runMode,
 					allowedSkillIds,
 					updatedByUserId: userId,
 					updatedAt: sql`clock_timestamp()`,
@@ -253,9 +220,8 @@ export async function updateWorkspaceAgentConfig(
 			workspaceId: saved.workspaceId,
 			agentId: saved.agentId,
 			guidance: saved.guidance,
-			runMode: saved.runMode,
 			allowedSkillIds: saved.allowedSkillIds,
-			configured: true,
+			configured: !!saved.guidance || saved.allowedSkillIds !== null,
 			updatedByUserId: saved.updatedByUserId,
 			updatedAt: saved.updatedAt,
 		};

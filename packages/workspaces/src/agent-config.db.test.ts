@@ -48,7 +48,6 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			workspaceId,
 			agentId: "plain",
 			guidance: "",
-			runMode: "ask_sensitive",
 			allowedSkillIds: null,
 			configured: false,
 			updatedByUserId: null,
@@ -70,7 +69,6 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			"plain",
 			{
 				guidance: "Prefer primary sources.",
-				runMode: "plan_first",
 				allowedSkillIds: ["pdf"],
 			},
 		);
@@ -78,7 +76,6 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			workspaceId,
 			agentId: "plain",
 			guidance: "Prefer primary sources.",
-			runMode: "plan_first",
 			allowedSkillIds: ["pdf"],
 			configured: true,
 			updatedByUserId: "owner",
@@ -97,7 +94,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 				subjectId: "plain",
 				payload: {
 					agentId: "plain",
-					changed: ["guidance", "runMode", "allowedSkillIds"],
+					changed: ["guidance", "allowedSkillIds"],
 				},
 			}),
 		);
@@ -125,6 +122,28 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 				payload: { agentId: "plain", changed: ["guidance"] },
 			}),
 		);
+	});
+
+	it("distinguishes choosing no skills from restoring the defaults", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		await addAgentRow("plain", ["pdf"]);
+		expect(
+			await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
+				allowedSkillIds: [],
+			}),
+		).toMatchObject({ configured: true, allowedSkillIds: [] });
+		expect(
+			await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
+				allowedSkillIds: null,
+			}),
+		).toMatchObject({ configured: false });
+		expect(
+			await getWorkspaceAgentConfig("owner", workspaceId, "plain"),
+		).toMatchObject({ configured: false, allowedSkillIds: null });
 	});
 
 	it("cleans up config when the Agent Member is removed and when the Workspace is deleted", async () => {
@@ -191,20 +210,18 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 
 		expect(
 			await getWorkspaceAgentConfig("viewer", workspaceId, "plain"),
-		).toMatchObject({ configured: false, runMode: "ask_sensitive" });
+		).toMatchObject({ configured: false });
 		const saved = await updateWorkspaceAgentConfig(
 			"editor",
 			workspaceId,
 			"plain",
 			{
 				guidance: "Use citations.",
-				runMode: "auto_until_review",
 				allowedSkillIds: ["doc", "pdf"],
 			},
 		);
 		expect(saved).toMatchObject({
 			guidance: "Use citations.",
-			runMode: "auto_until_review",
 			allowedSkillIds: ["doc", "pdf"],
 			updatedByUserId: "editor",
 		});
@@ -212,7 +229,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			await updateWorkspaceAgentConfig("editor", workspaceId, "plain", {
 				allowedSkillIds: null,
 			}),
-		).toMatchObject({ allowedSkillIds: null, runMode: "auto_until_review" });
+		).toMatchObject({ allowedSkillIds: null, guidance: "Use citations." });
 
 		await expect(
 			updateWorkspaceAgentConfig("viewer", workspaceId, "plain", {
@@ -234,11 +251,6 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 				getWorkspaceAgentConfig("owner", workspaceId, target),
 			).rejects.toMatchObject({ field: "agentId", code: "not_found" });
 
-		await expect(
-			updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
-				runMode: "always" as never,
-			}),
-		).rejects.toMatchObject({ field: "runMode", code: "invalid_run_mode" });
 		await expect(
 			updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 				guidance: "x".repeat(20_001),
@@ -307,14 +319,6 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		await expect(
-			db.insert(schema.workspaceAgentConfig).values({
-				workspaceId,
-				agentId: "plain",
-				runMode: "always" as never,
-				updatedByUserId: "owner",
-			}),
-		).rejects.toThrow();
 		await expect(
 			db.insert(schema.workspaceAgentConfig).values({
 				workspaceId,

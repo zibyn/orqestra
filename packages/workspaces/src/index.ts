@@ -40,7 +40,6 @@ export {
 export type {
 	UpdateWorkspaceAgentConfigInput,
 	WorkspaceAgentConfig,
-	WorkspaceAgentRunMode,
 } from "./agent-config.ts";
 export {
 	getWorkspaceAgentConfig,

@@ -1,15 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-	type WorkspaceAgentDefinitionPreview,
+	type WorkspaceAgentSkills,
 	workspaceAgentConfigInput,
 } from "./agent-config";
 
-const preview: WorkspaceAgentDefinitionPreview = {
-	instructions: "You are a careful assistant.",
+const choices: WorkspaceAgentSkills = {
 	allowedSkills: ["pdf", "doc"],
 	skills: [{ name: "pdf", description: "PDFs" }],
-	tools: [],
-	mcpServers: [],
 };
 
 describe("workspaceAgentConfigInput", () => {
@@ -17,7 +14,6 @@ describe("workspaceAgentConfigInput", () => {
 		const input = workspaceAgentConfigInput(
 			{
 				guidance: "Cite primary sources.",
-				runMode: "plan_first",
 				inherit: false,
 				selectedSkills: ["pdf"],
 			},
@@ -25,39 +21,43 @@ describe("workspaceAgentConfigInput", () => {
 		);
 		expect(input).toEqual({
 			guidance: "Cite primary sources.",
-			runMode: "plan_first",
 		});
 	});
 
-	it("sends the selected Skill subset or inheritance when the preview is available", () => {
+	it("keeps an explicit empty skill selection distinct from defaults", () => {
+		expect(
+			workspaceAgentConfigInput(
+				{ guidance: "", inherit: false, selectedSkills: [] },
+				choices,
+			),
+		).toEqual({ guidance: "", allowedSkillIds: [] });
+	});
+
+	it("sends the selected Skill subset or inheritance when skill choices are available", () => {
 		expect(
 			workspaceAgentConfigInput(
 				{
 					guidance: "",
-					runMode: "ask_sensitive",
 					inherit: false,
 					selectedSkills: ["pdf"],
 				},
-				preview,
+				choices,
 			),
 		).toEqual({
 			guidance: "",
-			runMode: "ask_sensitive",
 			allowedSkillIds: ["pdf"],
 		});
 		expect(
 			workspaceAgentConfigInput(
 				{
 					guidance: "",
-					runMode: "ask_sensitive",
 					inherit: true,
 					selectedSkills: ["pdf"],
 				},
-				preview,
+				choices,
 			),
 		).toEqual({
 			guidance: "",
-			runMode: "ask_sensitive",
 			allowedSkillIds: null,
 		});
 	});

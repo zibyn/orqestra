@@ -174,6 +174,8 @@ export const issue = pgTable(
 		number: integer("number").notNull(),
 		title: text("title").notNull(),
 		body: text("body").default("").notNull(),
+		// increments on every body write, so a stale body edit is refused atomically
+		bodyVersion: integer("body_version").default(0).notNull(),
 		status: text("status").$type<IssueStatus>().default("open").notNull(),
 		createdByKind: text("created_by_kind")
 			.$type<WorkspaceMemberKind>()
@@ -275,6 +277,104 @@ export const issueHandoff = pgTable(
 	],
 );
 
+/** The stable receipt of one invitation submission. */
+export type IssueInvitationReceipt = {
+	issueId: string;
+	agentId: string;
+	conversationId: string;
+	/** Whether this submission created the Agent's execution on the Issue. */
+	started: boolean;
+};
+
+// One explicit human invitation of an Agent Member to an existing Issue, kept so retrying the same submission changes nothing
+export const issueInvitation = pgTable(
+	"issue_invitation",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		// the client's stable id for one submission, unique per Workspace and submitter
+		submissionId: text("submission_id").notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+		agentId: text("agent_id").notNull(),
+		conversationId: uuid("conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		result: jsonb("result").$type<IssueInvitationReceipt>().notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_invitation_submission_unique").on(
+			table.workspaceId,
+			table.actorKind,
+			table.actorId,
+			table.submissionId,
+		),
+		check(
+			"issue_invitation_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		index("issue_invitation_issue_idx").on(table.issueId, table.createdAt),
+	],
+);
+
+/** The stable receipt of one material share submission. */
+export type IssueShareReceipt = {
+	issueId: string;
+	commentConversationId: string;
+	commentId: number | null;
+};
+
+// One explicit share of selected material into an Issue, kept so retrying the same submission writes nothing twice
+export const issueShare = pgTable(
+	"issue_share",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		// the client's stable id for one submission, unique per Workspace and submitter
+		submissionId: text("submission_id").notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+		// the shared comment Conversation and public comment the share wrote
+		commentConversationId: uuid("comment_conversation_id").references(
+			() => conversation.id,
+			{ onDelete: "set null" },
+		),
+		commentMessageId: bigint("comment_message_id", {
+			mode: "number",
+		}).references(() => message.id, { onDelete: "set null" }),
+		result: jsonb("result").$type<IssueShareReceipt>().notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_share_submission_unique").on(
+			table.workspaceId,
+			table.actorKind,
+			table.actorId,
+			table.submissionId,
+		),
+		check(
+			"issue_share_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		index("issue_share_issue_idx").on(table.issueId, table.createdAt),
+	],
+);
+
 // Who takes part in an Issue's contract, apart from the authors of its comment Conversation
 export const issueParticipant = pgTable(
 	"issue_participant",
@@ -323,12 +423,6 @@ export type WorkspaceEventKind =
 	| "member_removed"
 	| "member_role_changed"
 	| "agent_config_changed";
-
-/** How a Workspace Agent Member should approach actions in Runs within this Workspace; guidance only. */
-export type WorkspaceAgentRunMode =
-	| "plan_first"
-	| "ask_sensitive"
-	| "auto_until_review";
 
 /** What a Conversation is for: a personal or Subagent chat, an Issue's shared comments, or one Agent's execution. */
 export const CONVERSATION_PURPOSES = [
@@ -1022,7 +1116,7 @@ export const workspaceEvent = pgTable(
 	],
 );
 
-// One Agent Member's configuration inside a Workspace: guidance, runMode and an optional Skill subset
+// One Agent Member's configuration inside a Workspace: guidance and an optional Skill subset
 export const workspaceAgentConfig = pgTable(
 	"workspace_agent_config",
 	{
@@ -1031,10 +1125,6 @@ export const workspaceAgentConfig = pgTable(
 			.references(() => workspace.id, { onDelete: "cascade" }),
 		agentId: text("agent_id").notNull(),
 		guidance: text("guidance").default("").notNull(),
-		runMode: text("run_mode")
-			.$type<WorkspaceAgentRunMode>()
-			.default("ask_sensitive")
-			.notNull(),
 		// null: inherit every Skill the Agent Definition allows
 		allowedSkillIds: jsonb("allowed_skill_ids").$type<string[] | null>(),
 		updatedByUserId: text("updated_by_user_id").notNull(),
@@ -1047,10 +1137,6 @@ export const workspaceAgentConfig = pgTable(
 		check(
 			"workspace_agent_config_guidance_length",
 			sql`char_length(${table.guidance}) <= 20000`,
-		),
-		check(
-			"workspace_agent_config_run_mode",
-			sql`${table.runMode} in ('plan_first', 'ask_sensitive', 'auto_until_review')`,
 		),
 		check(
 			"workspace_agent_config_allowed_skill_ids",

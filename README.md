@@ -18,12 +18,12 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 
 ## Workspace 与协作
 
-Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条按需创建的共享评论对话，每位在这里工作的 Agent Member 有自己的顶层执行对话；User 还可以围绕 Workspace 开多条私有对话，把选中的片段和文件交接进 Issue。Workspace 没有状态更新对象、看板或手动进度维护；Issues 页的列表布局、分组、筛选和显示选项只是 URL 中的展示状态，不保存为命名视图。
+Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条按需创建的共享评论对话，每位在这里工作的 Agent Member 有自己的顶层执行对话；User 还可以围绕 Workspace 开多条私有对话，把选中的片段和文件分享进 Issue。Workspace 没有状态更新对象、看板或手动进度维护；Issues 页的列表布局、分组、筛选和显示选项只是 URL 中的展示状态，不保存为命名视图。
 
 - **Member**：Workspace 的成员，是 User 或 Agent，角色为 Owner、Editor 或 Viewer。Owner 恰好一个且必须是 User；Agent Member 有一个 Sponsor（同 Workspace 的 Owner 或 Editor），用 Sponsor 的 Spending Limit 与 Connections 运行，但身份、消息作者和 Activity actor 都是 Agent 自己。同角色同权。
-- **Issue**：一件事的长期记录：编号、标题、正文、open/closed 状态、创建者、Participants、Links、Activity、共享评论对话，以及每位接手 Agent 的独立执行对话。先从草稿开始或直接交接；没有 Issue Type、自定义字段、模板、关联或父子层级；删除 Issue 会删除它的评论和执行对话，但保留 Activity 与 Usage。
+- **Issue**：一件事的长期记录：编号、标题、正文、open/closed 状态、创建者、Participants、Links、Activity、共享评论对话，以及每位在这里工作的 Agent Member 的独立执行对话。可以先建草稿，也可以把选中的资料分享进现有 Issue 或随标题和描述新建 Issue；想让智能体参与时，在 Issue 上邀请它（无须另写指令），之后用 `@` 或回答它的提问继续。没有 Issue Type、自定义字段、模板、关联或父子层级；删除 Issue 会删除它的评论和执行对话，但保留 Activity 与 Usage。
 - **Status**：Issue 只有 `open`（打开）与 `closed`（已关闭），只有人类 Owner/Editor 可以关闭或重新打开。存在运行中、排队中、待答问题、未结束后代或后台工作时拒绝关闭；关闭后仍可查阅和讨论，但不会启动新执行；重新打开本身不唤醒 Agent。旧的 `todo` / `doing` / `done` / `canceled` 只保留在历史 Activity 中，旧链接映射到 open/closed，旧看板链接回到列表。
-- **Participant / Handoff**：Participant 表示参与，不是权限边界。**交给智能体（Handoff）** 是明确的委派：写一条所有人可见的指令，可附带选中的空间文件、Sandbox 路径、私聊片段或文件及链接，为每位接收 Agent 创建或复用执行对话并唤醒一次；相同提交重试不会重复创建。仅添加 Participant 或普通评论不会启动执行。私聊只复制确认选中的内容，无痕内容不能交接，外部 URL 只是引用、不授予访问权限。
+- **Participant、分享与邀请**：Participant 表示参与，不是权限边界。**分享资料**只是把明确选中的内容写进目标 Issue 的公开评论：可包含私聊片段、个人文件、Workspace 文件、Sandbox 路径和链接；只有选中的内容会被写入，个人文件复制进目标 Workspace，同 Workspace 的现成文件复用原引用，无痕、未选和无权访问的内容不能分享，外部 URL 只是引用、不授予访问权限。分享不选择接收方、不填写下一步、不创建或唤醒执行、不重置预算；同一提交重试不会重复复制或评论。**邀请智能体参与**是在 Issue 上明确启动一次该 Agent 的动作：为它创建或复用执行对话并唤醒一次，不伪造公开指令，重试不会重复开工；之后可用评论中的 `@` 或回答它的提问继续。仅添加 Participant、普通评论、编辑正文或分享资料都不会启动执行。历史交接记录、附件、链接、作者和旧深链仍可查阅。
 - **评论、问题与交付**：共享评论流有顶层评论和一层回复，保留作者与来源；Agent 的工具步骤、模型内部内容和其他 Agent 的完整执行记录不进入公共流。每位 Agent 可以单独提问，回答绑定具体问题、Agent 与会话；明确用 `issue_deliver` 提交的文本、文件和链接形成可审阅成果，审阅、Run 结束、已读和 Issue 开闭互相独立。Agent 之间可在同一 Issue 定向求助并展开查看，自动投递次数按人类指令共享上限。
 - **共享上下文**：Workspace Brief、Files、Issue 评论和 Issue 本身。决策也不是独立对象：用 Issue 记录，或把结论写在 Issue 评论里。
 - **执行环境**：每个 Workspace 懒创建一个持久的 Sandbox，Workspace 内所有 Issue 执行及其 Subagent 共用，文件、仓库克隆和实验输出在 Run 之间保留。每个执行根在 `/workspace/issues/<编号>/agents/<根会话 ID>` 工作，Subagent 在其子目录，`/workspace` 仍存放共享仓库与数据；重要输出需要 commit/push 或 attach。删除 Issue 或执行对话、归档 Workspace 不删除该 Sandbox，删除 Workspace 才删除。个人 Conversation 与 Integration Session 仍各自使用独立的 Sandbox，权限和凭据策略不变。

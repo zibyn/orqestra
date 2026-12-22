@@ -759,6 +759,7 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			issue.id,
 			{
 				body: "Updated context",
+				bodyVersion: issue.bodyVersion,
 			},
 		);
 		const resumed = await conversations.handoff("user", "owner", workspaceId, {

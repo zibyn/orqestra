@@ -34,28 +34,41 @@ export const handoffLinkInput = z.object({
 	title: z.string().max(200).optional(),
 });
 
-/** A handoff submission, mirrored by the api's request body. */
-export const handoffInputSchema = z.object({
+/** A handoff submission handled in-process by the legacy handoff test seam. */
+export type HandoffInput = {
+	submissionId: string;
+	issueId?: string;
+	issue?: z.infer<typeof handoffIssueInput>;
+	instruction: string;
+	agentIds: string[];
+	mentions?: z.infer<typeof handoffParticipant>[];
+	fileIds?: string[];
+	snippets?: {
+		conversationId: string;
+		messageId: number;
+		text: string;
+	}[];
+	sandboxPaths?: string[];
+	links?: z.infer<typeof handoffLinkInput>[];
+};
+
+/** One selected passage of a personal Conversation message. */
+export const shareSnippetInput = z.object({
+	conversationId: z.uuid(),
+	messageId: z.number().int().positive(),
+	text: z.string().trim().min(1).max(20_000),
+});
+
+/** One share of selected material into an existing or new Issue, without any Agent recipient or instruction. */
+export const shareInputSchema = z.object({
 	submissionId: z.string().trim().min(1).max(200),
 	issueId: z.uuid().optional(),
 	issue: handoffIssueInput.optional(),
-	instruction: z.string().trim().min(1).max(20_000),
-	agentIds: z.array(z.string().trim().min(1)).min(1).max(16),
-	mentions: z.array(handoffParticipant).max(100).optional(),
 	fileIds: z.array(z.uuid()).max(20).optional(),
-	snippets: z
-		.array(
-			z.object({
-				conversationId: z.uuid(),
-				messageId: z.number().int().positive(),
-				text: z.string().trim().min(1).max(20_000),
-			}),
-		)
-		.max(20)
-		.optional(),
+	snippets: z.array(shareSnippetInput).max(20).optional(),
 	sandboxPaths: z.array(z.string().min(1)).max(20).optional(),
 	links: z.array(handoffLinkInput).max(20).optional(),
 });
 
-/** What one handoff submission asks for. */
-export type HandoffInput = z.infer<typeof handoffInputSchema>;
+/** What one material share submission asks for. */
+export type ShareInput = z.infer<typeof shareInputSchema>;

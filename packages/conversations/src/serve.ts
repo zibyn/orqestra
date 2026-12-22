@@ -42,7 +42,6 @@ import {
 	recordAgentAttention,
 	requireOpenIssue,
 	updateWorkspace,
-	type WorkspaceAgentRunMode,
 	WorkspaceError,
 	type WorkspaceRole,
 } from "@orqestra/workspaces";
@@ -146,8 +145,6 @@ export type RunWorkspace = {
 	brief: string;
 	/** The Agent Member's Workspace guidance as it stood when the Run started; empty when none. */
 	guidance: string;
-	/** The Agent Member's runMode as it stood when the Run started; guidance only, never a tool gate. */
-	runMode: WorkspaceAgentRunMode;
 	/** The Run's User may write the Workspace: an Owner or Editor of an active Workspace. */
 	canWrite: boolean;
 	/** The Brief stored now, rather than the Run-start snapshot. */
@@ -195,7 +192,16 @@ export type PublicIssueComment = {
 	replyToId: number | null;
 	sourceConversationId: string | null;
 	createdAt: Date;
+	attachments?: { name: string; path: string }[];
 	agentMessage?: AgentMessageMetadata | null;
+};
+
+/** The files a public comment was sent with. */
+const publicCommentAttachments = (value: unknown) => {
+	const attachments = (
+		value as { attachments?: { name: string; path: string }[] } | null
+	)?.attachments;
+	return Array.isArray(attachments) ? attachments : [];
 };
 
 /** One Run, as its handler sees it: what to reply to, and every way to save or show the reply. */
@@ -1164,6 +1170,7 @@ async function open(
 				replyToId: row.replyToId,
 				sourceConversationId: row.sourceConversationId,
 				createdAt: row.createdAt,
+				attachments: publicCommentAttachments(row.message),
 				agentMessage: agentMessageOf(row.message),
 			}));
 		}
@@ -1206,7 +1213,6 @@ async function open(
 			name: viewed.name,
 			brief: viewed.brief,
 			guidance: agentConfig?.guidance ?? "",
-			runMode: agentConfig?.runMode ?? "ask_sensitive",
 			canWrite: viewed.state === "active" && viewed.role !== "viewer",
 			readBrief: async () => (await getWorkspace(actorId, id))?.brief ?? "",
 			updateBrief: async (text) =>
