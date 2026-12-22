@@ -15,7 +15,6 @@ import {
 	InboxIcon,
 	LayoutDashboardIcon,
 	LibraryIcon,
-	ListTodoIcon,
 	MoreHorizontalIcon,
 	PencilIcon,
 	PlugIcon,
@@ -78,7 +77,6 @@ type NavItem = {
 	to:
 		| "/"
 		| "/inbox"
-		| "/my-work"
 		| "/agents"
 		| "/library"
 		| "/tasks"
@@ -130,7 +128,6 @@ export function AppSidebar({
 	const workNav: NavItem[] = [
 		{ to: "/", label: m.workbench_page(), icon: LayoutDashboardIcon },
 		{ to: "/inbox", label: m.inbox_page(), icon: InboxIcon, badge: attention },
-		{ to: "/my-work", label: m.my_work_page(), icon: ListTodoIcon },
 		{ to: "/agents", label: m.agents_page(), icon: BotIcon },
 	];
 	const toolsNav: NavItem[] = [
