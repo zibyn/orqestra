@@ -43,8 +43,7 @@ export function activitySubjectTitle(
 						? null
 						: event.actorKind,
 				event.subjectId,
-			) ??
-			event.subjectId
+			)
 		);
 	return (
 		(payload.title as string | undefined) ??

@@ -3,7 +3,6 @@
 import { ISSUE_STATUSES, type IssueStatus } from "@orqestra/conversations/shared";
 import type { api } from "#/lib/api";
 import { firstFieldErrorText } from "#/lib/form-errors";
-import type { WorkspaceMember } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
 export type { WorkspaceMember } from "#/lib/threads";
@@ -143,6 +142,3 @@ export function issueErrorText(error: unknown) {
 	return firstFieldErrorText(error, texts, m.issue_error_unknown);
 }
 
-/** A Member's display name, for the pickers and badges. */
-export const memberLabel = (member: WorkspaceMember) =>
-	member.name ?? member.email ?? member.actorId;

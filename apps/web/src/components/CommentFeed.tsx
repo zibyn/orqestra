@@ -214,10 +214,10 @@ function CommentItem({
 		.filter(Boolean);
 	const directed = comment.agentMessage ?? null;
 	const directedFrom = directed
-		? memberName(members, "agent", directed.fromAgentId) || name
+		? memberName(members, "agent", directed.fromAgentId)
 		: "";
 	const directedTo = directed
-		? memberName(members, "agent", directed.toAgentId) || directed.toAgentId
+		? memberName(members, "agent", directed.toAgentId)
 		: "";
 	return (
 		<Message align="start">
@@ -834,12 +834,9 @@ export function DeliverableList({
 			)}
 			<div className="flex flex-col gap-4">
 				{deliverables.map((deliverable) => {
-					const deliverer =
-						memberName(members, "agent", deliverable.agentId) ||
-						deliverable.agentId;
+					const deliverer = memberName(members, "agent", deliverable.agentId);
 					const reviewer = deliverable.reviewedById
-						? memberName(members, "user", deliverable.reviewedById) ||
-							deliverable.reviewedById
+						? memberName(members, "user", deliverable.reviewedById)
 						: "";
 					return (
 						<article

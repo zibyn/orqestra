@@ -65,7 +65,6 @@ import type { IssueStatus } from "@orqestra/conversations/shared";
 import {
 	issueErrorText,
 	issueStatuses,
-	memberLabel,
 	statusLabels,
 	type WorkspaceMember,
 } from "#/lib/issues";
@@ -75,8 +74,13 @@ import { m } from "#/paraglide/messages";
 const memberKey = (member: WorkspaceMember) =>
 	`${member.actorKind}:${member.actorId}`;
 
-function memberInitial(member: WorkspaceMember) {
-	return memberLabel(member).trim().charAt(0).toUpperCase() || "?";
+function memberInitial(member: WorkspaceMember, members: WorkspaceMember[]) {
+	return (
+		memberName(members, member.actorKind, member.actorId)
+			.trim()
+			.charAt(0)
+			.toUpperCase() || "?"
+	);
 }
 
 const pillTriggerClass =
@@ -209,7 +213,7 @@ function HandoffRecipientField({
 									}
 								/>
 								<FieldLabel htmlFor={id} className="font-normal">
-									{memberLabel(member)}
+									{memberName(members, member.actorKind, member.actorId)}
 									{showSponsor && member.sponsorUserId ? (
 										<span className="text-xs text-muted-foreground">
 											{" "}
@@ -481,7 +485,7 @@ export function IssueForm({
 											(item) => memberKey(item) === key,
 										);
 										if (!member) return null;
-										const name = memberLabel(member);
+										const name = memberName(members, member.actorKind, member.actorId);
 										return (
 											<span
 												key={key}
@@ -492,7 +496,7 @@ export function IssueForm({
 														{member.actorKind === "agent" ? (
 															<BotIcon className="size-3" />
 														) : (
-															memberInitial(member)
+															memberInitial(member, members)
 														)}
 													</AvatarFallback>
 												</Avatar>
@@ -567,7 +571,7 @@ export function IssueForm({
 																}}
 															>
 																{member.actorKind === "agent" && <BotIcon />}
-																{memberLabel(member)}
+																{memberName(members, member.actorKind, member.actorId)}
 															</DropdownMenuCheckboxItem>
 														);
 													})

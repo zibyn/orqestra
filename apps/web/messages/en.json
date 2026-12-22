@@ -149,7 +149,6 @@
   "issue_read_only": "You can read this Issue but not change it.",
   "issue_closed_hint": "This Issue is closed. You can still read and discuss it; reopen it to start Agents or hand off work.",
   "issue_reopen": "Reopen Issue",
-  "issue_unknown": "Unknown",
   "issue_created_by": "Created by {name}",
   "issue_updated": "Updated {time}",
   "issue_property_updated": "Updated",

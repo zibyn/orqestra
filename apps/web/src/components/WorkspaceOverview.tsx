@@ -15,9 +15,8 @@ import {
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import { Item, ItemContent, ItemGroup } from "#/components/ui/item";
 import type { AgentStatus } from "#/lib/agents";
-import { memberLabel } from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
-import type { WorkspaceMember } from "#/lib/threads";
+import { memberName, type WorkspaceMember } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
 /**
@@ -37,10 +36,7 @@ export function WorkspaceOverview({
 }) {
 	const userMembers = members.filter((member) => member.actorKind === "user");
 	const agentMembers = members.filter((member) => member.actorKind === "agent");
-	const sponsorName = (id: string) => {
-		const member = userMembers.find((row) => row.actorId === id);
-		return member ? memberLabel(member) : id;
-	};
+	const sponsorName = (id: string) => memberName(userMembers, "user", id);
 	const agentStatusOf = (member: WorkspaceMember) =>
 		agentStatuses[member.actorId] ?? "idle";
 
@@ -148,7 +144,11 @@ export function WorkspaceOverview({
 										<ItemContent className="min-w-0 flex-1">
 											<div className="flex flex-wrap items-center gap-1">
 												<span className="truncate text-sm font-medium">
-													{memberLabel(member)}
+													{memberName(
+														members,
+														member.actorKind,
+														member.actorId,
+													)}
 												</span>
 												<Badge variant="outline">
 													{roleLabels[member.role]()}

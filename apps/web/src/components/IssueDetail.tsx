@@ -747,10 +747,7 @@ export function IssueDetailView({
 										className="scroll-mt-24 outline-none"
 									>
 										<AgentQuestionCard
-											author={
-												memberName(members, "agent", question.agentId) ||
-												question.agentId
-											}
+											author={memberName(members, "agent", question.agentId)}
 											question={question.question}
 											suggestions={question.suggestions}
 											status="waiting"

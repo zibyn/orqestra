@@ -74,12 +74,9 @@ import {
 } from "#/lib/agent-config";
 import { api, ok } from "#/lib/api";
 import { type FormErrors, formErrorMessage } from "#/lib/form-errors";
-import {
-	issueErrorText,
-	memberLabel,
-	type WorkspaceMember,
-} from "#/lib/issues";
+import { issueErrorText, type WorkspaceMember } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
+import { memberName } from "#/lib/threads";
 import { type UsagePreset, usageRange } from "#/lib/usage";
 import { useDebouncedSave } from "#/lib/use-debounced-save";
 import { cn } from "#/lib/utils";
@@ -377,11 +374,8 @@ function WorkspaceAgentsSettings({
 	const selected =
 		agentMembers.find((member) => member.actorId === selectedId) ??
 		agentMembers[0];
-	const sponsorName = (id: string | null) => {
-		if (!id) return "";
-		const sponsor = users.find((member) => member.actorId === id);
-		return sponsor ? memberLabel(sponsor) : id;
-	};
+	const sponsorName = (id: string | null) =>
+		id ? memberName(users, "user", id) : "";
 	return (
 		<Card>
 			<CardHeader>
@@ -424,7 +418,7 @@ function WorkspaceAgentsSettings({
 									>
 										<span className="flex w-full items-center justify-between gap-2">
 											<span className="truncate font-medium">
-												{memberLabel(member)}
+												{memberName(members, member.actorKind, member.actorId)}
 											</span>
 											<Badge variant="outline">
 												{agentRoleLabels[member.role]()}
@@ -455,6 +449,7 @@ function WorkspaceAgentsSettings({
 									key={selected.actorId}
 									workspaceId={workspaceId}
 									member={selected}
+									members={members}
 									config={configs[selected.actorId]}
 									brief={brief}
 									canWrite={canWrite}
@@ -472,12 +467,14 @@ function WorkspaceAgentsSettings({
 function AgentConfigEditor({
 	workspaceId,
 	member,
+	members,
 	config,
 	brief,
 	canWrite,
 }: {
 	workspaceId: string;
 	member: WorkspaceMember;
+	members: WorkspaceMember[];
 	config?: WorkspaceAgentConfig;
 	brief: string;
 	canWrite: boolean;
@@ -564,7 +561,7 @@ function AgentConfigEditor({
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex min-w-0 flex-col gap-1">
 					<h3 className="truncate text-base font-medium">
-						{memberLabel(member)}
+						{memberName(members, member.actorKind, member.actorId)}
 					</h3>
 					<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 						<Badge variant="outline">{agentRoleLabels[member.role]()}</Badge>
