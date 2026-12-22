@@ -3,9 +3,12 @@ import {
 	agent,
 	attention,
 	conversation,
+	ISSUE_STATUSES,
 	type IssueStatus,
 	issue,
+	issueDeliverable,
 	issueParticipant,
+	issueQuestion,
 	limits,
 	link,
 	message,
@@ -26,8 +29,10 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
+import { recordAssignedAttentionIn } from "./attention.ts";
 import { requireMember, requireWriter, WorkspaceError } from "./index.ts";
 import { recordIssueEvent, type Tx } from "./issue-refs.ts";
+import { askedQuestion } from "./shared.ts";
 
 /** An Issue as stored. */
 export type WorkspaceIssue = typeof issue.$inferSelect;
@@ -79,61 +84,46 @@ export type IssueSummary = WorkspaceIssue & {
 
 /** A Question an Issue's Agent is waiting to have answered, with its suggested answers. */
 export type IssueAgentQuestion = {
+	id?: string;
+	issueId?: string;
+	agentId?: string;
+	conversationId?: string;
 	question: string;
 	suggestions: string[];
 };
 
-/** The read-only summary of an Issue's comment conversation Agent, as the Issue detail carries it. */
-export type IssueAgentSummary = {
+/** One exact asked Question, with the execution message it came from. */
+export type IssueExecutionQuestion = IssueAgentQuestion & { messageId: number };
+
+/** One Question on an Issue, as the detail and comment pages both return it. */
+export type IssueQuestionSummary = Omit<
+	typeof issueQuestion.$inferSelect,
+	"workspaceId"
+>;
+
+/** One deliverable on an Issue, as the detail page returns it. */
+export type IssueDeliverableSummary = Omit<
+	typeof issueDeliverable.$inferSelect,
+	"workspaceId"
+>;
+
+/** One Agent's execution root on an Issue, keyed by Agent and Conversation. */
+export type IssueExecutionSummary = {
 	agentId: string;
+	conversationId: string;
 	status: (typeof conversation.$inferSelect)["status"];
 	awaitingReply: boolean;
-	question: IssueAgentQuestion | null;
+	question: IssueExecutionQuestion | null;
 	failure: RunFailure | null;
+	stopped: boolean;
 };
-
-/** The `ask_user` Question an assistant message asked, if any. */
-function askedQuestion(value: unknown): IssueAgentQuestion | null {
-	const content = (value as { content?: unknown } | null)?.content;
-	if (!Array.isArray(content)) return null;
-	let asked: IssueAgentQuestion | null = null;
-	for (const part of content) {
-		if (!part || typeof part !== "object") continue;
-		const call = part as {
-			type?: unknown;
-			name?: unknown;
-			arguments?: unknown;
-		};
-		if (call.type !== "toolCall" || call.name !== "ask_user") continue;
-		const args = (call.arguments ?? {}) as {
-			question?: unknown;
-			suggestions?: unknown;
-		};
-		if (typeof args.question !== "string") continue;
-		asked = {
-			question: args.question,
-			suggestions: Array.isArray(args.suggestions)
-				? args.suggestions.filter(
-						(suggestion): suggestion is string =>
-							typeof suggestion === "string",
-					)
-				: [],
-		};
-	}
-	return asked;
-}
 
 export type IssuePage = {
 	issues: IssueSummary[];
 	next?: string;
 };
 
-const ISSUE_STATUSES = new Set<IssueStatus>([
-	"todo",
-	"doing",
-	"done",
-	"canceled",
-]);
+const ISSUE_STATUS_VALUES = new Set<string>(ISSUE_STATUSES);
 
 const MAX_TITLE = 200;
 const MAX_BODY = 20_000;
@@ -207,13 +197,73 @@ function issueBody(raw: string): string {
 }
 
 function issueStatus(raw: IssueStatus): IssueStatus {
-	if (!ISSUE_STATUSES.has(raw))
+	if (!ISSUE_STATUS_VALUES.has(raw))
 		throw new WorkspaceError(
-			"The status must be todo, doing, done or canceled",
+			"The status must be open or closed",
 			"status",
 			"invalid_status",
 		);
 	return raw;
+}
+
+/** The refusal for anything that would start or deliver work on a closed Issue. */
+export const issueClosedError = () =>
+	new WorkspaceError(
+		"This Issue is closed. Reopen it before starting work.",
+		"status",
+		"issue_closed",
+	);
+
+/** The Issue, refusing a missing one as not found and a closed one as closed. */
+export async function requireOpenIssue(
+	tx: Executor,
+	workspaceId: string,
+	issueId: string,
+): Promise<WorkspaceIssue> {
+	const found = await requireIssue(tx, workspaceId, issueId);
+	if (found.status !== "open") throw issueClosedError();
+	return found;
+}
+
+/** Serializes work on one Issue with closing/reopening and other deliveries, without blocking Run row updates. */
+export async function lockIssue(tx: Tx, issueId: string) {
+	await tx.execute(
+		sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${issueId}`}, 0))`,
+	);
+}
+
+/** Whether an Issue still has queued, running, waiting, descendant, background or timed work. */
+async function hasActiveIssueWork(
+	tx: Executor,
+	issueId: string,
+): Promise<boolean> {
+	const result = await tx.execute<{ busy: boolean }>(sql`select (
+		exists (
+			select 1 from issue_question q
+			where q.issue_id = ${issueId} and q.status = 'pending'
+		)
+		or exists (
+			select 1 from conversation root
+			where root.issue_id = ${issueId} and root.parent_id is null
+				and root.purpose = 'issue_execution' and root.revoked_at is null
+				and (
+					root.status = 'running'
+					or root.awaiting_reply
+					or exists (
+						select 1 from conversation c
+						where (c.root_id = root.id or c.id = root.id)
+							and (
+								c.status = 'running'
+								or exists (select 1 from inbox ib where ib.conversation_id = c.id and ib.wake)
+								or exists (select 1 from subagent s where s.conversation_id = c.id and s.outcome in ('queued', 'running'))
+								or exists (select 1 from background_call b where b.conversation_id = c.id and b.status = 'running')
+								or exists (select 1 from timer t where t.conversation_id = c.id)
+							)
+					)
+				)
+		)
+	) as busy`);
+	return result.rows[0]?.busy === true;
 }
 
 /** Refuses a Participant who is not a Member of the Workspace. */
@@ -241,7 +291,7 @@ async function requireParticipantMember(
 }
 
 /** A query runner: the database, or a transaction. */
-type Executor = Pick<Tx, "select">;
+type Executor = Pick<Tx, "select" | "execute">;
 
 /** The Issue, refusing a missing or other-Workspace one as not found. */
 async function requireIssue(
@@ -343,11 +393,17 @@ export async function addParticipantIn(
 		issueId,
 		{ actorKind: participant.actorKind, actorId: participant.actorId },
 	);
+	await recordAssignedAttentionIn(
+		tx,
+		participant,
+		{ workspaceId, issueId },
+		{ actorKind, actorId },
+	);
 	return created;
 }
 
 /**
- * Creates an Issue inside the caller's transaction: its fixed Status, the creator and the requested Participants,
+ * Creates an Issue inside the caller's transaction: its open/closed Status, the creator and the requested Participants,
  * and Activity, so an Issue and its Thread link or Agent Participant commit together.
  */
 export async function createIssueIn(
@@ -360,7 +416,13 @@ export async function createIssueIn(
 	await requireWriter(actorKind, actorId, workspaceId);
 	const title = issueTitle(input.title);
 	const body = issueBody(input.body ?? "");
-	const status = issueStatus(input.status ?? "todo");
+	if (actorKind !== "user" && input.status !== undefined)
+		throw new WorkspaceError(
+			"Only a person can open or close an Issue",
+			"status",
+			"forbidden",
+		);
+	const status = issueStatus(input.status ?? "open");
 
 	const [stored] = await tx
 		.select({ max: limits.maxIssuesPerWorkspace })
@@ -461,10 +523,63 @@ export async function addParticipant(
 	);
 }
 
-/** The Question the conversation's last assistant message asked, when it asked one. */
-async function lastAskedQuestion(conversationId: string) {
-	const [last] = await db
-		.select({ message: message.message })
+/** The Questions of an Issue, newest first: shared by the detail and comment projections. */
+export async function issueQuestionsOf(
+	database: typeof db | Tx,
+	workspaceId: string,
+	issueId: string,
+): Promise<IssueQuestionSummary[]> {
+	const rows = await database
+		.select()
+		.from(issueQuestion)
+		.where(
+			and(
+				eq(issueQuestion.workspaceId, workspaceId),
+				eq(issueQuestion.issueId, issueId),
+			),
+		)
+		.orderBy(desc(issueQuestion.createdAt), desc(issueQuestion.id));
+	return rows.map(({ workspaceId: _workspaceId, ...row }) => row);
+}
+
+/** The deliverables of an Issue, newest first: shared by the detail and comment projections. */
+export async function issueDeliverablesOf(
+	database: typeof db | Tx,
+	workspaceId: string,
+	issueId: string,
+): Promise<IssueDeliverableSummary[]> {
+	return database
+		.select({
+			id: issueDeliverable.id,
+			issueId: issueDeliverable.issueId,
+			agentId: issueDeliverable.agentId,
+			conversationId: issueDeliverable.conversationId,
+			sourceMessageId: issueDeliverable.sourceMessageId,
+			publicMessageId: issueDeliverable.publicMessageId,
+			deliveryKey: issueDeliverable.deliveryKey,
+			links: issueDeliverable.links,
+			reviewedAt: issueDeliverable.reviewedAt,
+			reviewedById: issueDeliverable.reviewedById,
+			createdAt: issueDeliverable.createdAt,
+		})
+		.from(issueDeliverable)
+		.where(
+			and(
+				eq(issueDeliverable.workspaceId, workspaceId),
+				eq(issueDeliverable.issueId, issueId),
+			),
+		)
+		.orderBy(desc(issueDeliverable.createdAt), desc(issueDeliverable.id));
+}
+
+/** The Question the conversation's last assistant message asked, with its message id as source id. */
+export async function lastAskedQuestion(
+	database: typeof db | Tx,
+	conversationId: string,
+	{ includeId = false }: { includeId?: boolean } = {},
+): Promise<IssueExecutionQuestion | null> {
+	const [last] = await database
+		.select({ id: message.id, message: message.message })
 		.from(message)
 		.where(
 			and(
@@ -475,7 +590,56 @@ async function lastAskedQuestion(conversationId: string) {
 		)
 		.orderBy(desc(message.id))
 		.limit(1);
-	return last ? askedQuestion(last.message) : null;
+	if (!last) return null;
+	const asked = askedQuestion(last.message);
+	if (!asked) return null;
+	return {
+		...asked,
+		...(includeId ? { id: String(last.id) } : {}),
+		messageId: last.id,
+	};
+}
+
+/** The execution question shape for a recorded pending Question; callers keep only the ids they show. */
+export function issueExecutionQuestion(
+	pending: IssueQuestionSummary,
+	{ includeIds = true }: { includeIds?: boolean } = {},
+): IssueExecutionQuestion {
+	const question = {
+		question: pending.question,
+		suggestions: pending.suggestions,
+		messageId: pending.sourceMessageId ?? pending.publicMessageId ?? 0,
+	};
+	return includeIds
+		? {
+				id: pending.id,
+				issueId: pending.issueId,
+				agentId: pending.agentId,
+				conversationId: pending.conversationId,
+				...question,
+			}
+		: { id: pending.id, ...question };
+}
+
+/** One execution root's summary, unified for the Issue detail and comment pages. */
+export type IssueExecutionRoot = Pick<
+	typeof conversation.$inferSelect,
+	"id" | "agentId" | "status" | "failure" | "awaitingReply" | "stoppedAt"
+> & { agentId: string };
+
+export function issueExecutionSummary(
+	root: IssueExecutionRoot,
+	question: IssueExecutionQuestion | null,
+): IssueExecutionSummary {
+	return {
+		agentId: root.agentId,
+		conversationId: root.id,
+		status: root.status,
+		awaitingReply: root.awaitingReply,
+		question,
+		failure: root.status === "failed" ? (root.failure ?? "error") : null,
+		stopped: root.stoppedAt !== null,
+	};
 }
 
 /** The Issue with its Participants, Activity and Links. */
@@ -513,35 +677,69 @@ export async function getIssue(
 			),
 		)
 		.orderBy(desc(link.createdAt), desc(link.id));
-	const [conv] = await db
+	const roots = await db
 		.select({
 			id: conversation.id,
 			agentId: conversation.agentId,
 			status: conversation.status,
 			failure: conversation.failure,
 			awaitingReply: conversation.awaitingReply,
+			stoppedAt: conversation.stoppedAt,
 		})
 		.from(conversation)
 		.where(
 			and(
 				eq(conversation.issueId, issueRecordId),
 				eq(conversation.workspaceId, workspaceId),
+				eq(conversation.purpose, "issue_execution"),
 				isNull(conversation.parentId),
+				isNull(conversation.revokedAt),
+				// an archived Workspace, removed Agent or revoked Sponsor hides its execution root
+				sql`exists (select 1 from workspace w where w.id = ${conversation.workspaceId} and w.state = 'active')`,
+				sql`exists (
+					select 1 from workspace_member am
+					join workspace_member sp on sp.workspace_id = am.workspace_id
+						and sp.actor_kind = 'user' and sp.actor_id = am.sponsor_user_id
+						and sp.role in ('owner', 'editor')
+					where am.workspace_id = ${conversation.workspaceId}
+						and am.actor_kind = 'agent' and am.actor_id = ${conversation.agentId}
+				)`,
 			),
 		)
-		.limit(1);
-	const agentSummary: IssueAgentSummary | null = conv?.agentId
-		? {
-				agentId: conv.agentId,
-				status: conv.status,
-				awaitingReply: conv.awaitingReply,
-				question: conv.awaitingReply ? await lastAskedQuestion(conv.id) : null,
-				failure: conv.status === "failed" ? (conv.failure ?? "error") : null,
-			}
-		: null;
+		.orderBy(
+			desc(conversation.updatedAt),
+			desc(conversation.createdAt),
+			desc(conversation.id),
+		);
+	const questions = await issueQuestionsOf(db, workspaceId, issueRecordId);
+	const pendingQuestion = new Map(
+		questions
+			.filter((question) => question.status === "pending")
+			.map((question) => [question.conversationId, question]),
+	);
+	const executions: IssueExecutionSummary[] = [];
+	for (const root of roots) {
+		if (!root.agentId) continue;
+		const pending = pendingQuestion.get(root.id);
+		const question = !root.awaitingReply
+			? null
+			: pending
+				? issueExecutionQuestion(pending)
+				: await lastAskedQuestion(db, root.id);
+		executions.push(
+			issueExecutionSummary({ ...root, agentId: root.agentId }, question),
+		);
+	}
+	const deliverables = await issueDeliverablesOf(
+		db,
+		workspaceId,
+		issueRecordId,
+	);
 	return {
 		issue: found,
-		agentSummary,
+		executions,
+		questions,
+		deliverables,
 		participants,
 		activity,
 		links,
@@ -569,7 +767,15 @@ export async function listIssues(
 			)`
 			: undefined,
 		query.q
-			? sql`(${issue.title} ilike ${`%${query.q}%`} or ${issue.body} ilike ${`%${query.q}%`})`
+			? (() => {
+					const digits = /^#?(\d+)$/.exec(query.q?.trim() ?? "");
+					const value = digits ? Number(digits[1]) : undefined;
+					const number =
+						value !== undefined && value >= 1 && value <= 2_147_483_647
+							? value
+							: undefined;
+					return sql`(${issue.title} ilike ${`%${query.q}%`} or ${issue.body} ilike ${`%${query.q}%`}${number ? sql` or ${issue.number} = ${number}` : sql``})`;
+				})()
 			: undefined,
 		cursor
 			? sql`(${issue.updatedAt}, ${issue.id}) < (${cursor.at}::timestamp, ${cursor.id}::uuid)`
@@ -635,7 +841,7 @@ export async function listIssues(
 	};
 }
 
-/** Edits an Issue's title, body or Status. */
+/** Edits an Issue's title, body or open/closed status; only a person may change the status. */
 export async function updateIssue(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
@@ -645,11 +851,35 @@ export async function updateIssue(
 ): Promise<WorkspaceIssue> {
 	await requireWriter(actorKind, actorId, workspaceId);
 	return db.transaction(async (tx) => {
-		const current = await requireIssue(tx, workspaceId, issueId);
+		// serializes closing/reopening with deliveries and starts on this Issue
+		await lockIssue(tx, issueId);
+		const [current] = await tx
+			.select()
+			.from(issue)
+			.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
+		if (!current)
+			throw new WorkspaceError("Issue not found", "issueId", "not_found");
 		const changes: Partial<typeof issue.$inferInsert> = {};
 		if (input.title !== undefined) changes.title = issueTitle(input.title);
 		if (input.body !== undefined) changes.body = issueBody(input.body);
-		if (input.status !== undefined) changes.status = issueStatus(input.status);
+		if (input.status !== undefined) {
+			const next = issueStatus(input.status);
+			if (actorKind !== "user")
+				throw new WorkspaceError(
+					"Only a person can open or close an Issue",
+					"status",
+					"forbidden",
+				);
+			if (next === "closed" && current.status !== "closed") {
+				if (await hasActiveIssueWork(tx, current.id))
+					throw new WorkspaceError(
+						"Stop running or queued work, answer pending Questions and wait for descendant work before closing this Issue",
+						"status",
+						"active_work",
+					);
+			}
+			changes.status = next;
+		}
 		// nothing to change: the current Issue, rather than an update with an empty SET
 		if (!Object.keys(changes).length) return current;
 		changes.updatedAt = new Date();
@@ -672,7 +902,7 @@ export async function updateIssue(
 	});
 }
 
-/** Moves an Issue to one of the four fixed Statuses; no Event when it stays put. */
+/** Opens or closes an Issue as a person; no Event when it stays put and reopening starts nothing. */
 export async function changeStatus(
 	actorKind: WorkspaceMemberKind,
 	actorId: string,
@@ -680,27 +910,59 @@ export async function changeStatus(
 	issueId: string,
 	status: IssueStatus,
 ): Promise<WorkspaceIssue> {
-	await requireWriter(actorKind, actorId, workspaceId);
-	return db.transaction(async (tx) => {
-		const current = await requireIssue(tx, workspaceId, issueId);
-		const next = issueStatus(status);
-		if (next === current.status) return current;
-		const [saved] = await tx
-			.update(issue)
-			.set({ status: next, updatedAt: new Date() })
-			.where(eq(issue.id, issueId))
-			.returning();
-		await recordIssueEvent(
-			tx,
-			workspaceId,
-			actorKind,
-			actorId,
-			"status_changed",
-			current.id,
-			{ from: current.status, to: next },
+	return updateIssue(actorKind, actorId, workspaceId, issueId, { status });
+}
+
+/** The Issue, refusing an unauthorized delete or one in an archived Workspace. */
+async function requireDeletableIssue(
+	tx: Executor,
+	role: Awaited<ReturnType<typeof requireMember>>,
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+): Promise<WorkspaceIssue> {
+	const current = await requireIssue(tx, workspaceId, issueId);
+	const creator =
+		current.createdByKind === actorKind && current.createdById === actorId;
+	if (role !== "owner" && !creator)
+		throw new WorkspaceError(
+			"Only the creator or the Owner may delete this Issue",
+			"workspace",
+			"forbidden",
 		);
-		return saved;
-	});
+	const [row] = await tx
+		.select({ state: workspace.state })
+		.from(workspace)
+		.where(eq(workspace.id, workspaceId));
+	if (row?.state !== "active")
+		throw new WorkspaceError(
+			"This Workspace is archived and read-only",
+			"workspace",
+			"archived",
+		);
+	return current;
+}
+
+/**
+ * Refuses deleting an Issue unless the Actor created it or owns an active Workspace. A caller that stops Issue
+ * work before deleting checks this first, so a refused delete has no side effect.
+ */
+export async function requireIssueDeletion(
+	actorKind: WorkspaceMemberKind,
+	actorId: string,
+	workspaceId: string,
+	issueId: string,
+): Promise<void> {
+	const role = await requireMember(actorKind, actorId, workspaceId);
+	await requireDeletableIssue(
+		db,
+		role,
+		actorKind,
+		actorId,
+		workspaceId,
+		issueId,
+	);
 }
 
 /**
@@ -715,25 +977,22 @@ export async function deleteIssue(
 ): Promise<void> {
 	const role = await requireMember(actorKind, actorId, workspaceId);
 	await db.transaction(async (tx) => {
-		const current = await requireIssue(tx, workspaceId, issueId);
-		const creator =
-			current.createdByKind === actorKind && current.createdById === actorId;
-		if (role !== "owner" && !creator)
-			throw new WorkspaceError(
-				"Only the creator or the Owner may delete this Issue",
-				"workspace",
-				"forbidden",
-			);
-		const [row] = await tx
-			.select({ state: workspace.state })
-			.from(workspace)
-			.where(eq(workspace.id, workspaceId));
-		if (row?.state !== "active")
-			throw new WorkspaceError(
-				"This Workspace is archived and read-only",
-				"workspace",
-				"archived",
-			);
+		const current = await requireDeletableIssue(
+			tx,
+			role,
+			actorKind,
+			actorId,
+			workspaceId,
+			issueId,
+		);
+		// permission is settled: stop every root and descendant of the Issue before its rows go
+		const trees = await tx.execute<{ id: string }>(
+			sql`select id from conversation
+				where issue_id = ${current.id}
+					or root_id in (select id from conversation where issue_id = ${current.id})`,
+		);
+		for (const conv of trees.rows)
+			await tx.execute(sql`select pg_notify('conversation_stop', ${conv.id})`);
 		await tx
 			.delete(issueParticipant)
 			.where(eq(issueParticipant.issueId, issueId));

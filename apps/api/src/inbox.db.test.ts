@@ -66,27 +66,6 @@ const addUser = (user: User) =>
 		values ('${user.id}', '${user.name}', '${user.email}', now())
 		on conflict (id) do update set email = excluded.email`);
 
-const addAgentRow = (id: string, name: string) =>
-	db.execute(
-		`insert into agent (id, definition) values ('${id}', '${JSON.stringify({
-			name,
-			description: "test Agent",
-			instructions: "",
-			pickable: true,
-			default: false,
-			skills: [],
-		})}'::jsonb)`,
-	);
-
-async function waitFor<T>(read: () => Promise<T>, ok: (value: T) => boolean) {
-	for (let i = 0; i < 100; i++) {
-		const value = await read();
-		if (ok(value)) return value;
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-	throw new Error("timed out");
-}
-
 /** A JSON body, or the raw text when the API answered with something else. */
 function parse(text: string) {
 	try {
@@ -316,315 +295,85 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		);
 	});
 
-	it("aggregates My Work across Workspaces with filters and a cursor", async () => {
+	it("serves the shared Work query, scoped and permission-checked, and hides a removed Member's work and detail", async () => {
 		await addUser(ada);
 		await addUser(bob);
+		await addUser(cara);
 		const call = app(ada);
-		const first = await createWorkspace(call, "Paper");
-		await call("POST", `/api/workspaces/${first}/members`, {
+		const workspaceId = await createWorkspace(call, "Workbench");
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
 			kind: "user",
 			email: "bob@x.io",
 			role: "editor",
 		});
 		const issueId = (
-			await call("POST", `/api/workspaces/${first}/issues`, {
-				title: "Mine",
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Draft for Bob",
 			})
 		).body.issue.id as string;
 		await call(
 			"POST",
-			`/api/workspaces/${first}/issues/${issueId}/participants`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}/participants`,
 			{ actorKind: "user", actorId: "bob" },
 		);
 
-		const second = await createWorkspace(call, "Other");
-		await call("POST", `/api/workspaces/${second}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "editor",
-		});
-		const otherIssue = (
-			await call("POST", `/api/workspaces/${second}/issues`, {
-				title: "Elsewhere",
-			})
-		).body.issue.id as string;
-		await call(
-			"POST",
-			`/api/workspaces/${second}/issues/${otherIssue}/participants`,
-			{ actorKind: "user", actorId: "bob" },
-		);
-
-		const work = await app(bob)("GET", "/api/my-work");
+		const work = await app(bob)("GET", "/api/work");
 		expect(work.status).toBe(200);
 		expect(work.body.items).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
-					kind: "issue",
+					kind: "draft",
 					id: issueId,
-					workspaceId: first,
-					workspaceName: "Paper",
+					workspaceId,
+					issueId,
+					issueTitle: "Draft for Bob",
 				}),
 				expect.objectContaining({
-					kind: "issue",
-					id: otherIssue,
-					workspaceId: second,
-					workspaceName: "Other",
+					kind: "assigned",
+					issueId,
+					workspaceId,
 				}),
 			]),
 		);
-		expect(work.body.items).toHaveLength(2);
-		for (const item of work.body.items as Record<string, unknown>[]) {
-			expect(item).not.toHaveProperty("type");
-			expect(item).not.toHaveProperty("typeId");
-		}
-
-		// one page at a time, the cursor keeping the order
-		const one = await app(bob)("GET", "/api/my-work?limit=1");
-		expect(one.body.items).toHaveLength(1);
-		expect(typeof one.body.next).toBe("string");
-		const two = await app(bob)(
-			"GET",
-			`/api/my-work?limit=1&cursor=${encodeURIComponent(one.body.next)}`,
-		);
-		expect(two.body.items).toHaveLength(1);
-		expect((two.body.items[0] as { id: string }).id).not.toBe(
-			(one.body.items[0] as { id: string }).id,
-		);
-
-		// a Workspace filter narrows the list
-		const filtered = await app(bob)(
-			"GET",
-			`/api/my-work?workspaceId=${second}`,
-		);
-		expect(filtered.body.items).toEqual([
-			expect.objectContaining({ id: otherIssue, workspaceId: second }),
-		]);
-		// a non-Member has nothing, and cannot name a Workspace they are not in
-		expect((await app(cara)("GET", "/api/my-work")).body.items).toEqual([]);
+		const needsMe = await app(bob)("GET", "/api/work?category=needs_me");
 		expect(
-			(await app(cara)("GET", `/api/my-work?workspaceId=${first}`)).status,
-		).toBe(404);
-	});
-
-	it("returns Participating, Created and Sponsored agent roles in My Work without Lead, priority or due", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		await addAgentRow("faux", "Faux");
-		await addAgentRow("other", "Other");
-		const call = app(ada);
-		const workspaceId = await createWorkspace(call, "Roles");
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "editor",
-		});
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "agent",
-			agentId: "faux",
-			role: "editor",
-			sponsorUserId: "bob",
-		});
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "agent",
-			agentId: "other",
-			role: "editor",
-			sponsorUserId: "ada",
-		});
-		const issues = `/api/workspaces/${workspaceId}/issues`;
-
-		const participatingIssue = (
-			await call("POST", issues, { title: "Participating" })
-		).body.issue.id as string;
-		await call("POST", `${issues}/${participatingIssue}/participants`, {
-			actorKind: "user",
-			actorId: "bob",
-		});
-		const createdIssue = (await app(bob)("POST", issues, { title: "Created" }))
-			.body.issue.id as string;
-		await app(bob)("DELETE", `${issues}/${createdIssue}/participants/user/bob`);
-		const agentParticipantIssue = (
-			await call("POST", issues, { title: "Agent participant" })
-		).body.issue.id as string;
-		await call("POST", `${issues}/${agentParticipantIssue}/participants`, {
-			actorKind: "agent",
-			actorId: "faux",
-		});
-		const agentCommentIssue = (
-			await call("POST", issues, { title: "Agent comment" })
-		).body.issue.id as string;
-		await call("POST", `${issues}/${agentCommentIssue}/assign`, {
-			agentId: "faux",
-			wake: true,
-		});
-		await waitFor(
-			async () =>
-				(await call("GET", `${issues}/${agentCommentIssue}/comments`)).body,
-			(body) =>
-				body.comments.some(
-					(comment: { authorKind: string | null }) =>
-						comment.authorKind === "agent",
-				),
+			(needsMe.body.items as { kind: string }[]).every((item) =>
+				["draft", "assigned"].includes(item.kind),
+			),
+		).toBe(true);
+		const home = await app(bob)(
+			"GET",
+			`/api/work?scope=workspace&workspaceId=${workspaceId}`,
 		);
-		// reassigning replaces the conversation's Agent; the old Agent's comment still counts as its work
-		await call("POST", `${issues}/${agentCommentIssue}/assign`, {
-			agentId: "other",
-		});
-
-		const work = await app(bob)("GET", "/api/my-work");
-		expect(work.status).toBe(200);
-		const items = work.body.items as {
-			id: string;
-			roles: string[];
-			status: string;
-			createdByKind: string;
-			createdById: string;
-		}[];
-		expect(items.map((item) => item.id).sort()).toEqual(
-			[
-				participatingIssue,
-				createdIssue,
-				agentParticipantIssue,
-				agentCommentIssue,
-			].sort(),
-		);
-		const byId = new Map(items.map((item) => [item.id, item]));
-		expect(byId.get(participatingIssue)?.roles).toEqual(["participating"]);
-		expect(byId.get(createdIssue)).toMatchObject({
-			roles: ["created"],
-			createdByKind: "user",
-			createdById: "bob",
-			status: "todo",
-		});
-		for (const item of items) {
-			expect(item).not.toHaveProperty("lead");
-			expect(item).not.toHaveProperty("leadUserId");
-			expect(item).not.toHaveProperty("priority");
-			expect(item).not.toHaveProperty("dueAt");
-			expect(item).not.toHaveProperty("statusId");
-		}
-		expect(byId.get(agentParticipantIssue)?.roles).toEqual(["sponsored"]);
-		expect(byId.get(agentCommentIssue)?.roles).toEqual(["sponsored"]);
-	});
-
-	it("counts My Work roles across the full result and pages every matching Issue", async () => {
-		await addUser(ada);
-		await addUser(bob);
-		await addUser(cara);
-		await addAgentRow("faux", "Faux");
-		await addAgentRow("other", "Other");
-		const call = app(ada);
-		const workspaceId = await createWorkspace(call, "Roles");
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "user",
-			email: "bob@x.io",
-			role: "editor",
-		});
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "agent",
-			agentId: "faux",
-			role: "editor",
-			sponsorUserId: "bob",
-		});
-		await call("POST", `/api/workspaces/${workspaceId}/members`, {
-			kind: "agent",
-			agentId: "other",
-			role: "editor",
-			sponsorUserId: "ada",
-		});
-		const issues = `/api/workspaces/${workspaceId}/issues`;
-
-		// sponsored only through the Issue comment conversation's Agent, with no Agent comment yet
-		const conversationAgentIssue = (
-			await call("POST", issues, { title: "Conversation Agent" })
-		).body.issue.id as string;
-		const assigned = await call(
-			"POST",
-			`${issues}/${conversationAgentIssue}/assign`,
-			{ agentId: "faux", wake: false },
-		);
-		expect(assigned.status).toBe(200);
-
-		const participantIssue = (
-			await call("POST", issues, { title: "Participant only" })
-		).body.issue.id as string;
-		await call("POST", `${issues}/${participantIssue}/participants`, {
-			actorKind: "user",
-			actorId: "bob",
-		});
-		const createdParticipantIssue = (
-			await app(bob)("POST", issues, { title: "Created and participating" })
-		).body.issue.id as string;
-		const commentAgentIssue = (
-			await call("POST", issues, { title: "Comment Agent" })
-		).body.issue.id as string;
-		await call("POST", `${issues}/${commentAgentIssue}/assign`, {
-			agentId: "faux",
-			wake: true,
-		});
-		await waitFor(
-			async () =>
-				(await call("GET", `${issues}/${commentAgentIssue}/comments`)).body,
-			(body) =>
-				body.comments.some(
-					(comment: { authorKind: string | null }) =>
-						comment.authorKind === "agent",
-				),
-		);
-		// the Issue's current Agent is no longer the sponsored one; its comment still counts
-		await call("POST", `${issues}/${commentAgentIssue}/assign`, {
-			agentId: "other",
-		});
-
-		const expected = {
-			participating: 2,
-			created: 1,
-			sponsored: 2,
-		};
-		const collected: string[] = [];
-		let cursor: string | undefined;
-		for (let page = 0; page < 3; page++) {
-			const response = await app(bob)(
-				"GET",
-				`/api/my-work?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
-			);
-			expect(response.status).toBe(200);
-			expect(response.body.counts).toEqual(expected);
-			collected.push(
-				...(response.body.items as { id: string }[]).map((item) => item.id),
-			);
-			cursor = response.body.next as string | undefined;
-			if (!cursor) break;
-		}
-		expect(cursor).toBeUndefined();
-		expect(collected.sort()).toEqual(
-			[
-				conversationAgentIssue,
-				participantIssue,
-				createdParticipantIssue,
-				commentAgentIssue,
-			].sort(),
-		);
-		const all = await app(bob)("GET", "/api/my-work?limit=100");
-		const byId = new Map(
-			(all.body.items as { id: string; roles: string[] }[]).map((item) => [
-				item.id,
-				item,
+		expect(home.status).toBe(200);
+		expect(home.body.items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: "draft", issueId }),
 			]),
 		);
-		expect(byId.get(conversationAgentIssue)?.roles).toEqual(["sponsored"]);
-		expect(byId.get(commentAgentIssue)?.roles).toEqual(["sponsored"]);
-		expect(byId.get(participantIssue)?.roles).toEqual(["participating"]);
-		expect(byId.get(createdParticipantIssue)?.roles).toEqual([
-			"participating",
-			"created",
-		]);
-		// a non-Member still sees nothing at all
-		const none = await app(cara)("GET", "/api/my-work");
-		expect(none.body.items).toEqual([]);
-		expect(none.body.counts).toEqual({
-			participating: 0,
-			created: 0,
-			sponsored: 0,
-		});
+		// a non-Member cannot open another Workspace's scope
+		expect(
+			(
+				await app(cara)(
+					"GET",
+					`/api/work?scope=workspace&workspaceId=${workspaceId}`,
+				)
+			).status,
+		).toBe(404);
+
+		expect(
+			(await call("DELETE", `/api/workspaces/${workspaceId}/members/user/bob`))
+				.status,
+		).toBe(200);
+		expect((await app(bob)("GET", "/api/work")).body.items).toEqual([]);
+		expect((await app(bob)("GET", "/api/inbox")).body.items).toEqual([]);
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(404);
 	});
 });

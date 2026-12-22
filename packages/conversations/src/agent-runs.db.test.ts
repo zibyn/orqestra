@@ -6,8 +6,13 @@ if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { memoryStore } = await import("@orqestra/db/store");
-const { addAgentMember, archiveWorkspace, createWorkspace, markDeleting } =
-	await import("@orqestra/workspaces");
+const {
+	addAgentMember,
+	archiveWorkspace,
+	createIssue,
+	createWorkspace,
+	markDeleting,
+} = await import("@orqestra/workspaces");
 const { createConversations } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 
@@ -279,5 +284,63 @@ describe.skipIf(!url)("Agent runs (Postgres, read-only)", () => {
 		});
 		expect(page.items).toHaveLength(100);
 		expect(page.items.some((row) => row.awaitingReply)).toBe(false);
+	});
+
+	it("names the exact pending Question of a waiting Issue execution, not just its Issue", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Asked",
+		});
+		const waiting = await session(workspaceId, {
+			issueId: issue.id,
+			purpose: "issue_execution",
+			humanEnabled: true,
+			awaitingReply: true,
+		});
+		const [question] = await db
+			.insert(schema.issueQuestion)
+			.values({
+				workspaceId,
+				issueId: issue.id,
+				agentId: "faux",
+				conversationId: waiting,
+				question: "Which one?",
+				status: "pending",
+			})
+			.returning({ id: schema.issueQuestion.id });
+
+		const page = await conversations.listAgentRuns("owner", {
+			workspaceId,
+			status: "waiting",
+		});
+		expect(page.items).toEqual([
+			expect.objectContaining({
+				id: waiting,
+				issueId: issue.id,
+				status: "waiting",
+				questionId: question.id,
+				questionMessageId: null,
+			}),
+		]);
+	});
+
+	it("never returns a title for an Issue execution session", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Public issue title",
+		});
+		const id = await session(workspaceId, {
+			issueId: issue.id,
+			purpose: "issue_execution",
+			humanEnabled: true,
+			title: "Private instruction summary",
+		});
+
+		const page = await conversations.listAgentRuns("owner", { workspaceId });
+		expect(page.items.find((row) => row.id === id)).toMatchObject({
+			issueId: issue.id,
+			issueTitle: "Public issue title",
+			title: null,
+		});
 	});
 });

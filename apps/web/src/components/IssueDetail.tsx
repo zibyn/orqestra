@@ -1,4 +1,9 @@
-import { Link, useNavigate, useRouter } from "@tanstack/react-router";
+import {
+	Link,
+	useNavigate,
+	useRouter,
+	useRouterState,
+} from "@tanstack/react-router";
 import {
 	ArrowLeftIcon,
 	CheckIcon,
@@ -8,7 +13,12 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AgentQuestionCard, IssueTimeline } from "#/components/CommentFeed";
+import {
+	AgentQuestionCard,
+	DeliverableList,
+	IssueTimeline,
+} from "#/components/CommentFeed";
+import { HandoffDialog } from "#/components/IssueForm";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -28,9 +38,10 @@ import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { api, ok } from "#/lib/api";
 import {
+	type Comment,
 	type CommentPage,
 	commentActivity,
-	questionAnswerMentions,
+	questionAnswer,
 } from "#/lib/comments";
 import {
 	editorDraft,
@@ -39,11 +50,15 @@ import {
 	issueSavePlan,
 } from "#/lib/issue-editor";
 import {
+	canTriggerIssueWork,
 	type IssueDetail,
-	issueAgentStatus,
 	issueErrorText,
+	issueHash,
+	issueHashTarget,
+	shouldStopOnTakeOver,
 	type WorkspaceMember,
 } from "#/lib/issues";
+import { memberName } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
 
@@ -81,14 +96,16 @@ export function IssueDetailView({
 	detail: IssueDetail;
 	members: WorkspaceMember[];
 	comments: CommentPage;
-	/** The Issue ids in the current filtered view, in the order the list or board shows them. */
+	/** The Issue ids in the current filtered view, in the order the list shows them. */
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
+	const hash = useRouterState({ select: (state) => state.location.hash });
 	const issue = detail.issue;
+	const canTrigger = canTriggerIssueWork(issue, canWrite);
 	const overlayRef = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState(false);
@@ -103,8 +120,8 @@ export function IssueDetailView({
 	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
-	const [agentBusy, setAgentBusy] = useState(false);
-	const [agentError, setAgentError] = useState("");
+	const [takeOverError, setTakeOverError] = useState("");
+	const [handoffOpen, setHandoffOpen] = useState(false);
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
 	const draftRef = useRef(draft);
@@ -114,22 +131,26 @@ export function IssueDetailView({
 	const timerRef = useRef<number | undefined>(undefined);
 	const saveRef = useRef<() => Promise<void>>(async () => {});
 
-	const agentSummary = detail.agentSummary;
-	const agentStatus = agentSummary
-		? issueAgentStatus(agentSummary)
-		: issueAgentStatus(comments);
-	const waitingQuestion = agentSummary?.awaitingReply
-		? agentSummary.question
-		: null;
-	const questionInTimeline =
-		!!waitingQuestion &&
-		comments.comments.some(
-			(comment) =>
-				commentActivity(comment).question?.question ===
-				waitingQuestion.question,
+	// Each recorded pending Question appears in the question area; legacy Questions still answer through their Agent
+	const recordedQuestions = comments.questions;
+	const pendingQuestions = recordedQuestions.filter(
+		(question) => question.status === "pending",
+	);
+	const pendingConversations = new Set(
+		pendingQuestions.map((question) => question.conversationId),
+	);
+	const fallbackQuestions = detail.executions
+		.filter((execution) => execution.awaitingReply && execution.question)
+		.filter(
+			(execution) =>
+				!pendingConversations.has(execution.conversationId) &&
+				!comments.comments.some(
+					(comment) =>
+						commentActivity(comment).question?.question ===
+							execution.question?.question &&
+						comment.sourceConversationId === execution.conversationId,
+				),
 		);
-	const fallbackQuestion =
-		waitingQuestion && !questionInTimeline ? waitingQuestion : null;
 
 	const updateDraft = useCallback((next: IssueDraft) => {
 		draftRef.current = next;
@@ -269,21 +290,24 @@ export function IssueDetailView({
 		};
 	}, []);
 
-	// an Inbox Question row opens here with #issue-question: focus the Question, else the discussion
+	// a Workbench, Inbox or old deep link opens at its exact Question, delivery or execution;
+	// #issue-question and a withdrawn/answered Question still enter the question area
 	useEffect(() => {
-		if (window.location.hash !== "#issue-question") return;
-		const question = document.getElementById("issue-question");
-		if (question) {
-			question.scrollIntoView({ block: "start" });
-			question.focus({ preventScroll: true });
+		const target = issueHashTarget(hash);
+		if (!target) return;
+		const element = document.getElementById(target.id);
+		if (element) {
+			element.scrollIntoView({ block: "start" });
+			element.focus({ preventScroll: true });
 			return;
 		}
+		if (!target.questionFallback) return;
 		const section = document.getElementById("issue-discussion");
 		section?.scrollIntoView({ block: "start" });
 		section
 			?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
 			?.focus({ preventScroll: true });
-	}, []);
+	}, [hash]);
 
 	// Esc closes the overlay; j/k and the arrows walk the current filtered order while focus is not in a field
 	useEffect(() => {
@@ -363,28 +387,70 @@ export function IssueDetailView({
 		}
 	}
 
-	// an answer goes through the same comment endpoint as the discussion composer
-	async function answerQuestion(text: string) {
+	// an answer is bound to its exact Question id; legacy Question replies still use its comment and Agent
+	async function answerQuestion(
+		text: string,
+		target: { comment?: Comment; agentId?: string; questionId?: string },
+	) {
 		if (!canWrite || answering !== null) return;
 		setAnswering(text);
 		setAnswerError("");
+		const answer = target.comment
+			? questionAnswer(target.comment)
+			: {
+					replyToId: undefined,
+					mentions: target.agentId
+						? [{ actorKind: "agent" as const, actorId: target.agentId }]
+						: [],
+				};
 		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspace.id })
-					.issues({ issueId: issue.id })
-					.comments.post({
-						text,
-						mentions: questionAnswerMentions(
-							detail.agentSummary?.agentId ?? comments.agent?.id,
-						),
-					}),
-			);
+			if (target.questionId) {
+				await ok(
+					api()
+						.api.workspaces({ id: workspace.id })
+						.issues({ issueId: issue.id })
+						.questions({ questionId: target.questionId })
+						.answer.post({ text }),
+				);
+			} else {
+				await ok(
+					api()
+						.api.workspaces({ id: workspace.id })
+						.issues({ issueId: issue.id })
+						.comments.post({
+							text,
+							replyToId: answer.replyToId,
+							mentions: answer.mentions,
+						}),
+				);
+			}
 			await router.invalidate();
 		} catch (e) {
 			setAnswerError(issueErrorText(e));
 		} finally {
 			setAnswering(null);
+		}
+	}
+
+	// taking over stops the selected current execution root and its descendants through the existing stop entry;
+	// a historical delivery's execution is already gone, so it opens the handoff directly
+	async function takeOver(conversationId: string) {
+		if (!canTrigger) return;
+		setTakeOverError("");
+		try {
+			if (shouldStopOnTakeOver(detail.executions, conversationId)) {
+				await ok(
+					api()
+						.api.workspaces({ id: workspace.id })
+						.issues({ issueId: issue.id })
+						.executions({ conversationId })
+						.stop.post(),
+				);
+				await router.invalidate();
+			}
+			setHandoffOpen(true);
+		} catch (e) {
+			setTakeOverError(issueErrorText(e));
 		}
 	}
 
@@ -427,24 +493,6 @@ export function IssueDetailView({
 			setPeopleError(issueErrorText(e));
 		} finally {
 			setPeopleBusy(false);
-		}
-	}
-
-	async function assignAgent(agentId: string, wake: boolean) {
-		setAgentBusy(true);
-		setAgentError("");
-		try {
-			await ok(
-				api()
-					.api.workspaces({ id: workspace.id })
-					.issues({ issueId: issue.id })
-					.assign.post({ agentId, wake }),
-			);
-			await router.invalidate();
-		} catch (e) {
-			setAgentError(issueErrorText(e));
-		} finally {
-			setAgentBusy(false);
 		}
 	}
 
@@ -523,6 +571,15 @@ export function IssueDetailView({
 							>
 								<ChevronDownIcon />
 							</Button>
+							{canTrigger && (
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => setHandoffOpen(true)}
+								>
+									{m.handoff_action()}
+								</Button>
+							)}
 							<Button variant="ghost" size="sm" onClick={() => void copyLink()}>
 								{copied ? (
 									<CheckIcon data-icon="inline-start" />
@@ -571,6 +628,23 @@ export function IssueDetailView({
 						</AlertDialogFooter>
 					</AlertDialogContent>
 				</AlertDialog>
+
+				{issue.status === "closed" && (
+					<Alert>
+						<AlertDescription className="flex flex-wrap items-center gap-2">
+							<span>{m.issue_closed_hint()}</span>
+							{canWrite && (
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => commit({ status: "open" }, "immediate")}
+								>
+									{m.issue_reopen()}
+								</Button>
+							)}
+						</AlertDescription>
+					</Alert>
+				)}
 
 				{!canWrite && (
 					<Alert>
@@ -655,17 +729,87 @@ export function IssueDetailView({
 							</Empty>
 						)}
 
-						{fallbackQuestion && (
-							<AgentQuestionCard
+						{(pendingQuestions.length > 0 || fallbackQuestions.length > 0) && (
+							<section
 								id="issue-question"
-								question={fallbackQuestion.question}
-								suggestions={fallbackQuestion.suggestions}
-								status="waiting"
-								answering={answering}
-								canWrite={canWrite}
-								onAnswer={(text) => void answerQuestion(text)}
-							/>
+								tabIndex={-1}
+								aria-label={m.comment_questions()}
+								className="flex scroll-mt-24 flex-col gap-3 outline-none"
+							>
+								<h2 className="text-sm font-medium text-muted-foreground">
+									{m.comment_questions()}
+								</h2>
+								{pendingQuestions.map((question) => (
+									<div
+										key={question.id}
+										id={issueHash(
+											"question",
+											question.publicMessageId ?? question.id,
+										)}
+										tabIndex={-1}
+										className="scroll-mt-24 outline-none"
+									>
+										<AgentQuestionCard
+											author={memberName(members, "agent", question.agentId)}
+											question={question.question}
+											suggestions={question.suggestions}
+											status="waiting"
+											answering={answering}
+											canWrite={canWrite}
+											onAnswer={(text) =>
+												void answerQuestion(text, {
+													questionId: question.id,
+												})
+											}
+										/>
+									</div>
+								))}
+								{fallbackQuestions.map((execution) => (
+									<div
+										key={execution.conversationId}
+										id={issueHash(
+											"question",
+											execution.question?.messageId ?? execution.conversationId,
+										)}
+										tabIndex={-1}
+										className="scroll-mt-24 outline-none"
+									>
+										<AgentQuestionCard
+											author={memberName(members, "agent", execution.agentId)}
+											question={execution.question?.question ?? ""}
+											suggestions={execution.question?.suggestions ?? []}
+											status="waiting"
+											answering={answering}
+											canWrite={canWrite}
+											onAnswer={(text) =>
+												void answerQuestion(text, {
+													agentId: execution.agentId,
+												})
+											}
+										/>
+									</div>
+								))}
+							</section>
 						)}
+
+						{takeOverError && (
+							<Alert variant="destructive">
+								<AlertDescription>{takeOverError}</AlertDescription>
+							</Alert>
+						)}
+						<DeliverableList
+							workspaceId={workspace.id}
+							issueId={issue.id}
+							conversationId={comments.conversationId}
+							deliverables={comments.deliverables}
+							members={members}
+							canWrite={canWrite}
+							canTrigger={canTrigger}
+							onContinue={() => setHandoffOpen(true)}
+							onTakeOver={(deliverable) =>
+								void takeOver(deliverable.conversationId)
+							}
+						/>
 
 						<IssueTimeline
 							key={issue.id}
@@ -676,7 +820,14 @@ export function IssueDetailView({
 							members={members}
 							canWrite={canWrite}
 							answerError={answerError}
-							onAnswer={(text) => void answerQuestion(text)}
+							onAnswer={(text, comment) =>
+								void answerQuestion(text, { comment })
+							}
+							onTakeOverExecution={
+								canTrigger
+									? (conversationId) => void takeOver(conversationId)
+									: undefined
+							}
 							answering={answering}
 						/>
 					</main>
@@ -684,22 +835,27 @@ export function IssueDetailView({
 					<IssueProperties
 						detail={detail}
 						members={members}
-						agent={comments.agent}
 						canWrite={canWrite}
 						draft={draft}
 						onChange={(patch) => commit(patch, "immediate")}
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
-						agentStatus={agentStatus}
-						agentBusy={agentBusy}
-						agentError={agentError}
 						peopleBusy={peopleBusy}
 						peopleError={peopleError}
 						onAddParticipant={(member) => void addParticipant(member)}
 						onRemoveParticipant={(person) => void removeParticipant(person)}
-						onAssignAgent={(agentId, wake) => void assignAgent(agentId, wake)}
+						onHandOff={() => setHandoffOpen(true)}
 					/>
 				</div>
 			</article>
+			{canTrigger && (
+				<HandoffDialog
+					open={handoffOpen}
+					onOpenChange={setHandoffOpen}
+					workspaceId={workspace.id}
+					issueId={issue.id}
+					onDone={() => void router.invalidate()}
+				/>
+			)}
 		</div>
 	);
 }

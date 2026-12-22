@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { FileIcon, FolderIcon } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { BotIcon, FileIcon, FolderIcon } from "lucide-react";
 import { Fragment, useState } from "react";
+import { HandoffDialog } from "#/components/IssueForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
 	Breadcrumb,
@@ -78,9 +80,18 @@ function crumbs(path: string) {
  * The Workspace's persistent Sandbox files, read-only: directory navigation and a text preview. Opening the tab
  * only reads; without a Sandbox started it shows the not-started empty state and creates nothing.
  */
-export function WorkspaceFiles({ workspaceId }: { workspaceId: string }) {
+export function WorkspaceFiles({
+	workspaceId,
+	canHandOff = false,
+}: {
+	workspaceId: string;
+	/** Whether the User may hand this Workspace's Sandbox files to Agents. */
+	canHandOff?: boolean;
+}) {
 	const [path, setPath] = useState(ROOT);
 	const [selected, setSelected] = useState<string>();
+	const [handoffOpen, setHandoffOpen] = useState(false);
+	const navigate = useNavigate();
 
 	const list = useQuery<DirectoryView>({
 		queryKey: ["workspace-files", workspaceId, path],
@@ -276,7 +287,18 @@ export function WorkspaceFiles({ workspaceId }: { workspaceId: string }) {
 								<div className="flex min-w-0 flex-col gap-3">
 									<div className="flex min-w-0 items-center gap-2 text-sm font-medium">
 										<FileIcon className="size-4 shrink-0" />
-										<span className="truncate">{selected}</span>
+										<span className="min-w-0 flex-1 truncate">{selected}</span>
+										{canHandOff && selected && (
+											<Button
+												type="button"
+												size="sm"
+												variant="outline"
+												onClick={() => setHandoffOpen(true)}
+											>
+												<BotIcon data-icon="inline-start" />
+												{m.handoff_action()}
+											</Button>
+										)}
 									</div>
 									{preview.data.truncated && (
 										<Alert>
@@ -296,6 +318,19 @@ export function WorkspaceFiles({ workspaceId }: { workspaceId: string }) {
 					</div>
 				</div>
 			)}
+			<HandoffDialog
+				open={handoffOpen}
+				onOpenChange={setHandoffOpen}
+				workspaceId={workspaceId}
+				material={{ sandboxPaths: selected ? [selected] : [] }}
+				onDone={({ issueId, workspaceId }) => {
+					void navigate({
+						to: "/workspaces/$workspaceId/issues/$issueId",
+						params: { workspaceId, issueId },
+						search: true,
+					});
+				}}
+			/>
 		</section>
 	);
 }

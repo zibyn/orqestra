@@ -8,12 +8,7 @@ import * as schema from "@orqestra/db/schema";
 import { IMAGE_EXTENSIONS } from "@orqestra/db/schema";
 import { memoryStore, type ObjectStore } from "@orqestra/db/store";
 import { memoryOrrery } from "@orqestra/integrations/testing";
-import {
-	addAgentMember,
-	addUserMember,
-	createIssue,
-	createWorkspace,
-} from "@orqestra/workspaces";
+import { addUserMember, createWorkspace } from "@orqestra/workspaces";
 import { eq, sql } from "drizzle-orm";
 import { createApp } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
@@ -428,17 +423,16 @@ describe.skipIf(skip)("the Library's api", () => {
 
 	it("refuses a message whose Attachment crosses the Workspace boundary with 422", async () => {
 		const workspaceId = await createWorkspace("u1", { name: "Paper" });
-		await addAgentMember("u1", workspaceId, { agentId: "a", role: "editor" });
-		const issue = await createIssue("user", "u1", workspaceId, {
-			title: "Files",
-		});
-		const { conversationId } = await conversations.setIssueAgent(
-			"user",
-			"u1",
-			workspaceId,
-			issue.id,
-			{ agentId: "a" },
-		);
+		const [root] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "u1",
+				actorId: "u1",
+				workspaceId,
+				purpose: "conversation",
+			})
+			.returning({ id: schema.conversation.id });
+		const conversationId = root.id;
 		const personal = await makeFile({ name: "personal.txt" });
 		await db.insert(schema.attachment).values({
 			conversationId,

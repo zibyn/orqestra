@@ -2,12 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
 	type Comment,
 	commentActivity,
-	commentStatus,
 	groupComments,
-	latestQuestionId,
+	hasStoppableExecutions,
 	mentionTargets,
-	questionAnswerMentions,
-	questionState,
+	questionAnswer,
+	questionStates,
 	replyTarget,
 } from "./comments";
 
@@ -25,6 +24,8 @@ const comment = (
 	mentions: [],
 	attachments: [],
 	replyToId,
+	sourceConversationId: null,
+	sourceMessageId: null,
 	createdAt: new Date(2026, 0, id),
 });
 
@@ -56,16 +57,21 @@ describe("replyTarget", () => {
 	});
 });
 
-describe("commentStatus", () => {
-	it("reports the Agent working, waiting, or idle", () => {
-		expect(commentStatus({ status: "running", awaitingReply: false })).toBe(
-			"working",
-		);
-		expect(commentStatus({ status: "idle", awaitingReply: true })).toBe(
-			"waiting",
-		);
-		expect(commentStatus({ status: "idle", awaitingReply: false })).toBe(
-			"idle",
+describe("hasStoppableExecutions", () => {
+	const execution = (
+		status: "idle" | "running" | "failed",
+		awaitingReply = false,
+		stopped = false,
+	) => ({ status, awaitingReply, stopped });
+
+	it("offers Stop all only for running, waiting or failed executions", () => {
+		expect(hasStoppableExecutions([])).toBe(false);
+		expect(hasStoppableExecutions([execution("idle")])).toBe(false);
+		expect(hasStoppableExecutions([execution("running")])).toBe(true);
+		expect(hasStoppableExecutions([execution("failed")])).toBe(true);
+		expect(hasStoppableExecutions([execution("idle", true)])).toBe(true);
+		expect(hasStoppableExecutions([execution("running", false, true)])).toBe(
+			false,
 		);
 	});
 });
@@ -118,50 +124,6 @@ describe("commentActivity", () => {
 	});
 });
 
-describe("questionState", () => {
-	const asked = (id: number, question: string): Comment => ({
-		...comment(id),
-		authorKind: "agent",
-		authorId: "plain",
-		message: {
-			role: "assistant",
-			content: [
-				{
-					type: "toolCall",
-					name: "ask_user",
-					arguments: { question },
-				},
-			],
-		},
-	});
-
-	it("waits only for the latest Question while the Agent awaits a reply", () => {
-		const older = asked(1, "Older?");
-		const latest = asked(3, "Latest?");
-		const plain = comment(4);
-		expect(latestQuestionId([plain, latest, comment(2), older])).toBe(3);
-		expect(latestQuestionId([comment(1)])).toBeNull();
-		expect(questionState(latest, 3, true)).toBe("waiting");
-		expect(questionState(latest, 3, false)).toBe("answered");
-		expect(questionState(older, 3, true)).toBe("answered");
-		expect(questionState(plain, 3, true)).toBeNull();
-		expect(questionState(comment(5), 5, true)).toBeNull();
-	});
-});
-
-describe("questionAnswerMentions", () => {
-	it("mentions the Issue's Agent so answering its Question wakes it", () => {
-		expect(questionAnswerMentions("plain")).toEqual([
-			{ actorKind: "agent", actorId: "plain" },
-		]);
-	});
-
-	it("carries no mention when the Issue has no Agent", () => {
-		expect(questionAnswerMentions(null)).toEqual([]);
-		expect(questionAnswerMentions(undefined)).toEqual([]);
-	});
-});
-
 describe("mentionTargets", () => {
 	it("finds the Members a comment names", () => {
 		const members = [
@@ -188,5 +150,116 @@ describe("mentionTargets", () => {
 			{ actorKind: "user", actorId: "ada" },
 			{ actorKind: "agent", actorId: "plain" },
 		]);
+	});
+});
+
+describe("multi-executor question targeting", () => {
+	const asked = (
+		id: number,
+		agent: string,
+		conversation: string,
+		sourceMessageId: number,
+		question: string,
+	): Comment => ({
+		...comment(id),
+		authorKind: "agent",
+		authorId: agent,
+		sourceConversationId: conversation,
+		sourceMessageId,
+		message: {
+			role: "assistant",
+			content: [
+				{
+					type: "toolCall",
+					name: "ask_user",
+					arguments: { question },
+				},
+			],
+		},
+	});
+
+	it("maps each Agent's Question by its execution conversation and source message id", () => {
+		const a = asked(1, "plain", "conv-a", 41, "A?");
+		const b = asked(2, "other", "conv-b", 42, "B?");
+		const executions = [
+			{
+				agentId: "plain",
+				conversationId: "conv-a",
+				status: "idle" as const,
+				awaitingReply: true,
+				question: { question: "A?", suggestions: [] },
+				failure: null,
+			},
+			{
+				agentId: "other",
+				conversationId: "conv-b",
+				status: "idle" as const,
+				awaitingReply: true,
+				question: { question: "B?", suggestions: [] },
+				failure: null,
+			},
+		];
+		const states = questionStates([a, b], executions, []);
+		expect(states.get(1)).toBe("waiting");
+		expect(states.get(2)).toBe("waiting");
+		// only the latest question of one execution answers older ones
+		const newerA = asked(3, "plain", "conv-a", 43, "A again?");
+		const next = questionStates([a, b, newerA], executions, []);
+		expect(next.get(1)).toBe("answered");
+		expect(next.get(3)).toBe("waiting");
+		expect(next.get(2)).toBe("waiting");
+	});
+
+	it("answers one Agent's Question by its comment id and author, never the other", () => {
+		const a = asked(1, "plain", "conv-a", 41, "A?");
+		const b = asked(2, "other", "conv-b", 42, "B?");
+		expect(questionAnswer(b)).toEqual({
+			replyToId: 2,
+			mentions: [{ actorKind: "agent", actorId: "other" }],
+		});
+		expect(questionAnswer(a)).toEqual({
+			replyToId: 1,
+			mentions: [{ actorKind: "agent", actorId: "plain" }],
+		});
+	});
+
+	it("uses each recorded Question's own state when the server returns question records", () => {
+		const a = asked(1, "plain", "conv-a", 41, "A?");
+		const b = asked(2, "other", "conv-b", 42, "B?");
+		const questions = [
+			{
+				id: "qa",
+				issueId: "i",
+				agentId: "plain",
+				conversationId: "conv-a",
+				sourceMessageId: 41,
+				publicMessageId: 1,
+				question: "A?",
+				suggestions: [],
+				status: "pending" as const,
+				answerCommentId: null,
+				answeredAt: null,
+				withdrawnAt: null,
+				createdAt: new Date(),
+			},
+			{
+				id: "qb",
+				issueId: "i",
+				agentId: "other",
+				conversationId: "conv-b",
+				sourceMessageId: 42,
+				publicMessageId: 2,
+				question: "B?",
+				suggestions: [],
+				status: "answered" as const,
+				answerCommentId: 9,
+				answeredAt: new Date(),
+				withdrawnAt: null,
+				createdAt: new Date(),
+			},
+		];
+		const states = questionStates([a, b], [], questions);
+		expect(states.get(1)).toBe("waiting");
+		expect(states.get(2)).toBe("answered");
 	});
 });

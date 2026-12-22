@@ -312,11 +312,15 @@ describe.skipIf(!url)("workspace rename migration (0071 to 0072)", () => {
 			`select kind, subject_kind from workspace_event where workspace_id = $1`,
 			[workspaceId],
 		);
-		expect(event.rows).toEqual([
+		expect(event.rows.filter((row) => row.kind === "issue_created")).toEqual([
 			{
 				kind: "issue_created",
 				subject_kind: "issue",
 			},
 		]);
+		// 0081 preserves each Issue's original Status value in new history rows
+		expect(
+			event.rows.filter((row) => row.kind === "status_changed"),
+		).toHaveLength(2);
 	});
 });

@@ -1,5 +1,5 @@
+import type { IssueStatus } from "@orqestra/conversations/shared";
 import { BotIcon, PlusIcon, XIcon } from "lucide-react";
-import { useState } from "react";
 import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { Links } from "#/components/Links";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -7,12 +7,10 @@ import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import {
 	DropdownMenu,
-	DropdownMenuCheckboxItem,
 	DropdownMenuContent,
 	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuLabel,
-	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
@@ -33,21 +31,17 @@ import {
 } from "#/components/ui/select";
 import { Separator } from "#/components/ui/separator";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import { agentStatus } from "#/lib/agents";
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
-	type IssueAgentStatus,
 	type IssueDetail,
-	type IssueStatus,
 	issueStatuses,
-	memberLabel,
 	statusLabels,
 	type WorkspaceMember,
 } from "#/lib/issues";
 import { memberName, threadTime } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-type AgentSummary = { id: string; name: string } | null;
 
 export type Person = {
 	key: string;
@@ -58,32 +52,27 @@ export type Person = {
 	replies: boolean;
 };
 
-/** The Issue's Participants, with each Agent Participant's Sponsor and reply marker. */
-function people(
-	detail: IssueDetail,
-	members: WorkspaceMember[],
-	agent: AgentSummary,
-): Person[] {
+/** The Issue's Participants, with each Agent Participant's Sponsor and running marker. */
+function people(detail: IssueDetail, members: WorkspaceMember[]): Person[] {
 	const sponsorOf = (agentId: string): string | null => {
 		const agentMember = members.find(
 			(member) => member.actorKind === "agent" && member.actorId === agentId,
 		);
 		if (!agentMember?.sponsorUserId) return null;
-		return memberName(members, "user", agentMember.sponsorUserId) || null;
+		return memberName(members, "user", agentMember.sponsorUserId);
 	};
 	return detail.participants.map((participant) => ({
 		key: `${participant.actorKind}:${participant.actorId}`,
 		actorKind: participant.actorKind,
 		actorId: participant.actorId,
-		name:
-			memberName(members, participant.actorKind, participant.actorId) ||
-			participant.name ||
-			participant.email ||
-			participant.actorId,
+		name: memberName(members, participant.actorKind, participant.actorId),
 		sponsor:
 			participant.actorKind === "agent" ? sponsorOf(participant.actorId) : null,
 		replies:
-			participant.actorKind === "agent" && agent?.id === participant.actorId,
+			participant.actorKind === "agent" &&
+			detail.executions.some(
+				(execution) => execution.agentId === participant.actorId,
+			),
 	}));
 }
 
@@ -91,74 +80,64 @@ function people(
 export function IssueProperties({
 	detail,
 	members,
-	agent,
 	canWrite,
 	draft,
 	onChange,
 	fieldError,
-	agentStatus,
-	agentBusy,
-	agentError,
 	peopleBusy,
 	peopleError,
 	onAddParticipant,
 	onRemoveParticipant,
-	onAssignAgent,
+	onHandOff,
 }: {
 	detail: IssueDetail;
 	members: WorkspaceMember[];
-	agent: AgentSummary;
 	canWrite: boolean;
 	draft: IssueDraft;
 	onChange: (patch: Partial<IssueDraft>) => void;
 	fieldError: string;
-	agentStatus: IssueAgentStatus;
-	agentBusy: boolean;
-	agentError: string;
 	peopleBusy: boolean;
 	peopleError: string;
 	onAddParticipant: (member: WorkspaceMember) => void;
 	onRemoveParticipant: (person: Person) => void;
-	onAssignAgent: (agentId: string, wake: boolean) => void;
+	onHandOff: () => void;
 }) {
 	const locale = getLocale();
 	const timeZone = useTimeZone();
 	const issue = detail.issue;
-	const persons = people(detail, members, agent);
+	const persons = people(detail, members);
 	const personKeys = new Set(persons.map((person) => person.key));
 	const addable = members.filter(
 		(member) => !personKeys.has(`${member.actorKind}:${member.actorId}`),
 	);
 	const agentMembers = members.filter((member) => member.actorKind === "agent");
-	const assignedAgentId = detail.agentSummary?.agentId ?? agent?.id ?? null;
-	const assignedAgentMember = assignedAgentId
-		? (agentMembers.find((member) => member.actorId === assignedAgentId) ??
-			null)
-		: null;
-	const assignedAgentName = assignedAgentId
-		? (assignedAgentMember?.name ??
-			(agent?.id === assignedAgentId ? agent.name : null) ??
-			assignedAgentMember?.email ??
-			assignedAgentId)
-		: null;
-	const sponsorMember = assignedAgentMember?.sponsorUserId
-		? (members.find(
-				(member) =>
-					member.actorKind === "user" &&
-					member.actorId === assignedAgentMember.sponsorUserId,
-			) ?? null)
-		: null;
-	const agentSponsor = sponsorMember?.name ?? sponsorMember?.email ?? null;
-	const agentFailure =
-		agentStatus === "failed" && detail.agentSummary?.failure
-			? detail.agentSummary.failure === "spending_limit"
-				? m.run_failed_spending_limit()
-				: m.run_failed()
-			: "";
-	const [wake, setWake] = useState(false);
-	const createdBy =
-		memberName(members, issue.createdByKind, issue.createdById) ||
-		m.issue_unknown();
+	const executionRows = detail.executions.map((execution) => {
+		const member =
+			agentMembers.find((item) => item.actorId === execution.agentId) ?? null;
+		const sponsorMember = member?.sponsorUserId
+			? (members.find(
+					(item) =>
+						item.actorKind === "user" && item.actorId === member.sponsorUserId,
+				) ?? null)
+			: null;
+		const name = memberName(members, "agent", execution.agentId);
+		return {
+			execution,
+			name,
+			sponsor: sponsorMember
+				? memberName(members, sponsorMember.actorKind, sponsorMember.actorId)
+				: null,
+			stopped: execution.stopped,
+			status: agentStatus(execution),
+			failure:
+				execution.status === "failed" && execution.failure
+					? execution.failure === "spending_limit"
+						? m.run_failed_spending_limit()
+						: m.run_failed()
+					: "",
+		};
+	});
+	const createdBy = memberName(members, issue.createdByKind, issue.createdById);
 	return (
 		<aside
 			aria-labelledby="issue-properties-heading"
@@ -212,76 +191,56 @@ export function IssueProperties({
 						{m.issue_agent()}
 					</FieldLabel>
 					<div className="flex min-w-0 flex-1 flex-col gap-1.5">
-						{assignedAgentId ? (
-							<div className="flex flex-wrap items-center gap-1.5">
-								<span className="min-w-0 truncate text-sm">
-									{assignedAgentName}
-								</span>
-								<AgentStatusBadge
-									status={agentStatus}
-									title={m.issue_agent_status_title()}
-								/>
-								{agentSponsor && (
-									<span className="text-xs text-muted-foreground">
-										{m.issue_agent_sponsor({ name: agentSponsor })}
-									</span>
-								)}
-							</div>
-						) : (
+						{executionRows.length === 0 ? (
 							<span className="text-sm text-muted-foreground">
 								{m.issue_agent_none()}
 							</span>
+						) : (
+							<ul className="flex flex-col gap-1.5">
+								{executionRows.map((row) => (
+									<li
+										key={row.execution.conversationId}
+										className="flex flex-wrap items-center gap-1.5"
+									>
+										<span className="min-w-0 truncate text-sm">{row.name}</span>
+										{row.stopped ? (
+											<span className="text-xs text-muted-foreground">
+												{m.comment_executions_stopped({ name: row.name })}
+											</span>
+										) : (
+											<AgentStatusBadge
+												status={row.status}
+												title={m.issue_agent_status_title()}
+											/>
+										)}
+										{row.sponsor && (
+											<span className="text-xs text-muted-foreground">
+												{m.issue_agent_sponsor({ name: row.sponsor })}
+											</span>
+										)}
+										{row.failure && (
+											<span className="text-xs text-destructive">
+												{row.failure}
+											</span>
+										)}
+									</li>
+								))}
+							</ul>
 						)}
-						{agentFailure && (
-							<span className="text-xs text-destructive">{agentFailure}</span>
-						)}
-						{canWrite && agentMembers.length > 0 && (
-							<DropdownMenu>
-								<DropdownMenuTrigger
-									render={
-										<Button
-											type="button"
-											variant="outline"
-											size="sm"
-											className="w-fit"
-											disabled={agentBusy}
-										/>
-									}
+						{canWrite &&
+							detail.issue.status === "open" &&
+							agentMembers.length > 0 && (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									className="w-fit"
+									onClick={onHandOff}
 								>
 									<BotIcon data-icon="inline-start" />
-									{assignedAgentId ? m.issue_agent_change() : m.issue_assign()}
-								</DropdownMenuTrigger>
-								<DropdownMenuContent align="start">
-									<DropdownMenuGroup>
-										<DropdownMenuCheckboxItem
-											checked={wake}
-											onCheckedChange={(checked) => setWake(checked === true)}
-										>
-											{m.issue_assign_wake()}
-										</DropdownMenuCheckboxItem>
-									</DropdownMenuGroup>
-									<DropdownMenuSeparator />
-									<DropdownMenuGroup>
-										<DropdownMenuLabel>
-											{m.issue_assign_agent()}
-										</DropdownMenuLabel>
-										{agentMembers.map((member) => (
-											<DropdownMenuItem
-												key={member.actorId}
-												onClick={() => onAssignAgent(member.actorId, wake)}
-											>
-												{memberLabel(member)}
-											</DropdownMenuItem>
-										))}
-									</DropdownMenuGroup>
-								</DropdownMenuContent>
-							</DropdownMenu>
-						)}
-						{agentError && (
-							<p className="text-xs text-destructive" role="alert">
-								{agentError}
-							</p>
-						)}
+									{m.handoff_action()}
+								</Button>
+							)}
 					</div>
 				</Field>
 			</FieldGroup>
@@ -324,7 +283,7 @@ export function IssueProperties({
 												onClick={() => onAddParticipant(member)}
 											>
 												{member.actorKind === "agent" && <BotIcon />}
-												{memberLabel(member)}
+												{memberName(members, member.actorKind, member.actorId)}
 											</DropdownMenuItem>
 										))}
 										{addable.length === 0 && (

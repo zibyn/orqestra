@@ -1,5 +1,7 @@
 /** The shapes and pure logic of an Issue's comment feed: the api's comments page, reply nesting and run status. */
 
+import type { api } from "#/lib/api";
+import type { IssueExecutionSummary } from "#/lib/issues";
 import {
 	type ActorRef,
 	memberName,
@@ -7,37 +9,26 @@ import {
 	type WorkspaceMember,
 } from "#/lib/threads";
 
-export type CommentAttachment = { name: string; path: string };
+type IssueRoute = ReturnType<
+	ReturnType<ReturnType<typeof api>["api"]["workspaces"]>["issues"]
+>;
+
+/** `GET /workspaces/:id/issues/:issueId/comments`: the Issue's shared Conversation, each execution summary and comments. */
+export type CommentPage = NonNullable<
+	Awaited<ReturnType<IssueRoute["comments"]["get"]>>["data"]
+>;
+
+/** One human-facing Question as the api returns it, with its exact id and state. */
+export type IssueQuestion = CommentPage["questions"][number];
+
+/** One explicit deliverable as the api returns it: its public comment, files, links and review state. */
+export type IssueDeliverable = CommentPage["deliverables"][number];
 
 /** One comment as the api returns it, with the pi message's text and Attachments flattened. */
-export type Comment = {
-	id: number;
-	authorKind: ActorRef["actorKind"] | null;
-	authorId: string | null;
-	text: string;
-	/** The raw pi message, so the feed can render an Agent reply's content and tool calls. */
-	message: unknown;
-	mentions: ActorRef[];
-	attachments: CommentAttachment[];
-	replyToId: number | null;
-	createdAt: Date | string;
-};
-
-/** `GET /workspaces/:id/issues/:issueId/comments`: the Issue's hidden Conversation, its Agent and a page of comments. */
-export type CommentPage = {
-	conversationId: string | null;
-	agent: { id: string; name: string } | null;
-	status: string;
-	awaitingReply: boolean;
-	comments: Comment[];
-	next?: string;
-};
+export type Comment = CommentPage["comments"][number];
 
 /** A top-level comment and the replies shown under it, oldest first. */
 export type CommentThread = { comment: Comment; replies: Comment[] };
-
-/** What the Agent is doing, as the feed's status line says it. */
-export type CommentStatus = "working" | "waiting" | "idle";
 
 /**
  * The comments grouped for display: top-level comments stay in the api's newest-first order, each followed by its
@@ -66,33 +57,98 @@ export function groupComments(comments: Comment[]): CommentThread[] {
 export const replyTarget = (comment: Comment) =>
 	comment.replyToId ?? comment.id;
 
-/** The Agent's state, from the comments page. */
-export function commentStatus(
-	page: Pick<CommentPage, "status" | "awaitingReply">,
-): CommentStatus {
-	if (page.status === "running") return "working";
-	if (page.awaitingReply) return "waiting";
-	return "idle";
+/** Whether an Issue has any execution running, waiting or failed that Stop all should stop. */
+export function hasStoppableExecutions(
+	executions: Pick<
+		IssueExecutionSummary,
+		"status" | "awaitingReply" | "stopped"
+	>[],
+): boolean {
+	return executions.some(
+		(execution) =>
+			!execution.stopped &&
+			(execution.status !== "idle" || execution.awaitingReply),
+	);
 }
 
-/** The id of the newest loaded Agent comment that asked a Question, if any. */
-export function latestQuestionId(comments: Comment[]): number | null {
-	let latest: number | null = null;
+/**
+ * Each Agent Question's state in a multi-executor feed: keyed by its own execution conversation (or Agent), so one
+ * Agent's newer Question or awaiting state never answers another's. Recorded Questions use their own status.
+ */
+export function questionStates(
+	comments: Comment[],
+	executions: Pick<
+		IssueExecutionSummary,
+		"agentId" | "conversationId" | "awaitingReply"
+	>[],
+	questions: IssueQuestion[],
+): Map<number, "waiting" | "answered" | "withdrawn"> {
+	const recorded = new Map<string, IssueQuestion>();
+	for (const question of questions) {
+		recorded.set(question.id, question);
+		if (question.publicMessageId !== null)
+			recorded.set(String(question.publicMessageId), question);
+	}
+	const ownerOf = (comment: Comment) => {
+		if (comment.sourceConversationId)
+			return `conversation:${comment.sourceConversationId}`;
+		if (comment.authorKind === "agent" && comment.authorId)
+			return `agent:${comment.authorId}`;
+		return "unknown";
+	};
+	const latest = new Map<string, number>();
 	for (const comment of comments) {
 		if (!commentActivity(comment).question) continue;
-		if (latest === null || comment.id > latest) latest = comment.id;
+		const key = ownerOf(comment);
+		const current = latest.get(key);
+		if (current === undefined || comment.id > current)
+			latest.set(key, comment.id);
 	}
-	return latest;
+	const states = new Map<number, "waiting" | "answered" | "withdrawn">();
+	for (const comment of comments) {
+		if (!commentActivity(comment).question) continue;
+		const question =
+			(comment.questionId ? recorded.get(comment.questionId) : undefined) ??
+			recorded.get(String(comment.id));
+		if (question) {
+			states.set(
+				comment.id,
+				question.status === "pending"
+					? "waiting"
+					: question.status === "withdrawn"
+						? "withdrawn"
+						: "answered",
+			);
+			continue;
+		}
+		const execution =
+			executions.find(
+				(row) =>
+					row.conversationId === comment.sourceConversationId ||
+					(!comment.sourceConversationId && row.agentId === comment.authorId),
+			) ?? null;
+		states.set(
+			comment.id,
+			comment.id === latest.get(ownerOf(comment)) && execution?.awaitingReply
+				? "waiting"
+				: "answered",
+		);
+	}
+	return states;
 }
 
-/** A Question comment's state: waiting while the Agent awaits a reply to the latest one, else answered. */
-export function questionState(
-	comment: Comment,
-	latestId: number | null,
-	awaitingReply: boolean,
-): "waiting" | "answered" | null {
-	if (!commentActivity(comment).question) return null;
-	return comment.id === latestId && awaitingReply ? "waiting" : "answered";
+/** The reply and explicit mention that answer one Agent's Question by source id. */
+export function questionAnswer(comment: Comment): {
+	replyToId: number;
+	mentions: ActorRef[];
+} {
+	return {
+		replyToId: replyTarget(comment),
+		mentions:
+			comment.authorKind === "agent" && comment.authorId
+				? [{ actorKind: "agent", actorId: comment.authorId }]
+				: [],
+	};
 }
 
 /**
@@ -143,13 +199,6 @@ export function commentActivity(comment: Comment): {
 /** The Actors a comment's text names, for the composer's mention list. */
 export const mentionTargets = (text: string, members: WorkspaceMember[]) =>
 	parseMentions(text, members);
-
-/** The mention an answer to a Question carries, so posting it wakes the Issue's Agent. */
-export function questionAnswerMentions(
-	agentId: string | null | undefined,
-): ActorRef[] {
-	return agentId ? [{ actorKind: "agent", actorId: agentId }] : [];
-}
 
 /** A comment author's display name. */
 export const commentAuthor = (comment: Comment, members: WorkspaceMember[]) =>

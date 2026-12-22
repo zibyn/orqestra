@@ -17,6 +17,7 @@ import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
 import * as schema from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
+import { eq } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
 import { seedGeneralAgent } from "./test-agent.ts";
@@ -106,6 +107,15 @@ function app(user: User | null) {
 	};
 }
 
+async function waitFor<T>(read: () => Promise<T>, ok: (value: T) => boolean) {
+	for (let i = 0; i < 100; i++) {
+		const value = await read();
+		if (ok(value)) return value;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+	throw new Error("timed out");
+}
+
 /** A Workspace with `ada` as Owner and `faux` as an Agent Member. */
 async function workspace(call: ReturnType<typeof app>, name = "Paper") {
 	const workspaceId = (await call("POST", "/api/workspaces", { name })).body
@@ -118,7 +128,7 @@ async function workspace(call: ReturnType<typeof app>, name = "Paper") {
 	return workspaceId;
 }
 
-/** An Issue with its hidden comment Conversation assigned to `agentId`. */
+/** An Issue with its execution Conversation assigned to `agentId`. */
 async function issueConversation(
 	call: ReturnType<typeof app>,
 	workspaceId: string,
@@ -130,17 +140,27 @@ async function issueConversation(
 			title,
 		})
 	).body.issue as { id: string; number: number; title: string };
-	const assigned = await call(
-		"POST",
-		`/api/workspaces/${workspaceId}/issues/${issue.id}/assign`,
-		{ agentId },
+	const handed = await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+		submissionId: `agent-run-${crypto.randomUUID()}`,
+		issueId: issue.id,
+		instruction: "work",
+		agentIds: [agentId],
+	});
+	expect(handed.status).toBe(200);
+	const conversationId = handed.body.executions[0].conversationId as string;
+	const [owner] = await db
+		.select({ userId: schema.conversation.userId })
+		.from(schema.conversation)
+		.where(eq(schema.conversation.id, conversationId));
+	await waitFor(
+		() => conversations.get(owner.userId, conversationId),
+		(view) => view?.status === "idle" && !!view.messages.length,
 	);
-	expect(assigned.status).toBe(200);
-	const comments = await call(
-		"GET",
-		`/api/workspaces/${workspaceId}/issues/${issue.id}/comments`,
-	);
-	return { issue, conversationId: comments.body.conversationId as string };
+	return {
+		issue,
+		conversationId,
+		commentConversationId: handed.body.commentConversationId as string,
+	};
 }
 
 describe.skipIf(!url)("Agent runs through the api", () => {
@@ -522,6 +542,17 @@ describe.skipIf(!url)("Agent runs through the api", () => {
 			[byAda]: false,
 			[byEd]: true,
 		});
+
+		// every canStop=true Member may actually Stop: the Owner may stop another Sponsor's execution
+		expect(
+			(await callAda("POST", `/api/conversations/${byEd}/stop`)).status,
+		).toBe(200);
+		expect(
+			(await app(ed)("POST", `/api/conversations/${byAda}/stop`)).status,
+		).toBe(404);
+		expect(
+			(await callAda("POST", `/api/conversations/${byAda}/stop`)).status,
+		).toBe(200);
 
 		const archived = await callAda(
 			"POST",

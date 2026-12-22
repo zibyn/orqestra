@@ -27,7 +27,16 @@ import {
 } from "drizzle-orm";
 import type { Tx } from "./issue-refs.ts";
 
-export type { IssueStatus } from "@orqestra/db/schema";
+export type { ConversationPurpose, WorkKindFilter } from "@orqestra/db/schema";
+export {
+	ATTENTION_REASONS,
+	CONVERSATION_PURPOSES,
+	ISSUE_STATUSES,
+	MAX_AGENT_DELIVERIES,
+	WORK_CATEGORIES,
+	WORK_KIND_FILTERS,
+	WORK_KINDS,
+} from "@orqestra/db/schema";
 export type {
 	UpdateWorkspaceAgentConfigInput,
 	WorkspaceAgentConfig,
@@ -39,8 +48,16 @@ export {
 } from "./agent-config.ts";
 export type { WorkspaceAgentMember } from "./agent-members.ts";
 export { listAgentMembers } from "./agent-members.ts";
+export type {
+	ListWorkQuery,
+	WorkCategory,
+	WorkItem,
+	WorkKind,
+	WorkPage,
+} from "./attention.ts";
 export {
 	listAttention,
+	listWork,
 	markAllAttentionRead,
 	markAttentionRead,
 	recordAgentAttention,
@@ -52,16 +69,31 @@ export {
 export { listActivity, recordEvent } from "./events.ts";
 export type {
 	IssueAgentQuestion,
-	IssueAgentSummary,
+	IssueDeliverableSummary,
+	IssueExecutionQuestion,
+	IssueExecutionRoot,
+	IssueExecutionSummary,
+	IssueQuestionSummary,
 } from "./issues.ts";
 export {
 	addParticipant,
+	addParticipantIn,
 	changeStatus,
 	createIssue,
+	createIssueIn,
 	deleteIssue,
 	getIssue,
+	issueClosedError,
+	issueDeliverablesOf,
+	issueExecutionQuestion,
+	issueExecutionSummary,
+	issueQuestionsOf,
+	lastAskedQuestion,
 	listIssues,
+	lockIssue,
 	removeParticipant,
+	requireIssueDeletion,
+	requireOpenIssue,
 	updateIssue,
 } from "./issues.ts";
 export {
@@ -271,14 +303,14 @@ export async function listWorkspaces(userId: string) {
 					select count(*) from workspace_member pm
 					where pm.workspace_id = ${workspace.id} and pm.actor_kind = 'agent'
 				)::int`,
-				/** Every Issue, done and canceled included. */
+				/** Every Issue, closed included. */
 				issueCount: sql<number>`(
 					select count(*) from issue i where i.workspace_id = ${workspace.id}
 				)::int`,
-				/** Issues whose fixed Status is todo or doing. */
+				/** Issues that are open. */
 				openIssueCount: sql<number>`(
 					select count(*) from issue i
-					where i.workspace_id = ${workspace.id} and i.status in ('todo', 'doing')
+					where i.workspace_id = ${workspace.id} and i.status = 'open'
 				)::int`,
 			})
 			.from(workspace)
@@ -308,7 +340,7 @@ type AdminWorkspace = {
 	conversationCount: number;
 	/** Every Issue, done and canceled included. */
 	issueCount: number;
-	/** Issues whose fixed Status is todo or doing. */
+	/** Issues that are open. */
 	openIssueCount: number;
 	state: (typeof workspace.$inferSelect)["state"];
 	createdAt: Date;
@@ -346,7 +378,7 @@ export async function listWorkspacesForAdmin(): Promise<AdminWorkspace[]> {
 			)::int`,
 			openIssueCount: sql<number>`(
 				select count(*) from issue i
-				where i.workspace_id = ${workspace.id} and i.status in ('todo', 'doing')
+				where i.workspace_id = ${workspace.id} and i.status = 'open'
 			)::int`,
 		})
 		.from(workspace)
@@ -1257,16 +1289,14 @@ export const writableWorkspace = (
 		and pm.role in ('owner', 'editor') and p.state = 'active'
 )`;
 
-/** Exact Issue counts by fixed Status for the Overview. */
+/** Exact Issue counts by open/closed Status for the Overview. */
 export type WorkspaceIssueStats = {
 	total: number;
-	todo: number;
-	doing: number;
-	done: number;
-	canceled: number;
+	open: number;
+	closed: number;
 };
 
-/** Counts a Workspace's Issues by fixed Status for any Member; a non-Member reads as not found. */
+/** Counts a Workspace's Issues by open/closed Status for any Member; a non-Member reads as not found. */
 export async function getWorkspaceIssueStats(
 	userId: string,
 	workspaceId: string,
@@ -1282,10 +1312,8 @@ export async function getWorkspaceIssueStats(
 		.groupBy(issue.status);
 	const stats: WorkspaceIssueStats = {
 		total: 0,
-		todo: 0,
-		doing: 0,
-		done: 0,
-		canceled: 0,
+		open: 0,
+		closed: 0,
 	};
 	for (const row of rows) {
 		stats[row.status] = row.count;

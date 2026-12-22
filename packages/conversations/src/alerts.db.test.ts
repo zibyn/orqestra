@@ -185,12 +185,11 @@ describe.skipIf(!url)("Alerts (Postgres)", { timeout: 20_000 }, () => {
 		const issue = await createIssue("user", ada, workspaceId, {
 			title: "Discuss",
 		});
-		await conversations.setIssueAgent("user", ada, workspaceId, issue.id, {
-			agentId: "faux",
-		});
-		await conversations.sendIssueComment("user", ada, workspaceId, issue.id, {
-			text: "@faux go",
-			mentions: [{ actorKind: "agent", actorId: "faux" }],
+		await conversations.handoff("user", ada, workspaceId, {
+			submissionId: "alert-issue-run",
+			issueId: issue.id,
+			instruction: "@faux go",
+			agentIds: ["faux"],
 		});
 		await waitFor(alerts, (a) => a.length === 2);
 		expect((await settled())[0]).toEqual({

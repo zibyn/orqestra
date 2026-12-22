@@ -51,6 +51,26 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 			const text = messageText(row.message as Message);
 			return `- ${speaker}: ${inside(text).replaceAll("\n", " ")}`;
 		});
+	// the Issue's public discussion, with each comment's author, time and execution source
+	const publicComments = (run.issue?.comments ?? []).map((comment) => {
+		const author = nameOf(members, comment.authorKind, comment.authorId);
+		const source = comment.sourceConversationId
+			? ` (execution ${comment.sourceConversationId})`
+			: "";
+		const time =
+			comment.createdAt instanceof Date
+				? comment.createdAt.toISOString()
+				: String(comment.createdAt);
+		const body = inside(comment.text).replaceAll("\n", " ");
+		if (comment.agentMessage) {
+			const { kind, toAgentId, requestId, status } = comment.agentMessage;
+			const to = nameOf(members, "agent", toAgentId);
+			const action = kind === "ask" ? `asked ${to}` : `replied to ${to}`;
+			const blocked = status === "blocked" ? ", blocked" : "";
+			return `- [${time}] ${inside(author)} ${action} (request ${requestId}${blocked}): ${body}`;
+		}
+		return `- [${time}] ${inside(author)}${source}: ${body}`;
+	});
 	const issueBlock = issue
 		? `\n\n<issue title="${attribute(issue.issue.title)}" id="${issue.issue.id}">
 Status: ${inside(issue.issue.status)}
@@ -82,9 +102,11 @@ ${
 		nameOf(members, "user", agentMember.sponsorUserId) ??
 		agentMember.sponsorUserId;
 	return `\n\n<conversation>
-You are working in the Issue's comment conversation. Every Workspace Member can read it, and each message records its User or Agent author.${issueBlock}${
-		messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""
-	}
+You are working in your own execution conversation for this Issue. Your replies and Questions are published once into the Issue's shared discussion; tool results and intermediate steps stay here. Use issue_deliver for a finished human-facing result you want reviewed (text, links and files added with attach); an ordinary final reply is only a comment. Every Workspace Member can read the shared discussion, and each message records its User or Agent author.${issueBlock}${
+		publicComments.length
+			? `\n\n<public-comments>\n${publicComments.join("\n")}\n</public-comments>`
+			: ""
+	}${messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""}
 </conversation>
 
 <agent name="${attribute(agentMember.name)}" role="${agentMember.role}" sponsor="${attribute(sponsorName)}">

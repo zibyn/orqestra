@@ -6,6 +6,7 @@ export { commentEvent, fakeComments, fakeFeishu } from "./feishu/testing.ts";
 export { fakeGitHub } from "./github/testing.ts";
 export * from "./linear/testing.ts";
 export { memoryOrrery } from "./orrery/testing.ts";
+export { fakeWecom, messageFrame } from "./wecom/testing.ts";
 
 /**
  * A scripted chat in memory that installs by credentials and pushes its events down a held connection, as Feishu, WeCom and email do;

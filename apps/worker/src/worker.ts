@@ -90,7 +90,7 @@ export async function startAgentWorker(
 				runAgent(run, {
 					config,
 					openToolbox: toolbox,
-					threads: conversations,
+					issueOps: conversations,
 					governor,
 					sessionGit: resolveSessionGit,
 					telemetry,

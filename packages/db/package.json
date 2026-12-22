@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",
+    "./shared": "./src/shared.ts",
     "./live": "./src/live.ts",
     "./secret": "./src/secret.ts",
     "./store": "./src/store.ts",

@@ -277,7 +277,7 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 			.join("\n");
 		expect(block).toContain("Discuss the brief");
 		expect(block).toContain("The body of the Issue");
-		expect(block).toContain("todo");
+		expect(block).toContain("open");
 		expect(block).toContain("file content");
 		expect(block).toContain("personal content");
 		expect((message.message as { references?: unknown }).references).toEqual([
@@ -333,13 +333,17 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 			).toBe(404);
 
 		// an Issue's comment conversation does not take references
-		await call(
+		const handed = await call(
 			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issue.id}/assign`,
+			`/api/workspaces/${workspaceId}/handoffs`,
 			{
-				agentId: "faux",
+				submissionId: "references-handoff",
+				issueId: issue.id,
+				instruction: "work",
+				agentIds: ["faux"],
 			},
 		);
+		expect(handed.status).toBe(200);
 		const comments = await call(
 			"GET",
 			`/api/workspaces/${workspaceId}/issues/${issue.id}/comments`,

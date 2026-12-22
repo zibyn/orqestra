@@ -372,3 +372,67 @@ export async function readWorkspaceFile(
 		truncated,
 	};
 }
+
+/**
+ * Checks that each selected file path is an existing file under /workspace in the Workspace's own Sandbox, following
+ * symlinks, and returns the canonical /workspace path. Refuses out-of-bounds paths as `invalid_path` and missing files
+ * or a Sandbox that is not started as `not_found`. The caller checks Member access.
+ */
+export async function resolveWorkspaceFilePaths(
+	workspaceId: string,
+	client: SandboxClient | undefined,
+	paths: string[],
+	options: { signal?: AbortSignal } = {},
+): Promise<string[]> {
+	const resolved: string[] = [];
+	const sandboxId = client
+		? await readyWorkspaceForRead(workspaceId, client, options)
+		: null;
+	for (const path of paths) {
+		const checked = workspaceFilePath(path, false);
+		if (!checked)
+			throw new ConversationError(
+				"The path must be a file under /workspace",
+				"sandboxPaths",
+				"invalid_path",
+			);
+		if (!sandboxId)
+			throw new ConversationError(
+				"File not found",
+				"sandboxPaths",
+				"not_found",
+			);
+		const real = await realWorkspacePath(
+			client as SandboxClient,
+			sandboxId,
+			checked.full,
+			false,
+			options,
+		);
+		if (!real)
+			throw new ConversationError(
+				"File not found",
+				"sandboxPaths",
+				"not_found",
+			);
+		let opened: Awaited<ReturnType<SandboxClient["openFile"]>>;
+		try {
+			opened = await (client as SandboxClient).openFile(
+				sandboxId,
+				real.relative,
+				options,
+			);
+		} catch (error) {
+			if (error instanceof OrreryError && error.code === "not_found")
+				throw new ConversationError(
+					"File not found",
+					"sandboxPaths",
+					"not_found",
+				);
+			throw error;
+		}
+		await opened.body.cancel().catch(() => {});
+		resolved.push(real.full);
+	}
+	return resolved;
+}

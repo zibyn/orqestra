@@ -15,9 +15,7 @@ import {
 	addLink,
 	addParticipant,
 	createIssue,
-	deleteIssue,
 	getIssue,
-	recordAssignedAttention,
 	removeLink,
 	removeParticipant,
 	updateIssue,
@@ -27,25 +25,24 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
-/** The Issue assignment an Agent's Tools reach, as the Conversations service has it. */
-export type IssueAssignments = Pick<Conversations, "setIssueAgent">;
+/** The Issue collaboration operations an Agent's Tools reach, as the Conversations service has it. */
+export type IssueCollaboration = Pick<
+	Conversations,
+	"listIssueAgentRecipients" | "sendIssueAgentMessage" | "deleteIssueWithWork"
+>;
 
-/** Which Agent acts, in which Workspace, with what role. */
+/** Which Agent acts, in which Workspace, with what role, and from which execution conversation. */
 export type AgentContext = {
 	workspaceId: string;
 	agentId: string;
 	role: WorkspaceRole;
+	conversationId: string;
 };
 
 const actor = obj({
 	actorKind: union([lit("user"), lit("agent")]),
 	actorId: str({ description: "The User's id or the Agent's id" }),
 });
-
-const issueStatus = union(
-	[lit("todo"), lit("doing"), lit("done"), lit("canceled")],
-	{ description: "The Issue Status: todo, doing, done or canceled" },
-);
 
 const readOnly = (role: WorkspaceRole) => role === "viewer";
 
@@ -56,7 +53,7 @@ const readOnly = (role: WorkspaceRole) => role === "viewer";
  */
 export function issueTools(
 	context: AgentContext,
-	assignments: IssueAssignments,
+	issueOps: IssueCollaboration,
 	runIssueId: string | undefined,
 ): AgentTool[] {
 	const { workspaceId, agentId, role } = context;
@@ -65,7 +62,7 @@ export function issueTools(
 		name: "issue_read",
 		label: "Read an Issue",
 		description:
-			"Read one Issue of this Workspace with its Status, Participants, Links and Activity.",
+			"Read one Issue of this Workspace with whether it is open or closed, its Participants, Links and Activity.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -89,11 +86,10 @@ export function issueTools(
 		name: "issue_create",
 		label: "Create an Issue",
 		description:
-			"Create an Issue in this Workspace with a title, optional body and fixed Status (todo, doing, done or canceled). The creator becomes a Participant.",
+			"Create an Issue in this Workspace with a title and optional body. It starts open; only a person can close it. The creator becomes a Participant.",
 		parameters: obj({
 			title: str({ minLength: 1, maxLength: 200 }),
 			body: opt(str({ maxLength: 20_000 })),
-			status: opt(issueStatus),
 			participantIds: opt(
 				arr(actor, { description: "Workspace Members to add as Participants" }),
 			),
@@ -102,19 +98,11 @@ export function issueTools(
 			const created = await createIssue(...as, {
 				title: input.title,
 				body: input.body,
-				status: input.status,
 				participantIds: input.participantIds,
 			});
-			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
-			for (const participant of input.participantIds ?? [])
-				await recordAssignedAttention(
-					participant,
-					{ workspaceId, issueId: created.id },
-					{ actorKind: "agent", actorId: agentId },
-				);
 			return {
 				content: text(
-					`Created the Issue "${created.title}" (${created.id}) with Status ${created.status}.`,
+					`Created the Issue "${created.title}" (${created.id}); it is ${created.status}.`,
 				),
 				details: { issueId: created.id },
 			};
@@ -124,11 +112,10 @@ export function issueTools(
 		name: "issue_update",
 		label: "Update an Issue",
 		description:
-			"Change an Issue's Title, Body or fixed Status (todo, doing, done or canceled).",
+			"Change an Issue's Title or Body. Only a person can open or close an Issue; this Tool never changes whether it is open or closed.",
 		parameters: obj({
 			title: opt(str({ minLength: 1, maxLength: 200 })),
 			body: opt(str({ maxLength: 20_000 })),
-			status: opt(issueStatus),
 			issueId: opt(
 				str({
 					description: "The Issue's id; this conversation's Issue otherwise",
@@ -141,11 +128,10 @@ export function issueTools(
 			const saved = await updateIssue(...as, id, {
 				title: input.title,
 				body: input.body,
-				status: input.status,
 			});
 			return {
 				content: text(
-					`Updated the Issue "${saved.title}" (${saved.id}); its Status is now ${saved.status}.`,
+					`Updated the Issue "${saved.title}" (${saved.id}); it is ${saved.status}.`,
 				),
 				details: undefined,
 			};
@@ -172,12 +158,6 @@ export function issueTools(
 				actorKind: input.actorKind,
 				actorId: input.actorId,
 			});
-			if (input.actorKind === "user")
-				await recordAssignedAttention(
-					{ actorKind: "user", actorId: input.actorId },
-					{ workspaceId, issueId: id },
-					{ actorKind: "agent", actorId: agentId },
-				);
 			return { content: text("Added the Participant."), details: undefined };
 		},
 	});
@@ -185,7 +165,7 @@ export function issueTools(
 		name: "issue_participant_remove",
 		label: "Remove an Issue Participant",
 		description:
-			"Remove a Participant from an Issue; idempotent, and it changes no Status.",
+			"Remove a Participant from an Issue; idempotent, and it does not change whether the Issue is open or closed.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -203,37 +183,6 @@ export function issueTools(
 				actorId: input.actorId,
 			});
 			return { content: text("Removed the Participant."), details: undefined };
-		},
-	});
-	const assign = tool({
-		name: "issue_assign_agent",
-		label: "Assign an Issue to an Agent",
-		description:
-			"Make a Workspace Agent the Issue's Agent; `wake` posts the Issue's title as a comment and starts a Run.",
-		parameters: obj({
-			issueId: opt(
-				str({
-					description: "The Issue's id; this conversation's Issue otherwise",
-				}),
-			),
-			agentId: str({
-				description: "A pickable Agent Member of this Workspace",
-			}),
-			wake: opt(bool({ description: "Start the assigned Agent's Run now" })),
-		}),
-		execute: async (_id, input) => {
-			const id = input.issueId || runIssueId;
-			if (!id) throw new Error("This conversation has no Issue.");
-			const assigned = await assignments.setIssueAgent(...as, id, {
-				agentId: input.agentId,
-				wake: input.wake,
-			});
-			return {
-				content: text(
-					`Assigned the Issue to the Agent in its conversation ${assigned.conversationId}.`,
-				),
-				details: undefined,
-			};
 		},
 	});
 	const remove = tool({
@@ -259,7 +208,7 @@ export function issueTools(
 				throw new Error(
 					"Not deleted: ask the User in this conversation whether to delete the Issue, and call again with confirm: true only after they say yes.",
 				);
-			await deleteIssue(...as, id);
+			await issueOps.deleteIssueWithWork("agent", agentId, workspaceId, id);
 			return { content: text("Deleted the Issue."), details: undefined };
 		},
 	});
@@ -292,15 +241,90 @@ export function issueTools(
 			return { content: text("Removed the Link."), details: undefined };
 		},
 	});
+	const senderConversation = () => context.conversationId;
+	const agentList = tool({
+		name: "issue_agent_list",
+		label: "List Agents to ask",
+		description:
+			"List the other Agents working on this Issue that you may ask: only Agents a person enabled on this Issue, still executable, with the same Sponsor, excluding yourself.",
+		parameters: obj({}),
+		execute: async () => {
+			const recipients = await issueOps.listIssueAgentRecipients(
+				senderConversation(),
+			);
+			return {
+				content: text(JSON.stringify(recipients, null, 2)),
+				details: { recipients },
+			};
+		},
+	});
+	const agentAsk = tool({
+		name: "issue_agent_ask",
+		label: "Ask another Agent",
+		description:
+			"Ask another Agent working on this Issue a question. Only Agents a person enabled on this Issue, still executable and sharing your Sponsor are allowed; call issue_agent_list to see them. Never pass a sender: your execution conversation is recorded as asker. The message carries you, the recipient, a request id and only the text you write; do not include credentials, full execution history or human approvals. The recipient reads it between steps if running, wakes if idle, or gets it queued if waiting for a person. You may end your reply after asking: the answer arrives as a message from that Agent and continues your work. Plain @ text does not send anything.",
+		parameters: obj({
+			to: str({ description: "The recipient Agent id from issue_agent_list" }),
+			message: str({ minLength: 1, maxLength: 20_000 }),
+		}),
+		execute: async (toolCallId, { to, message }) => {
+			const sent = await issueOps.sendIssueAgentMessage(senderConversation(), {
+				deliveryKey: toolCallId,
+				kind: "ask",
+				to,
+				body: message,
+			});
+			return {
+				content: text(
+					`Sent to ${sent.toAgentId}; the request id is ${sent.requestId}. You may end your reply; an answer will arrive as a message from that Agent.`,
+				),
+				details: {
+					id: sent.id,
+					requestId: sent.requestId,
+					to: sent.toAgentId,
+				},
+			};
+		},
+	});
+	const agentReply = tool({
+		name: "issue_agent_reply",
+		label: "Reply to an Agent",
+		description:
+			"Reply to an earlier ask from another Agent by its request id. The reply is bound to that request and goes only to the Agent that asked; it never answers a person's Question. Include only the text you mean to send: no credentials or full execution history.",
+		parameters: obj({
+			requestId: str({ description: "The request id from the Agent's ask" }),
+			message: str({ minLength: 1, maxLength: 20_000 }),
+		}),
+		execute: async (toolCallId, { requestId, message }) => {
+			const sent = await issueOps.sendIssueAgentMessage(senderConversation(), {
+				deliveryKey: toolCallId,
+				kind: "reply",
+				requestId,
+				body: message,
+			});
+			return {
+				content: text(
+					`Replied to ${sent.toAgentId} (request ${sent.requestId}).`,
+				),
+				details: {
+					id: sent.id,
+					requestId: sent.requestId,
+					to: sent.toAgentId,
+				},
+			};
+		},
+	});
 	return [
 		read,
 		create,
 		update,
 		participantAdd,
 		participantRemove,
-		assign,
 		remove,
 		linkAdd,
 		linkRemove,
+		agentList,
+		agentAsk,
+		agentReply,
 	];
 }

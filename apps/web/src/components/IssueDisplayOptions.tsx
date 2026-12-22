@@ -23,15 +23,9 @@ import {
 	type IssueGrouping,
 	type IssueOrdering,
 	type IssueView,
-	type IssueViewMode,
 	issueDisplayProperties,
 } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
-
-const views: { value: IssueViewMode; label: () => string }[] = [
-	{ value: "list", label: m.board_list },
-	{ value: "board", label: m.board_board },
-];
 
 const groupings: { value: IssueGrouping; label: () => string }[] = [
 	{ value: "status", label: m.issue_group_status },
@@ -43,7 +37,7 @@ const orderings: { value: IssueOrdering; label: () => string }[] = [
 	{ value: "created", label: m.issue_order_created },
 ];
 
-/** The Display options popover: layout, grouping, ordering and which row properties show. */
+/** The Display options popover: grouping, ordering and which row properties show. */
 export function IssueDisplayOptions({
 	view,
 	onChange,
@@ -72,25 +66,6 @@ export function IssueDisplayOptions({
 				<PopoverHeader>
 					<PopoverTitle>{m.issue_display_options()}</PopoverTitle>
 				</PopoverHeader>
-				<Field className="gap-2">
-					<FieldTitle id="display-view">{m.issue_display_view()}</FieldTitle>
-					<ToggleGroup
-						aria-labelledby="display-view"
-						variant="outline"
-						size="sm"
-						spacing={0}
-						value={[view.view]}
-						onValueChange={([value]) =>
-							value && onChange({ view: value as IssueViewMode })
-						}
-					>
-						{views.map((item) => (
-							<ToggleGroupItem key={item.value} value={item.value}>
-								{item.label()}
-							</ToggleGroupItem>
-						))}
-					</ToggleGroup>
-				</Field>
 				<Field className="gap-2">
 					<FieldTitle id="display-grouping">
 						{m.issue_display_grouping()}

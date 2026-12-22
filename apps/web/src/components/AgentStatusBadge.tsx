@@ -1,8 +1,8 @@
 import { Badge } from "#/components/ui/badge";
 import {
-	type AgentRunStatus,
-	agentRunStatusLabels,
+	type AgentStatus,
 	agentStatusDotClasses,
+	agentStatusLabels,
 } from "#/lib/agents";
 import { cn } from "#/lib/utils";
 
@@ -11,7 +11,7 @@ export function AgentStatusBadge({
 	status,
 	title,
 }: {
-	status: AgentRunStatus;
+	status: AgentStatus;
 	title?: string;
 }) {
 	return (
@@ -19,7 +19,7 @@ export function AgentStatusBadge({
 			<span
 				className={cn("size-1.5 rounded-full", agentStatusDotClasses[status])}
 			/>
-			{agentRunStatusLabels[status]()}
+			{agentStatusLabels[status]()}
 		</Badge>
 	);
 }

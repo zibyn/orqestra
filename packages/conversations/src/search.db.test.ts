@@ -14,6 +14,7 @@ const addConversation = async (values: {
 	title?: string | null;
 	workspaceId?: string;
 	issueId?: string;
+	purpose?: "conversation" | "issue_comments" | "issue_execution";
 	parentId?: string;
 	scheduledTaskId?: string;
 	updatedAt?: Date;
@@ -98,6 +99,7 @@ describe.skipIf(!url)("Conversation search (Postgres)", () => {
 			title: "Match issue feed",
 			workspaceId,
 			issueId: issue.id,
+			purpose: "issue_comments",
 			updatedAt: new Date("2026-01-03T00:00:00Z"),
 		});
 		await addConversation({

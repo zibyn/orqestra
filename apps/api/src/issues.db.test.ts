@@ -15,8 +15,17 @@ import {
 } from "@orqestra/conversations";
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
-import { message } from "@orqestra/db/schema";
+import {
+	backgroundCall,
+	conversation,
+	inbox,
+	message,
+	subagent,
+	timer,
+} from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
+import { fakeMcpServer } from "@orqestra/mcp/testing";
+import { eq } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
 import { seedGeneralAgent } from "./test-agent.ts";
@@ -36,16 +45,20 @@ const agent = (id: string): AgentDefinition => ({
 	skills: [],
 });
 const config = {
-	agents: [agent("faux")],
+	agents: [agent("faux"), agent("other")],
 	models: faux.models,
 	defaultAgent: agent("faux"),
 	skills: {},
 	tools: {},
 	mcpServers: {},
+	allMcpServers: {},
 	limits: { ...DEFAULT_LIMITS },
 } as unknown as Snapshots;
+type Fetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
+let mcpFetch: Fetch = (input, init) => fetch(input, init);
 const conversations = createConversations({
 	store: memoryStore().store,
+	fetch: (input, init) => mcpFetch(input, init),
 	capabilities: {
 		...noMcpServerDeletes,
 		current: async () => config,
@@ -138,6 +151,9 @@ describe.skipIf(!url)("Issues through the api", () => {
 			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
 		);
 		await seedGeneralAgent(db);
+		config.mcpServers = {};
+		config.allMcpServers = {};
+		mcpFetch = (input, init) => fetch(input, init);
 	});
 
 	it("has no Issue Type or Field endpoints and creates Issues without Type or Fields", async () => {
@@ -195,7 +211,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(created.body.issue).toMatchObject({
 			title: "Lean",
 			body: "Just the essentials",
-			status: "todo",
+			status: "open",
 		});
 		for (const key of ["typeId", "type", "fields"])
 			expect(created.body).not.toHaveProperty(key);
@@ -205,7 +221,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(listed.body.issues[0]).not.toHaveProperty("typeId");
 	});
 
-	it("uses fixed Issue Statuses and has no Status or Template endpoints", async () => {
+	it("uses open/closed Issue Statuses and has no Status or Template endpoints", async () => {
 		await addUser(ada);
 		const call = app(ada);
 		const { workspaceId } = await workspace(call);
@@ -225,7 +241,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		);
 		expect(created.body.issue).toMatchObject({
 			id: issueId,
-			status: "todo",
+			status: "open",
 			title: "Review me",
 		});
 		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
@@ -236,50 +252,67 @@ describe.skipIf(!url)("Issues through the api", () => {
 		const moved = await call(
 			"PATCH",
 			`/api/workspaces/${workspaceId}/issues/${issueId}`,
-			{ status: "doing" },
+			{ status: "closed" },
 		);
 		expect(moved).toMatchObject({
 			status: 200,
 			body: {
-				issue: { status: "doing" },
+				issue: { status: "closed" },
 				activity: expect.arrayContaining([
 					expect.objectContaining({
 						kind: "status_changed",
-						payload: { from: "todo", to: "doing" },
+						payload: { from: "open", to: "closed" },
 					}),
 				]),
 			},
 		});
-		for (const status of ["todo", "doing", "done", "canceled"]) {
-			const response = await call(
-				"PATCH",
-				`/api/workspaces/${workspaceId}/issues/${issueId}`,
-				{ status },
-			);
-			expect(response.status).toBe(200);
-			expect(response.body.issue.status).toBe(status);
+		const reopened = await call(
+			"PATCH",
+			`/api/workspaces/${workspaceId}/issues/${issueId}`,
+			{ status: "open" },
+		);
+		expect(reopened.status).toBe(200);
+		expect(reopened.body.issue.status).toBe("open");
+		for (const status of ["todo", "doing", "done", "canceled", "active"]) {
+			expect(
+				await call(
+					"PATCH",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+					{
+						status,
+					},
+				),
+			).toEqual({
+				status: 422,
+				body: { errors: { status: { code: "invalid_status" } } },
+			});
+			expect(
+				await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+					title: "Bad status",
+					status,
+				}),
+			).toEqual({
+				status: 422,
+				body: { errors: { status: { code: "invalid_status" } } },
+			});
 		}
-		expect(
-			await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
-				status: "active",
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { status: { code: "invalid_status" } } },
+		await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
+			status: "closed",
 		});
 		expect(
-			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
-				title: "Bad status",
-				status: "active",
-			}),
-		).toEqual({
-			status: 422,
-			body: { errors: { status: { code: "invalid_status" } } },
-		});
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=closed`))
+				.body.issues,
+		).toEqual([expect.objectContaining({ id: issueId, status: "closed" })]);
 		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=done`))
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=open`))
 				.body.issues,
 		).toEqual([]);
+		expect(
+			await call("GET", `/api/workspaces/${workspaceId}/issues?status=done`),
+		).toEqual({
+			status: 422,
+			body: { errors: { status: { code: "invalid_status" } } },
+		});
 		expect(
 			await call("GET", `/api/workspaces/${workspaceId}/issues?status=active`),
 		).toEqual({
@@ -327,7 +360,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			);
 	});
 
-	it("adds Issue Participants, links URLs, and assigns an Agent with a Thread", async () => {
+	it("adds Issue Participants and links URLs", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		await addAgentRow("faux", "Faux");
@@ -383,36 +416,16 @@ describe.skipIf(!url)("Issues through the api", () => {
 			).status,
 		).toBe(200);
 
-		const assigned = await call(
+		// adding an Agent Participant joins the Issue but creates no execution root and starts nothing
+		await call(
 			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
-			{ agentId: "faux" },
+			`/api/workspaces/${workspaceId}/issues/${issueId}/participants`,
+			{ actorKind: "agent", actorId: "faux" },
 		);
-		expect(assigned.status).toBe(200);
-		const conversationId = assigned.body.conversationId as string;
-		expect(typeof conversationId).toBe("string");
-		// assigning again replaces the Agent on the same hidden Conversation
 		expect(
-			await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
-				{
-					agentId: "faux",
-				},
-			),
-		).toMatchObject({ status: 200, body: { conversationId } });
-		expect(
-			await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
-				{
-					agentId: "helper",
-				},
-			),
-		).toEqual({
-			status: 422,
-			body: { errors: { agentId: { code: "agent_not_pickable" } } },
-		});
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.body.executions,
+		).toEqual([]);
 
 		// a URL Link on the Issue, through the generic and the convenience route
 		const link = await call(
@@ -459,6 +472,76 @@ describe.skipIf(!url)("Issues through the api", () => {
 				)
 			).body,
 		).toHaveLength(1);
+	});
+
+	it("adds an external Link without granting access to the linked resource or this Issue", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Pricing draft",
+			})
+		).body.issue.id as string;
+		const bobWorkspace = (
+			await app(bob)("POST", "/api/workspaces", { name: "Bob's private work" })
+		).body.id as string;
+		const bobIssue = (
+			await app(bob)("POST", `/api/workspaces/${bobWorkspace}/issues`, {
+				title: "Bob's secret issue",
+			})
+		).body.issue.id as string;
+
+		const added = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues/${issueId}/links`,
+			{
+				url: `https://orqestra.example/workspaces/${bobWorkspace}/issues/${bobIssue}`,
+				title: "Private issue elsewhere",
+			},
+		);
+		expect(added.status).toBe(200);
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.body.links,
+		).toEqual([
+			expect.objectContaining({
+				url: `https://orqestra.example/workspaces/${bobWorkspace}/issues/${bobIssue}`,
+				title: "Private issue elsewhere",
+			}),
+		]);
+
+		// the link is only a reference: neither a non-member nor the editor of this Issue can read it
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(404);
+		expect(
+			(
+				await app(cara)(
+					"GET",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(404);
+		expect(
+			(await call("GET", `/api/workspaces/${bobWorkspace}/issues/${bobIssue}`))
+				.status,
+		).toBe(404);
+		expect(
+			(
+				await app(bob)(
+					"GET",
+					`/api/workspaces/${bobWorkspace}/issues/${bobIssue}`,
+				)
+			).status,
+		).toBe(200);
 	});
 
 	it("refuses a client-supplied number on create and update, and returns the allocated number", async () => {
@@ -521,7 +604,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 			{
 				title: "Fix the paper",
 				body: "A body",
-				status: "todo",
+				status: "open",
 			},
 		);
 		expect(created.status).toBe(200);
@@ -533,7 +616,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 				workspaceId,
 				title: "Fix the paper",
 				body: "A body",
-				status: "todo",
+				status: "open",
 				createdByKind: "user",
 				createdById: "ada",
 			},
@@ -561,7 +644,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 					expect.objectContaining({
 						id: issueId,
 						title: "Fix the paper",
-						status: "todo",
+						status: "open",
 					}),
 				],
 			},
@@ -572,14 +655,14 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).not.toHaveProperty("type");
 		// filtering by Status matches the fixed value
 		await call("PATCH", `/api/workspaces/${workspaceId}/issues/${issueId}`, {
-			status: "done",
+			status: "closed",
 		});
 		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=done`))
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=closed`))
 				.body.issues,
-		).toEqual([expect.objectContaining({ id: issueId, status: "done" })]);
+		).toEqual([expect.objectContaining({ id: issueId, status: "closed" })]);
 		expect(
-			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=todo`))
+			(await call("GET", `/api/workspaces/${workspaceId}/issues?status=open`))
 				.body.issues,
 		).toEqual([]);
 
@@ -630,11 +713,12 @@ describe.skipIf(!url)("Issues through the api", () => {
 		).toBe(404);
 	});
 
-	it("returns the Issue's Agent conversation summary on the Issue detail API", async () => {
+	it("returns each Agent's execution summary with its Conversation id on the Issue detail API", async () => {
 		await addUser(ada);
 		await addUser(bob);
 		await addUser(cara);
 		await addAgentRow("faux", "Faux");
+		await addAgentRow("other", "Other");
 		const call = app(ada);
 		const { workspaceId } = await workspace(call);
 		await call("POST", `/api/workspaces/${workspaceId}/members`, {
@@ -647,36 +731,75 @@ describe.skipIf(!url)("Issues through the api", () => {
 			agentId: "faux",
 			role: "editor",
 		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "other",
+			role: "editor",
+		});
 		const issueId = (
 			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 				title: "Waiting",
 			})
 		).body.issue.id as string;
 		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		expect((await call("GET", detailUrl)).body.executions).toEqual([]);
 
-		expect((await call("GET", detailUrl)).body.agentSummary).toBeNull();
-
-		await call("POST", `${detailUrl}/assign`, { agentId: "faux" });
+		const [first] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				actorId: "ada",
+				workspaceId,
+				issueId,
+				agentId: "faux",
+				purpose: "issue_execution",
+			})
+			.returning({ id: conversation.id });
+		const [second] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				actorId: "ada",
+				workspaceId,
+				issueId,
+				agentId: "other",
+				purpose: "issue_execution",
+			})
+			.returning({ id: conversation.id });
 		const detail = await call("GET", detailUrl);
-		expect(detail.body.agentSummary).toEqual({
-			agentId: "faux",
-			status: "idle",
-			awaitingReply: false,
-			question: null,
-			failure: null,
-		});
-		expect((await app(bob)("GET", detailUrl)).body.agentSummary).toEqual(
-			detail.body.agentSummary,
+		expect(detail.body.executions).toEqual(
+			expect.arrayContaining([
+				{
+					agentId: "faux",
+					conversationId: first.id,
+					status: "idle",
+					awaitingReply: false,
+					question: null,
+					failure: null,
+					stopped: false,
+				},
+				{
+					agentId: "other",
+					conversationId: second.id,
+					status: "idle",
+					awaitingReply: false,
+					question: null,
+					failure: null,
+					stopped: false,
+				},
+			]),
+		);
+		expect((await app(bob)("GET", detailUrl)).body.executions).toEqual(
+			detail.body.executions,
 		);
 		expect((await app(cara)("GET", detailUrl)).status).toBe(404);
 
-		const conversationId = (await call("GET", `${detailUrl}/comments`)).body
-			.conversationId as string;
-		await db.execute(
-			`update conversation set awaiting_reply = true where id = '${conversationId}'`,
-		);
+		await db
+			.update(conversation)
+			.set({ awaitingReply: true })
+			.where(eq(conversation.id, first.id));
 		await db.insert(message).values({
-			conversationId,
+			conversationId: first.id,
 			authorKind: "agent",
 			authorId: "faux",
 			message: {
@@ -696,28 +819,157 @@ describe.skipIf(!url)("Issues through the api", () => {
 			model: "faux/faux-1",
 			thinkingLevel: "off",
 		});
-		expect((await call("GET", detailUrl)).body.agentSummary).toEqual({
+		const asked = (await call("GET", detailUrl)).body.executions.find(
+			(e: { agentId: string }) => e.agentId === "faux",
+		);
+		expect(asked).toEqual({
 			agentId: "faux",
+			conversationId: first.id,
 			status: "idle",
 			awaitingReply: true,
 			question: {
 				question: "Which one?",
 				suggestions: ["Header", "Footer"],
+				messageId: expect.any(Number),
 			},
 			failure: null,
+			stopped: false,
 		});
-
-		await db.execute(
-			`update conversation set status = 'failed', failure = 'spending_limit', awaiting_reply = false where id = '${conversationId}'`,
+		const otherSummary = (await call("GET", detailUrl)).body.executions.find(
+			(e: { agentId: string }) => e.agentId === "other",
 		);
-		expect((await call("GET", detailUrl)).body.agentSummary).toEqual({
+		expect(otherSummary.awaitingReply).toBe(false);
+
+		await db
+			.update(conversation)
+			.set({
+				status: "failed",
+				failure: "spending_limit",
+				awaitingReply: false,
+			})
+			.where(eq(conversation.id, first.id));
+		expect(
+			(await call("GET", detailUrl)).body.executions.find(
+				(e: { agentId: string }) => e.agentId === "faux",
+			),
+		).toEqual({
 			agentId: "faux",
+			conversationId: first.id,
 			status: "failed",
 			awaitingReply: false,
 			question: null,
 			failure: "spending_limit",
+			stopped: false,
 		});
 	});
+
+	it("stops an invalidated execution fully when GET Issue settles a revoked Sponsor", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+			sponsorUserId: "bob",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Revoke sponsor",
+			})
+		).body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const serverUrl = "http://127.0.0.1:9/mcp";
+		const fake = fakeMcpServer({ era: "modern" });
+		fake.tasks.set("task-1", { status: "working" });
+		mcpFetch = fake.fetch;
+		const server = { name: "Slow", url: serverUrl, headers: {} };
+		config.mcpServers = { slow: server };
+		config.allMcpServers = { slow: server };
+		const [root] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				actorId: "ada",
+				workspaceId,
+				issueId,
+				agentId: "faux",
+				purpose: "issue_execution",
+				humanEnabled: true,
+			})
+			.returning({ id: conversation.id });
+		const [said] = await db
+			.insert(message)
+			.values({
+				conversationId: root.id,
+				message: { role: "user", content: "work", timestamp: 0 },
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: message.id });
+		await db.insert(backgroundCall).values({
+			conversationId: root.id,
+			toolCallId: "bg-revoke",
+			mcpServerId: "slow",
+			toolName: "crunch",
+			reference: {
+				endpointId: serverUrl,
+				generation: "v2",
+				taskId: "task-1",
+				originalOperation: "tools/call",
+			},
+			jobId: "job-bg-revoke",
+			messageId: said.id,
+		});
+		await db.insert(timer).values({
+			conversationId: root.id,
+			note: "check later",
+			ringsAt: new Date(Date.now() + 60_000),
+			messageId: said.id,
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+		});
+		const [child] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				workspaceId,
+				issueId,
+				parentId: root.id,
+				agentId: "faux",
+			})
+			.returning({ id: conversation.id });
+		await db.insert(subagent).values({
+			conversationId: child.id,
+			toolCallId: "call-sub-revoke",
+			number: 1,
+			brief: "wait",
+			outcome: "queued",
+		});
+
+		await call("PATCH", `/api/workspaces/${workspaceId}/members/user/bob`, {
+			role: "viewer",
+		});
+		const detail = await call("GET", detailUrl);
+		expect(detail.status).toBe(200);
+		expect(detail.body.executions).toEqual([]);
+		await waitFor(
+			() =>
+				Promise.resolve(fake.requests.some((r) => r.method === "tasks/cancel")),
+			Boolean,
+		);
+		const view = await conversations.get("ada", root.id);
+		expect(view?.timer).toBeNull();
+		expect(view?.backgroundCalls[0]?.status).toBe("cancelled");
+		expect(view?.subagents[0]?.outcome).toBe("stopped");
+	}, 20_000);
 
 	it("posts Issue comments, enforces roles and replies, and wakes the Agent", async () => {
 		await addUser(ada);
@@ -745,32 +997,60 @@ describe.skipIf(!url)("Issues through the api", () => {
 		// reading an Issue with no comments creates nothing; a non-Member reads as missing
 		expect(await call("GET", comments)).toMatchObject({
 			status: 200,
-			body: { conversationId: null, agent: null, comments: [] },
+			body: { conversationId: null, executions: [], comments: [] },
 		});
 		expect((await app(cara)("GET", comments)).status).toBe(404);
 
-		// the assigned Agent shows on the feed
-		await call(
+		// a human handoff creates the execution root and its public instruction
+		stopWorker?.();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			const last = run.transcript.messages.at(-1)?.message;
+			const instruction = last?.role === "user" ? String(last.content) : "";
+			await run.save(
+				fauxAssistantMessage(
+					instruction.includes("start") ? "started" : "on it",
+				),
+			);
+			await run.finish();
+		});
+		const handed = await call(
 			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
+			`/api/workspaces/${workspaceId}/handoffs`,
 			{
-				agentId: "faux",
+				submissionId: "comment-issue-start",
+				issueId,
+				instruction: "start",
+				agentIds: ["faux"],
 			},
+		);
+		expect(handed.status).toBe(200);
+		const conversationId = handed.body.commentConversationId as string;
+		const executionId = handed.body.executions[0].conversationId as string;
+		await waitFor(
+			async () => (await app(bob)("GET", comments)).body,
+			(body) =>
+				body.comments.some((c: { text: string }) => c.text === "started"),
 		);
 		const first = await call("POST", comments, {
 			text: "hello @bob",
 			mentions: [{ actorKind: "user", actorId: "bob" }],
 		});
 		expect(first.status).toBe(200);
-		const conversationId = first.body.conversationId as string;
+		expect(first.body.conversationId).toBe(conversationId);
 		expect(typeof first.body.id).toBe("number");
 		// a Viewer reads what the Editor wrote
 		const read = await app(bob)("GET", comments);
 		expect(read.status).toBe(200);
 		expect(read.body).toMatchObject({
 			conversationId,
-			agent: { id: "faux", name: "faux" },
-			comments: [
+			executions: [
+				expect.objectContaining({
+					agentId: "faux",
+					name: "faux",
+					conversationId: executionId,
+				}),
+			],
+			comments: expect.arrayContaining([
 				expect.objectContaining({
 					id: first.body.id,
 					authorKind: "user",
@@ -778,7 +1058,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 					replyToId: null,
 					mentions: [{ actorKind: "user", actorId: "bob" }],
 				}),
-			],
+			]),
 		});
 
 		// a reply goes one level; a reply to a reply is refused
@@ -802,11 +1082,6 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 
 		// an attachment, then an @agent comment wakes the Agent and its reply is a comment
-		stopWorker?.();
-		stopWorker = await conversations.serveRuns(async (run) => {
-			await run.save(fauxAssistantMessage("on it"));
-			await run.finish();
-		});
 		const raw = createApp({
 			config: createCapabilities(db, memoryStore().store),
 			session: async () => ({ user: ada, cookies: [] }),
@@ -830,14 +1105,12 @@ describe.skipIf(!url)("Issues through the api", () => {
 			async () => (await app(bob)("GET", comments)).body,
 			(body) =>
 				body.comments.some(
-					(comment: { authorKind: string | null }) =>
-						comment.authorKind === "agent",
+					(comment: { text: string }) => comment.text === "on it",
 				),
 		);
 		expect(
 			page.comments.find(
-				(comment: { authorKind: string | null }) =>
-					comment.authorKind === "agent",
+				(comment: { text: string }) => comment.text === "on it",
 			),
 		).toMatchObject({ authorId: "faux", text: "on it" });
 		expect(
@@ -849,7 +1122,558 @@ describe.skipIf(!url)("Issues through the api", () => {
 			authorId: "ada",
 			attachments: [expect.objectContaining({ name: "report.txt" })],
 		});
+
+		// an archived Workspace keeps its comments readable and refuses new ones
+		expect(
+			(await call("POST", `/api/workspaces/${workspaceId}/archive`)).status,
+		).toBe(200);
+		expect((await app(bob)("GET", comments)).status).toBe(200);
+		expect(await call("POST", comments, { text: "after archive" })).toEqual({
+			status: 409,
+			body: { errors: { workspace: { code: "archived" } } },
+		});
 	}, 15_000);
+
+	it("hands off to several Agents through the API and replays a submission id without duplicates", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		await addAgentRow("other", "Other");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		for (const agentId of ["faux", "other"])
+			await call("POST", `/api/workspaces/${workspaceId}/members`, {
+				kind: "agent",
+				agentId,
+				role: "editor",
+			});
+		stopWorker?.();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
+			await run.finish();
+		});
+		const body = {
+			submissionId: "api-two-agents",
+			issue: { title: "Hand off through the API", body: "Draft" },
+			instruction: "Compare the options",
+			agentIds: ["faux", "other"],
+		};
+		const handed = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/handoffs`,
+			body,
+		);
+		expect(handed.status).toBe(200);
+		expect(handed.body.executions).toHaveLength(2);
+		expect(
+			new Set(
+				handed.body.executions.map(
+					(e: { conversationId: string }) => e.conversationId,
+				),
+			).size,
+		).toBe(2);
+		const issueId = handed.body.issueId as string;
+		const detail = await call(
+			"GET",
+			`/api/workspaces/${workspaceId}/issues/${issueId}`,
+		);
+		expect(detail.body.issue.title).toBe("Hand off through the API");
+		expect(detail.body.executions).toHaveLength(2);
+		expect(
+			detail.body.executions.map((e: { agentId: string }) => e.agentId).sort(),
+		).toEqual(["faux", "other"]);
+		const commentsUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
+		await waitFor(
+			async () => (await call("GET", commentsUrl)).body,
+			(page) =>
+				page.comments.filter(
+					(c: { authorKind: string }) => c.authorKind === "agent",
+				).length === 2,
+		);
+		const page = (await call("GET", commentsUrl)).body;
+		expect(page.executions).toHaveLength(2);
+		expect(
+			page.comments.filter(
+				(c: { text: string }) => c.text === "Compare the options",
+			),
+		).toHaveLength(1);
+
+		// retrying the same submission returns the same result and writes nothing new
+		const retried = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/handoffs`,
+			body,
+		);
+		expect(retried.body).toEqual(handed.body);
+		const after = (await call("GET", commentsUrl)).body;
+		expect(
+			after.comments.filter(
+				(c: { text: string }) => c.text === "Compare the options",
+			),
+		).toHaveLength(1);
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues`)).body.issues,
+		).toHaveLength(1);
+
+		// a Viewer cannot hand off, and the old single-assign endpoint is gone
+		expect(
+			(
+				await app(bob)("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+					...body,
+					submissionId: "viewer-handoff",
+				})
+			).status,
+		).toBe(403);
+		expect(
+			(
+				await call(
+					"POST",
+					`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
+					{ agentId: "faux" },
+				)
+			).status,
+		).toBe(404);
+		// the singular handoff aliases are gone; only the plural routes remain
+		expect(
+			(
+				await call("POST", `/api/workspaces/${workspaceId}/handoff`, {
+					...body,
+					submissionId: "singular-workspace-handoff",
+				})
+			).status,
+		).toBe(404);
+		expect(
+			(
+				await call(
+					"POST",
+					`/api/workspaces/${workspaceId}/issues/${issueId}/handoff`,
+					{ ...body, issueId, submissionId: "singular-issue-handoff" },
+				)
+			).status,
+		).toBe(404);
+	}, 20_000);
+
+	it("checks delete permission before stopping Issue execution roots and keeps the Workspace Sandbox", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Running work",
+			})
+		).body.issue.id as string;
+		await db.execute(
+			`update workspace set sandbox_id = 'workspace-sandbox' where id = '${workspaceId}'`,
+		);
+		stopWorker?.();
+		let begun!: () => void;
+		const running = new Promise<void>((resolve) => {
+			begun = resolve;
+		});
+		let aborted!: () => void;
+		const stopped = new Promise<void>((resolve) => {
+			aborted = resolve;
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			begun();
+			await new Promise<void>((resolve) => {
+				if (run.signal.aborted) resolve();
+				else run.signal.addEventListener("abort", () => resolve());
+			});
+			aborted();
+			await run.finish().catch(() => {});
+		});
+		const handed = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/handoffs`,
+			{
+				submissionId: "delete-running",
+				issueId,
+				instruction: "go",
+				agentIds: ["faux"],
+			},
+		);
+		const executionId = handed.body.executions[0].conversationId as string;
+		await running;
+		expect(
+			(await call("GET", `/api/conversations/${executionId}`)).body.status,
+		).toBe("running");
+		expect(
+			(
+				await app(bob)(
+					"DELETE",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(403);
+		// the unauthorised delete had no side effect: the Run keeps running
+		expect(
+			(await call("GET", `/api/conversations/${executionId}`)).body.status,
+		).toBe("running");
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(200);
+
+		expect(
+			(await call("DELETE", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(200);
+		await stopped;
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(404);
+		expect(await conversations.get("ada", executionId)).toBeUndefined();
+		const sandbox = await db.execute<{ sandbox_id: string | null }>(
+			`select sandbox_id from workspace where id = '${workspaceId}'`,
+		);
+		expect(sandbox.rows[0].sandbox_id).toBe("workspace-sandbox");
+		await stopWorker?.();
+		stopWorker = await conversations.serveRuns(async () => {});
+	}, 15_000);
+
+	it("stops running Background Calls and Subagents before deleting an Issue", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Delete running work",
+			})
+		).body.issue.id as string;
+		const serverUrl = "http://127.0.0.1:9/mcp";
+		const fake = fakeMcpServer({ era: "modern" });
+		fake.tasks.set("task-1", { status: "working" });
+		mcpFetch = fake.fetch;
+		const server = { name: "Slow", url: serverUrl, headers: {} };
+		config.mcpServers = { slow: server };
+		config.allMcpServers = { slow: server };
+		stopWorker?.();
+		let rootStarted!: () => void;
+		const rootStartedP = new Promise<void>((resolve) => {
+			rootStarted = resolve;
+		});
+		let subStarted!: () => void;
+		const subStartedP = new Promise<void>((resolve) => {
+			subStarted = resolve;
+		});
+		let rootAborted = false;
+		let subAborted = false;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			if (run.isSubagent) {
+				subStarted();
+				await new Promise<void>((resolve) => {
+					if (run.signal.aborted) resolve();
+					else
+						run.signal.addEventListener("abort", () => resolve(), {
+							once: true,
+						});
+				});
+				subAborted = true;
+				await run.finish().catch(() => {});
+				return;
+			}
+			await run.timer?.set(60, "check later");
+			await run.backgroundCalls?.start({
+				serverId: "slow",
+				toolCallId: "bg-delete",
+				toolName: "crunch",
+				reference: {
+					endpointId: serverUrl,
+					generation: "v2",
+					taskId: "task-1",
+					originalOperation: "tools/call",
+				} as never,
+			});
+			await run.subagents?.start("call-sub-delete", [
+				{ brief: "wait", title: "Wait" },
+			]);
+			rootStarted();
+			await new Promise<void>((resolve) => {
+				if (run.signal.aborted) resolve();
+				else
+					run.signal.addEventListener("abort", () => resolve(), {
+						once: true,
+					});
+			});
+			rootAborted = true;
+			await run.finish().catch(() => {});
+		});
+		const handed = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/handoffs`,
+			{
+				submissionId: "delete-running-work",
+				issueId,
+				instruction: "go",
+				agentIds: ["faux"],
+			},
+		);
+		expect(handed.status).toBe(200);
+		await rootStartedP;
+		await subStartedP;
+		expect(
+			(
+				await app(bob)(
+					"DELETE",
+					`/api/workspaces/${workspaceId}/issues/${issueId}`,
+				)
+			).status,
+		).toBe(403);
+		expect(
+			(await call("DELETE", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(200);
+		await waitFor(
+			() =>
+				Promise.resolve(fake.requests.some((r) => r.method === "tasks/cancel")),
+			Boolean,
+		);
+		await waitFor(() => Promise.resolve(rootAborted && subAborted), Boolean);
+		expect(fake.requests.map((r) => r.method)).toContain("tasks/cancel");
+		await stopWorker?.();
+		stopWorker = await conversations.serveRuns(async () => {});
+	}, 20_000);
+
+	it("closes/reopens for human Writers only, refuses active work and closed execution triggers, and keeps closed Issues readable", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Close me",
+			},
+		);
+		const issueId = created.body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const commentsUrl = `${detailUrl}/comments`;
+		expect(created.body.issue.status).toBe("open");
+		expect(
+			(await app(bob)("PATCH", detailUrl, { status: "closed" })).status,
+		).toBe(403);
+
+		stopWorker?.();
+		let runs = 0;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs++;
+			await new Promise<void>((resolve) => {
+				if (run.signal.aborted) resolve();
+				else run.signal.addEventListener("abort", () => resolve());
+			});
+			await run.finish().catch(() => {});
+		});
+		const handed = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/handoffs`,
+			{
+				submissionId: "close-racing-work",
+				issueId,
+				instruction: "go",
+				agentIds: ["faux"],
+			},
+		);
+		expect(handed.status).toBe(200);
+		const executionId = handed.body.executions[0].conversationId as string;
+		await waitFor(
+			async () => (await call("GET", `/api/conversations/${executionId}`)).body,
+			(body) => body.status === "running",
+		);
+		expect(await call("PATCH", detailUrl, { status: "closed" })).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "active_work" } } },
+		});
+
+		expect((await call("POST", `${detailUrl}/stop`)).status).toBe(200);
+		await waitFor(
+			async () => (await call("GET", `/api/conversations/${executionId}`)).body,
+			(body) => body.status !== "running",
+		);
+		const closed = await call("PATCH", detailUrl, { status: "closed" });
+		expect(closed).toMatchObject({
+			status: 200,
+			body: {
+				issue: { status: "closed" },
+				activity: expect.arrayContaining([
+					expect.objectContaining({
+						kind: "status_changed",
+						payload: { from: "open", to: "closed" },
+					}),
+				]),
+			},
+		});
+
+		// a closed Issue stays readable and discussable
+		expect((await app(bob)("GET", detailUrl)).status).toBe(200);
+		expect((await app(bob)("GET", commentsUrl)).status).toBe(200);
+		expect(
+			(await call("POST", commentsUrl, { text: "Still discussing" })).status,
+		).toBe(200);
+		// but it cannot trigger or deliver Agent work
+		expect(
+			await call("POST", commentsUrl, {
+				text: "@faux look",
+				mentions: [{ actorKind: "agent", actorId: "faux" }],
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "issue_closed" } } },
+		});
+		expect(
+			await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+				submissionId: "closed-handoff",
+				issueId,
+				instruction: "more",
+				agentIds: ["faux"],
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "issue_closed" } } },
+		});
+		expect(
+			await call("POST", `/api/workspaces/${workspaceId}/handoffs`, {
+				submissionId: "closed-new",
+				issue: { title: "Nope", status: "closed" },
+				instruction: "more",
+				agentIds: ["faux"],
+			}),
+		).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "issue_closed" } } },
+		});
+		const runsBeforeReopen = runs;
+		const reopened = await call("PATCH", detailUrl, { status: "open" });
+		expect(reopened).toMatchObject({
+			status: 200,
+			body: { issue: { status: "open" } },
+		});
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(runs).toBe(runsBeforeReopen);
+		expect(
+			(await call("GET", `/api/conversations/${executionId}`)).body.status,
+		).not.toBe("running");
+
+		// an archived Workspace is read-only, including close/reopen
+		expect(
+			(await call("POST", `/api/workspaces/${workspaceId}/archive`)).status,
+		).toBe(200);
+		expect(await call("PATCH", detailUrl, { status: "closed" })).toEqual({
+			status: 409,
+			body: { errors: { workspace: { code: "archived" } } },
+		});
+		await stopWorker?.();
+		stopWorker = await conversations.serveRuns(async () => {});
+	}, 20_000);
+
+	it("closes an Issue after stopping an execution whose Subagent leaves a non-waking inbox row", async () => {
+		await addUser(ada);
+		await addAgentRow("faux", "Faux");
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Stop then close",
+			})
+		).body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const [root] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				actorId: "ada",
+				workspaceId,
+				issueId,
+				agentId: "faux",
+				purpose: "issue_execution",
+				humanEnabled: true,
+			})
+			.returning({ id: conversation.id });
+		const [child] = await db
+			.insert(conversation)
+			.values({
+				userId: "ada",
+				workspaceId,
+				issueId,
+				parentId: root.id,
+				agentId: "faux",
+			})
+			.returning({ id: conversation.id });
+		await db.insert(subagent).values({
+			conversationId: child.id,
+			toolCallId: "call-sub-close",
+			number: 1,
+			brief: "wait",
+			outcome: "queued",
+		});
+		await db.insert(inbox).values({
+			conversationId: child.id,
+			message: { role: "user", content: "wait", timestamp: 0 },
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+			wake: true,
+		});
+		expect(await call("PATCH", detailUrl, { status: "closed" })).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "active_work" } } },
+		});
+
+		expect((await call("POST", `${detailUrl}/stop`)).status).toBe(200);
+		await waitFor(
+			() => conversations.get("ada", child.id),
+			(view) => view?.status === "idle" && view.messages.some((m) => m.queued),
+		);
+		const closed = await call("PATCH", detailUrl, { status: "closed" });
+		expect(closed.status).toBe(200);
+		expect(closed.body.issue.status).toBe("closed");
+	}, 20_000);
 
 	it("keeps Issue payloads flat and ignores removed parent inputs", async () => {
 		await addUser(ada);
@@ -857,7 +1681,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		const { workspaceId } = await workspace(call);
 		const parent = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
 			title: "Parent",
-			status: "done",
+			status: "closed",
 		});
 		const parentId = parent.body.issue.id as string;
 		const child = await call("POST", `/api/workspaces/${workspaceId}/issues`, {
@@ -867,7 +1691,7 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(child.status).toBe(200);
 		expect(child.body.issue).not.toHaveProperty("parentId");
 		expect(child.body.issue).not.toHaveProperty("typeId");
-		expect(child.body.issue.status).toBe("todo");
+		expect(child.body.issue.status).toBe("open");
 		for (const key of ["statusId", "leadUserId", "priority", "dueAt"])
 			expect(child.body.issue).not.toHaveProperty(key);
 		for (const key of ["parent", "subIssues", "progress", "relations"])

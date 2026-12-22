@@ -10,6 +10,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { HandoffDialog } from "#/components/IssueForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -35,7 +36,6 @@ import type { IssuePatch } from "#/lib/issue-editor";
 import {
 	issueErrorText,
 	issueStatuses,
-	memberLabel,
 	statusLabels,
 	type WorkspaceMember,
 } from "#/lib/issues";
@@ -59,7 +59,7 @@ export type CommandWorkspaceContext = {
 	members: WorkspaceMember[];
 	canWrite: boolean;
 	openCreateIssue: () => void;
-	/** The Issue highlighted in the list or board, if any. */
+	/** The Issue highlighted in the list, if any. */
 	highlightedIssueId: string | null;
 };
 
@@ -120,7 +120,7 @@ export function CommandMenuProvider({
 	);
 }
 
-type Picker = "status" | "assign";
+type Picker = "status";
 
 type SearchResults = {
 	workspaces: { id: string; name: string }[];
@@ -158,8 +158,7 @@ type CommandGroupModel = {
 	options: CommandOption[];
 };
 
-const pickerTitle = (picker: Picker) =>
-	picker === "status" ? m.command_change_status() : m.command_assign();
+const pickerTitle = (_picker: Picker) => m.command_change_status();
 
 /** The filterable command menu: navigation, Workspace targets and the highlighted or open Issue's actions. */
 function CommandMenu({
@@ -179,6 +178,7 @@ function CommandMenu({
 	const router = useRouter();
 	const [query, setQuery] = useState("");
 	const [picker, setPicker] = useState<Picker | null>(null);
+	const [handoffIssueId, setHandoffIssueId] = useState<string | null>(null);
 	const [error, setError] = useState("");
 	const [results, setResults] = useState<SearchResults>(emptySearch);
 	const issueId = openIssueId ?? context?.highlightedIssueId ?? null;
@@ -253,27 +253,6 @@ function CommandMenu({
 		[close, context, issueId, router],
 	);
 
-	const assign = useCallback(
-		async (agentId: string) => {
-			if (!context || !issueId) return;
-			const session = sessionRef.current;
-			setError("");
-			try {
-				await ok(
-					api()
-						.api.workspaces({ id: context.workspace.id })
-						.issues({ issueId })
-						.assign.post({ agentId, wake: false }),
-				);
-				await router.invalidate();
-				close();
-			} catch (e) {
-				if (sessionRef.current === session) setError(issueErrorText(e));
-			}
-		},
-		[close, context, issueId, router],
-	);
-
 	const copyIssueUrl = useCallback(async () => {
 		if (!context || !issueId) return;
 		const session = sessionRef.current;
@@ -294,7 +273,9 @@ function CommandMenu({
 			keywords: action.keywords,
 			run: () => {
 				close();
-				void navigate({ to: action.route });
+				if (action.route === "/")
+					void navigate({ to: "/", search: action.search });
+				else void navigate({ to: action.route });
 			},
 		}),
 	);
@@ -358,9 +339,12 @@ function CommandMenu({
 									run: () => changePicker("status"),
 								},
 								{
-									id: "issue-assign",
-									label: m.command_assign(),
-									run: () => changePicker("assign"),
+									id: "issue-handoff",
+									label: m.handoff_action(),
+									run: () => {
+										setHandoffIssueId(issueId);
+										close();
+									},
 								},
 							]
 						: []),
@@ -374,28 +358,10 @@ function CommandMenu({
 
 	const pickerCommands: CommandOption[] = (() => {
 		if (!context || !picker) return [];
-		if (picker === "status")
-			return issueStatuses.map((status) => ({
-				id: `status-${status}`,
-				label: statusLabels[status](),
-				run: () => applyPatch({ status }),
-			}));
-		const agents = context.members.filter(
-			(member) => member.actorKind === "agent",
-		);
-		if (agents.length === 0)
-			return [
-				{
-					id: "assign-none",
-					label: m.command_no_agents(),
-					disabled: true,
-					run: () => {},
-				},
-			];
-		return agents.map((member) => ({
-			id: `assign-${member.actorId}`,
-			label: memberLabel(member),
-			run: () => assign(member.actorId),
+		return issueStatuses.map((status) => ({
+			id: `status-${status}`,
+			label: statusLabels[status](),
+			run: () => applyPatch({ status }),
 		}));
 	})();
 
@@ -517,65 +483,81 @@ function CommandMenu({
 	).filter((group) => group.options.length > 0);
 
 	return (
-		<Dialog open={open} onOpenChange={handleOpenChange}>
-			<DialogContent
-				initialFocus={() =>
-					document.querySelector<HTMLElement>(
-						'[data-slot="dialog-content"] [cmdk-input]',
-					)
-				}
-				showCloseButton={false}
-				className="top-[18%] flex max-h-[min(32rem,calc(100dvh-4rem))] translate-y-0 flex-col gap-2 p-2 sm:max-w-[38rem]"
-			>
-				<DialogTitle className="sr-only">{title}</DialogTitle>
-				<Command
-					label={picker ? title : m.command_filter()}
-					className="min-h-0 gap-1 rounded-lg! bg-transparent p-0"
+		<>
+			<Dialog open={open} onOpenChange={handleOpenChange}>
+				<DialogContent
+					initialFocus={() =>
+						document.querySelector<HTMLElement>(
+							'[data-slot="dialog-content"] [cmdk-input]',
+						)
+					}
+					showCloseButton={false}
+					className="top-[18%] flex max-h-[min(32rem,calc(100dvh-4rem))] translate-y-0 flex-col gap-2 p-2 sm:max-w-[38rem]"
 				>
-					{picker && (
-						<div className="p-1 pb-0">
-							<Button
-								variant="ghost"
-								size="icon-sm"
-								aria-label={m.command_back()}
-								onClick={() => changePicker(null)}
-							>
-								<ArrowLeftIcon />
-							</Button>
-						</div>
-					)}
-					<CommandInput
-						placeholder={m.command_placeholder()}
-						value={query}
-						onValueChange={setQuery}
-					/>
-					<CommandList label={title} className="max-h-none min-h-0 flex-1">
-						<CommandEmpty>{m.command_no_results()}</CommandEmpty>
-						{groups.map((group) => (
-							<CommandGroup
-								key={group.key}
-								value={group.key}
-								heading={group.heading}
-							>
-								{group.options.map(renderOption)}
-							</CommandGroup>
-						))}
-					</CommandList>
-					{error && (
-						<Alert variant="destructive" className="mx-1 px-3 py-2">
-							<AlertDescription>{error}</AlertDescription>
-						</Alert>
-					)}
-					<Separator />
-					<p
-						aria-hidden="true"
-						className="px-2.5 pb-1 text-xs text-muted-foreground"
+					<DialogTitle className="sr-only">{title}</DialogTitle>
+					<Command
+						label={picker ? title : m.command_filter()}
+						className="min-h-0 gap-1 rounded-lg! bg-transparent p-0"
 					>
-						{m.command_hint()}
-					</p>
-				</Command>
-			</DialogContent>
-		</Dialog>
+						{picker && (
+							<div className="p-1 pb-0">
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={m.command_back()}
+									onClick={() => changePicker(null)}
+								>
+									<ArrowLeftIcon />
+								</Button>
+							</div>
+						)}
+						<CommandInput
+							placeholder={m.command_placeholder()}
+							value={query}
+							onValueChange={setQuery}
+						/>
+						<CommandList label={title} className="max-h-none min-h-0 flex-1">
+							<CommandEmpty>{m.command_no_results()}</CommandEmpty>
+							{groups.map((group) => (
+								<CommandGroup
+									key={group.key}
+									value={group.key}
+									heading={group.heading}
+								>
+									{group.options.map(renderOption)}
+								</CommandGroup>
+							))}
+						</CommandList>
+						{error && (
+							<Alert variant="destructive" className="mx-1 px-3 py-2">
+								<AlertDescription>{error}</AlertDescription>
+							</Alert>
+						)}
+						<Separator />
+						<p
+							aria-hidden="true"
+							className="px-2.5 pb-1 text-xs text-muted-foreground"
+						>
+							{m.command_hint()}
+						</p>
+					</Command>
+				</DialogContent>
+			</Dialog>
+			{context && handoffIssueId && (
+				<HandoffDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) setHandoffIssueId(null);
+					}}
+					workspaceId={context.workspace.id}
+					issueId={handoffIssueId}
+					onDone={() => {
+						setHandoffIssueId(null);
+						void router.invalidate();
+					}}
+				/>
+			)}
+		</>
 	);
 }
 

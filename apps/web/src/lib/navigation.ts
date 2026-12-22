@@ -73,7 +73,6 @@ export type NavigationAction = {
 	keywords: string;
 	route:
 		| "/inbox"
-		| "/my-work"
 		| "/agents"
 		| "/workspaces"
 		| "/library"
@@ -81,22 +80,23 @@ export type NavigationAction = {
 		| "/memory"
 		| "/connections"
 		| "/";
+	search?: { compose: true };
 };
 
 /** The global navigation commands, in menu order. */
 export function navigationActions(): NavigationAction[] {
 	return [
 		{
+			id: "go-workbench",
+			label: m.workbench_page(),
+			keywords: "workbench home",
+			route: "/",
+		},
+		{
 			id: "go-inbox",
 			label: m.inbox_page(),
 			keywords: "inbox",
 			route: "/inbox",
-		},
-		{
-			id: "go-my-work",
-			label: m.my_work_page(),
-			keywords: "my work",
-			route: "/my-work",
 		},
 		{
 			id: "go-agents",
@@ -136,9 +136,10 @@ export function navigationActions(): NavigationAction[] {
 		},
 		{
 			id: "new-conversation",
-			label: m.new_conversation(),
+			label: m.new_conversation_action(),
 			keywords: "new conversation chat",
 			route: "/",
+			search: { compose: true },
 		},
 	];
 }

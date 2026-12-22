@@ -45,7 +45,7 @@ const inside = (text: string) =>
 
 /**
  * The references a User's message brings in, validated against what they may read: the chips the web shows, and
- * the block the Agent reads, with each Issue's title, body and fixed Status and each text File's content.
+ * the block the Agent reads, with each Issue's title, body and open/closed Status and each text File's content.
  */
 export async function resolveReferences(
 	userId: string,

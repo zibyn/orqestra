@@ -192,7 +192,7 @@ describe.skipIf(!url)("Conversation references (Postgres)", () => {
 		expect(block).toContain("<references>");
 		expect(block).toContain("Discuss the brief");
 		expect(block).toContain("The body of the Issue");
-		expect(block).toContain("todo");
+		expect(block).toContain("open");
 		expect(block).toContain("file content");
 		expect(block).toContain("data.bin");
 		expect(block).toContain("personal content");

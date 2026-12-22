@@ -20,7 +20,19 @@ const { createModels, fauxProvider, fauxAssistantMessage, fauxToolCall } =
 	await import("@earendil-works/pi-ai");
 const { runAgent, titlesSettled } = await import("./index.ts");
 const { issueTools } = await import("./issue.ts");
-type IssueAssignments = import("./issue.ts").IssueAssignments;
+type IssueCollaboration = import("./issue.ts").IssueCollaboration;
+
+const issueOps: IssueCollaboration = {
+	listIssueAgentRecipients: async () => {
+		throw new Error("unused");
+	},
+	sendIssueAgentMessage: async () => {
+		throw new Error("unused");
+	},
+	deleteIssueWithWork: async () => {
+		throw new Error("unused");
+	},
+};
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const models = createModels();
@@ -92,6 +104,7 @@ async function workspace() {
 			workspaceId,
 			agentId: "plain",
 			issueId: issue.id,
+			purpose: "issue_execution",
 			title: "Comments",
 		})
 		.returning();
@@ -223,15 +236,16 @@ describeDb("Workspace Runs (Postgres)", () => {
 		);
 	});
 
-	it("exposes fixed Statuses on Issue tool schemas without Types, Fields, Status ids, Lead, priority or due dates", async () => {
+	it("exposes no open/closed Status parameter on Agent tool schemas and no legacy Types or Fields", async () => {
 		const context = await workspace();
 		const tools = issueTools(
 			{
 				workspaceId: context.workspaceId,
 				agentId: "plain",
 				role: "editor",
+				conversationId: context.thread.id,
 			},
-			{} as IssueAssignments,
+			issueOps,
 			undefined,
 		);
 		expect(tools.map((tool) => tool.name)).not.toContain("issue_schema");
@@ -242,9 +256,14 @@ describeDb("Workspace Runs (Postgres)", () => {
 			throw new Error("The Issue Tools are missing");
 		for (const tool of [create, update]) {
 			const parameters = JSON.stringify(tool.parameters);
-			for (const status of ["todo", "doing", "done", "canceled"])
-				expect(parameters).toContain(`"${status}"`);
 			for (const key of [
+				"status",
+				"todo",
+				"doing",
+				"done",
+				"canceled",
+				"open",
+				"closed",
 				"typeId",
 				"fields",
 				"statusId",
@@ -253,8 +272,10 @@ describeDb("Workspace Runs (Postgres)", () => {
 				"priority",
 				"dueAt",
 			])
-				expect(parameters).not.toContain(key);
+				expect(parameters).not.toContain(`"${key}"`);
 		}
+		expect(create.description).toContain("only a person can close");
+		expect(update.description).toContain("Only a person can open or close");
 		expect(read.description).not.toContain("Type");
 		expect(read.description).not.toContain("Field");
 	});
@@ -266,8 +287,9 @@ describeDb("Workspace Runs (Postgres)", () => {
 				workspaceId: context.workspaceId,
 				agentId: "plain",
 				role: "editor",
+				conversationId: context.thread.id,
 			},
-			{} as IssueAssignments,
+			issueOps,
 			undefined,
 		);
 		const create = tools.find((tool) => tool.name === "issue_create");

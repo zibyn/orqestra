@@ -5,6 +5,7 @@ import {
 } from "@orqestra/conversations";
 import { MAX_UPLOAD_BYTES } from "@orqestra/conversations/shared";
 import { z } from "zod";
+import { conversationErrorStatus } from "./activity.ts";
 
 const error = (status: number, field: string, code: string) =>
 	Response.json({ errors: { [field]: { code } } }, { status });
@@ -38,10 +39,12 @@ export async function upload(
 	} catch (e) {
 		if (e instanceof UploadTooLarge) return error(413, "file", "too_large");
 		if (e instanceof ConversationError) {
-			if (e.code === "forbidden") return error(403, e.field, e.code);
-			if (e.code === "archived") return error(409, e.field, e.code);
-			// the Agent is offline
-			return error(409, e.field, e.code);
+			// a Viewer is 403; an archived Workspace or an offline Agent keeps upload's 409
+			const code =
+				e.code === "forbidden" || e.code === "archived"
+					? conversationErrorStatus(e)
+					: 409;
+			return error(code, e.field, e.code);
 		}
 		console.error("Upload into object storage failed:", e);
 		return error(502, "file", "storage_failed");

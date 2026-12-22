@@ -121,7 +121,7 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		await addAgentMember("owner", id, { agentId: "helper", role: "viewer" });
 		await addAgentMember("owner", id, { agentId: "scout", role: "editor" });
 		await db.insert(schema.issue).values(
-			(["todo", "doing", "done", "canceled"] as const).map((status, index) => ({
+			(["open", "closed", "open", "closed"] as const).map((status, index) => ({
 				workspaceId: id,
 				number: index + 1,
 				title: `Issue ${index + 1}`,
@@ -196,24 +196,22 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 		await createIssue("user", "owner", workspaceId, { title: "Todo one" });
 		await createIssue("user", "owner", workspaceId, { title: "Todo two" });
 		await createIssue("user", "owner", workspaceId, {
-			title: "Doing",
-			status: "doing",
+			title: "Open",
+			status: "open",
 		});
 		await createIssue("user", "owner", workspaceId, {
-			title: "Done",
-			status: "done",
+			title: "Closed one",
+			status: "closed",
 		});
 		await createIssue("user", "owner", workspaceId, {
-			title: "Canceled",
-			status: "canceled",
+			title: "Closed two",
+			status: "closed",
 		});
 
 		expect(await getWorkspaceIssueStats("owner", workspaceId)).toEqual({
 			total: 5,
-			todo: 2,
-			doing: 1,
-			done: 1,
-			canceled: 1,
+			open: 3,
+			closed: 2,
 		});
 		await expect(
 			getWorkspaceIssueStats("eve", workspaceId),
@@ -859,7 +857,7 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 				workspaceId: id,
 				number: 1,
 				title: "Open one",
-				status: "todo",
+				status: "open",
 				createdByKind: "user",
 				createdById: "ada",
 			},
@@ -867,7 +865,7 @@ describe.skipIf(!url)("Workspaces (Postgres)", () => {
 				workspaceId: id,
 				number: 2,
 				title: "Done one",
-				status: "done",
+				status: "closed",
 				createdByKind: "user",
 				createdById: "ada",
 			},

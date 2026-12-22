@@ -37,7 +37,7 @@ import { testMemoryService } from "@orqestra/memory/testing";
 import { zip } from "@orqestra/skills/test-zip";
 import { otelTelemetry, tracing } from "../tracing.ts";
 import { runAgent, titlesSettled } from "./index.ts";
-import type { IssueAssignments } from "./issue.ts";
+import type { IssueCollaboration } from "./issue.ts";
 import { memoryMessage, toLlm } from "./memory.ts";
 import { openToolbox } from "./toolbox.ts";
 
@@ -2607,12 +2607,15 @@ describe("runAgent in a Workspace", () => {
 		});
 		Object.assign(m.run, {
 			conversationId: "sub-1",
+			rootConversationId: "root-1",
 			issue: { id: "i1", number: 7, title: "T" },
 		});
 		await runAgent(m.run, deps());
-		expect(prompt).toContain("/workspace/issues/7/subagents/sub-1");
+		expect(prompt).toContain(
+			"/workspace/issues/7/agents/root-1/subagents/sub-1",
+		);
 		expect(prompt).not.toContain(
-			"Your own Issue working directory is /workspace/issues/7;",
+			"Your own Issue working directory is /workspace/issues/7/agents/root-1;",
 		);
 	});
 
@@ -2790,11 +2793,13 @@ describe("runAgent in a Workspace", () => {
 		const unused = async (): Promise<never> => {
 			throw new Error("a Subagent reaches no Issue Tool");
 		};
-		const threads = {
-			setIssueAgent: unused,
-		} as unknown as IssueAssignments;
+		const issueOps: IssueCollaboration = {
+			listIssueAgentRecipients: unused,
+			sendIssueAgentMessage: unused,
+			deleteIssueWithWork: unused,
+		};
 
-		await runAgent(m.run, { ...deps(), threads });
+		await runAgent(m.run, { ...deps(), issueOps });
 
 		const offered = JSON.stringify(
 			(context?.messages[0] as { toolsAdded?: unknown } | undefined)

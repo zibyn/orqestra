@@ -81,6 +81,7 @@ const {
 	integrationAccount,
 	integrationInstallation,
 	integrationSession,
+	issueHandoff,
 	workspace,
 	workspaceEvent,
 	pushSubscription,
@@ -181,6 +182,14 @@ const skilledAgent: AgentDefinition = {
 const smallAgent: AgentDefinition = {
 	...fauxAgent,
 	id: "small",
+	tools: [],
+};
+// a second top-level Agent for Issue collaboration tests
+const reviewerAgent: AgentDefinition = {
+	...fauxAgent,
+	id: "reviewer",
+	name: "Reviewer",
+	instructions: "You are the reviewer.",
 	tools: [],
 };
 // an Agent that may use the MCP Server `slow`, whose `crunch` it puts in the background
@@ -372,9 +381,14 @@ function patch(loaded: Loaded) {
 	);
 	// a reload of another capability keeps the Agents
 	loaded.agents.push(
-		...[fauxAgent, skilledAgent, smallAgent, mcpAgent, mcpSubAgent].filter(
-			(a) => !loaded.agents.some((l) => l.id === a.id),
-		),
+		...[
+			fauxAgent,
+			skilledAgent,
+			smallAgent,
+			reviewerAgent,
+			mcpAgent,
+			mcpSubAgent,
+		].filter((a) => !loaded.agents.some((l) => l.id === a.id)),
 	);
 	loaded.mcpServers.slow = {
 		name: "Slow",
@@ -465,6 +479,22 @@ describe.skipIf(!url)(
 			await db.execute(
 				sql`truncate workspace, conversation, scheduled_task, usage, limits, push_subscription, "user", integration_installation cascade`,
 			);
+			// the baseline migration's general Agent is the default; other test files may have cleared the table
+			await db.execute(
+				sql`insert into agent (id, definition) values ('general', ${JSON.stringify(
+					{
+						name: "General",
+						description:
+							"A general-purpose assistant for everyday questions and tasks.",
+						instructions:
+							"You are a helpful, honest assistant. Answer clearly and concisely, ask a short\nclarifying question when a request is ambiguous, and say so when you are not sure.",
+						thinking: "low",
+						pickable: true,
+						default: true,
+					},
+				)}::jsonb)
+				on conflict (id) do update set definition = excluded.definition`,
+			);
 			spans.reset();
 			await start();
 		});
@@ -501,13 +531,22 @@ describe.skipIf(!url)(
 						title,
 					},
 				);
-				const { conversationId } = await conversations.setIssueAgent(
+				// hand off once through the public service, then stop it so the test's ask comment is the first Run
+				await stopWorker?.();
+				const handed = await conversations.handoff(
 					"user",
 					userId,
 					workspaceId,
-					issue.id,
-					{ agentId: "faux" },
+					{
+						submissionId: crypto.randomUUID(),
+						issueId: issue.id,
+						instruction: "Start",
+						agentIds: ["faux"],
+					},
 				);
+				const conversationId = handed.executions[0].conversationId;
+				await conversations.stop(userId, conversationId);
+				await start();
 				return { workspaceId, issueId: issue.id, threadId: conversationId };
 			};
 
@@ -545,7 +584,6 @@ describe.skipIf(!url)(
 				await workspaces.updateIssue("user", userId, workspaceId, issueId, {
 					title: "Write the intro",
 					body: "Cover the background.",
-					status: "doing",
 				});
 				let prompt = "";
 				script({
@@ -562,7 +600,7 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("Goal: reproduce the result.");
 				expect(prompt).toContain("Write the intro");
 				expect(prompt).toContain("Cover the background.");
-				expect(prompt).toContain("Status: doing");
+				expect(prompt).toContain("Status: open");
 				expect(prompt).not.toContain("Type:");
 				expect(prompt).not.toContain("Fields:");
 				expect(prompt).not.toContain("Priority:");
@@ -576,6 +614,69 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("issue_created");
 				expect(prompt).not.toContain("memory_instructions");
 			});
+
+			it("reads public comments with author, time and source, and publishes only its final reply", async () => {
+				const { workspaceId, issueId, threadId } = await fixture();
+				await db.insert(user).values({
+					id: "grace",
+					name: "Grace",
+					email: "grace@example.com",
+					lastActiveAt: new Date(),
+				});
+				await workspaces.addUserMember(userId, workspaceId, {
+					email: "grace@example.com",
+					role: "editor",
+				});
+				await conversations.sendIssueComment(
+					"user",
+					"grace",
+					workspaceId,
+					issueId,
+					{ text: "public note from Grace" },
+				);
+				let prompt = "";
+				script({
+					parent: [
+						(context) => {
+							prompt = promptOf(context);
+							return fauxAssistantMessage(
+								fauxToolCall("bash", { command: "echo secret-output" }),
+							);
+						},
+						fauxAssistantMessage("Final public answer"),
+					],
+				});
+
+				await ask(threadId);
+				const view = await waitFor(
+					() => conversations.get(userId, threadId),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.some((m) => m.message.role === "toolResult"),
+				);
+				const page = await conversations.listIssueComments(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
+				expect(prompt).toContain("<public-comments>");
+				expect(prompt).toContain("Grace");
+				expect(prompt).toContain("public note from Grace");
+				expect(
+					page.comments.find((c) => c.authorKind === "agent"),
+				).toMatchObject({
+					authorId: "faux",
+					text: "Final public answer",
+					sourceConversationId: threadId,
+				});
+				expect(JSON.stringify(page.comments)).not.toContain("secret-output");
+				expect(
+					view?.messages.find((m) => m.message.role === "toolResult"),
+				).toMatchObject({
+					message: expect.objectContaining({ role: "toolResult" }),
+				});
+			}, 15_000);
 
 			it("runs the Issue and its Subagent in the Workspace Sandbox under the Issue's directory", async () => {
 				const { workspaceId, threadId } = await fixture();
@@ -616,7 +717,7 @@ describe.skipIf(!url)(
 
 				expect(prompt).toContain("shared persistent Sandbox");
 				expect(prompt).toContain("other Members and Runs");
-				expect(prompt).toContain("/workspace/issues/1");
+				expect(prompt).toContain(`/workspace/issues/1/agents/${threadId}`);
 				expect(prompt).toContain("Commit and push");
 				const [saved] = await db
 					.select({ sandboxId: workspace.sandboxId })
@@ -637,10 +738,11 @@ describe.skipIf(!url)(
 				const created = orrery.execs
 					.slice(execsBefore)
 					.map((e) => e.argv.at(-1));
+				const rootDir = `/workspace/issues/1/agents/${threadId}`;
 				expect(created).toEqual(
 					expect.arrayContaining([
-						"mkdir -p '/workspace/issues/1' && cd '/workspace/issues/1' || exit 1; pwd",
-						`mkdir -p '/workspace/issues/1/subagents/${subId}' && cd '/workspace/issues/1/subagents/${subId}' || exit 1; pwd`,
+						`mkdir -p '${rootDir}' && cd '${rootDir}' || exit 1; pwd`,
+						`mkdir -p '${rootDir}/subagents/${subId}' && cd '${rootDir}/subagents/${subId}' || exit 1; pwd`,
 					]),
 				);
 				const execCalls = orrery.calls
@@ -655,6 +757,329 @@ describe.skipIf(!url)(
 						.filter((c) => c.startsWith("createSandbox ")),
 				).toHaveLength(1);
 			});
+
+			it("hands one Issue to two Agents with their own roots, workdirs, configs, Sponsors and billing", async () => {
+				await db
+					.insert(user)
+					.values([
+						{ id: userId, name: "Ada", lastActiveAt: new Date() },
+						{
+							id: "u2",
+							name: "Bob",
+							email: "bob@example.com",
+							lastActiveAt: new Date(),
+						},
+					])
+					.onConflictDoNothing();
+				const workspaceId = await workspaces.createWorkspace(userId, {
+					name: "Paper",
+				});
+				await workspaces.addUserMember(userId, workspaceId, {
+					email: "bob@example.com",
+					role: "editor",
+				});
+				await workspaces.addAgentMember(userId, workspaceId, {
+					agentId: "faux",
+					role: "editor",
+					sponsorUserId: userId,
+				});
+				await workspaces.addAgentMember(userId, workspaceId, {
+					agentId: "small",
+					role: "viewer",
+					sponsorUserId: "u2",
+				});
+				await workspaces.updateWorkspaceAgentConfig(
+					userId,
+					workspaceId,
+					"faux",
+					{ guidance: "Guidance A" },
+				);
+				await workspaces.updateWorkspaceAgentConfig(
+					userId,
+					workspaceId,
+					"small",
+					{ guidance: "Guidance B" },
+				);
+				const issue = await workspaces.createIssue(
+					"user",
+					userId,
+					workspaceId,
+					{
+						title: "Pricing review",
+					},
+				);
+				const prompts: string[] = [];
+				script({
+					parent: [
+						(context) => {
+							prompts.push(
+								String(
+									(context.messages[0] as { content?: unknown } | undefined)
+										?.content ?? "",
+								),
+							);
+							return fauxAssistantMessage("A ok");
+						},
+						(context) => {
+							prompts.push(
+								String(
+									(context.messages[0] as { content?: unknown } | undefined)
+										?.content ?? "",
+								),
+							);
+							return fauxAssistantMessage("B ok");
+						},
+					],
+				});
+				const handed = await conversations.handoff(
+					"user",
+					userId,
+					workspaceId,
+					{
+						submissionId: "two-agents-worker",
+						issueId: issue.id,
+						instruction: "Compare the pricing model",
+						agentIds: ["faux", "small"],
+					},
+				);
+				const ids = handed.executions.map((e) => e.conversationId);
+				const sponsorOf = new Map(
+					handed.executions.map((e) => [
+						e.conversationId,
+						e.agentId === "faux" ? userId : "u2",
+					]),
+				);
+				await waitFor(
+					() =>
+						Promise.all(
+							handed.executions.map((e) =>
+								conversations.get(
+									sponsorOf.get(e.conversationId) as string,
+									e.conversationId,
+								),
+							),
+						),
+					(views) =>
+						views.every(
+							(v) =>
+								v?.status === "idle" &&
+								v.messages.some((m) => m.message.role === "assistant"),
+						),
+				);
+				const dirOf = (id: string) => `/workspace/issues/1/agents/${id}`;
+				const promptFor = (id: string) =>
+					prompts.find((p) => p.includes(dirOf(id))) ?? "";
+				for (const execution of handed.executions) {
+					const prompt = promptFor(execution.conversationId);
+					expect(prompt).toContain("Compare the pricing model");
+					for (const other of handed.executions)
+						if (other.agentId !== execution.agentId)
+							expect(prompt).not.toContain(dirOf(other.conversationId));
+				}
+				const fauxPrompt = promptFor(
+					handed.executions.find((e) => e.agentId === "faux")
+						?.conversationId as string,
+				);
+				const smallPrompt = promptFor(
+					handed.executions.find((e) => e.agentId === "small")
+						?.conversationId as string,
+				);
+				expect(fauxPrompt).toContain("Guidance A");
+				expect(fauxPrompt).toContain("Ada");
+				expect(fauxPrompt).toContain('role="editor"');
+				expect(smallPrompt).toContain("Guidance B");
+				expect(smallPrompt).toContain("Bob");
+				expect(smallPrompt).toContain('role="viewer"');
+				const billed = await db
+					.select({
+						conversationId: usage.conversationId,
+						userId: usage.userId,
+					})
+					.from(usage)
+					.where(eq(usage.workspaceId, workspaceId));
+				expect(new Set(billed.map((row) => row.conversationId))).toEqual(
+					new Set(ids),
+				);
+				for (const row of billed)
+					expect(row.userId).toBe(
+						sponsorOf.get(row.conversationId as string) as string,
+					);
+			}, 20_000);
+
+			it("drives an A to B to A ask and reply through the real queue and Tools without human forwarding", async () => {
+				await sponsor();
+				const workspaceId = await workspaces.createWorkspace(userId, {
+					name: "Paper",
+				});
+				for (const agentId of ["faux", "reviewer", "small"])
+					await workspaces.addAgentMember(userId, workspaceId, {
+						agentId,
+						role: "editor",
+					});
+				const issue = await workspaces.createIssue(
+					"user",
+					userId,
+					workspaceId,
+					{ title: "Pricing" },
+				);
+				const prompts: string[] = [];
+				const route = (context: Context) => {
+					const head = JSON.stringify(context.messages[0]);
+					if (head.includes("Write a title")) return fauxAssistantMessage("T");
+					const system = String(
+						(context.messages[0] as { content?: unknown } | undefined)
+							?.content ?? "",
+					);
+					prompts.push(system);
+					const last = context.messages.at(-1) as
+						| {
+								role?: string;
+								toolName?: string;
+								content?: unknown;
+						  }
+						| undefined;
+					const lastText =
+						typeof last?.content === "string"
+							? last.content
+							: JSON.stringify(last?.content ?? "");
+					const lastUser = [...context.messages]
+						.reverse()
+						.find((m) => m.role === "user") as
+						| { content?: unknown }
+						| undefined;
+					const userText =
+						typeof lastUser?.content === "string"
+							? lastUser.content
+							: JSON.stringify(lastUser?.content ?? "");
+					if (system.includes('<agent name="Faux"')) {
+						if (userText.includes('<agent-message kind="reply"'))
+							return fauxAssistantMessage("A summary: Team price 42");
+						if (last?.role === "toolResult") {
+							if (last.toolName === "issue_agent_list")
+								return fauxAssistantMessage(
+									fauxToolCall("issue_agent_ask", {
+										to: "reviewer",
+										message: "Which pricing tier?",
+									}),
+								);
+							if (last.toolName === "issue_agent_ask")
+								return fauxAssistantMessage(
+									"Asked Reviewer and paused. @Reviewer plain mention ignored.",
+								);
+						}
+						return fauxAssistantMessage(fauxToolCall("issue_agent_list", {}));
+					}
+					if (system.includes('<agent name="Reviewer"')) {
+						if (
+							last?.role === "toolResult" &&
+							last.toolName === "issue_agent_reply"
+						)
+							return fauxAssistantMessage("Replied to Faux.");
+						if (userText.includes('<agent-message kind="ask"')) {
+							const requestId = /request="([^"]+)"/.exec(userText)?.[1] ?? "";
+							return fauxAssistantMessage(
+								fauxToolCall("issue_agent_reply", {
+									requestId,
+									message: "Team tier, $42.",
+								}),
+							);
+						}
+						return fauxAssistantMessage("Reviewer initial done.");
+					}
+					void lastText;
+					return fauxAssistantMessage("ok");
+				};
+				faux.setResponses(Array.from({ length: 40 }, () => route));
+				const handed = await conversations.handoff(
+					"user",
+					userId,
+					workspaceId,
+					{
+						submissionId: "agent-round",
+						issueId: issue.id,
+						instruction: "Compare pricing",
+						agentIds: ["faux", "reviewer"],
+					},
+				);
+				const a = handed.executions.find((e) => e.agentId === "faux")
+					?.conversationId as string;
+				const b = handed.executions.find((e) => e.agentId === "reviewer")
+					?.conversationId as string;
+				const page = await waitFor(
+					() =>
+						conversations.listIssueComments(
+							"user",
+							userId,
+							workspaceId,
+							issue.id,
+						),
+					(p) => p.comments.some((c) => c.text === "A summary: Team price 42"),
+				);
+				const records = page.comments.filter(
+					(c) => c.agentMessage as { kind?: string } | null | undefined,
+				);
+				const ask = records.find(
+					(c) => (c.agentMessage as { kind?: string }).kind === "ask",
+				);
+				const reply = records.find(
+					(c) => (c.agentMessage as { kind?: string }).kind === "reply",
+				);
+				expect(ask?.text).toBe("Which pricing tier?");
+				expect(ask?.agentMessage).toMatchObject({
+					fromAgentId: "faux",
+					toAgentId: "reviewer",
+				});
+				expect(reply?.text).toBe("Team tier, $42.");
+				expect(reply?.agentMessage).toMatchObject({
+					fromAgentId: "reviewer",
+					toAgentId: "faux",
+					requestId:
+						(ask?.agentMessage as { id?: string } | null | undefined)?.id ?? "",
+				});
+				expect(reply?.replyToId).toBe(ask?.id);
+				const [handoffRow] = await db
+					.select({ deliveries: issueHandoff.agentDeliveries })
+					.from(issueHandoff)
+					.where(eq(issueHandoff.issueId, issue.id));
+				expect(handoffRow?.deliveries).toBe(2);
+
+				const aView = await conversations.get(userId, a);
+				const bView = await conversations.get(userId, b);
+				const textOf = (view: typeof aView) =>
+					(view?.messages ?? [])
+						.map((m) => {
+							const content = (m.message as { content?: unknown }).content;
+							return typeof content === "string"
+								? content
+								: JSON.stringify(content ?? "");
+						})
+						.join("\n");
+				expect(textOf(aView)).toContain('<agent-message kind="reply"');
+				expect(textOf(aView)).toContain("Team tier, $42.");
+				expect(textOf(bView)).toContain('<agent-message kind="ask"');
+				const toolResults = (aView?.messages ?? []).filter(
+					(m) => m.message.role === "toolResult",
+				) as { message: ToolResultMessage }[];
+				const toolResultOf = (name: string) =>
+					toolResults.find(
+						(r) =>
+							(r.message as ToolResultMessage & { toolName?: string })
+								.toolName === name,
+					)?.message;
+				const listResult = toolResultOf("issue_agent_list");
+				expect(
+					listResult?.content
+						.map((c) => (c.type === "text" ? c.text : ""))
+						.join(""),
+				).toContain('"reviewer"');
+				expect(
+					listResult?.content
+						.map((c) => (c.type === "text" ? c.text : ""))
+						.join(""),
+				).not.toContain('"small"');
+				// Agent-to-Agent asks and replies never put rows in a person's Inbox
+				expect((await workspaces.listAttention(userId)).items).toEqual([]);
+			}, 30_000);
 
 			const offeredTo = async (role: "editor" | "viewer") => {
 				const { threadId } = await fixture({ role });
@@ -683,14 +1108,15 @@ describe.skipIf(!url)(
 						"issue_update",
 						"issue_participant_add",
 						"issue_participant_remove",
-						"issue_assign_agent",
 						"issue_delete",
 						"link_add",
 						"link_remove",
+						"issue_deliver",
 						"workspace_brief",
 					]),
 				);
 				expect(editor).not.toContain("issue_schema");
+				expect(editor).not.toContain("issue_assign_agent");
 
 				const viewer = await offeredTo("viewer");
 				expect(viewer).toEqual(expect.arrayContaining(["issue_read"]));
@@ -700,10 +1126,10 @@ describe.skipIf(!url)(
 					"issue_update",
 					"issue_participant_add",
 					"issue_participant_remove",
-					"issue_assign_agent",
 					"issue_delete",
 					"link_add",
 					"link_remove",
+					"issue_deliver",
 					"workspace_brief",
 				])
 					expect(viewer).not.toContain(write);
@@ -738,7 +1164,7 @@ describe.skipIf(!url)(
 					.map((content) => (content.type === "text" ? content.text : ""))
 					.join("");
 
-			it("creates and updates an Issue with title, body and the fixed Statuses", async () => {
+			it("creates an open Issue, updates its text, and never changes open/closed through Agent tools", async () => {
 				const { workspaceId, threadId } = await fixture();
 
 				const created = await useTools(threadId, [
@@ -747,7 +1173,6 @@ describe.skipIf(!url)(
 						{
 							title: "Summarize the paper",
 							body: "One page.",
-							status: "doing",
 						},
 					],
 				]);
@@ -766,12 +1191,11 @@ describe.skipIf(!url)(
 						{
 							issueId,
 							body: "Done page.",
-							status: "done",
 						},
 					],
 				]);
 				expect(toolText(updated[0] as ToolResultMessage)).toContain(
-					"Status is now done",
+					"Updated the Issue",
 				);
 
 				const view = await workspaces.getIssue(
@@ -784,34 +1208,48 @@ describe.skipIf(!url)(
 				expect(view).not.toHaveProperty("fields");
 				expect(view.issue.title).toBe("Summarize the paper");
 				expect(view.issue.body).toBe("Done page.");
-				expect(view.issue.status).toBe("done");
+				expect(view.issue.status).toBe("open");
 
+				// an Agent passing a Status in the body cannot close or reopen the Issue
+				const attempt = await workspaces
+					.updateIssue("agent", "faux", workspaceId, issueId, {
+						status: "closed",
+					})
+					.catch((error) => error);
+				expect(attempt).toMatchObject({ field: "status", code: "forbidden" });
+				expect(
+					(await workspaces.getIssue("user", userId, workspaceId, issueId))
+						.issue.status,
+				).toBe("open");
+
+				// a person can close it, and the Agent's update cannot reopen it
 				await workspaces.changeStatus(
 					"user",
 					userId,
 					workspaceId,
 					issueId,
-					"canceled",
+					"closed",
 				);
 				expect(
 					(await workspaces.getIssue("user", userId, workspaceId, issueId))
 						.issue.status,
-				).toBe("canceled");
-
-				// the tools refuse a Status outside the four fixed values
-				const invalid = await useTools(threadId, [
-					["issue_create", { title: "Bad status", status: "review" }],
-					["issue_update", { issueId, status: "review" }],
-				]);
-				expect(invalid[0]?.isError).toBe(true);
-				expect(invalid[1]?.isError).toBe(true);
+				).toBe("closed");
+				const attemptReopen = await workspaces
+					.updateIssue("agent", "faux", workspaceId, issueId, {
+						status: "open",
+					})
+					.catch((error) => error);
+				expect(attemptReopen).toMatchObject({
+					field: "status",
+					code: "forbidden",
+				});
 				expect(
 					(await workspaces.getIssue("user", userId, workspaceId, issueId))
 						.issue.status,
-				).toBe("canceled");
+				).toBe("closed");
 			});
 
-			it("adds and removes Issue Participants, and assigns the Issue to an Agent", async () => {
+			it("adds and removes Issue Participants", async () => {
 				const { workspaceId, issueId, threadId } = await fixture();
 				await db.insert(user).values({
 					id: "u2",
@@ -827,7 +1265,6 @@ describe.skipIf(!url)(
 				await useTools(threadId, [
 					["issue_participant_add", { actorKind: "user", actorId: "u2" }],
 					["issue_participant_remove", { actorKind: "user", actorId: "u2" }],
-					["issue_assign_agent", { agentId: "faux" }],
 				]);
 
 				const view = await workspaces.getIssue(
@@ -964,7 +1401,7 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.issue.status).toBe("todo");
+				expect(view.issue.status).toBe("open");
 			});
 
 			it("writes run_ended failed for a failed Run, and moves no Status", async () => {
@@ -992,10 +1429,76 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.issue.status).toBe("todo");
+				expect(view.issue.status).toBe("open");
 				expect(
 					view.activity.some((event) => event.kind === "status_changed"),
 				).toBe(false);
+			});
+
+			it("offers issue_deliver, whose explicit delivery becomes a reviewable item and notifies people", async () => {
+				const { workspaceId, issueId, threadId } = await fixture();
+				script({
+					parent: [
+						fauxAssistantMessage(
+							fauxToolCall("issue_deliver", {
+								text: "Pricing report delivered",
+								links: [{ url: "https://example.com/report", title: "Report" }],
+							}),
+						),
+						fauxAssistantMessage("done"),
+					],
+				});
+				await ask(threadId);
+				const page = await waitFor(
+					() =>
+						conversations.listIssueComments(
+							"user",
+							userId,
+							workspaceId,
+							issueId,
+						),
+					(p) => (p.deliverables?.length ?? 0) === 1,
+				);
+				expect(page.deliverables[0]).toMatchObject({
+					agentId: "faux",
+					conversationId: threadId,
+					text: "Pricing report delivered",
+					links: [
+						expect.objectContaining({
+							url: "https://example.com/report",
+							title: "Report",
+						}),
+					],
+					reviewedAt: null,
+				});
+				const view = await conversations.get(userId, threadId);
+				const result = (view?.messages ?? [])
+					.map((m) => m.message)
+					.find(
+						(m) =>
+							m.role === "toolResult" &&
+							(m as { toolName?: string }).toolName === "issue_deliver",
+					) as ToolResultMessage | undefined;
+				expect(result?.isError).toBe(false);
+				const inbox = await workspaces.listAttention(userId, {
+					reason: "delivery",
+				});
+				expect(inbox.items).toEqual([
+					expect.objectContaining({
+						reason: "delivery",
+						issueId,
+						actorKind: "agent",
+						actorId: "faux",
+						messageId: page.deliverables[0].publicMessageId,
+					}),
+				]);
+				const status = await workspaces.getIssue(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
+				expect(status.issue.status).toBe("open");
 			});
 
 			it("ends a Run that asked a Question without changing the Status", async () => {
@@ -1022,10 +1525,131 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(view.issue.status).toBe("todo");
+				expect(view.issue.status).toBe("open");
 				expect(
 					view.activity.some((event) => event.kind === "status_changed"),
 				).toBe(false);
+				const page = await conversations.listIssueComments(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
+				const question = page.questions.find((q) => q.status === "pending");
+				expect(question).toBeDefined();
+				const inbox = await workspaces.listAttention(userId, {
+					reason: "question",
+					unread: true,
+				});
+				expect(inbox.items).toEqual([
+					expect.objectContaining({
+						subjectKind: "message",
+						subjectId: String(question?.publicMessageId),
+						messageId: question?.publicMessageId,
+						issueId,
+						actorKind: "agent",
+						actorId: "faux",
+					}),
+				]);
+				// reading the Inbox row does not answer the Question or change its waiting state
+				await workspaces.markAttentionRead(userId, inbox.items[0].id);
+				const still = await conversations.listIssueComments(
+					"user",
+					userId,
+					workspaceId,
+					issueId,
+				);
+				expect(still.questions.find((q) => q.id === question?.id)?.status).toBe(
+					"pending",
+				);
+				expect(
+					still.executions.find((e) => e.conversationId === threadId)
+						?.awaitingReply,
+				).toBe(true);
+			});
+
+			it("does not title an Issue execution transcript", async () => {
+				const { threadId } = await fixture();
+				script({ parent: [fauxAssistantMessage("done")] });
+				await ask(threadId);
+				await new Promise((resolve) => setTimeout(resolve, 400));
+				expect((await conversations.get(userId, threadId))?.title).toBeNull();
+				expect(
+					(
+						await db
+							.select({ purpose: usage.purpose })
+							.from(usage)
+							.where(eq(usage.conversationId, threadId))
+					).map((row) => row.purpose),
+				).not.toContain("title");
+			});
+
+			it("shows another Agent the body of a public Question in its prompt", async () => {
+				await sponsor();
+				const workspaceId = await workspaces.createWorkspace(userId, {
+					name: "Paper",
+				});
+				for (const agentId of ["faux", "reviewer"]) {
+					await workspaces.addAgentMember(userId, workspaceId, {
+						agentId,
+						role: "editor",
+					});
+				}
+				const issue = await workspaces.createIssue(
+					"user",
+					userId,
+					workspaceId,
+					{ title: "Ask then review" },
+				);
+				let prompt = "";
+				script({
+					parent: [
+						fauxAssistantMessage(
+							fauxToolCall("ask_user", {
+								question: "Which pricing tier should we charge?",
+							}),
+						),
+						(context) => {
+							prompt = promptOf(context);
+							return fauxAssistantMessage("seen");
+						},
+					],
+				});
+				await conversations.handoff("user", userId, workspaceId, {
+					submissionId: "question-for-reviewer",
+					issueId: issue.id,
+					instruction: "Ask",
+					agentIds: ["faux"],
+				});
+				await waitFor(
+					() =>
+						conversations.listIssueComments(
+							"user",
+							userId,
+							workspaceId,
+							issue.id,
+						),
+					(page) =>
+						page.questions.some((question) => question.status === "pending"),
+				);
+				await conversations.handoff("user", userId, workspaceId, {
+					submissionId: "review-question",
+					issueId: issue.id,
+					instruction: "Review the question",
+					agentIds: ["reviewer"],
+				});
+				await waitFor(
+					() =>
+						conversations.listIssueComments(
+							"user",
+							userId,
+							workspaceId,
+							issue.id,
+						),
+					(page) => page.comments.some((comment) => comment.text === "seen"),
+				);
+				expect(prompt).toContain("<public-comments>");
+				expect(prompt).toContain("Which pricing tier should we charge?");
 			});
 		});
 
@@ -1873,6 +2497,13 @@ describe.skipIf(!url)(
 				expect(
 					view?.messages.filter((m) => m.message.role === "user"),
 				).toHaveLength(1);
+				expect(
+					(
+						await db.execute<{ count: number }>(
+							sql`select count(*)::int as count from issue`,
+						)
+					).rows[0].count,
+				).toBe(0);
 			});
 			it("tells an unlinked author to connect, and opens no Conversation", async () => {
 				comments.reply.user_id = "ou_stranger";
@@ -1899,6 +2530,13 @@ describe.skipIf(!url)(
 					},
 				]);
 				expect(await conversations.list(userId)).toEqual([]);
+				expect(
+					(
+						await db.execute<{ count: number }>(
+							sql`select count(*)::int as count from issue`,
+						)
+					).rows[0].count,
+				).toBe(0);
 			});
 		});
 

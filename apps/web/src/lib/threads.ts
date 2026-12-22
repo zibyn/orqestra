@@ -1,5 +1,12 @@
 /** The collaboration shapes the Issue comments and the Inbox read: Members, Actors and Issues. */
 
+import type { api } from "#/lib/api";
+
+type WorkspaceRoute = ReturnType<ReturnType<typeof api>["api"]["workspaces"]>;
+type ActivityPage = NonNullable<
+	Awaited<ReturnType<WorkspaceRoute["activity"]["get"]>>["data"]
+>;
+
 export type ActorKind = "user" | "agent";
 
 export type ActorRef = { actorKind: ActorKind; actorId: string };
@@ -17,7 +24,7 @@ export type WorkspaceMember = {
 export type IssueSummary = {
 	id: string;
 	title: string;
-	status: "todo" | "doing" | "done" | "canceled";
+	status: "open" | "closed";
 };
 
 export type ThreadParticipant = ActorRef & {
@@ -26,16 +33,7 @@ export type ThreadParticipant = ActorRef & {
 	createdAt?: Date | string;
 };
 
-export type ActivityEvent = {
-	id: string;
-	actorKind: ActorKind | "system";
-	actorId: string;
-	kind: string;
-	subjectKind: "thread" | "issue" | "link" | "member";
-	subjectId: string;
-	payload: unknown;
-	createdAt: Date | string;
-};
+export type ActivityEvent = ActivityPage["events"][number];
 
 /** A Member's display name: their name, email or id, whichever is there. */
 export const memberName = (
@@ -67,38 +65,36 @@ export function parseMentions(
 	text: string,
 	members: WorkspaceMember[],
 ): ActorRef[] {
-	const lowered = text.toLowerCase();
-	return members
-		.filter((member) => {
+	// code fences, inline code and blockquotes are quotations, not effective mentions
+	const effective = text
+		.replace(/```[\s\S]*?```/g, " ")
+		.replace(/`[^`]*`/g, " ")
+		.split("\n")
+		.map((line) => (/^\s*>/.test(line) ? "" : line))
+		.join("\n");
+	let remaining = effective;
+	const mentioned = new Set<string>();
+	const named = members
+		.filter((member): member is WorkspaceMember & { name: string } => {
 			const name = member.name ?? member.email;
-			return !!name && lowered.includes(`@${name.toLowerCase()}`);
+			return !!name;
 		})
+		.map((member) => ({ member, name: member.name ?? member.email ?? "" }))
+		.sort((a, b) => b.name.length - a.name.length);
+	for (const { member, name } of named) {
+		const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const pattern = new RegExp(
+			`(^|[^\\p{L}\\p{N}_])@${escaped}(?![\\p{L}\\p{N}_])`,
+			"giu",
+		);
+		if (!pattern.test(remaining)) continue;
+		mentioned.add(`${member.actorKind}:${member.actorId}`);
+		remaining = remaining.replace(pattern, "$1 ");
+	}
+	return members
+		.filter((member) => mentioned.has(`${member.actorKind}:${member.actorId}`))
 		.map((member) => ({
 			actorKind: member.actorKind,
 			actorId: member.actorId,
 		}));
 }
-
-/** The files a Message was sent with. */
-export const messageAttachments = (message: unknown) => {
-	const attachments = (
-		message as { attachments?: { name: string; path: string }[] }
-	).attachments;
-	return Array.isArray(attachments) ? attachments : [];
-};
-
-/** The text of a pi Message, without thinking or tool calls. */
-export const messageText = (message: unknown) => {
-	const content = (message as { content?: unknown }).content;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.map((part) =>
-			part &&
-			typeof part === "object" &&
-			(part as { type?: string }).type === "text"
-				? String((part as { text?: unknown }).text ?? "")
-				: "",
-		)
-		.join("");
-};

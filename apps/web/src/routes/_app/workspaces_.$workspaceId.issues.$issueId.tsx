@@ -3,7 +3,6 @@ import { useEffect } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueDetailView } from "#/components/IssueDetail";
 import { api, ok } from "#/lib/api";
-import { issueStatuses } from "#/lib/issues";
 import {
 	filterIssues,
 	groupIssues,
@@ -62,17 +61,10 @@ function IssuePage() {
 		filterIssues(issues, issueView, { currentUserId: user.id, myAgentIds }),
 		issueView.order,
 	);
-	// j/k and the previous/next controls walk the order the list or board shows
-	const issueOrder =
-		issueView.view === "board"
-			? issueStatuses.flatMap((status) =>
-					ordered
-						.filter((issue) => issue.status === status)
-						.map((issue) => issue.id),
-				)
-			: groupIssues(ordered, issueView.group, { members }).flatMap((group) =>
-					group.issues.map((issue) => issue.id),
-				);
+	// j/k and the previous/next controls walk the order the list shows
+	const issueOrder = groupIssues(ordered, issueView.group, { members }).flatMap(
+		(group) => group.issues.map((issue) => issue.id),
+	);
 	return (
 		<div className="absolute inset-0 flex flex-col bg-background">
 			<IssueDetailView

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { DownloadIcon, LibraryIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
@@ -9,6 +9,7 @@ import {
 	ItemList,
 	useSheet,
 } from "#/components/ConsolePage";
+import { HandoffDialog } from "#/components/IssueForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
 	AlertDialog,
@@ -21,6 +22,7 @@ import {
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog";
 import { Button } from "#/components/ui/button";
+import { Checkbox } from "#/components/ui/checkbox";
 import { CodeBlock, CodeBlockContent } from "#/components/ui/code-block";
 import { Input } from "#/components/ui/input";
 import {
@@ -88,19 +90,40 @@ export function LibraryFiles({
 	const [actionError, setActionError] = useState("");
 	const [busy, setBusy] = useState<string>();
 	const [deleteTarget, setDeleteTarget] = useState<LibraryFile>();
+	const [selectedFiles, setSelectedFiles] = useState<
+		{ id: string; name: string }[]
+	>([]);
+	const [handoffOpen, setHandoffOpen] = useState(false);
 	const sheet = useSheet<LibraryFile>();
+	const navigate = useNavigate();
 
 	// a Workspace's tab or the personal Library, or the personal one narrowed to a Workspace
 	const workspaceId =
 		fixedWorkspaceId ?? (workspace === "all" ? undefined : workspace);
 	const pickable = !fixedWorkspaceId && !!workspaces?.length;
 	// deleting is an Owner's or Editor's of an active Workspace; a narrowed personal Library follows the Workspace
-	const selected = fixedWorkspaceId
+	const selectedWorkspace = fixedWorkspaceId
 		? undefined
 		: workspaces?.find((p) => p.id === workspace);
-	const canDeleteFiles = selected
-		? selected.state === "active" && selected.role !== "viewer"
+	const canDeleteFiles = selectedWorkspace
+		? selectedWorkspace.state === "active" &&
+			selectedWorkspace.role !== "viewer"
 		: canDelete;
+	const canHandOff = fixedWorkspaceId ? canDeleteFiles : canDelete;
+	const toggleSelected = (file: LibraryFile, checked: boolean) =>
+		setSelectedFiles((current) =>
+			checked
+				? current.some((item) => item.id === file.id)
+					? current
+					: [...current, { id: file.id, name: file.name }]
+				: current.filter((item) => item.id !== file.id),
+		);
+
+	// a selection belongs to the Workspace it was picked in, so it never follows a filter change
+	// biome-ignore lint/correctness/useExhaustiveDependencies: clear selection whenever the Workspace scope changes
+	useEffect(() => {
+		setSelectedFiles([]);
+	}, [workspaceId]);
 
 	// typing waits until the User pauses, so a search is one request, not one per keystroke
 	useEffect(() => {
@@ -291,6 +314,27 @@ export function LibraryFiles({
 
 			{filesQuery.data !== undefined && (
 				<>
+					{selectedFiles.length > 0 && (
+						<div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
+							<span className="text-sm text-muted-foreground">
+								{m.handoff_attachment_count({ count: selectedFiles.length })}
+							</span>
+							<Button
+								size="sm"
+								className="ml-auto"
+								onClick={() => setHandoffOpen(true)}
+							>
+								{m.handoff_handoff_selected({ count: selectedFiles.length })}
+							</Button>
+							<Button
+								size="sm"
+								variant="ghost"
+								onClick={() => setSelectedFiles([])}
+							>
+								{m.handoff_clear_selection()}
+							</Button>
+						</div>
+					)}
 					<ItemList
 						empty={
 							narrowed
@@ -312,16 +356,29 @@ export function LibraryFiles({
 							<Item
 								key={file.id}
 								title={
-									<Button
-										variant="ghost"
-										onClick={() => sheet.show(file)}
-										className="h-auto min-w-0 flex-1 justify-start gap-3 px-0 text-left"
-									>
-										<Thumbnail file={file} />
-										<span className="truncate font-medium">
-											{displayName(file.name)}
-										</span>
-									</Button>
+									<div className="flex min-w-0 flex-1 items-center gap-2">
+										{canHandOff && (
+											<Checkbox
+												aria-label={m.handoff_select_files()}
+												checked={selectedFiles.some(
+													(item) => item.id === file.id,
+												)}
+												onCheckedChange={(checked) =>
+													toggleSelected(file, checked === true)
+												}
+											/>
+										)}
+										<Button
+											variant="ghost"
+											onClick={() => sheet.show(file)}
+											className="h-auto min-w-0 flex-1 justify-start gap-3 px-0 text-left"
+										>
+											<Thumbnail file={file} />
+											<span className="truncate font-medium">
+												{displayName(file.name)}
+											</span>
+										</Button>
+									</div>
 								}
 								description={<Meta file={file} />}
 								actions={
@@ -422,6 +479,26 @@ export function LibraryFiles({
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
+			<HandoffDialog
+				open={handoffOpen}
+				onOpenChange={setHandoffOpen}
+				workspaceId={fixedWorkspaceId}
+				workspaces={workspaces?.map((workspace) => ({
+					id: workspace.id,
+					name: workspace.name,
+					state: workspace.state,
+					myRole: workspace.role,
+				}))}
+				material={{ files: selectedFiles }}
+				onDone={({ issueId, workspaceId }) => {
+					setSelectedFiles([]);
+					void navigate({
+						to: "/workspaces/$workspaceId/issues/$issueId",
+						params: { workspaceId, issueId },
+						search: true,
+					});
+				}}
+			/>
 		</>
 	);
 }

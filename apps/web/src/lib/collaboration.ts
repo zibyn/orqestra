@@ -1,92 +1,60 @@
-/** The Inbox and My Work shapes, and the error texts of Members. */
+/** The Work query's Inbox shapes, and the error texts of Members. */
 
-import type { IssueListSummary } from "#/lib/issues";
-import type { ActorKind } from "#/lib/threads";
+import {
+	ATTENTION_REASONS,
+	type AttentionReason,
+	type WorkCategory,
+} from "@orqestra/conversations/shared";
+import type { api } from "#/lib/api";
+import { firstFieldErrorText } from "#/lib/form-errors";
 import { m } from "#/paraglide/messages";
 
-export type AttentionReason =
-	| "mention"
-	| "reply"
-	| "assigned"
-	| "question"
-	| "run_failed";
+type WorkPage = NonNullable<
+	Awaited<ReturnType<ReturnType<typeof api>["api"]["work"]["get"]>>["data"]
+>;
+type WorkQuery = NonNullable<
+	Parameters<ReturnType<typeof api>["api"]["work"]["get"]>[0]
+>["query"];
 
-/** One row of the User's Inbox: what happened, where, and whether it was read. */
-export type AttentionItem = {
-	id: string;
-	workspaceId: string | null;
-	reason: AttentionReason;
-	subjectKind: "issue" | "message";
-	subjectId: string;
-	conversationId: string | null;
-	messageId: number | null;
-	/** The Issue the Conversation comments on; null when it is not an Issue comment feed. */
-	issueId: string | null;
-	workspaceName: string | null;
-	issueNumber: number | null;
-	issueTitle: string | null;
-	conversationTitle: string | null;
-	actorKind: ActorKind | "system";
-	actorId: string;
-	actorName: string | null;
-	readAt: Date | string | null;
-	createdAt: Date | string;
-};
+/** One source-backed item of work, as the shared Work query returns it. */
+export type WorkItem = WorkPage["items"][number];
 
+/** The two Inbox views: waiting on a person, or everything else. */
 export type InboxGroup = "priority" | "other";
 
-const priorityReasons = new Set<AttentionReason>([
-	"question",
-	"run_failed",
-	"assigned",
-	"mention",
-]);
+export const isInboxGroup = (value: unknown): value is InboxGroup =>
+	value === "priority" || value === "other";
 
-/** Unread Attention that needs action is Priority; replies and read rows are Other. */
-export const inboxGroupOf = (
-	item: Pick<AttentionItem, "reason" | "readAt">,
-): InboxGroup =>
-	!item.readAt && priorityReasons.has(item.reason) ? "priority" : "other";
-
-/** The loaded Attention rows in one group, keeping the newest-first order. */
-export const filterInbox = (items: AttentionItem[], group: InboxGroup) =>
-	items.filter((item) => inboxGroupOf(item) === group);
-
-/** The tabs My Work splits its Issues into. */
-export type MyWorkTab = "participating" | "created" | "sponsored";
-
-/** How many Issues the User has in each My Work tab, across every page. */
-export type MyWorkCounts = Record<MyWorkTab, number>;
-
-export const myWorkTabs = [
-	{ value: "participating", label: m.my_work_tab_participating },
-	{ value: "created", label: m.my_work_tab_created },
-	{ value: "sponsored", label: m.my_work_tab_sponsored },
-] as const;
-
-/** Whether a search value is a My Work tab. */
-export const isMyWorkTab = (value: unknown): value is MyWorkTab =>
-	typeof value === "string" && myWorkTabs.some((tab) => tab.value === value);
-
-/** A My Work Issue: the API's Issue summary plus its Workspace and the roles that put it there. */
-export type MyWorkIssue = IssueListSummary & {
-	kind: "issue";
-	workspaceName: string;
-	roles: MyWorkTab[];
-};
-
-export type MyWorkItem = MyWorkIssue;
-
-/** The loaded My Work Issues per tab, in the API's most-recently-active order. */
-export function groupMyWork(items: MyWorkItem[]) {
-	const groups: Record<MyWorkTab, MyWorkItem[]> = {
-		participating: [],
-		created: [],
-		sponsored: [],
+/** The query the Workbench and Inbox share for `GET /api/work`. */
+export function workQuery({
+	workspaceId,
+	scope,
+	category,
+	reason,
+	unread,
+	group,
+	cursor,
+	limit,
+}: {
+	workspaceId?: string;
+	scope?: "mine" | "workspace";
+	category?: WorkCategory;
+	reason?: AttentionReason;
+	unread?: boolean;
+	group?: InboxGroup;
+	cursor?: string;
+	limit?: number;
+}): WorkQuery {
+	return {
+		...(workspaceId ? { workspaceId } : {}),
+		...(scope === "workspace" ? { scope: "workspace" as const } : {}),
+		...(category ? { category } : {}),
+		...(reason ? { reason } : {}),
+		...(unread ? { unread: true } : {}),
+		...(group ? { group } : {}),
+		...(cursor ? { cursor } : {}),
+		...(limit !== undefined ? { limit } : {}),
 	};
-	for (const item of items)
-		for (const role of new Set(item.roles)) groups[role].push(item);
-	return groups;
 }
 
 export const attentionReasonLabels: Record<AttentionReason, () => string> = {
@@ -94,24 +62,14 @@ export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	reply: m.attention_reply,
 	assigned: m.attention_assigned,
 	question: m.attention_question,
+	delivery: m.attention_delivery,
 	run_failed: m.attention_run_failed,
 };
 
-const reasonNames = Object.keys(attentionReasonLabels) as AttentionReason[];
-
 /** Whether a search value is an Attention reason. */
 export const isAttentionReason = (value: unknown): value is AttentionReason =>
-	typeof value === "string" && (reasonNames as string[]).includes(value);
-
-type ErrorLike =
-	| { value?: { errors?: Record<string, { code?: string }> } }
-	| null
-	| undefined;
-
-const firstErrorCode = (error: unknown) => {
-	const errors = (error as ErrorLike)?.value?.errors;
-	return errors && Object.values(errors)[0]?.code;
-};
+	typeof value === "string" &&
+	(ATTENTION_REASONS as readonly string[]).includes(value);
 
 const memberTexts: Record<string, () => string> = {
 	email_not_found: m.member_error_email_not_found,
@@ -128,6 +86,5 @@ const memberTexts: Record<string, () => string> = {
 
 /** What to show for a failed Member change: its first field error, translated, or a generic failure. */
 export function memberErrorText(error: unknown) {
-	const code = firstErrorCode(error);
-	return (code && memberTexts[code]?.()) || m.member_error_unknown();
+	return firstFieldErrorText(error, memberTexts, m.member_error_unknown);
 }

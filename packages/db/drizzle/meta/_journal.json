@@ -540,6 +540,41 @@
       "when": 1797422458796,
       "tag": "0076_drop_issue_types_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1797852657809,
+      "tag": "0077_separate_issue_execution",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797855553404,
+      "tag": "0078_issue_handoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797858790150,
+      "tag": "0079_issue_agent_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797860582197,
+      "tag": "0080_review_and_resume",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797862809607,
+      "tag": "0081_issue_open_closed",
+      "breakpoints": true
     }
   ]
 }

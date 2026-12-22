@@ -8,6 +8,8 @@ import {
 	chatEvent,
 	fakeChannel,
 	fakeLinear,
+	fakeWecom,
+	messageFrame,
 	signed,
 } from "@orqestra/integrations/testing";
 import { Client } from "pg";
@@ -24,6 +26,7 @@ const {
 	integrationAccount,
 	integrationInstallation,
 	integrationSession,
+	issue: issueTable,
 	user,
 } = await import("@orqestra/db/schema");
 const { encryptSecret } = await import("@orqestra/db/secret");
@@ -32,6 +35,9 @@ const { finishLink, saveCredentials, webhookEvent } = await import(
 	"@orqestra/integrations"
 );
 const { linear: source } = await import("@orqestra/integrations/linear");
+const { wecomSource, sessionEvent: wecomSessionEvent } = await import(
+	"@orqestra/integrations/wecom"
+);
 const { eq, sql } = await import("drizzle-orm");
 const {
 	createConversations,
@@ -122,7 +128,7 @@ const link = (userId: string, externalId: string) =>
 describe.skipIf(!url)("Linear Agent Session events", () => {
 	const reset = async () => {
 		await db.execute(
-			sql`truncate conversation, integration_installation, integration_link_sent, "user" cascade`,
+			sql`truncate workspace, conversation, integration_installation, integration_link_sent, "user" cascade`,
 		);
 		await db.delete(agentRow).where(eq(agentRow.id, "coder"));
 		linear = fakeLinear();
@@ -188,6 +194,8 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 		expect(new Set(linear.activities.map((a) => a.content.type))).toEqual(
 			new Set(["thought"]),
 		);
+		// an external event never creates a local Issue
+		expect(await db.select().from(issueTable)).toEqual([]);
 	});
 
 	it("opens none when no User linked the creator's Linear account, whatever their email, and asks them to connect it", async () => {
@@ -473,7 +481,7 @@ describe.skipIf(!url)("a chat's sessions", () => {
 	let chat = fakeChannel();
 	const reset = () =>
 		db.execute(
-			sql`truncate conversation, integration_installation, integration_link_sent, "user" cascade`,
+			sql`truncate workspace, conversation, integration_installation, integration_link_sent, "user" cascade`,
 		);
 	beforeEach(async () => {
 		await reset();
@@ -521,6 +529,7 @@ describe.skipIf(!url)("a chat's sessions", () => {
 		]);
 		await send({ text: "Hi" });
 		expect(await conversationsOf("u1")).toHaveLength(2);
+		expect(await db.select().from(issueTable)).toEqual([]);
 	});
 
 	it("records whether the session is shared when it opens its Conversation", async () => {
@@ -727,6 +736,181 @@ describe.skipIf(!url)("a chat's sessions", () => {
 		expect(await inputsOf(second?.id ?? "")).toEqual([
 			{ text: "Now the tests", origin: "email" },
 		]);
+	});
+});
+
+// WeCom group messages through the real adapter: each sender owns their own session in the group, another
+// member can neither stop nor direct it, answers return only to the group chat, and no local Issue is created.
+describe.skipIf(!url)("WeCom group sessions through the adapter", () => {
+	let wecom = fakeWecom();
+	let controller: AbortController | undefined;
+	let done: Promise<void> | undefined;
+	const reset = async () => {
+		controller?.abort();
+		await done?.catch(() => {});
+		controller = undefined;
+		done = undefined;
+		wecom = fakeWecom();
+		await db.execute(
+			sql`truncate workspace, conversation, integration_installation, integration_link_sent, "user" cascade`,
+		);
+	};
+	beforeEach(async () => {
+		await reset();
+		await db.insert(user).values([
+			{
+				id: "u1",
+				name: "Uma",
+				email: "uma@example.com",
+				lastActiveAt: new Date(),
+			},
+			{
+				id: "u2",
+				name: "Vic",
+				email: "vic@example.com",
+				lastActiveAt: new Date(),
+			},
+		]);
+		await db.insert(integrationAccount).values([
+			{ kind: "wecom", externalId: "zhangsan", userId: "u1", name: "Uma" },
+			{ kind: "wecom", externalId: "lisi", userId: "u2", name: "Vic" },
+		]);
+	});
+	afterAll(reset);
+
+	const connected = async () => {
+		const source = wecomSource(wecom.create);
+		const seen: SessionEvent[] = [];
+		controller = new AbortController();
+		done = (
+			source.ingress as import("@orqestra/integrations").StreamIngress
+		).connect(
+			async () => ({
+				token: "",
+				credentials: { botId: "bot-1", secret: "bot-s3cret" },
+			}),
+			async (event) => {
+				seen.push(event);
+				await handleSessionEvent(source, event, conversations);
+			},
+			controller.signal,
+			{ load: async () => null, save: async () => {} },
+		);
+		for (let i = 0; i < 100 && !wecom.holder(); i++)
+			await new Promise((r) => setTimeout(r, 10));
+		if (!wecom.holder()) throw new Error("fake WeCom did not connect");
+		return { source, seen };
+	};
+
+	it("keeps each group sender's session, ownership and return scope without creating Issues", async () => {
+		const { source } = await connected();
+		wecom.deliver(
+			messageFrame({
+				msgid: "m-uma",
+				chatid: "chat-1",
+				userid: "zhangsan",
+				text: "@RobotA Fix it",
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 100));
+		wecom.deliver(
+			messageFrame({
+				msgid: "m-vic",
+				chatid: "chat-1",
+				userid: "lisi",
+				text: "@RobotA Also fix tests",
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 100));
+
+		const uma = await conversationsOf("u1");
+		const vic = await conversationsOf("u2");
+		expect(uma).toHaveLength(1);
+		expect(vic).toHaveLength(1);
+		expect(uma[0].id).not.toBe(vic[0].id);
+		expect(await inputsOf(uma[0].id)).toEqual([
+			{
+				text: "WeCom message from zhangsan in group chat chat-1\n\nFix it",
+				origin: "wecom",
+			},
+		]);
+		expect(await inputsOf(vic[0].id)).toEqual([
+			{
+				text: "WeCom message from lisi in group chat chat-1\n\nAlso fix tests",
+				origin: "wecom",
+			},
+		]);
+		const sessions = await db.select().from(integrationSession);
+		expect(
+			sessions
+				.map((row) => ({
+					kind: row.kind,
+					sessionId: row.sessionId,
+					shared: row.shared,
+				}))
+				.sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
+		).toEqual([
+			{ kind: "wecom", sessionId: "group:chat-1:lisi", shared: true },
+			{ kind: "wecom", sessionId: "group:chat-1:zhangsan", shared: true },
+		]);
+
+		// another linked member cannot stop the sender's session; the error goes back to the group chat
+		const umaEvent = wecomSessionEvent(
+			messageFrame({
+				msgid: "m-other-stop",
+				chatid: "chat-1",
+				userid: "zhangsan",
+				text: "/stop @RobotA",
+			}),
+		);
+		if (!umaEvent) throw new Error("no stop event");
+		await handleSessionEvent(
+			source,
+			{
+				...umaEvent,
+				from: { id: "lisi", name: "lisi" },
+				stop: true,
+			},
+			conversations,
+		);
+		expect((await conversationsOf("u1"))[0].status).not.toBe("idle");
+		expect((await conversationsOf("u2"))[0].status).not.toBe("idle");
+
+		// the owner's stop stops only their Conversation
+		wecom.deliver(
+			messageFrame({
+				msgid: "m-uma-stop",
+				chatid: "chat-1",
+				userid: "zhangsan",
+				text: "/stop @RobotA",
+			}),
+		);
+		for (let i = 0; i < 100; i++) {
+			if ((await conversationsOf("u1"))[0].status === "idle") break;
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		expect((await conversationsOf("u1"))[0].status).toBe("idle");
+		expect((await conversationsOf("u2"))[0].status).not.toBe("idle");
+
+		// answers for the group session go back only into that group chat, as a shared markdown message
+		await source.post(
+			{
+				token: "",
+				credentials: { botId: "bot-1", secret: "bot-s3cret" },
+			},
+			"group:chat-1:zhangsan",
+			{ type: "response", body: "Done from Uma." },
+			fetch,
+		);
+		expect(wecom.pushed.at(-1)).toEqual({
+			chatid: "chat-1",
+			body: {
+				chat_type: 2,
+				msgtype: "markdown",
+				markdown: { content: "Done from Uma." },
+			},
+		});
+		expect(await db.select().from(issueTable)).toEqual([]);
 	});
 });
 

@@ -60,20 +60,26 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
 /**
- * Where an Agent's relative paths and commands start: a Workspace Issue's own folder, `/workspace/issues/<number>`, and
- * a Subagent's own folder under it, so the Agents of one tree do not write over one another's files by default; a
- * non-Issue Conversation keeps the Workspace root and `/workspace/subagents/`.
+ * Where an Agent's relative paths and commands start: each Issue execution root gets its own folder under the Issue,
+ * `/workspace/issues/<number>/agents/<rootConversationId>`, and a Subagent its own under that, so the Agents of one
+ * Issue do not write over one another's files while the shared Workspace files stay reachable; a non-Issue
+ * Conversation keeps the Workspace root and `/workspace/subagents/`.
  */
 export const workdir = (
-	run: Pick<RunHandle, "isSubagent" | "conversationId" | "issue">,
-) =>
-	run.issue
+	run: Pick<
+		RunHandle,
+		"isSubagent" | "conversationId" | "rootConversationId" | "issue"
+	>,
+) => {
+	const root = run.rootConversationId;
+	return run.issue
 		? run.isSubagent
-			? `/workspace/issues/${run.issue.number}/subagents/${run.conversationId}`
-			: `/workspace/issues/${run.issue.number}`
+			? `/workspace/issues/${run.issue.number}/agents/${root}/subagents/${run.conversationId}`
+			: `/workspace/issues/${run.issue.number}/agents/${root}`
 		: run.isSubagent
 			? `/workspace/subagents/${run.conversationId}`
 			: "/workspace";
+};
 
 /** Under SKILLS_DIR: each written Skill's version, by name. */
 const VERSIONS = ".versions.json";

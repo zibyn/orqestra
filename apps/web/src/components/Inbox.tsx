@@ -1,7 +1,13 @@
-import { Link, useRouter } from "@tanstack/react-router";
+import {
+	ATTENTION_REASONS,
+	type AttentionReason,
+} from "@orqestra/conversations/shared";
+import { useRouter } from "@tanstack/react-router";
 import { CheckCheckIcon, InboxIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
+import { WorkRow } from "#/components/MyWork";
 import { PageFrame } from "#/components/PageFrame";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
 import {
 	Empty,
@@ -10,13 +16,7 @@ import {
 	EmptyMedia,
 	EmptyTitle,
 } from "#/components/ui/empty";
-import {
-	Item,
-	ItemContent,
-	ItemDescription,
-	ItemGroup,
-	ItemTitle,
-} from "#/components/ui/item";
+import { ItemGroup, ItemSeparator } from "#/components/ui/item";
 import {
 	Select,
 	SelectContent,
@@ -27,19 +27,13 @@ import {
 } from "#/components/ui/select";
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
-import { useTimeZone } from "#/hooks/use-time-zone";
 import { api } from "#/lib/api";
 import {
-	type AttentionItem,
-	type AttentionReason,
 	attentionReasonLabels,
-	filterInbox,
 	type InboxGroup,
+	type WorkItem,
 } from "#/lib/collaboration";
-import { threadTime } from "#/lib/threads";
-import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
-import { getLocale } from "#/paraglide/runtime";
 
 export type InboxFilter = {
 	workspaceId?: string;
@@ -49,37 +43,42 @@ export type InboxFilter = {
 
 const all = "all";
 
-/** The User's Attention, newest first, with a Workspace, reason and unread filter and a way to clear it. */
+/** The User's Attention and work, newest first, with server-side filters and paging. */
 export function InboxView({
 	items,
 	workspaces,
 	filter,
+	group,
+	onGroup,
 	onFilter,
+	hasMore,
+	loadingMore,
+	loadError,
+	onLoadMore,
 }: {
-	items: AttentionItem[];
+	items: WorkItem[];
 	workspaces: { id: string; name: string }[];
 	filter: InboxFilter;
+	group: InboxGroup;
+	onGroup: (group: InboxGroup) => void;
 	onFilter: (filter: InboxFilter) => void;
+	hasMore: boolean;
+	loadingMore: boolean;
+	loadError: string;
+	onLoadMore: () => void;
 }) {
 	const router = useRouter();
 	const [busy, setBusy] = useState(false);
-	const [group, setGroup] = useState<InboxGroup>("priority");
-	const locale = getLocale();
-	const workspaceNames = new Map(workspaces.map((p) => [p.id, p.name]));
-	const visible = filterInbox(items, group);
 	const empty =
-		items.length > 0
+		group === "priority"
 			? {
-					title:
-						group === "priority"
-							? m.inbox_empty_priority_title()
-							: m.inbox_empty_other_title(),
-					hint:
-						group === "priority"
-							? m.inbox_empty_priority_hint()
-							: m.inbox_empty_other_hint(),
+					title: m.inbox_empty_priority_title(),
+					hint: m.inbox_empty_priority_hint(),
 				}
-			: { title: m.inbox_empty_title(), hint: m.inbox_empty_hint() };
+			: {
+					title: m.inbox_empty_other_title(),
+					hint: m.inbox_empty_other_hint(),
+				};
 
 	async function markAllRead() {
 		setBusy(true);
@@ -115,7 +114,7 @@ export function InboxView({
 					<Button
 						variant="outline"
 						size="sm"
-						disabled={busy || !items.some((item) => !item.readAt)}
+						disabled={busy || !items.some((item) => item.unread)}
 						onClick={() => void markAllRead()}
 					>
 						{busy ? (
@@ -136,7 +135,7 @@ export function InboxView({
 					aria-label={m.inbox_group_label()}
 					value={[group]}
 					onValueChange={([value]) => {
-						if (value === "priority" || value === "other") setGroup(value);
+						if (value === "priority" || value === "other") onGroup(value);
 					}}
 				>
 					<ToggleGroupItem value="priority">
@@ -184,12 +183,10 @@ export function InboxView({
 				<Select
 					items={[
 						{ value: all, label: m.inbox_filter_all_reasons() },
-						...(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
-							(reason) => ({
-								value: reason,
-								label: attentionReasonLabels[reason](),
-							}),
-						),
+						...ATTENTION_REASONS.map((reason) => ({
+							value: reason,
+							label: attentionReasonLabels[reason](),
+						})),
 					]}
 					value={filter.reason ?? all}
 					onValueChange={(value) =>
@@ -210,13 +207,11 @@ export function InboxView({
 							<SelectItem value={all}>
 								{m.inbox_filter_all_reasons()}
 							</SelectItem>
-							{(Object.keys(attentionReasonLabels) as AttentionReason[]).map(
-								(reason) => (
-									<SelectItem key={reason} value={reason}>
-										{attentionReasonLabels[reason]()}
-									</SelectItem>
-								),
-							)}
+							{ATTENTION_REASONS.map((reason) => (
+								<SelectItem key={reason} value={reason}>
+									{attentionReasonLabels[reason]()}
+								</SelectItem>
+							))}
 						</SelectGroup>
 					</SelectContent>
 				</Select>
@@ -236,19 +231,13 @@ export function InboxView({
 				</ToggleGroup>
 			</div>
 
-			{visible.length ? (
-				<ItemGroup className="divide-y rounded-xl border">
-					{visible.map((item) => (
+			{items.length ? (
+				<ItemGroup className="gap-0 divide-y rounded-xl border">
+					{items.map((item, index) => (
 						<InboxRow
-							key={item.id}
+							key={`${item.kind}:${item.id}`}
 							item={item}
-							workspaceName={
-								item.workspaceName ??
-								(item.workspaceId
-									? workspaceNames.get(item.workspaceId)
-									: undefined)
-							}
-							locale={locale}
+							first={index === 0}
 						/>
 					))}
 				</ItemGroup>
@@ -263,101 +252,39 @@ export function InboxView({
 					</EmptyHeader>
 				</Empty>
 			)}
+
+			{hasMore && (
+				<div className="flex flex-col items-center gap-2">
+					<Button variant="outline" disabled={loadingMore} onClick={onLoadMore}>
+						{loadingMore && <Spinner data-icon="inline-start" />}
+						{m.my_work_load_more()}
+					</Button>
+					{loadError && (
+						<Alert variant="destructive" className="w-full max-w-md">
+							<AlertDescription>{loadError}</AlertDescription>
+						</Alert>
+					)}
+				</div>
+			)}
 		</PageFrame>
 	);
 }
 
-/** One Attention: who did what, its Issue or Conversation, the Workspace and when; opening it marks it read. */
-function InboxRow({
-	item,
-	workspaceName,
-	locale,
-}: {
-	item: AttentionItem;
-	workspaceName?: string;
-	locale: string;
-}) {
+/** One Inbox row; opening its exact Question, delivery or execution marks its Attention read. */
+function InboxRow({ item, first }: { item: WorkItem; first: boolean }) {
 	const router = useRouter();
-	const timeZone = useTimeZone();
-	const unread = !item.readAt;
-	const actorName =
-		item.actorName ??
-		(item.actorKind === "system" ? m.inbox_actor_system() : item.actorId);
-	const title =
-		item.issueNumber !== null && item.issueTitle !== null
-			? `#${item.issueNumber} ${item.issueTitle}`
-			: (item.conversationTitle ?? m.untitled_conversation());
-	const body = (
-		<>
-			<span
-				className={cn(
-					"mt-1.5 size-2 shrink-0 rounded-full",
-					unread ? "bg-foreground" : "bg-transparent",
-				)}
-			/>
-			<ItemContent className="min-w-0 gap-1">
-				<ItemTitle className="flex-wrap items-baseline gap-x-1.5">
-					<span className="font-medium">{actorName}</span>
-					<span className="text-muted-foreground">
-						{attentionReasonLabels[item.reason]()}
-					</span>
-				</ItemTitle>
-				<ItemDescription className="truncate">
-					{title}
-					{workspaceName ? ` · ${workspaceName}` : ""}
-				</ItemDescription>
-			</ItemContent>
-			<time className="shrink-0 text-xs text-muted-foreground">
-				{threadTime(item.createdAt, locale, timeZone)}
-			</time>
-		</>
-	);
-
 	const markRead = () => {
-		if (!unread) return;
+		if (!item.unread || !item.attentionId) return;
 		void api()
-			.api.inbox({ id: item.id })
+			.api.inbox({ id: item.attentionId })
 			.read.post()
-			// the sidebar's marker and the Inbox row both follow the new state
 			.then(() => router.invalidate())
 			.catch(() => {});
 	};
-
-	const className = cn("items-start hover:bg-accent", unread && "bg-muted/40");
-
-	// an Issue subject opens by the Issue, even when the Conversation it sits in is not readable
-	const issueId =
-		item.issueId ?? (item.subjectKind === "issue" ? item.subjectId : null);
-	if (item.workspaceId && issueId)
-		return (
-			<Item
-				render={
-					<Link
-						to="/workspaces/$workspaceId/issues/$issueId"
-						params={{ workspaceId: item.workspaceId, issueId }}
-						hash={item.reason === "question" ? "issue-question" : undefined}
-						onClick={markRead}
-					/>
-				}
-				className={className}
-			>
-				{body}
-			</Item>
-		);
-	if (item.conversationId)
-		return (
-			<Item
-				render={
-					<Link
-						to="/c/$conversationId"
-						params={{ conversationId: item.conversationId }}
-						onClick={markRead}
-					/>
-				}
-				className={className}
-			>
-				{body}
-			</Item>
-		);
-	return <Item className={className}>{body}</Item>;
+	return (
+		<>
+			{!first && <ItemSeparator className="my-0" />}
+			<WorkRow item={item} onOpen={markRead} />
+		</>
+	);
 }

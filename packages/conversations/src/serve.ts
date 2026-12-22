@@ -9,6 +9,9 @@ import {
 	type IntegrationKind,
 	inbox,
 	integrationSession,
+	issueDeliverable,
+	issueQuestion,
+	link,
 	message,
 	subagent,
 	type UsagePurpose,
@@ -35,13 +38,28 @@ import {
 	getIssue,
 	getWorkspace,
 	getWorkspaceAgentConfig,
+	lockIssue,
+	recordAgentAttention,
+	requireOpenIssue,
 	updateWorkspace,
 	type WorkspaceAgentRunMode,
 	WorkspaceError,
 	type WorkspaceRole,
 } from "@orqestra/workspaces";
 import { createPostgresBackend, Worker } from "bullmq";
-import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	exists,
+	gt,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	sql,
+} from "drizzle-orm";
 import { alertRun } from "./alerts.ts";
 import {
 	BACKGROUND_CALLS_QUEUE,
@@ -64,6 +82,7 @@ import {
 	enqueue,
 	enqueueWorkspacePurge,
 	ensureRun,
+	executionState,
 	FIRINGS_QUEUE,
 	failRun,
 	lastModel,
@@ -80,11 +99,24 @@ import {
 	wakeAfter,
 } from "./runs.ts";
 import { ensureSandbox } from "./sandbox.ts";
+import {
+	type AgentMessageMetadata,
+	agentMessageOf,
+	askedQuestion,
+	parseDeliverySubmission,
+	publicMessageText,
+} from "./shared.ts";
+import { sharedCommentsId } from "./shared-comments.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { spendingLimitStatus } from "./spending.ts";
 import { fire } from "./tasks.ts";
 import { cancelTimer, ring, setTimer, TIMERS_QUEUE } from "./timers.ts";
-import { storeAttachment, sweepPendingFiles } from "./uploads.ts";
+import {
+	freeName,
+	storeAttachment,
+	sweepPendingFiles,
+	uploadPath,
+} from "./uploads.ts";
 
 export class NoSuchSubagent extends Error {
 	override name = "NoSuchSubagent";
@@ -154,6 +186,18 @@ export type StreamEvent =
 /** A span's W3C trace context (`traceparent`), as the worker's tracer injects it, kept so a Run in another job can continue or link to it. */
 export type TraceCarrier = Record<string, string>;
 
+/** A public comment on an Issue, as its Agent's Run context reads it. */
+export type PublicIssueComment = {
+	id: number;
+	authorKind: "user" | "agent";
+	authorId: string;
+	text: string;
+	replyToId: number | null;
+	sourceConversationId: string | null;
+	createdAt: Date;
+	agentMessage?: AgentMessageMetadata | null;
+};
+
 /** One Run, as its handler sees it: what to reply to, and every way to save or show the reply. */
 export type RunHandle = {
 	conversationId: string;
@@ -188,6 +232,8 @@ export type RunHandle = {
 		participants: Awaited<ReturnType<typeof getIssue>>["participants"];
 		links: Awaited<ReturnType<typeof getIssue>>["links"];
 		activity: Awaited<ReturnType<typeof getIssue>>["activity"];
+		/** Recent public comments from the Issue's shared comment root, oldest first; not execution internals. */
+		comments?: PublicIssueComment[];
 	};
 	/** The Integration whose session the top-level Conversation is (GitHub, Linear, a chat, a mail thread); none for a personal Conversation. */
 	integration?: {
@@ -213,6 +259,12 @@ export type RunHandle = {
 	unattended: boolean;
 	/** The Agent, Model and thinking level replying; a Subagent without instructions of its own gets the general worker's. */
 	turn: Turn;
+	/** The pending Question this Run published most recently, so the end Attention can point at it. */
+	pendingQuestion?: {
+		id: string;
+		publicMessageId: number;
+		sourceMessageId: number;
+	};
 	transcript: Transcript;
 	/** The Conversation has a title, generated or the User's: it is not to be titled again. */
 	titled: boolean;
@@ -471,10 +523,94 @@ async function execute(
 		else active.delete(conversationId);
 		return;
 	}
+	if (conv.purpose === "issue_comments") {
+		// a shared comment root never executes
+		await db
+			.update(conversation)
+			.set({ status: "idle" })
+			.where(eq(conversation.id, conversationId));
+		if (prev) active.set(conversationId, prev);
+		else active.delete(conversationId);
+		return;
+	}
 	if (jobId && conv.stoppedJobId === jobId) stop.abort();
 	const sub = conv.parentId ? conversationId : undefined;
-	// a Subagent's events go to its root's page
-	const emit = (event: ConversationEvent) => notify(conv.rootId, event);
+	const root = conv.parentId
+		? await db.query.conversation.findFirst({
+				where: eq(conversation.id, conv.rootId),
+			})
+		: conv;
+	const rootState =
+		root?.purpose === "issue_execution"
+			? await executionState(db, root)
+			: undefined;
+	if (rootState?.stopped) {
+		await db.delete(inbox).where(eq(inbox.conversationId, conversationId));
+		if (conv.parentId)
+			await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
+		else await endRun(conversationId, "idle", undefined, true, jobId ?? "");
+		if (prev) active.set(conversationId, prev);
+		else active.delete(conversationId);
+		return;
+	}
+	// a closed Issue never executes: a late wake input is dropped and the Run ends without a handler
+	if (root?.purpose === "issue_execution" && root.issueId && root.workspaceId) {
+		let open = true;
+		try {
+			await requireOpenIssue(db, root.workspaceId, root.issueId);
+		} catch (error) {
+			if (
+				!(
+					error instanceof WorkspaceError &&
+					(error.code === "issue_closed" || error.code === "not_found")
+				)
+			)
+				throw error;
+			open = false;
+		}
+		if (!open) {
+			await db.delete(inbox).where(eq(inbox.conversationId, conversationId));
+			if (conv.parentId)
+				await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
+			else await endRun(conversationId, "idle", undefined, true, jobId ?? "");
+			if (prev) active.set(conversationId, prev);
+			else active.delete(conversationId);
+			return;
+		}
+	}
+	if (root?.purpose === "issue_execution") {
+		if (!rootState?.allowed) {
+			if (root.revokedAt === null)
+				await db
+					.update(conversation)
+					.set({ revokedAt: new Date() })
+					.where(eq(conversation.id, root.id));
+			if (conv.parentId)
+				await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
+			else await endRun(conversationId, "idle", undefined, true, jobId ?? "");
+			if (prev) active.set(conversationId, prev);
+			else active.delete(conversationId);
+			return;
+		}
+	}
+	let commentConversationId: string | undefined;
+	if (root?.purpose === "issue_execution" && root.issueId && root.workspaceId) {
+		commentConversationId = await sharedCommentsId(
+			db,
+			root.workspaceId,
+			root.issueId,
+		);
+	}
+	// a Subagent's events go to its root's page; public-safe events also wake the Issue's comment feed
+	const emit = async (event: ConversationEvent) => {
+		await notify(conv.rootId, event);
+		if (
+			commentConversationId &&
+			conv.rootId !== commentConversationId &&
+			event.type !== "delta"
+		)
+			await notify(commentConversationId, event);
+	};
 	let over = false;
 	let clock: ReturnType<typeof setTimeout> | undefined;
 	try {
@@ -485,12 +621,6 @@ async function execute(
 			if (row?.outcome === "stopped") stop.abort(); // stopped while queued
 		}
 		const cfg = await config();
-		// a Subagent goes by its root
-		const root = conv.parentId
-			? await db.query.conversation.findFirst({
-					where: eq(conversation.id, conv.rootId),
-				})
-			: conv;
 		const unattended = !!root?.unattended;
 		const rootFiring =
 			root?.scheduledTaskId &&
@@ -544,6 +674,337 @@ async function execute(
 		// the next Run of this Conversation may have begun meanwhile, while this one titled it
 		if (active.get(conversationId) === stop) active.delete(conversationId);
 	}
+}
+
+/** A public Assistant message parsed from an execution message, with any explicit Question or delivery it carries. */
+type PublicAssistant = {
+	value: {
+		role: "assistant";
+		content: unknown[];
+		stopReason?: string;
+		timestamp: number;
+	};
+	question?: { question: string; suggestions: string[] };
+	delivery?: {
+		deliveryKey: string;
+		text: string;
+		links: { url: string; title: string }[];
+	};
+};
+
+/** The shared-public part of an execution Agent's assistant message; undefined for intermediate steps or errors. */
+function publicAssistantMessage(
+	m: Extract<Message, { role: "assistant" }>,
+): PublicAssistant | undefined {
+	if (m.stopReason === "error" || m.stopReason === "aborted") return undefined;
+	const content =
+		typeof m.content === "string"
+			? [{ type: "text" as const, text: m.content }]
+			: Array.isArray(m.content)
+				? (m.content as unknown[])
+				: [];
+	const parts = content.filter(
+		(part): part is Record<string, unknown> =>
+			!!part && typeof part === "object",
+	);
+	const texts = parts.filter((part) => part.type === "text");
+	const toolCalls = parts.filter((part) => part.type === "toolCall");
+	const deliveries = toolCalls.filter((part) => part.name === "issue_deliver");
+	const ask = toolCalls.filter((part) => part.name === "ask_user");
+	const otherCalls = toolCalls.filter(
+		(part) => part.name !== "ask_user" && part.name !== "issue_deliver",
+	);
+	const timestamp = typeof m.timestamp === "number" ? m.timestamp : Date.now();
+	if (deliveries.length > 0) {
+		const delivery = parseDeliverySubmission(deliveries[0]);
+		if (!delivery) return undefined;
+		const text = delivery.text;
+		return {
+			value: {
+				role: "assistant",
+				content: [{ type: "text" as const, text }],
+				stopReason: m.stopReason,
+				timestamp,
+			},
+			delivery,
+		};
+	}
+	const asked = ask.length > 0 ? askedQuestion(m) : null;
+	const question = asked !== null;
+	if (!question) {
+		if (otherCalls.length > 0) return undefined;
+		const text = texts
+			.map((part) => (typeof part.text === "string" ? part.text : ""))
+			.join("");
+		if (!text.trim()) return undefined;
+	}
+	return {
+		value: {
+			role: "assistant",
+			content: question ? [...texts, ...ask] : texts,
+			stopReason: m.stopReason,
+			timestamp,
+		} as PublicAssistant["value"],
+		...(asked ? { question: asked } : {}),
+	};
+}
+
+type PublishedAssistant =
+	| {
+			kind: "question";
+			questionId: string;
+			publicMessageId: number;
+			sourceMessageId: number;
+	  }
+	| {
+			kind: "delivery";
+			deliverableId: string;
+			publicMessageId: number;
+			created: boolean;
+			agentId: string;
+	  }
+	| { kind: "reply" };
+
+/** Publishes an execution Agent's reply, Question or explicit delivery once into the Issue's shared comment root. */
+async function publishAssistantToComments(
+	tx: Tx,
+	conv: Pick<
+		typeof conversation.$inferSelect,
+		"id" | "workspaceId" | "issueId" | "agentId" | "purpose"
+	>,
+	executionMessageId: number,
+	m: Extract<Message, { role: "assistant" }>,
+	model: string,
+	thinkingLevel: string,
+): Promise<PublishedAssistant | undefined> {
+	if (
+		conv.purpose !== "issue_execution" ||
+		!conv.issueId ||
+		!conv.workspaceId ||
+		!conv.agentId
+	)
+		return undefined;
+	const assistant = publicAssistantMessage(m);
+	if (!assistant) return undefined;
+	// serialize publication so concurrent Agents pick distinct Attachment names
+	const sharedId = await sharedCommentsId(tx, conv.workspaceId, conv.issueId, {
+		forUpdate: true,
+	});
+	if (!sharedId) return undefined;
+	if (assistant.delivery) {
+		const [prior] = await tx
+			.select({
+				id: issueDeliverable.id,
+				publicMessageId: issueDeliverable.publicMessageId,
+				agentId: issueDeliverable.agentId,
+			})
+			.from(issueDeliverable)
+			.where(
+				and(
+					eq(issueDeliverable.conversationId, conv.id),
+					eq(issueDeliverable.deliveryKey, assistant.delivery.deliveryKey),
+				),
+			)
+			.limit(1);
+		if (prior)
+			return {
+				kind: "delivery",
+				deliverableId: prior.id,
+				publicMessageId: prior.publicMessageId ?? 0,
+				created: false,
+				agentId: prior.agentId,
+			};
+		const [sameSource] = await tx
+			.select({ id: message.id })
+			.from(message)
+			.where(eq(message.sourceMessageId, executionMessageId))
+			.limit(1);
+		if (sameSource) return undefined;
+	}
+	const previous = await tx
+		.select({
+			last: sql<number>`coalesce(max(${message.sourceMessageId}), 0)`,
+		})
+		.from(message)
+		.where(
+			and(
+				eq(message.conversationId, sharedId),
+				eq(message.sourceConversationId, conv.id),
+			),
+		);
+	const lastSource = Number(previous[0]?.last ?? 0);
+	const toolMsgs = await tx
+		.select({ id: message.id })
+		.from(message)
+		.where(
+			and(
+				eq(message.conversationId, conv.id),
+				gt(message.id, lastSource),
+				lt(message.id, executionMessageId),
+				sql`${message.message}->>'role' = 'toolResult'`,
+				sql`${message.message}->>'toolName' = 'attach'`,
+				sql`${message.message}->>'isError' = 'false'`,
+			),
+		)
+		.orderBy(asc(message.id));
+	const executionAttachments = toolMsgs.length
+		? await tx
+				.select({ fileId: attachment.fileId, name: attachment.name })
+				.from(attachment)
+				.where(
+					and(
+						eq(attachment.conversationId, conv.id),
+						inArray(
+							attachment.messageId,
+							toolMsgs.map((row) => row.id),
+						),
+					),
+				)
+		: [];
+	const takenRows = await tx
+		.select({ name: attachment.name })
+		.from(attachment)
+		.where(eq(attachment.conversationId, sharedId));
+	const taken = new Set(takenRows.map((row) => row.name));
+	const attachmentsOut = executionAttachments.map((row) => {
+		const name = freeName(row.name, taken);
+		taken.add(name);
+		return { fileId: row.fileId, name };
+	});
+	const value = {
+		...assistant.value,
+		...(attachmentsOut.length
+			? {
+					attachments: attachmentsOut.map((row) => ({
+						name: row.name,
+						path: uploadPath(row.name, sharedId),
+						fileId: row.fileId,
+					})),
+				}
+			: {}),
+	};
+	if (assistant.delivery) {
+		const deliveryId = crypto.randomUUID();
+		const [published] = await tx
+			.insert(message)
+			.values({
+				conversationId: sharedId,
+				authorKind: "agent",
+				authorId: conv.agentId,
+				message: {
+					...value,
+					delivery: {
+						id: deliveryId,
+						deliveryKey: assistant.delivery.deliveryKey,
+					},
+				},
+				model,
+				thinkingLevel,
+				sourceConversationId: conv.id,
+				sourceMessageId: executionMessageId,
+			})
+			.onConflictDoNothing()
+			.returning({ id: message.id });
+		if (!published) return undefined;
+		if (attachmentsOut.length)
+			await tx.insert(attachment).values(
+				attachmentsOut.map((row) => ({
+					conversationId: sharedId,
+					fileId: row.fileId,
+					name: row.name,
+					messageId: published.id,
+				})),
+			);
+		const insertedLinks = assistant.delivery.links.length
+			? await tx
+					.insert(link)
+					.values(
+						assistant.delivery.links.map((item) => ({
+							workspaceId: conv.workspaceId as string,
+							subjectKind: "issue" as const,
+							subjectId: conv.issueId as string,
+							url: item.url,
+							title: item.title,
+							createdByKind: "agent" as const,
+							createdById: conv.agentId as string,
+						})),
+					)
+					.returning({ id: link.id, url: link.url, title: link.title })
+			: [];
+		await tx.insert(issueDeliverable).values({
+			id: deliveryId,
+			workspaceId: conv.workspaceId,
+			issueId: conv.issueId,
+			agentId: conv.agentId,
+			conversationId: conv.id,
+			sourceMessageId: executionMessageId,
+			publicMessageId: published.id,
+			deliveryKey: assistant.delivery.deliveryKey,
+			links: insertedLinks,
+		});
+		return {
+			kind: "delivery",
+			deliverableId: deliveryId,
+			publicMessageId: published.id,
+			created: true,
+			agentId: conv.agentId,
+		};
+	}
+	const [published] = await tx
+		.insert(message)
+		.values({
+			conversationId: sharedId,
+			authorKind: "agent",
+			authorId: conv.agentId,
+			message: value,
+			model,
+			thinkingLevel,
+			sourceConversationId: conv.id,
+			sourceMessageId: executionMessageId,
+		})
+		.onConflictDoNothing()
+		.returning({ id: message.id });
+	if (!published) return undefined;
+	if (attachmentsOut.length)
+		await tx.insert(attachment).values(
+			attachmentsOut.map((row) => ({
+				conversationId: sharedId,
+				fileId: row.fileId,
+				name: row.name,
+				messageId: published.id,
+			})),
+		);
+	if (assistant.question) {
+		const questionId = crypto.randomUUID();
+		await tx
+			.update(issueQuestion)
+			.set({ status: "withdrawn", withdrawnAt: sql`now()` })
+			.where(
+				and(
+					eq(issueQuestion.conversationId, conv.id),
+					eq(issueQuestion.status, "pending"),
+				),
+			);
+		await tx.insert(issueQuestion).values({
+			id: questionId,
+			workspaceId: conv.workspaceId,
+			issueId: conv.issueId,
+			agentId: conv.agentId,
+			conversationId: conv.id,
+			sourceMessageId: executionMessageId,
+			publicMessageId: published.id,
+			question: assistant.question.question,
+			suggestions: assistant.question.suggestions,
+			status: "pending",
+		});
+		return {
+			kind: "question",
+			questionId,
+			publicMessageId: published.id,
+			sourceMessageId: executionMessageId,
+		};
+	}
+	return { kind: "reply" };
 }
 
 async function open(
@@ -651,9 +1112,14 @@ async function open(
 						)
 				)[0]
 			: undefined;
-	const sponsorId = isThread
-		? (agentMemberRow?.sponsorUserId ?? rootThread?.userId ?? conv.userId)
-		: actorId;
+	const issueExecution = rootThread?.purpose === "issue_execution";
+	if (issueExecution && !agentMemberRow?.sponsorUserId)
+		throw new Error("This execution no longer has an authorised Sponsor");
+	const sponsorId = issueExecution
+		? (agentMemberRow?.sponsorUserId as string)
+		: isThread
+			? (agentMemberRow?.sponsorUserId ?? rootThread?.userId ?? conv.userId)
+			: actorId;
 	const issueView =
 		isThread && rootThread?.issueId
 			? await getIssue(
@@ -663,6 +1129,45 @@ async function open(
 					rootThread.issueId,
 				)
 			: undefined;
+	let issueComments: PublicIssueComment[] | undefined;
+	if (isThread && rootThread?.issueId && workspaceId) {
+		const sharedId = await sharedCommentsId(
+			db,
+			workspaceId,
+			rootThread.issueId,
+		);
+		if (sharedId) {
+			const rows = await db
+				.select({
+					id: message.id,
+					authorKind: message.authorKind,
+					authorId: message.authorId,
+					message: message.message,
+					replyToId: message.replyToId,
+					sourceConversationId: message.sourceConversationId,
+					createdAt: message.createdAt,
+				})
+				.from(message)
+				.where(
+					and(
+						eq(message.conversationId, sharedId),
+						isNotNull(message.authorKind),
+					),
+				)
+				.orderBy(desc(message.id))
+				.limit(20);
+			issueComments = rows.reverse().map((row) => ({
+				id: row.id,
+				authorKind: row.authorKind as "user" | "agent",
+				authorId: row.authorId as string,
+				text: publicMessageText(row.message as Message),
+				replyToId: row.replyToId,
+				sourceConversationId: row.sourceConversationId,
+				createdAt: row.createdAt,
+				agentMessage: agentMessageOf(row.message),
+			}));
+		}
+	}
 	// the Run keeps the Brief it started with; its Workspace handle reads and writes through @orqestra/workspaces
 	const viewed = workspaceId
 		? await getWorkspace(actorId, workspaceId)
@@ -708,6 +1213,7 @@ async function open(
 				(await updateWorkspace(actorId, id, { brief: text })).brief,
 		};
 	}
+	let lastQuestion: RunHandle["pendingQuestion"];
 
 	return {
 		conversationId,
@@ -743,6 +1249,7 @@ async function open(
 					participants: issueView.participants,
 					links: issueView.links,
 					activity: issueView.activity,
+					comments: issueComments,
 				}
 			: undefined,
 		integration: session && {
@@ -763,6 +1270,9 @@ async function open(
 		isSubagent: !!sub,
 		unattended,
 		turn,
+		get pendingQuestion() {
+			return lastQuestion;
+		},
 		transcript: {
 			messages: rows.map((r) => ({
 				id: r.id,
@@ -784,36 +1294,127 @@ async function open(
 			return messages;
 		},
 		async save(m) {
-			const [row] = await db
-				.insert(message)
-				.values({
-					conversationId,
-					// a Run's reply is the Agent's; a Tool result has no author
-					...(m.role === "assistant" && conv.agentId
-						? { authorKind: "agent" as const, authorId: conv.agentId }
-						: {}),
-					message: m,
-					model: modelRef(turn.model),
-					thinkingLevel: turn.thinking,
-				})
-				.returning({ id: message.id });
-			const attached =
-				m.role === "toolResult" && m.toolName === "attach" && !m.isError
-					? (m.details as { attachment?: { name: string } } | undefined)
-							?.attachment
-					: undefined;
-			// a retry withdrawing this message deletes the Attachment with it; the File stays
-			if (attached)
-				await db
-					.update(attachment)
-					.set({ messageId: row.id })
-					.where(
-						and(
-							eq(attachment.conversationId, conversationId),
-							eq(attachment.name, attached.name),
-							isNull(attachment.messageId),
-						),
+			const published = await db.transaction(async (tx) => {
+				let publish =
+					conv.purpose === "issue_execution" && !sub && m.role === "assistant";
+				if (publish && conv.issueId && conv.workspaceId && conv.agentId) {
+					// serialize publication with closing/reopening, Stop and revocation, then decide from the locked root
+					await lockIssue(tx, conv.issueId);
+					await lockRoot(tx, conversationId);
+					const [root] = await tx
+						.select({
+							id: conversation.id,
+							purpose: conversation.purpose,
+							workspaceId: conversation.workspaceId,
+							issueId: conversation.issueId,
+							agentId: conversation.agentId,
+							parentId: conversation.parentId,
+							rootId: conversation.rootId,
+							revokedAt: conversation.revokedAt,
+							stoppedAt: conversation.stoppedAt,
+							humanEnabled: conversation.humanEnabled,
+						})
+						.from(conversation)
+						.where(eq(conversation.id, conv.rootId));
+					const state = root ? await executionState(tx, root) : undefined;
+					let issueOpen = false;
+					if (root?.issueId && root.workspaceId) {
+						try {
+							await requireOpenIssue(tx, root.workspaceId, root.issueId);
+							issueOpen = true;
+						} catch (error) {
+							if (
+								!(
+									error instanceof WorkspaceError &&
+									(error.code === "issue_closed" || error.code === "not_found")
+								)
+							)
+								throw error;
+						}
+					}
+					publish =
+						!!root &&
+						root.purpose === "issue_execution" &&
+						!!state &&
+						state.allowed &&
+						!state.stopped &&
+						!state.revoked &&
+						state.humanEnabled &&
+						issueOpen;
+				}
+				const [row] = await tx
+					.insert(message)
+					.values({
+						conversationId,
+						// a Run's reply is the Agent's; a Tool result has no author
+						...(m.role === "assistant" && conv.agentId
+							? { authorKind: "agent" as const, authorId: conv.agentId }
+							: {}),
+						message: m,
+						model: modelRef(turn.model),
+						thinkingLevel: turn.thinking,
+					})
+					.returning({
+						id: message.id,
+						model: message.model,
+						thinkingLevel: message.thinkingLevel,
+					});
+				const attached =
+					m.role === "toolResult" && m.toolName === "attach" && !m.isError
+						? (m.details as { attachment?: { name: string } } | undefined)
+								?.attachment
+						: undefined;
+				// a retry withdrawing this message deletes the Attachment with it; the File stays
+				if (attached)
+					await tx
+						.update(attachment)
+						.set({ messageId: row.id })
+						.where(
+							and(
+								eq(attachment.conversationId, conversationId),
+								eq(attachment.name, attached.name),
+								isNull(attachment.messageId),
+							),
+						);
+				if (publish)
+					return publishAssistantToComments(
+						tx,
+						conv,
+						row.id,
+						m as Extract<Message, { role: "assistant" }>,
+						row.model,
+						row.thinkingLevel,
 					);
+				return undefined;
+			});
+			if (published?.kind === "question")
+				lastQuestion = {
+					id: published.questionId,
+					publicMessageId: published.publicMessageId,
+					sourceMessageId: published.sourceMessageId,
+				};
+			if (
+				published?.kind === "delivery" &&
+				published.created &&
+				conv.workspaceId &&
+				conv.issueId
+			) {
+				try {
+					await recordAgentAttention({
+						workspaceId: conv.workspaceId,
+						reason: "delivery",
+						subjectKind: "message",
+						subjectId: String(published.publicMessageId),
+						issueId: conv.issueId,
+						conversationId,
+						messageId: published.publicMessageId,
+						agentId: published.agentId,
+					});
+				} catch (error) {
+					// Attention is a projection: a failure to write it does not fail the Run
+					console.error("could not record the delivery's Attention", error);
+				}
+			}
 			await emit(
 				m.role === "assistant"
 					? { type: "end", subagent: sub }
@@ -1240,4 +1841,30 @@ export async function requeue() {
 		.from(conversation)
 		.where(eq(conversation.status, "running"));
 	for (const c of running) await enqueue(c.id);
+	// an Issue execution whose committed instruction was never woken (a crash between commit and enqueue)
+	const waiting = await db
+		.select({ id: conversation.id })
+		.from(conversation)
+		.where(
+			and(
+				eq(conversation.purpose, "issue_execution"),
+				eq(conversation.status, "idle"),
+				isNull(conversation.revokedAt),
+				exists(
+					db
+						.select({ id: inbox.id })
+						.from(inbox)
+						.where(
+							and(
+								eq(inbox.conversationId, conversation.id),
+								eq(inbox.wake, true),
+							),
+						),
+				),
+			),
+		);
+	for (const c of waiting)
+		await ensureRun(c.id).catch((error) =>
+			console.error(`could not wake Issue execution ${c.id}`, error),
+		);
 }

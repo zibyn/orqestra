@@ -581,27 +581,21 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				title: "Work",
 			})
 		).body.issue.id as string;
-		await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/assign`,
-			{
-				agentId: "faux",
-			},
-		);
 		hang = true;
 		begun = new Promise<void>((resolve) => {
 			markBegun = resolve;
 		});
-		const id = (
-			await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues/${issueId}/comments`,
-				{
-					text: "hi",
-					mentions: [{ actorKind: "agent", actorId: "faux" }],
-				},
-			)
-		).body.conversationId as string;
+		const handed = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/handoffs`,
+			{
+				submissionId: "archive-running",
+				issueId,
+				instruction: "hi",
+				agentIds: ["faux"],
+			},
+		);
+		const id = handed.body.executions[0].conversationId as string;
 		// the worker really has the Run, not merely a queued job
 		await begun;
 		expect((await call("GET", `/api/conversations/${id}`)).body.status).toBe(
@@ -1055,11 +1049,11 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 			.id as string;
 
 		for (const [title, status] of [
-			["Todo one", undefined],
-			["Todo two", undefined],
-			["Doing", "doing"],
-			["Done", "done"],
-			["Canceled", "canceled"],
+			["Open one", undefined],
+			["Open two", undefined],
+			["Open three", "open"],
+			["Closed one", "closed"],
+			["Closed two", "closed"],
 		] as const) {
 			expect(
 				(
@@ -1073,7 +1067,7 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		expect(await call("GET", `/api/workspaces/${id}/stats`)).toEqual({
 			status: 200,
 			body: {
-				issues: { total: 5, todo: 2, doing: 1, done: 1, canceled: 1 },
+				issues: { total: 5, open: 3, closed: 2 },
 			},
 		});
 		expect(

@@ -1,6 +1,7 @@
 /** The editor's working copy of an Issue and the partial PATCH its draft produces. */
 
-import type { IssueDetail, IssueStatus } from "./issues";
+import type { IssueStatus } from "@orqestra/conversations/shared";
+import type { IssueDetail } from "./issues";
 
 /** The editor's working copy: the Issue's title, body and fixed Status. */
 export type IssueDraft = {
@@ -23,7 +24,9 @@ export type IssueSavePlan =
 	| { kind: "save"; patch: IssuePatch };
 
 /** The editor's draft of an Issue as the api returned it. */
-export function editorDraft(detail: IssueDetail): IssueDraft {
+export function editorDraft(detail: {
+	issue: Pick<IssueDetail["issue"], "title" | "body" | "status">;
+}): IssueDraft {
 	return {
 		title: detail.issue.title,
 		body: detail.issue.body,

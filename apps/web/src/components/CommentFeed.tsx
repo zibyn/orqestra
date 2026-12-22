@@ -1,7 +1,11 @@
+import type { Message as PiMessage } from "@earendil-works/pi-ai";
+import { messageText } from "@orqestra/conversations/shared";
 import { useRouter } from "@tanstack/react-router";
 import {
 	BotIcon,
+	CheckIcon,
 	FileIcon,
+	LinkIcon,
 	PlusIcon,
 	ReplyIcon,
 	WrenchIcon,
@@ -54,41 +58,33 @@ import {
 	TraceTitle,
 } from "#/components/ui/trace";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import { agentStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
 	type CommentPage,
 	commentActivity,
 	commentAuthor,
-	commentStatus,
 	groupComments,
-	latestQuestionId,
+	hasStoppableExecutions,
+	type IssueDeliverable,
 	mentionTargets,
-	questionState,
+	questionStates,
 	replyTarget,
 } from "#/lib/comments";
 import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
-import { type IssueEvent, issueErrorText } from "#/lib/issues";
-import { errorText } from "#/lib/save-errors";
 import {
-	memberName,
-	messageText,
-	threadTime,
-	type WorkspaceMember,
-} from "#/lib/threads";
+	type IssueEvent,
+	issueErrorText,
+	issueHash,
+	issueStatusChangeText,
+} from "#/lib/issues";
+import { activityKindLabel } from "#/lib/labels";
+import { errorText } from "#/lib/save-errors";
+import { memberName, threadTime, type WorkspaceMember } from "#/lib/threads";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
-
-const eventLabels: Record<string, () => string> = {
-	issue_created: m.activity_issue_created,
-	issue_deleted: m.activity_issue_deleted,
-	status_changed: m.activity_status_changed,
-	issue_participant_added: m.activity_issue_participant_added,
-	issue_participant_removed: m.activity_issue_participant_removed,
-	link_added: m.activity_link_added,
-	link_removed: m.activity_link_removed,
-};
 
 /** The mention token `@` starts before the caret, if the caret sits in one. */
 function mentionAt(text: string, caret: number | null) {
@@ -101,6 +97,7 @@ function mentionAt(text: string, caret: number | null) {
 /** One Agent Question: its text, state and suggested replies. */
 export function AgentQuestionCard({
 	id,
+	author,
 	question,
 	suggestions,
 	status,
@@ -109,9 +106,10 @@ export function AgentQuestionCard({
 	onAnswer,
 }: {
 	id?: string;
+	author?: string;
 	question: string;
 	suggestions: string[];
-	status: "waiting" | "answered" | null;
+	status: "waiting" | "answered" | "withdrawn" | null;
 	answering: string | null;
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
@@ -127,12 +125,15 @@ export function AgentQuestionCard({
 				<div className="flex flex-wrap items-center gap-2">
 					<p className="text-xs font-medium text-muted-foreground">
 						{m.comment_question()}
+						{author ? ` · ${author}` : ""}
 					</p>
 					{status && (
 						<Badge variant={status === "waiting" ? "default" : "outline"}>
 							{status === "waiting"
 								? m.comment_question_waiting()
-								: m.comment_question_answered()}
+								: status === "withdrawn"
+									? m.comment_question_withdrawn()
+									: m.comment_question_answered()}
 						</Badge>
 					)}
 				</div>
@@ -172,6 +173,44 @@ export function AgentQuestionCard({
 	);
 }
 
+/** The Attachments of a comment or deliverable, linked to the Conversation's files. */
+function CommentAttachments({
+	attachments,
+	conversationId,
+}: {
+	attachments: Comment["attachments"];
+	conversationId: string | null;
+}) {
+	if (!attachments.length) return null;
+	return (
+		<AttachmentGroup aria-label={m.attachments()} role="list">
+			{attachments.map((attachment) => (
+				<Attachment key={attachment.path} size="xs" role="listitem">
+					<AttachmentMedia>
+						<FileIcon />
+					</AttachmentMedia>
+					<AttachmentContent>
+						<AttachmentTitle>
+							{conversationId ? (
+								<a
+									href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
+										{ name: attachment.name },
+									)}`}
+									className="hover:underline"
+								>
+									{attachment.name}
+								</a>
+							) : (
+								attachment.name
+							)}
+						</AttachmentTitle>
+					</AttachmentContent>
+				</Attachment>
+			))}
+		</AttachmentGroup>
+	);
+}
+
 /** One comment: its author, text with mentions highlighted, Attachments and reply control, all left-aligned. */
 function CommentItem({
 	comment,
@@ -179,8 +218,9 @@ function CommentItem({
 	locale,
 	conversationId,
 	onReply,
-	latestQuestion,
-	awaitingReply,
+	questionStatus,
+	isAnchorQuestion,
+	hideQuestionCard,
 	answering,
 	canWrite,
 	onAnswer,
@@ -190,8 +230,9 @@ function CommentItem({
 	locale: string;
 	conversationId: string | null;
 	onReply: (replyToId: number) => void;
-	latestQuestion: number | null;
-	awaitingReply: boolean;
+	questionStatus: "waiting" | "answered" | "withdrawn" | null;
+	isAnchorQuestion: boolean;
+	hideQuestionCard?: boolean;
 	answering: string | null;
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
@@ -201,15 +242,17 @@ function CommentItem({
 	const time = threadTime(comment.createdAt, locale, timeZone);
 	const agent = comment.authorKind === "agent";
 	const activity = agent ? commentActivity(comment) : undefined;
-	const questionStatus = activity?.question
-		? questionState(comment, latestQuestion, awaitingReply)
-		: null;
-	const isLatestQuestion =
-		!!activity?.question && comment.id === latestQuestion;
-	const replyText = agent ? messageText(comment.message) : "";
+	const replyText = agent ? messageText(comment.message as PiMessage) : "";
 	const mentionNames = comment.mentions
 		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
 		.filter(Boolean);
+	const directed = comment.agentMessage ?? null;
+	const directedFrom = directed
+		? memberName(members, "agent", directed.fromAgentId)
+		: "";
+	const directedTo = directed
+		? memberName(members, "agent", directed.toAgentId)
+		: "";
 	return (
 		<Message align="start">
 			<MessageContent>
@@ -225,12 +268,67 @@ function CommentItem({
 					)}
 					<time>{time}</time>
 				</MessageHeader>
-				{agent ? (
+				{directed ? (
+					<div className="flex w-full flex-col items-start gap-2">
+						<Trace>
+							<TraceCollapsible>
+								<TraceCollapsibleTrigger>
+									<TraceLine
+										status={directed.status === "blocked" ? "error" : undefined}
+									>
+										<TraceIcon>
+											<BotIcon />
+										</TraceIcon>
+										<TraceTitle>
+											{directed.kind === "ask"
+												? m.comment_agent_message_ask({
+														from: directedFrom,
+														to: directedTo,
+													})
+												: m.comment_agent_message_reply({
+														from: directedFrom,
+														to: directedTo,
+													})}
+										</TraceTitle>
+										{directed.status === "blocked" && (
+											<Badge variant="destructive">
+												{m.comment_agent_message_blocked()}
+											</Badge>
+										)}
+									</TraceLine>
+								</TraceCollapsibleTrigger>
+								<TraceCollapsibleContent>
+									<dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 text-xs">
+										<dt>{m.comment_agent_message_kind()}</dt>
+										<dd>
+											{directed.kind === "ask"
+												? m.comment_agent_message_kind_ask()
+												: m.comment_agent_message_kind_reply()}
+										</dd>
+										<dt>{m.comment_agent_message_time()}</dt>
+										<dd>
+											<time>{time}</time>
+										</dd>
+										<dt>{m.comment_agent_message_from()}</dt>
+										<dd>{directedFrom}</dd>
+										<dt>{m.comment_agent_message_to()}</dt>
+										<dd>{directedTo}</dd>
+										<dt>{m.comment_agent_message_request()}</dt>
+										<dd>
+											<code className="font-mono">{directed.requestId}</code>
+										</dd>
+									</dl>
+									<MessageResponse>{comment.text}</MessageResponse>
+								</TraceCollapsibleContent>
+							</TraceCollapsible>
+						</Trace>
+					</div>
+				) : agent ? (
 					<div className="flex w-full flex-col items-start gap-3">
 						{replyText && <MessageResponse>{replyText}</MessageResponse>}
-						{activity?.question && (
+						{activity?.question && !hideQuestionCard && (
 							<AgentQuestionCard
-								id={isLatestQuestion ? "issue-question" : undefined}
+								id={isAnchorQuestion ? "issue-question" : undefined}
 								question={activity.question.question}
 								suggestions={activity.question.suggestions ?? []}
 								status={questionStatus}
@@ -271,33 +369,10 @@ function CommentItem({
 						mentionNames={mentionNames}
 					/>
 				)}
-				{comment.attachments.length > 0 && (
-					<AttachmentGroup aria-label={m.attachments()} role="list">
-						{comment.attachments.map((attachment) => (
-							<Attachment key={attachment.path} size="xs" role="listitem">
-								<AttachmentMedia>
-									<FileIcon />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>
-										{conversationId ? (
-											<a
-												href={`/api/conversations/${conversationId}/files?${new URLSearchParams(
-													{ name: attachment.name },
-												)}`}
-												className="hover:underline"
-											>
-												{attachment.name}
-											</a>
-										) : (
-											attachment.name
-										)}
-									</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
-						))}
-					</AttachmentGroup>
-				)}
+				<CommentAttachments
+					attachments={comment.attachments}
+					conversationId={conversationId}
+				/>
 				<MessageFooter className="px-0">
 					<Button
 						type="button"
@@ -317,7 +392,7 @@ function CommentItem({
 
 /**
  * An Issue's Activity timeline: activity events and comments oldest first, with replies nested under their comment,
- * the Agent's status and one composer. A Viewer and an archived Workspace read it without the composer.
+ * each Agent's execution status and one composer. A Viewer and an archived Workspace read it without the composer.
  */
 export function IssueTimeline({
 	workspaceId,
@@ -327,6 +402,7 @@ export function IssueTimeline({
 	members,
 	canWrite,
 	onAnswer,
+	onTakeOverExecution,
 	answering = null,
 	answerError,
 }: {
@@ -336,7 +412,8 @@ export function IssueTimeline({
 	activity: IssueEvent[];
 	members: WorkspaceMember[];
 	canWrite: boolean;
-	onAnswer: (text: string) => void;
+	onAnswer: (text: string, comment: Comment) => void;
+	onTakeOverExecution?: (conversationId: string) => void;
 	answering?: string | null;
 	answerError?: string;
 }) {
@@ -348,8 +425,15 @@ export function IssueTimeline({
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [moreError, setMoreError] = useState("");
 	const [replyToId, setReplyToId] = useState<number | undefined>(undefined);
+	const [stopping, setStopping] = useState<string | null>(null);
+	const [stopError, setStopError] = useState("");
 	const pageRef = useRef(page);
-	const threads = groupComments(comments);
+	const questions = page.questions;
+	const hasQuestionPanel = questions.some(
+		(question) => question.status === "pending",
+	);
+	const feedComments = comments.filter((comment) => !comment.deliverable);
+	const threads = groupComments(feedComments);
 	const threadById = new Map(
 		threads.map((thread) => [thread.comment.id, thread]),
 	);
@@ -357,8 +441,16 @@ export function IssueTimeline({
 		threads.map((thread) => thread.comment),
 		activity,
 	);
-	const status = commentStatus(page);
-	const latestQuestion = latestQuestionId(comments);
+	const states = questionStates(comments, page.executions, questions);
+	const questionComments = comments.filter(
+		(comment) => commentActivity(comment).question,
+	);
+	const anchorQuestionId =
+		[...questionComments]
+			.sort((a, b) => b.id - a.id)
+			.find((comment) => states.get(comment.id) === "waiting")?.id ??
+		[...questionComments].sort((a, b) => b.id - a.id)[0]?.id ??
+		null;
 
 	// a page from the loader keeps the history loaded so far; the Issue's key remounts this for another Issue
 	useEffect(() => {
@@ -367,7 +459,7 @@ export function IssueTimeline({
 		setNext(page.next);
 	}, [page]);
 
-	// the live Run: a reply landing reloads the feed, and a failure with it
+	// the shared feed receives every execution's public events, so one subscription follows all of them
 	useEffect(() => {
 		if (!page.conversationId) return;
 		const source = new EventSource(
@@ -411,11 +503,64 @@ export function IssueTimeline({
 		}
 	}
 
+	async function stopExecution(conversationId: string) {
+		if (!canWrite || stopping !== null) return;
+		setStopping(conversationId);
+		setStopError("");
+		try {
+			await ok(
+				api()
+					.api.workspaces({ id: workspaceId })
+					.issues({ issueId })
+					.executions({ conversationId })
+					.stop.post(),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setStopError(issueErrorText(e));
+		} finally {
+			setStopping(null);
+		}
+	}
+
+	async function stopAll() {
+		if (!canWrite || stopping !== null) return;
+		setStopping("all");
+		setStopError("");
+		try {
+			await ok(
+				api()
+					.api.workspaces({ id: workspaceId })
+					.issues({ issueId })
+					.stop.post(),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setStopError(issueErrorText(e));
+		} finally {
+			setStopping(null);
+		}
+	}
+
 	return (
 		<section id="issue-discussion" className="flex flex-col gap-4">
-			<h2 className="text-sm font-medium text-muted-foreground">
-				{m.issue_activity()}
-			</h2>
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<h2 className="text-sm font-medium text-muted-foreground">
+					{m.issue_activity()}
+				</h2>
+				{canWrite && hasStoppableExecutions(page.executions) && (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={stopping !== null}
+						onClick={() => void stopAll()}
+					>
+						{stopping === "all" && <Spinner data-icon="inline-start" />}
+						{m.comment_stop_all()}
+					</Button>
+				)}
+			</div>
 			{next && (
 				<div className="flex flex-col items-center gap-2">
 					<Button
@@ -460,7 +605,10 @@ export function IssueTimeline({
 											)}
 								</span>
 								<span className="text-muted-foreground">
-									{(eventLabels[item.event.kind] ?? (() => item.event.kind))()}
+									{item.event.kind === "status_changed"
+										? (issueStatusChangeText(item.event.payload) ??
+											m.activity_status_changed())
+										: activityKindLabel(item.event.kind)}
 								</span>
 								<time className="ml-auto text-xs text-muted-foreground">
 									{threadTime(item.event.createdAt, locale, timeZone)}
@@ -478,11 +626,21 @@ export function IssueTimeline({
 								locale={locale}
 								conversationId={page.conversationId}
 								onReply={setReplyToId}
-								latestQuestion={latestQuestion}
-								awaitingReply={page.awaitingReply}
+								questionStatus={states.get(item.comment.id) ?? null}
+								isAnchorQuestion={
+									!hasQuestionPanel && item.comment.id === anchorQuestionId
+								}
+								hideQuestionCard={
+									hasQuestionPanel &&
+									questions.some(
+										(question) =>
+											question.status === "pending" &&
+											question.publicMessageId === item.comment.id,
+									)
+								}
 								answering={answering}
 								canWrite={canWrite}
-								onAnswer={onAnswer}
+								onAnswer={(text) => onAnswer(text, item.comment)}
 							/>
 							{threadById.get(item.comment.id)?.replies.length ? (
 								<div className="ml-6 flex flex-col gap-4 border-l pl-4">
@@ -494,11 +652,13 @@ export function IssueTimeline({
 											locale={locale}
 											conversationId={page.conversationId}
 											onReply={setReplyToId}
-											latestQuestion={latestQuestion}
-											awaitingReply={page.awaitingReply}
+											questionStatus={states.get(reply.id) ?? null}
+											isAnchorQuestion={
+												!hasQuestionPanel && reply.id === anchorQuestionId
+											}
 											answering={answering}
 											canWrite={canWrite}
-											onAnswer={onAnswer}
+											onAnswer={(text) => onAnswer(text, reply)}
 										/>
 									))}
 								</div>
@@ -507,24 +667,94 @@ export function IssueTimeline({
 					),
 				)}
 			</MessageGroup>
-			{(status === "working" || status === "waiting") && (
-				<p className="flex items-center gap-2 text-sm text-muted-foreground">
-					{status === "working" ? (
-						<>
-							<Spinner className="text-signal" />
-							{m.comment_agent_working({
-								name: page.agent?.name ?? m.comment_agent_none(),
-							})}
-						</>
-					) : (
-						<>
+			{page.executions.map((execution) => {
+				const name = execution.name;
+				const status = agentStatus(execution);
+				const stopButton =
+					canWrite && !execution.stopped ? (
+						<Button
+							key={`stop-${execution.conversationId}`}
+							type="button"
+							variant="ghost"
+							size="sm"
+							disabled={stopping !== null}
+							onClick={() => void stopExecution(execution.conversationId)}
+						>
+							{stopping === execution.conversationId && (
+								<Spinner data-icon="inline-start" />
+							)}
+							{m.comment_stop_execution({ name })}
+						</Button>
+					) : null;
+				const takeOverButton =
+					canWrite && !execution.stopped && onTakeOverExecution ? (
+						<Button
+							key={`take-over-${execution.conversationId}`}
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={stopping !== null}
+							onClick={() => onTakeOverExecution(execution.conversationId)}
+						>
+							{m.comment_take_over()}
+						</Button>
+					) : null;
+				const anchor = {
+					key: execution.conversationId,
+					id: issueHash("execution", execution.conversationId),
+					tabIndex: -1,
+					className:
+						"flex scroll-mt-24 flex-wrap items-center gap-2 text-sm outline-none",
+				};
+				if (execution.stopped)
+					return (
+						<p
+							{...anchor}
+							className={`${anchor.className} text-muted-foreground`}
+						>
 							<BotIcon className="size-4" />
-							{m.comment_agent_waiting({
-								name: page.agent?.name ?? m.comment_agent_none(),
-							})}
-						</>
-					)}
-				</p>
+							{m.comment_executions_stopped({ name })}
+						</p>
+					);
+				if (status === "failed")
+					return (
+						<p {...anchor} className={`${anchor.className} text-destructive`}>
+							<BotIcon className="size-4" />
+							{m.comment_executions_failed({ name })}
+							{takeOverButton}
+							{stopButton}
+						</p>
+					);
+				if (status === "running")
+					return (
+						<p
+							{...anchor}
+							className={`${anchor.className} text-muted-foreground`}
+						>
+							<Spinner className="text-signal" />
+							{m.comment_executions_working({ name })}
+							{takeOverButton}
+							{stopButton}
+						</p>
+					);
+				if (status === "waiting")
+					return (
+						<p
+							{...anchor}
+							className={`${anchor.className} text-muted-foreground`}
+						>
+							<BotIcon className="size-4" />
+							{m.comment_executions_waiting({ name })}
+							{takeOverButton}
+							{stopButton}
+						</p>
+					);
+				return null;
+			})}
+			{stopError && (
+				<Alert variant="destructive">
+					<AlertDescription>{stopError}</AlertDescription>
+				</Alert>
 			)}
 			{answerError && (
 				<Alert variant="destructive">
@@ -547,6 +777,176 @@ export function IssueTimeline({
 					{m.comment_read_only()}
 				</p>
 			)}
+		</section>
+	);
+}
+
+/** The Issue's explicit human-facing deliveries: public comments, files and links with review and handoff actions. */
+export function DeliverableList({
+	workspaceId,
+	issueId,
+	conversationId,
+	deliverables,
+	members,
+	canWrite,
+	canTrigger,
+	onContinue,
+	onTakeOver,
+}: {
+	workspaceId: string;
+	issueId: string;
+	conversationId: string | null;
+	deliverables: IssueDeliverable[];
+	members: WorkspaceMember[];
+	canWrite: boolean;
+	/** Whether the Issue is open for continuing or taking over its deliverables. */
+	canTrigger: boolean;
+	onContinue: () => void;
+	onTakeOver: (deliverable: IssueDeliverable) => void;
+}) {
+	const router = useRouter();
+	const locale = getLocale();
+	const timeZone = useTimeZone();
+	const [reviewing, setReviewing] = useState<string | null>(null);
+	const [error, setError] = useState("");
+	if (!deliverables.length) return null;
+	async function review(id: string) {
+		if (!canWrite || reviewing !== null) return;
+		setReviewing(id);
+		setError("");
+		try {
+			await ok(
+				api()
+					.api.workspaces({ id: workspaceId })
+					.issues({ issueId })
+					.deliverables({ deliverableId: id })
+					.review.post(),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setError(issueErrorText(e));
+		} finally {
+			setReviewing(null);
+		}
+	}
+	return (
+		<section
+			id="issue-deliverables"
+			aria-label={m.deliverable_section()}
+			className="flex flex-col gap-3"
+		>
+			<h2 className="text-sm font-medium text-muted-foreground">
+				{m.deliverable_section()}
+			</h2>
+			{error && (
+				<Alert variant="destructive">
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			)}
+			<div className="flex flex-col gap-4">
+				{deliverables.map((deliverable) => {
+					const deliverer = memberName(members, "agent", deliverable.agentId);
+					const reviewer = deliverable.reviewedById
+						? memberName(members, "user", deliverable.reviewedById)
+						: "";
+					return (
+						<article
+							key={deliverable.id}
+							id={issueHash(
+								"delivery",
+								deliverable.publicMessageId ?? deliverable.id,
+							)}
+							tabIndex={-1}
+							className="flex scroll-mt-24 flex-col gap-3 rounded-xl border bg-muted/10 p-4 outline-none"
+						>
+							<header className="flex flex-wrap items-center gap-2 text-sm">
+								<span className="font-medium">{deliverer}</span>
+								<Badge variant="default">{m.deliverable_badge()}</Badge>
+								<span className="text-xs text-muted-foreground">
+									{m.deliverable_from({ name: deliverer })}
+								</span>
+								{deliverable.reviewedAt && (
+									<Badge variant="outline">
+										<CheckIcon />
+										{reviewer
+											? m.deliverable_reviewed_by({ name: reviewer })
+											: m.deliverable_reviewed()}
+									</Badge>
+								)}
+								<time className="ml-auto text-xs text-muted-foreground">
+									{threadTime(deliverable.createdAt, locale, timeZone)}
+								</time>
+							</header>
+							<p className="text-xs text-muted-foreground">
+								{m.deliverable_source({ id: deliverable.conversationId })}
+							</p>
+							{deliverable.text && (
+								<MessageResponse>{deliverable.text}</MessageResponse>
+							)}
+							<CommentAttachments
+								attachments={deliverable.attachments}
+								conversationId={conversationId}
+							/>
+							{deliverable.links.length > 0 && (
+								<ul className="flex flex-col gap-1 text-sm">
+									{deliverable.links.map((link) => (
+										<li key={link.id}>
+											<a
+												href={link.url}
+												target="_blank"
+												rel="noreferrer"
+												className="inline-flex items-center gap-1 underline underline-offset-2"
+											>
+												<LinkIcon className="size-3.5" />
+												{link.title || link.url}
+											</a>
+										</li>
+									))}
+								</ul>
+							)}
+							{canWrite && (
+								<div className="flex flex-wrap items-center gap-2">
+									{!deliverable.reviewedAt && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={reviewing !== null}
+											onClick={() => void review(deliverable.id)}
+										>
+											{reviewing === deliverable.id && (
+												<Spinner data-icon="inline-start" />
+											)}
+											<CheckIcon data-icon="inline-start" />
+											{m.deliverable_mark_reviewed()}
+										</Button>
+									)}
+									{canTrigger && (
+										<>
+											<Button
+												type="button"
+												variant="ghost"
+												size="sm"
+												onClick={onContinue}
+											>
+												{m.deliverable_continue()}
+											</Button>
+											<Button
+												type="button"
+												variant="ghost"
+												size="sm"
+												onClick={() => onTakeOver(deliverable)}
+											>
+												{m.deliverable_take_over()}
+											</Button>
+										</>
+									)}
+								</div>
+							)}
+						</article>
+					);
+				})}
+			</div>
 		</section>
 	);
 }

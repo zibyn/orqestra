@@ -23,7 +23,7 @@ import type { ToolGovernor } from "@orqestra/integrations/governor";
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
-import { type IssueAssignments, issueTools } from "./issue.ts";
+import { type IssueCollaboration, issueTools } from "./issue.ts";
 import {
 	convertToLlm,
 	lastMemory,
@@ -53,6 +53,7 @@ import {
 	timerTools,
 } from "./tools.ts";
 import {
+	issueDeliverTool,
 	recordRunEnded,
 	recordRunStarted,
 	workspaceBriefTool,
@@ -73,8 +74,8 @@ export type RuntimeDeps = {
 		| "limits"
 	>;
 	openToolbox: typeof openToolbox;
-	/** The Issue assignment a Workspace Agent's Tools reach; none disables the Issue Tools. */
-	threads?: IssueAssignments;
+	/** The Issue collaboration operations a Workspace Agent's Tools reach; none disables the Issue Tools. */
+	issueOps?: IssueCollaboration;
 	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
 	governor?: ToolGovernor;
 	/** Mints a shared Integration Session's scoped App Git credential; tests inject one. */
@@ -292,7 +293,7 @@ async function reply(
 		config,
 		streamSimple,
 		openToolbox,
-		threads,
+		issueOps,
 		governor,
 		sessionGit,
 		replied,
@@ -442,16 +443,16 @@ async function reply(
 			: "";
 		// its Issue Tools go only to that top-level Agent, and only as far as its Member role allows
 		const context =
-			run.workspace && run.agentMember && !run.isSubagent
+			run.workspace && run.agentMember && !run.isSubagent && issueOps
 				? {
 						workspaceId: run.workspace.id,
 						agentId: run.agentMember.id,
 						role: run.agentMember.role,
+						conversationId: run.conversationId,
 					}
 				: undefined;
-		const agentTools = context
-			? issueTools(context, threads as IssueAssignments, run.issue?.id)
-			: [];
+		const agentTools =
+			context && issueOps ? issueTools(context, issueOps, run.issue?.id) : [];
 		// the Brief is the Agent's to change only as far as its own role allows; a Viewer gets no Brief Tool
 		const brief =
 			workspace &&
@@ -484,6 +485,9 @@ async function reply(
 					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
 					...(brief ? [workspaceBriefTool(workspace)] : []),
 					...agentTools,
+					...(context && run.issue && context.role !== "viewer"
+						? [issueDeliverTool(run)]
+						: []),
 					...(run.subagents
 						? subagentTools(config, run.subagents, (id) => carriers.get(id))
 						: []),
@@ -587,8 +591,9 @@ async function reply(
 			.at(-1) as AssistantMessage;
 
 		// titled after any Turn while it has no title, stopped ones included, so one the Spending Limit put off comes later;
+		// an Issue execution transcript stays untitled: its instructions and replies are private to its Sponsor
 		// the Run is over already, so its job and worker slot go now, and only its span waits
-		if (!run.titled) {
+		if (!run.titled && !run.issue) {
 			replied();
 			await generateTitle(
 				last.message as Message,

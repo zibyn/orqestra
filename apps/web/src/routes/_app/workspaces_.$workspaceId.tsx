@@ -11,11 +11,11 @@ import {
 import { ClipboardListIcon, SettingsIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
-import { IssueBoard } from "#/components/IssueBoard";
 import { IssueDisplayOptions } from "#/components/IssueDisplayOptions";
 import { IssueFilters } from "#/components/IssueFilters";
 import { IssueList } from "#/components/IssueList";
 import { LibraryFiles } from "#/components/LibraryFiles";
+import { loadWorkSections } from "#/components/MyWork";
 import { NewIssueDialog } from "#/components/NewIssueDialog";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
@@ -32,9 +32,9 @@ import {
 	settingsSections,
 	WorkspaceSettings,
 } from "#/components/WorkspaceSettings";
-import type { AgentMember, AgentRunStatus } from "#/lib/agents";
+import type { AgentMember, AgentStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
-import { type IssueListSummary, issueStatuses } from "#/lib/issues";
+import type { IssueListSummary } from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
 import {
 	contentTabs,
@@ -96,21 +96,25 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 		);
 		// Agent status is presence only: a failed read leaves the Overview working, with every Agent idle
 		const agentMembersCall = ok(api().api.agents.members.get()).then(
-			(rows) => rows as unknown as AgentMember[],
+			(rows) => rows,
 			() => [] as AgentMember[],
 		);
 		void agentConfigsCall.catch(() => {});
-		const [members, issuePage, activity, stats, agentConfigs, agentMembers] =
+		const [members, issuePage, activity, agentConfigs, agentMembers, work] =
 			await Promise.all([
 				membersCall,
 				ok(workspaceApi.issues.get({ query: { limit: 100 } })),
 				ok(workspaceApi.activity.get({ query: { limit: 100 } })),
-				ok(workspaceApi.stats.get()),
 				agentConfigsCall,
 				agentMembersCall,
+				loadWorkSections({
+					workspaceId: params.workspaceId,
+					scope: "workspace",
+					limit: 10,
+				}),
 			]);
 		const issues: IssueListSummary[] = issuePage.issues;
-		const agentStatuses: Record<string, AgentRunStatus> = {};
+		const agentStatuses: Record<string, AgentStatus> = {};
 		for (const member of agentMembers)
 			if (member.workspaceId === params.workspaceId)
 				agentStatuses[member.agentId] = member.status;
@@ -121,7 +125,7 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 			agentStatuses,
 			issues,
 			activity: activity.events,
-			issueStats: stats.issues,
+			work,
 		};
 	},
 	component: WorkspaceView,
@@ -136,7 +140,7 @@ function WorkspaceView() {
 		agentConfigs,
 		issues,
 		activity,
-		issueStats,
+		work,
 		agentStatuses,
 	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
@@ -233,18 +237,11 @@ function WorkspaceView() {
 		() => groupIssues(orderedIssues, issueView.group, { members }),
 		[orderedIssues, issueView.group, members],
 	);
-	// j/k and the arrows walk the list rows or the board columns in the order the reader sees them
-	const highlightOrder = useMemo(() => {
-		if (issueView.view === "board")
-			return issueStatuses.flatMap((status) =>
-				orderedIssues
-					.filter((issue) => issue.status === status)
-					.map((issue) => issue.id),
-			);
-		return issueGroups.flatMap((group) =>
-			group.issues.map((issue) => issue.id),
-		);
-	}, [issueView.view, orderedIssues, issueGroups]);
+	// j/k and the arrows walk the list rows in the order the reader sees them
+	const highlightOrder = useMemo(
+		() => issueGroups.flatMap((group) => group.issues.map((issue) => issue.id)),
+		[issueGroups],
+	);
 	// a highlight outside the visible order reads as no highlight
 	const activeHighlightedIssueId =
 		highlightedIssueId && highlightOrder.includes(highlightedIssueId)
@@ -477,10 +474,8 @@ function WorkspaceView() {
 							<TabsContent value="overview" className="w-full">
 								<WorkspaceOverview
 									workspace={workspace}
-									issueStats={issueStats}
+									work={work}
 									members={members}
-									activity={activity}
-									issues={issues}
 									agentStatuses={agentStatuses}
 								/>
 							</TabsContent>
@@ -568,16 +563,6 @@ function WorkspaceView() {
 												{m.issue_show_options()}
 											</Button>
 										</Empty>
-									) : issueView.view === "board" ? (
-										<IssueBoard
-											workspaceId={workspace.id}
-											issues={orderedIssues}
-											members={members}
-											display={issueView.display}
-											highlightedId={activeHighlightedIssueId}
-											onHighlight={setHighlightedIssueId}
-											canWrite={canWrite}
-										/>
 									) : (
 										<IssueList
 											workspaceId={workspace.id}
@@ -593,12 +578,16 @@ function WorkspaceView() {
 
 							<TabsContent value="workspace" className="w-full">
 								{tab === "workspace" && (
-									<WorkspaceFiles workspaceId={workspace.id} />
+									<WorkspaceFiles
+										workspaceId={workspace.id}
+										canHandOff={canWrite}
+									/>
 								)}
 							</TabsContent>
 
 							<TabsContent value="activity" className="w-full">
 								<WorkspaceActivity
+									workspaceId={workspace.id}
 									events={activity}
 									members={members}
 									issues={issues}

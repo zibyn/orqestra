@@ -39,6 +39,9 @@ const participant = (
 ): IssueParticipant => ({
 	actorKind,
 	actorId,
+	addedByKind: "user",
+	addedById: "user-1",
+	createdAt: new Date("2026-01-01T00:00:00.000Z"),
 	name: null,
 	email: null,
 	description: null,
@@ -54,11 +57,11 @@ const issue = (
 	number: 1,
 	title: `Issue ${id}`,
 	body: "",
-	status: "todo",
+	status: "open",
 	createdByKind: "user",
 	createdById: "user-1",
-	createdAt: "2026-01-01T00:00:00.000Z",
-	updatedAt: "2026-01-02T00:00:00.000Z",
+	createdAt: new Date("2026-01-01T00:00:00.000Z"),
+	updatedAt: new Date("2026-01-02T00:00:00.000Z"),
 	participants: [],
 	linkCount: 0,
 	...overrides,
@@ -66,7 +69,6 @@ const issue = (
 
 /** The view a Workspace shows when the URL carries no Issue view params. */
 const defaults = {
-	view: "board",
 	group: "status",
 	order: "updated",
 	person: "all",
@@ -75,7 +77,7 @@ const defaults = {
 };
 
 describe("parseIssueView", () => {
-	it("falls back to the default view when the URL has no Issue view params", () => {
+	it("falls back to the default list view when the URL has no Issue view params", () => {
 		expect(parseIssueView({})).toEqual(defaults);
 	});
 
@@ -85,28 +87,25 @@ describe("parseIssueView", () => {
 
 	it("round-trips every non-default view param", () => {
 		const parsed = parseIssueView({
-			view: "list",
 			group: "person",
 			order: "created",
-			statuses: "doing,todo",
+			statuses: "closed,open",
 			person: "my-agents",
 			q: "  crash  ",
 			display: "updated,status",
 		});
 		expect(parsed).toEqual({
-			view: "list",
 			group: "person",
 			order: "created",
-			statuses: ["todo", "doing"],
+			statuses: ["open", "closed"],
 			person: "my-agents",
 			q: "crash",
 			display: ["status", "updated"],
 		});
 		expect(issueViewSearch(parsed)).toEqual({
-			view: "list",
 			group: "person",
 			order: "created",
-			statuses: "todo,doing",
+			statuses: "open,closed",
 			person: "my-agents",
 			q: "crash",
 			display: "status,updated",
@@ -117,7 +116,6 @@ describe("parseIssueView", () => {
 	it("falls back for invalid values and keeps an explicit empty display list", () => {
 		expect(
 			parseIssueView({
-				view: "grid",
 				group: "priority",
 				order: "priority",
 				statuses: "bogus",
@@ -135,6 +133,25 @@ describe("parseIssueView", () => {
 			statuses: "",
 		});
 	});
+
+	it("maps old Status query links to open/closed and old board links to the list", () => {
+		expect(parseIssueView({ statuses: "todo,doing" }).statuses).toEqual([
+			"open",
+		]);
+		expect(parseIssueView({ statuses: "done,canceled" }).statuses).toEqual([
+			"closed",
+		]);
+		expect(parseIssueView({ statuses: "todo,canceled" }).statuses).toEqual([
+			"open",
+			"closed",
+		]);
+		const oldBoard = parseIssueView({ view: "board", statuses: "doing" });
+		expect(oldBoard).toEqual({ ...defaults, statuses: ["open"] });
+		expect(issueViewSearch(oldBoard)).toEqual({ statuses: "open" });
+		expect(parseIssueView({ view: "board" })).toEqual(defaults);
+		expect(issueViewSearch(parseIssueView({ view: "board" }))).toEqual({});
+		expect(parseIssueView({ view: "grid" })).toEqual(defaults);
+	});
 });
 
 describe("filterIssues", () => {
@@ -145,11 +162,12 @@ describe("filterIssues", () => {
 			participants: [participant("user", "user-1")],
 		}),
 		issue("b", {
+			number: 2,
 			title: "Add board",
-			status: "doing",
+			status: "closed",
 			participants: [participant("agent", "agent-1")],
 		}),
-		issue("c", { title: "Crash on save", status: "doing" }),
+		issue("c", { title: "Crash on save", status: "closed" }),
 	];
 	const context = { currentUserId: "user-1", myAgentIds: ["agent-1"] };
 	const matching = (search: Record<string, unknown>) =>
@@ -158,20 +176,24 @@ describe("filterIssues", () => {
 		);
 
 	it("matches each filter on the loaded Issue summaries", () => {
-		expect(matching({ statuses: "doing" })).toEqual(["b", "c"]);
-		expect(matching({ statuses: "todo,doing" })).toEqual(["a", "b", "c"]);
-		expect(matching({ statuses: "done" })).toEqual([]);
+		expect(matching({ statuses: "closed" })).toEqual(["b", "c"]);
+		expect(matching({ statuses: "open,closed" })).toEqual(["a", "b", "c"]);
+		expect(matching({ statuses: "open" })).toEqual(["a"]);
+		expect(matching({ statuses: "todo" })).toEqual(["a"]);
+		expect(matching({ statuses: "done" })).toEqual(["b", "c"]);
 		expect(matching({ person: "me" })).toEqual(["a"]);
 		expect(matching({ person: "my-agents" })).toEqual(["b"]);
 		expect(matching({ q: "CRASH" })).toEqual(["a", "c"]);
-		expect(matching({ q: "save", statuses: "doing" })).toEqual(["c"]);
+		expect(matching({ q: "save", statuses: "closed" })).toEqual(["c"]);
+		expect(matching({ q: "#2" })).toEqual(["b"]);
+		expect(matching({ q: "2" })).toEqual(["b"]);
+		expect(matching({ q: "BOARD" })).toEqual(["b"]);
 		expect(matching({ person: "all" })).toEqual(["a", "b", "c"]);
 	});
 });
 
 describe("built-in views", () => {
 	const base = {
-		view: "board" as const,
 		group: "status" as const,
 		order: "updated" as const,
 		person: "all" as const,
@@ -179,7 +201,7 @@ describe("built-in views", () => {
 		display: ["status", "participants", "links", "updated"],
 	};
 
-	it("defines the built-in All, Active, My items and My agents views", () => {
+	it("defines the built-in All, Active, My items and My agents list views", () => {
 		expect(builtInViews.map((item) => item.id)).toEqual([
 			"all",
 			"active",
@@ -188,7 +210,7 @@ describe("built-in views", () => {
 		]);
 		expect(builtInViews.map((item) => item.view)).toEqual([
 			base,
-			{ ...base, statuses: ["todo", "doing"] },
+			{ ...base, statuses: ["open"] },
 			{ ...base, person: "me" },
 			{ ...base, person: "my-agents" },
 		]);
@@ -199,7 +221,8 @@ describe("built-in views", () => {
 			m.workspace_view_my_agents(),
 		]);
 		expect(builtInViewId(parseIssueView({}))).toBe("all");
-		expect(builtInViewId(parseIssueView({ statuses: "doing,todo" }))).toBe(
+		expect(builtInViewId(parseIssueView({ statuses: "open" }))).toBe("active");
+		expect(builtInViewId(parseIssueView({ statuses: "todo,doing" }))).toBe(
 			"active",
 		);
 		expect(builtInViewId(parseIssueView({ person: "me" }))).toBe("my-items");
@@ -213,7 +236,7 @@ describe("built-in views", () => {
 		const active = parseIssueView({ viewId: "active" });
 		expect(active).toEqual({
 			...base,
-			statuses: ["todo", "doing"],
+			statuses: ["open"],
 			preset: "active",
 		});
 		expect(issueViewSearch(active)).toEqual({ viewId: "active" });
@@ -226,23 +249,23 @@ describe("built-in views", () => {
 describe("patchIssueView", () => {
 	it("leaves a built-in view when a filter, search or display setting changes", () => {
 		const active = parseIssueView({ viewId: "active" });
-		const filtered = patchIssueView(active, { statuses: ["done"] });
+		const filtered = patchIssueView(active, { statuses: ["closed"] });
 		expect(filtered.preset).toBeUndefined();
-		expect(issueViewSearch(filtered)).toEqual({ statuses: "done" });
+		expect(issueViewSearch(filtered)).toEqual({ statuses: "closed" });
 		expect(parseIssueView(issueViewSearch(filtered))).toMatchObject({
-			statuses: ["done"],
+			statuses: ["closed"],
 		});
 
 		const searched = patchIssueView(active, { q: "crash" });
 		expect(searched.preset).toBeUndefined();
 		expect(issueViewSearch(searched)).toEqual({
-			statuses: "todo,doing",
+			statuses: "open",
 			q: "crash",
 		});
 		const displayed = patchIssueView(active, { display: ["status"] });
 		expect(displayed.preset).toBeUndefined();
 		expect(issueViewSearch(displayed)).toEqual({
-			statuses: "todo,doing",
+			statuses: "open",
 			display: "status",
 		});
 	});
@@ -250,7 +273,7 @@ describe("patchIssueView", () => {
 	it("clears all filters and serializes the reset URL", () => {
 		const active = parseIssueView({
 			viewId: "active",
-			statuses: "done",
+			statuses: "closed",
 			person: "me",
 			q: "crash",
 		});
@@ -272,16 +295,16 @@ describe("patchIssueView", () => {
 describe("orderIssues", () => {
 	const issues = [
 		issue("old", {
-			updatedAt: "2026-01-01T00:00:00.000Z",
-			createdAt: "2025-12-03T00:00:00.000Z",
+			updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+			createdAt: new Date("2025-12-03T00:00:00.000Z"),
 		}),
 		issue("newest", {
-			updatedAt: "2026-01-03T00:00:00.000Z",
-			createdAt: "2025-12-01T00:00:00.000Z",
+			updatedAt: new Date("2026-01-03T00:00:00.000Z"),
+			createdAt: new Date("2025-12-01T00:00:00.000Z"),
 		}),
 		issue("middle", {
-			updatedAt: "2026-01-02T00:00:00.000Z",
-			createdAt: "2025-12-02T00:00:00.000Z",
+			updatedAt: new Date("2026-01-02T00:00:00.000Z"),
+			createdAt: new Date("2025-12-02T00:00:00.000Z"),
 		}),
 	];
 	const ids = (order: "updated" | "created") =>
@@ -294,12 +317,12 @@ describe("orderIssues", () => {
 });
 
 describe("groupIssues", () => {
-	it("groups by the four fixed Statuses in order, with names and counts", () => {
+	it("groups by the two open/closed Statuses in order, with names and counts", () => {
 		const issues = [
-			issue("a", { status: "todo" }),
-			issue("b", { status: "doing" }),
-			issue("c", { status: "todo" }),
-			issue("d", { status: "canceled" }),
+			issue("a", { status: "open" }),
+			issue("b", { status: "closed" }),
+			issue("c", { status: "open" }),
+			issue("d", { status: "closed" }),
 		];
 		const groups = groupIssues(issues, "status", { members: [] });
 		expect(
@@ -310,13 +333,12 @@ describe("groupIssues", () => {
 				ids: group.issues.map((item) => item.id),
 			})),
 		).toEqual([
-			{ key: "status:todo", name: m.status_todo(), count: 2, ids: ["a", "c"] },
-			{ key: "status:doing", name: m.status_doing(), count: 1, ids: ["b"] },
+			{ key: "status:open", name: m.status_open(), count: 2, ids: ["a", "c"] },
 			{
-				key: "status:canceled",
-				name: m.status_canceled(),
-				count: 1,
-				ids: ["d"],
+				key: "status:closed",
+				name: m.status_closed(),
+				count: 2,
+				ids: ["b", "d"],
 			},
 		]);
 	});
