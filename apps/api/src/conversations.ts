@@ -6,6 +6,7 @@ import {
 } from "@orqestra/conversations";
 import { Elysia } from "elysia";
 import { z } from "zod";
+import { conversationErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 
@@ -25,13 +26,9 @@ export const conversationRoutes = (
 		.onError(({ error, status }) => {
 			if (!(error instanceof ConversationError)) return;
 			// sent to a Conversation that is not the User's, or one in a Workspace they are not in
-			if (error.code === "not_found") return status(404, notFound);
-			// a Viewer, or an archived Workspace
-			if (error.code === "forbidden" || error.code === "archived")
-				return status(error.code === "forbidden" ? 403 : 409, {
-					errors: { [error.field]: { code: error.code } },
-				});
-			return status(422, {
+			const code = conversationErrorStatus(error);
+			if (code === 404) return status(404, notFound);
+			return status(code, {
 				errors: { [error.field]: { code: error.code } },
 			});
 		})

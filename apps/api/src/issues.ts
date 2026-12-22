@@ -21,7 +21,7 @@ import {
 } from "@orqestra/workspaces";
 import { Elysia } from "elysia";
 import { z } from "zod";
-import { workspaceErrorStatus } from "./activity.ts";
+import { conversationErrorStatus, workspaceErrorStatus } from "./activity.ts";
 import { signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 
@@ -96,23 +96,10 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		.onError(({ error, status }) => {
 			// Issue execution and handoff speak in Conversations' errors too
 			if (error instanceof ConversationError)
-				return status(
-					error.code === "not_found"
-						? 404
-						: error.code === "forbidden"
-							? 403
-							: error.code === "archived" ||
-									error.code === "active_work" ||
-									error.code === "issue_closed"
-								? 409
-								: 422,
-					{ errors: { [error.field]: { code: error.code } } },
-				);
-			if (!(error instanceof WorkspaceError)) return;
-			if (error.code === "active_work" || error.code === "issue_closed")
-				return status(409, {
+				return status(conversationErrorStatus(error), {
 					errors: { [error.field]: { code: error.code } },
 				});
+			if (!(error instanceof WorkspaceError)) return;
 			return status(workspaceErrorStatus(error), {
 				errors: { [error.field]: { code: error.code } },
 			});
