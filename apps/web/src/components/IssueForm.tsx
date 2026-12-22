@@ -479,7 +479,6 @@ export function ShareDialog({
 	onOpenChange,
 	workspaceId,
 	workspaces,
-	issueId,
 	material,
 	onDone,
 }: {
@@ -488,8 +487,6 @@ export function ShareDialog({
 	workspaceId?: string;
 	/** Selectable Workspaces; omitted when `workspaceId` fixes the target. */
 	workspaces?: ShareWorkspaceOption[];
-	/** The existing Issue; omitted to choose an existing one or create a new one. */
-	issueId?: string;
 	material?: ShareMaterial;
 	onDone?: (result: { issueId: string; workspaceId: string }) => void;
 }) {
@@ -500,10 +497,8 @@ export function ShareDialog({
 			workspace.myRole !== "viewer",
 	);
 	const [targetWorkspaceId, setTargetWorkspaceId] = useState(workspaceId ?? "");
-	const [mode, setMode] = useState<"existing" | "new">(
-		issueId ? "existing" : "new",
-	);
-	const [selectedIssueId, setSelectedIssueId] = useState(issueId ?? "");
+	const [mode, setMode] = useState<"existing" | "new">("new");
+	const [selectedIssueId, setSelectedIssueId] = useState("");
 	const [title, setTitle] = useState("");
 	const [body, setBody] = useState("");
 	const { error, saving, resetSubmission, reset, submitShare } = useShareForm();
@@ -517,8 +512,8 @@ export function ShareDialog({
 	useEffect(() => {
 		if (open && !wasOpen.current) {
 			setTargetWorkspaceId(workspaceId ?? pickableWorkspaces[0]?.id ?? "");
-			setMode(issueId ? "existing" : "new");
-			setSelectedIssueId(issueId ?? "");
+			setMode("new");
+			setSelectedIssueId("");
 			setTitle("");
 			setBody("");
 			reset();
@@ -539,7 +534,7 @@ export function ShareDialog({
 	});
 	const issuesQuery = useQuery({
 		queryKey: ["share-issues", targetWorkspaceId],
-		enabled: open && activeWorkspace && !issueId,
+		enabled: open && activeWorkspace,
 		queryFn: () =>
 			ok(
 				api()
@@ -644,76 +639,72 @@ export function ShareDialog({
 						</Field>
 					)}
 
-					{!issueId && (
+					<Field className="gap-1.5">
+						<FieldLabel>{m.issue_properties()}</FieldLabel>
+						<Select
+							items={[
+								{ value: "new", label: m.share_new_issue() },
+								...(issueOptions.length
+									? [
+											{
+												value: "existing",
+												label: m.share_existing_issue(),
+											},
+										]
+									: []),
+							]}
+							value={mode}
+							onValueChange={(value) => {
+								if (!value) return;
+								resetSubmission();
+								setMode(value as "existing" | "new");
+							}}
+						>
+							<SelectTrigger aria-label={m.issue_properties()}>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								<SelectGroup>
+									<SelectItem value="new">{m.share_new_issue()}</SelectItem>
+									{issueOptions.length > 0 && (
+										<SelectItem value="existing">
+											{m.share_existing_issue()}
+										</SelectItem>
+									)}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+					</Field>
+
+					{mode === "existing" ? (
 						<Field className="gap-1.5">
-							<FieldLabel>{m.issue_properties()}</FieldLabel>
+							<FieldLabel>{m.share_select_issue()}</FieldLabel>
 							<Select
-								items={[
-									{ value: "new", label: m.share_new_issue() },
-									...(issueOptions.length
-										? [
-												{
-													value: "existing",
-													label: m.share_existing_issue(),
-												},
-											]
-										: []),
-								]}
-								value={mode}
+								items={issueOptions.map((issue) => ({
+									value: issue.id,
+									label: issue.title,
+								}))}
+								value={selectedIssueId}
 								onValueChange={(value) => {
 									if (!value) return;
 									resetSubmission();
-									setMode(value as "existing" | "new");
+									setSelectedIssueId(value);
 								}}
 							>
-								<SelectTrigger aria-label={m.issue_properties()}>
+								<SelectTrigger aria-label={m.share_select_issue()}>
 									<SelectValue />
 								</SelectTrigger>
 								<SelectContent>
 									<SelectGroup>
-										<SelectItem value="new">{m.share_new_issue()}</SelectItem>
-										{issueOptions.length > 0 && (
-											<SelectItem value="existing">
-												{m.share_existing_issue()}
+										{issueOptions.map((issue) => (
+											<SelectItem key={issue.id} value={issue.id}>
+												{issue.title}
 											</SelectItem>
-										)}
+										))}
 									</SelectGroup>
 								</SelectContent>
 							</Select>
 						</Field>
-					)}
-
-					{mode === "existing" ? (
-						!issueId && (
-							<Field className="gap-1.5">
-								<FieldLabel>{m.share_select_issue()}</FieldLabel>
-								<Select
-									items={issueOptions.map((issue) => ({
-										value: issue.id,
-										label: issue.title,
-									}))}
-									value={selectedIssueId}
-									onValueChange={(value) => {
-										if (!value) return;
-										resetSubmission();
-										setSelectedIssueId(value);
-									}}
-								>
-									<SelectTrigger aria-label={m.share_select_issue()}>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectGroup>
-											{issueOptions.map((issue) => (
-												<SelectItem key={issue.id} value={issue.id}>
-													{issue.title}
-												</SelectItem>
-											))}
-										</SelectGroup>
-									</SelectContent>
-								</Select>
-							</Field>
-						)
 					) : (
 						<>
 							<Field className="gap-1.5">

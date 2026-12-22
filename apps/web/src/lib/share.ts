@@ -1,6 +1,5 @@
 /** The pure draft and payload logic of one material share submission. */
 
-import type { IssueStatus } from "@orqestra/conversations/shared";
 import type { api } from "#/lib/api";
 import { firstFieldErrorText } from "#/lib/form-errors";
 import { m } from "#/paraglide/messages";
@@ -21,8 +20,6 @@ export type ShareDraft = {
 	issueId?: string | null;
 	issueTitle?: string;
 	issueBody?: string;
-	issueStatus?: IssueStatus;
-	participantIds?: ShareParticipant[];
 	fileIds?: string[];
 	snippets?: ShareSnippet[];
 	sandboxPaths?: string[];
@@ -82,21 +79,6 @@ export function buildShare(draft: ShareDraft): ShareBuild {
 			issue: {
 				title,
 				...(draft.issueBody !== undefined ? { body: draft.issueBody } : {}),
-				...(draft.issueStatus !== undefined
-					? { status: draft.issueStatus }
-					: {}),
-				...(draft.participantIds?.length
-					? {
-							participantIds: [
-								...new Map(
-									draft.participantIds.map((participant) => [
-										`${participant.actorKind}:${participant.actorId}`,
-										participant,
-									]),
-								).values(),
-							],
-						}
-					: {}),
 			},
 		};
 	}
@@ -139,5 +121,12 @@ const errorTexts: Record<string, () => string> = {
 
 /** What to show for a failed share request. */
 export function shareErrorText(error: unknown): string {
+	const errors = (
+		error as {
+			value?: { errors?: Record<string, { code?: string }> };
+		} | null
+	)?.value?.errors;
+	if (errors?.issueId?.code === "not_found")
+		return m.share_error_issue_not_found();
 	return firstFieldErrorText(error, errorTexts, m.share_error_unknown);
 }

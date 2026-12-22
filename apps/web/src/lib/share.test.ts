@@ -69,33 +69,6 @@ describe("buildShare", () => {
 		});
 	});
 
-	it("keeps a new Issue's Status and Participants from the form", () => {
-		expect(
-			buildShare({
-				issueTitle: "With people",
-				issueStatus: "open",
-				participantIds: [
-					{ actorKind: "user", actorId: "ada" },
-					{ actorKind: "agent", actorId: "plain" },
-				],
-				fileIds: ["file-1"],
-			}),
-		).toEqual({
-			ok: true,
-			body: {
-				issue: {
-					title: "With people",
-					status: "open",
-					participantIds: [
-						{ actorKind: "user", actorId: "ada" },
-						{ actorKind: "agent", actorId: "plain" },
-					],
-				},
-				fileIds: ["file-1"],
-			},
-		});
-	});
-
 	it("builds a new Issue in the same submission with a title and body", () => {
 		expect(
 			buildShare({
@@ -151,6 +124,12 @@ describe("share visibility and errors", () => {
 		expect(shareErrorText(error("invalid_path"))).toBe(
 			m.share_error_invalid_path(),
 		);
+		expect(shareErrorText(error("not_found"))).toBe(
+			m.share_error_invalid_file(),
+		);
+		expect(
+			shareErrorText({ value: { errors: { issueId: { code: "not_found" } } } }),
+		).toBe(m.share_error_issue_not_found());
 		expect(shareErrorText(error("unknown_code"))).toBe(m.share_error_unknown());
 	});
 });

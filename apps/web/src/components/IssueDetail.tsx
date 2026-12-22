@@ -48,6 +48,7 @@ import {
 	type IssueDraft,
 	type IssuePatch,
 	issueSavePlan,
+	reconcilePatchBaseline,
 } from "#/lib/issue-editor";
 import {
 	canTriggerIssueWork,
@@ -203,14 +204,27 @@ export function IssueDetailView({
 		setSaveError("");
 		setSaveErrorTarget("");
 		try {
-			const saved = await ok(
+			const result = await ok(
 				api()
 					.api.workspaces({ id: workspace.id })
 					.issues({ issueId: issue.id })
 					.patch(plan.patch),
 			);
-			savedRef.current = snapshot;
-			bodyVersionRef.current = saved.issue.bodyVersion;
+			const next = reconcilePatchBaseline({
+				previous: {
+					saved: savedRef.current,
+					bodyVersion: bodyVersionRef.current,
+				},
+				snapshot,
+				current: draftRef.current,
+				returned: {
+					body: result.issue.body,
+					bodyVersion: result.issue.bodyVersion,
+				},
+			});
+			savedRef.current = next.baseline.saved;
+			bodyVersionRef.current = next.baseline.bodyVersion;
+			if (next.draft !== draftRef.current) updateDraft(next.draft);
 			conflictRef.current = false;
 			setBodyConflict(false);
 			setLatestDetail(null);
@@ -235,7 +249,7 @@ export function IssueDetailView({
 				void saveRef.current();
 			}
 		}
-	}, [canWrite, issue.id, workspace.id, revertProperties, router]);
+	}, [canWrite, issue.id, workspace.id, revertProperties, router, updateDraft]);
 
 	useEffect(() => {
 		saveRef.current = save;
@@ -244,6 +258,11 @@ export function IssueDetailView({
 	const commit = useCallback(
 		(patch: Partial<IssueDraft>, mode: "immediate" | "debounced") => {
 			if (!canWrite) return;
+			if (
+				conflictRef.current &&
+				(patch.title !== undefined || patch.status !== undefined)
+			)
+				return;
 			updateDraft({ ...draftRef.current, ...patch });
 			// a body conflict stays unresolved until the user views and chooses the latest body
 			if (conflictRef.current) return;
@@ -699,6 +718,7 @@ export function IssueDetailView({
 								<Button
 									variant="outline"
 									size="sm"
+									disabled={bodyConflict}
 									onClick={() => commit({ status: "open" }, "immediate")}
 								>
 									{m.issue_reopen()}
@@ -736,6 +756,7 @@ export function IssueDetailView({
 										id="issue-detail-title"
 										value={draft.title}
 										maxLength={200}
+										disabled={bodyConflict}
 										aria-invalid={
 											saveErrorTarget === "title" ? true : undefined
 										}
@@ -786,6 +807,7 @@ export function IssueDetailView({
 									<Alert>
 										<AlertDescription className="flex flex-col gap-2">
 											<span>{m.issue_body_conflict_kept()}</span>
+											<span>{m.issue_body_conflict_fields_locked()}</span>
 											{latestDetail ? (
 												<>
 													<span className="text-xs text-muted-foreground">
@@ -946,6 +968,7 @@ export function IssueDetailView({
 						canWrite={canWrite}
 						draft={draft}
 						onChange={(patch) => commit(patch, "immediate")}
+						statusDisabled={bodyConflict}
 						fieldError={saveErrorTarget === "properties" ? saveError : ""}
 						peopleBusy={peopleBusy}
 						peopleError={peopleError}
