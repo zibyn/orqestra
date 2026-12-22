@@ -67,6 +67,11 @@ import {
 	getWorkspace,
 	getWorkspaceAgentConfig,
 	issueClosedError,
+	issueDeliverablesOf,
+	issueExecutionQuestion,
+	issueExecutionSummary,
+	issueQuestionsOf,
+	lastAskedQuestion,
 	readableWorkspace,
 	lockIssue,
 	recordMentionAttention,
@@ -76,6 +81,9 @@ import {
 	requireOpenIssue,
 	requireWriter,
 	WorkspaceError,
+	type IssueDeliverableSummary,
+	type IssueExecutionSummary,
+	type IssueQuestionSummary,
 	type WorkspaceMemberKind,
 	workspaceAccessChannel,
 	workspaceRole,
@@ -154,7 +162,6 @@ import {
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
-	askedQuestion,
 	deliverableOf,
 	messageAsksQuestion,
 	messageText,
@@ -512,55 +519,21 @@ const agentUnavailableError = (
 /** The stable result of one handoff submission. */
 export type HandoffResult = (typeof issueHandoff.$inferSelect)["result"];
 
-/** One human-facing Question on an Issue, with its exact id, Agent, Conversation and Answer state. */
-export type IssueQuestionSummary = {
-	id: string;
-	issueId: string;
-	agentId: string;
-	conversationId: string;
-	sourceMessageId: number | null;
-	publicMessageId: number | null;
-	question: string;
-	suggestions: string[];
-	status: "pending" | "answered" | "withdrawn";
-	answerCommentId: number | null;
-	answeredAt: Date | null;
-	withdrawnAt: Date | null;
-	createdAt: Date;
-};
+export type {
+	IssueDeliverableSummary,
+	IssueExecutionSummary,
+	IssueQuestionSummary,
+} from "@orqestra/workspaces";
 
-/** One explicit human-facing delivery on an Issue, reusing its public comment, Attachments and Links. */
-export type IssueDeliverableSummary = {
-	id: string;
-	issueId: string;
-	agentId: string;
-	conversationId: string;
-	sourceMessageId: number | null;
-	publicMessageId: number | null;
-	deliveryKey: string;
-	links: { id: string; url: string; title: string }[];
-	reviewedAt: Date | null;
-	reviewedById: string | null;
-	createdAt: Date;
+/** A deliverable on the comment page, with its public comment's text and Attachments flattened. */
+export type IssueCommentDeliverableSummary = IssueDeliverableSummary & {
 	text: string;
 	attachments: { name: string; path: string }[];
 };
 
-/** One Agent's execution root summary for an Issue, keyed by Agent and Conversation. */
-export type IssueExecutionSummary = {
-	agentId: string;
+/** An execution summary on the comment page, with the Agent's configured name. */
+export type IssueCommentExecutionSummary = IssueExecutionSummary & {
 	name: string;
-	conversationId: string;
-	status: "idle" | "running" | "failed";
-	awaitingReply: boolean;
-	question: {
-		id: string;
-		question: string;
-		suggestions: string[];
-		messageId: number;
-	} | null;
-	failure: "spending_limit" | "error" | null;
-	stopped: boolean;
 };
 
 /** Input for answering one exact pending Question. */
@@ -1242,61 +1215,32 @@ export function createConversations({
 		const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
 		const active = await revokeInvalidExecutions(workspaceId, issueId);
 		const cfg = await config();
-		const questionRows = await db
-			.select()
-			.from(issueQuestion)
-			.where(
-				and(
-					eq(issueQuestion.workspaceId, workspaceId),
-					eq(issueQuestion.issueId, issueId),
-				),
-			)
-			.orderBy(desc(issueQuestion.createdAt), desc(issueQuestion.id));
-		const questions: IssueQuestionSummary[] = questionRows.map((row) => ({
-			id: row.id,
-			issueId: row.issueId,
-			agentId: row.agentId,
-			conversationId: row.conversationId,
-			sourceMessageId: row.sourceMessageId,
-			publicMessageId: row.publicMessageId,
-			question: row.question,
-			suggestions: row.suggestions,
-			status: row.status,
-			answerCommentId: row.answerCommentId,
-			answeredAt: row.answeredAt,
-			withdrawnAt: row.withdrawnAt,
-			createdAt: row.createdAt,
-		}));
-		const deliverableRows = await db
-			.select({
-				id: issueDeliverable.id,
-				issueId: issueDeliverable.issueId,
-				agentId: issueDeliverable.agentId,
-				conversationId: issueDeliverable.conversationId,
-				sourceMessageId: issueDeliverable.sourceMessageId,
-				publicMessageId: issueDeliverable.publicMessageId,
-				deliveryKey: issueDeliverable.deliveryKey,
-				links: issueDeliverable.links,
-				reviewedAt: issueDeliverable.reviewedAt,
-				reviewedById: issueDeliverable.reviewedById,
-				createdAt: issueDeliverable.createdAt,
-				publicMessage: message.message,
-			})
-			.from(issueDeliverable)
-			.leftJoin(message, eq(message.id, issueDeliverable.publicMessageId))
-			.where(
-				and(
-					eq(issueDeliverable.workspaceId, workspaceId),
-					eq(issueDeliverable.issueId, issueId),
-				),
-			)
-			.orderBy(desc(issueDeliverable.createdAt), desc(issueDeliverable.id));
-		const deliverables: IssueDeliverableSummary[] = deliverableRows.map(
-			({ publicMessage, ...row }) => ({
-				...row,
-				text: publicMessage ? messageText(publicMessage as Message) : "",
-				attachments: publicMessage ? commentAttachments(publicMessage) : [],
-			}),
+		const questions = await issueQuestionsOf(db, workspaceId, issueId);
+		const deliverableRows = await issueDeliverablesOf(db, workspaceId, issueId);
+		const publicIds = deliverableRows
+			.map((row) => row.publicMessageId)
+			.filter((id): id is number => id !== null);
+		const publicMessages = publicIds.length
+			? await db
+					.select({ id: message.id, message: message.message })
+					.from(message)
+					.where(inArray(message.id, publicIds))
+			: [];
+		const publicMessageById = new Map(
+			publicMessages.map((row) => [row.id, row.message]),
+		);
+		const deliverables: IssueCommentDeliverableSummary[] = deliverableRows.map(
+			(row) => {
+				const publicMessage =
+					row.publicMessageId === null
+						? undefined
+						: publicMessageById.get(row.publicMessageId);
+				return {
+					...row,
+					text: publicMessage ? messageText(publicMessage as Message) : "",
+					attachments: publicMessage ? commentAttachments(publicMessage) : [],
+				};
+			},
 		);
 		const pendingQuestion = new Map<string, IssueQuestionSummary>();
 		for (const q of questions)
@@ -1304,51 +1248,18 @@ export function createConversations({
 		const executions = await Promise.all(
 			active
 				.filter((row) => row.agentId)
-				.map(async (row): Promise<IssueExecutionSummary> => {
+				.map(async (row): Promise<IssueCommentExecutionSummary> => {
+					const agentId = row.agentId as string;
 					let question: IssueExecutionSummary["question"] = null;
 					if (row.awaitingReply) {
 						const pending = pendingQuestion.get(row.id);
-						if (pending)
-							question = {
-								id: pending.id,
-								question: pending.question,
-								suggestions: pending.suggestions,
-								messageId:
-									pending.sourceMessageId ?? pending.publicMessageId ?? 0,
-							};
-						else {
-							const [last] = await db
-								.select({ id: message.id, message: message.message })
-								.from(message)
-								.where(
-									and(
-										eq(message.conversationId, row.id),
-										eq(message.authorKind, "agent"),
-										sql`${message.message}->>'role' = 'assistant'`,
-									),
-								)
-								.orderBy(desc(message.id))
-								.limit(1);
-							const asked = last ? askedQuestion(last.message) : null;
-							if (asked)
-								question = {
-									...asked,
-									id: String(last.id),
-									messageId: last.id,
-								};
-						}
+						question = pending
+							? issueExecutionQuestion(pending, { includeIds: false })
+							: await lastAskedQuestion(db, row.id, { includeId: true });
 					}
 					return {
-						agentId: row.agentId as string,
-						name:
-							cfg.agents.find((a) => a.id === row.agentId)?.name ??
-							(row.agentId as string),
-						conversationId: row.id,
-						status: row.status,
-						awaitingReply: row.awaitingReply,
-						question,
-						failure: row.status === "failed" ? (row.failure ?? "error") : null,
-						stopped: row.stoppedAt !== null,
+						...issueExecutionSummary({ ...row, agentId }, question),
+						name: cfg.agents.find((a) => a.id === agentId)?.name ?? agentId,
 					};
 				}),
 		);

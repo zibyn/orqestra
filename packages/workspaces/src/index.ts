@@ -69,7 +69,11 @@ export {
 export { listActivity, recordEvent } from "./events.ts";
 export type {
 	IssueAgentQuestion,
+	IssueDeliverableSummary,
+	IssueExecutionQuestion,
+	IssueExecutionRoot,
 	IssueExecutionSummary,
+	IssueQuestionSummary,
 } from "./issues.ts";
 export {
 	addParticipant,
@@ -80,6 +84,11 @@ export {
 	deleteIssue,
 	getIssue,
 	issueClosedError,
+	issueDeliverablesOf,
+	issueExecutionQuestion,
+	issueExecutionSummary,
+	issueQuestionsOf,
+	lastAskedQuestion,
 	listIssues,
 	lockIssue,
 	removeParticipant,
