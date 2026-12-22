@@ -2,6 +2,7 @@
 
 import type { IssueStatus } from "@orqestra/conversations/shared";
 import type { api } from "#/lib/api";
+import { firstFieldErrorText } from "#/lib/form-errors";
 import { m } from "#/paraglide/messages";
 
 export type HandoffSnippet = {
@@ -158,9 +159,5 @@ const errorTexts: Record<string, () => string> = {
 
 /** What to show for a failed handoff request. */
 export function handoffErrorText(error: unknown): string {
-	const errors = (
-		error as { value?: { errors?: Record<string, { code?: string }> } } | null
-	)?.value?.errors;
-	const code = errors && Object.values(errors)[0]?.code;
-	return (code && errorTexts[code]?.()) || m.handoff_error_unknown();
+	return firstFieldErrorText(error, errorTexts, m.handoff_error_unknown);
 }

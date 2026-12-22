@@ -2,6 +2,7 @@
 
 import { ISSUE_STATUSES, type IssueStatus } from "@orqestra/conversations/shared";
 import type { api } from "#/lib/api";
+import { firstFieldErrorText } from "#/lib/form-errors";
 import type { WorkspaceMember } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
@@ -139,12 +140,7 @@ export function throwEdenError(value: unknown): void {
 
 /** What to show for a failed Workspace request: its first field error, translated, or a generic failure. */
 export function issueErrorText(error: unknown) {
-	const errors = (
-		error as { value?: { errors?: Record<string, { code?: string }> } } | null
-	)?.value?.errors;
-	const code = errors && Object.values(errors)[0]?.code;
-	if (code && code in texts) return texts[code]();
-	return m.issue_error_unknown();
+	return firstFieldErrorText(error, texts, m.issue_error_unknown);
 }
 
 /** A Member's display name, for the pickers and badges. */

@@ -6,6 +6,7 @@ import {
 	type WorkCategory,
 } from "@orqestra/conversations/shared";
 import type { api } from "#/lib/api";
+import { firstFieldErrorText } from "#/lib/form-errors";
 import { m } from "#/paraglide/messages";
 
 type WorkPage = NonNullable<
@@ -70,16 +71,6 @@ export const isAttentionReason = (value: unknown): value is AttentionReason =>
 	typeof value === "string" &&
 	(ATTENTION_REASONS as readonly string[]).includes(value);
 
-type ErrorLike =
-	| { value?: { errors?: Record<string, { code?: string }> } }
-	| null
-	| undefined;
-
-const firstErrorCode = (error: unknown) => {
-	const errors = (error as ErrorLike)?.value?.errors;
-	return errors && Object.values(errors)[0]?.code;
-};
-
 const memberTexts: Record<string, () => string> = {
 	email_not_found: m.member_error_email_not_found,
 	sponsor_invalid: m.member_error_sponsor_invalid,
@@ -95,6 +86,5 @@ const memberTexts: Record<string, () => string> = {
 
 /** What to show for a failed Member change: its first field error, translated, or a generic failure. */
 export function memberErrorText(error: unknown) {
-	const code = firstErrorCode(error);
-	return (code && memberTexts[code]?.()) || m.member_error_unknown();
+	return firstFieldErrorText(error, memberTexts, m.member_error_unknown);
 }
