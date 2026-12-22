@@ -66,12 +66,14 @@ import {
 	finishPurge,
 	getWorkspace,
 	getWorkspaceAgentConfig,
+	issueClosedError,
 	readableWorkspace,
 	lockIssue,
 	recordMentionAttention,
 	recordReplyAttention,
 	requireIssueDeletion,
 	requireMember,
+	requireOpenIssue,
 	requireWriter,
 	WorkspaceError,
 	type WorkspaceMemberKind,
@@ -492,14 +494,6 @@ const listed = {
 };
 
 /** What of the capabilities Conversations use. */
-/** The refusal for anything that would start or deliver work on a closed Issue. */
-const issueClosedError = () =>
-	new WorkspaceError(
-		"This Issue is closed. Reopen it before starting work.",
-		"status",
-		"issue_closed",
-	);
-
 /** The refusal once one human instruction's automatic Agent-to-Agent delivery budget is used up. */
 const agentDeliveryLimitError = () =>
 	new ConversationError(
@@ -1548,7 +1542,7 @@ export function createConversations({
 		const result = await db.transaction(async (tx) => {
 			await lockIssue(tx, issueId);
 			const [found] = await tx
-				.select({ id: issue.id, status: issue.status })
+				.select({ id: issue.id })
 				.from(issue)
 				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
 			if (!found)
@@ -1621,12 +1615,11 @@ export function createConversations({
 				};
 			}
 			if (
-				found.status !== "open" &&
-				(mentions.some((mention) => mention.actorKind === "agent") ||
-					input.questionId !== undefined ||
-					replyTarget?.isQuestion)
+				mentions.some((mention) => mention.actorKind === "agent") ||
+				input.questionId !== undefined ||
+				replyTarget?.isQuestion
 			)
-				throw issueClosedError();
+				await requireOpenIssue(tx, workspaceId, issueId);
 			const executionRows = await tx
 				.select(executionColumns)
 				.from(conversation)
@@ -2388,19 +2381,7 @@ export function createConversations({
 					};
 				let issueRecord: typeof issue.$inferSelect;
 				if (input.issueId) {
-					const [found] = await tx
-						.select()
-						.from(issue)
-						.where(
-							and(
-								eq(issue.id, input.issueId),
-								eq(issue.workspaceId, workspaceId),
-							),
-						);
-					if (!found)
-						throw new WorkspaceError("Issue not found", "issueId", "not_found");
-					if (found.status !== "open") throw issueClosedError();
-					issueRecord = found;
+					issueRecord = await requireOpenIssue(tx, workspaceId, input.issueId);
 				} else {
 					const newStatus = input.issue?.status ?? "open";
 					if (newStatus !== "open") throw issueClosedError();
@@ -2925,11 +2906,7 @@ export function createConversations({
 			);
 		const workspaceId = sender.workspaceId;
 		const issueId = sender.issueId;
-		const [issueRow] = await db
-			.select({ status: issue.status })
-			.from(issue)
-			.where(eq(issue.id, issueId));
-		if (issueRow?.status !== "open") throw issueClosedError();
+		await requireOpenIssue(db, workspaceId, issueId);
 		await revokeInvalidExecutions(workspaceId, issueId);
 		const allowedSender = await executionAllowed(db, sender);
 		if (!allowedSender.allowed || !allowedSender.sponsorUserId)
@@ -3115,7 +3092,7 @@ export function createConversations({
 			);
 			await lockIssue(tx, issueId);
 			const [issueRow] = await tx
-				.select({ status: issue.status })
+				.select({ id: issue.id })
 				.from(issue)
 				.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)));
 			if (!issueRow)
@@ -3170,9 +3147,7 @@ export function createConversations({
 					wake: true,
 				};
 			}
-			if (issueRow.status !== "open") {
-				return { type: "error", error: issueClosedError() };
-			}
+			await requireOpenIssue(tx, workspaceId, issueId);
 
 			let recipientId: string;
 			let recipientAgentId: string;
@@ -4146,18 +4121,8 @@ export function createConversations({
 						"not_executable",
 					);
 				}
-				if (conv.issueId) {
-					const [issueRow] = await db
-						.select({ status: issue.status })
-						.from(issue)
-						.where(eq(issue.id, conv.issueId));
-					if (issueRow?.status !== "open")
-						throw new ConversationError(
-							"This Issue is closed. Reopen it before retrying work.",
-							"status",
-							"issue_closed",
-						);
-				}
+				if (conv.issueId && conv.workspaceId)
+					await requireOpenIssue(db, conv.workspaceId, conv.issueId);
 				sponsorUserId = allowed.sponsorUserId;
 			}
 			if (!resolveTurn(await config(), conv.agentId))

@@ -79,10 +79,12 @@ export {
 	createIssueIn,
 	deleteIssue,
 	getIssue,
+	issueClosedError,
 	listIssues,
 	lockIssue,
 	removeParticipant,
 	requireIssueDeletion,
+	requireOpenIssue,
 	updateIssue,
 } from "./issues.ts";
 export {

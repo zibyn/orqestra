@@ -9,7 +9,6 @@ import {
 	type IntegrationKind,
 	inbox,
 	integrationSession,
-	issue,
 	issueDeliverable,
 	issueQuestion,
 	link,
@@ -40,6 +39,7 @@ import {
 	getWorkspace,
 	getWorkspaceAgentConfig,
 	recordAgentAttention,
+	requireOpenIssue,
 	updateWorkspace,
 	lockIssue,
 	type WorkspaceAgentRunMode,
@@ -549,12 +549,25 @@ async function execute(
 		return;
 	}
 	// a closed Issue never executes: a late wake input is dropped and the Run ends without a handler
-	if (root?.purpose === "issue_execution" && root.issueId) {
-		const [issueRow] = await db
-			.select({ status: issue.status })
-			.from(issue)
-			.where(eq(issue.id, root.issueId));
-		if (issueRow?.status !== "open") {
+	if (
+		root?.purpose === "issue_execution" &&
+		root.issueId &&
+		root.workspaceId
+	) {
+		let open = true;
+		try {
+			await requireOpenIssue(db, root.workspaceId, root.issueId);
+		} catch (error) {
+			if (
+				!(
+					error instanceof WorkspaceError &&
+					(error.code === "issue_closed" || error.code === "not_found")
+				)
+			)
+				throw error;
+			open = false;
+		}
+		if (!open) {
 			await db.delete(inbox).where(eq(inbox.conversationId, conversationId));
 			if (conv.parentId)
 				await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
@@ -1353,12 +1366,22 @@ async function open(
 					const allowed = root
 						? await executionAllowed(tx, root)
 						: { allowed: false };
-					const [issueRow] = root?.issueId
-						? await tx
-								.select({ status: issue.status })
-								.from(issue)
-								.where(eq(issue.id, root.issueId))
-						: [];
+					let issueOpen = false;
+					if (root?.issueId && root.workspaceId) {
+						try {
+							await requireOpenIssue(tx, root.workspaceId, root.issueId);
+							issueOpen = true;
+						} catch (error) {
+							if (
+								!(
+									error instanceof WorkspaceError &&
+									(error.code === "issue_closed" ||
+										error.code === "not_found")
+								)
+							)
+								throw error;
+						}
+					}
 					publish =
 						!!root &&
 						root.purpose === "issue_execution" &&
@@ -1366,7 +1389,7 @@ async function open(
 						!root.revokedAt &&
 						root.humanEnabled &&
 						allowed.allowed &&
-						issueRow?.status === "open";
+						issueOpen;
 				}
 				const [row] = await tx
 					.insert(message)

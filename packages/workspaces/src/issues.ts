@@ -191,6 +191,25 @@ function issueStatus(raw: IssueStatus): IssueStatus {
 	return raw;
 }
 
+/** The refusal for anything that would start or deliver work on a closed Issue. */
+export const issueClosedError = () =>
+	new WorkspaceError(
+		"This Issue is closed. Reopen it before starting work.",
+		"status",
+		"issue_closed",
+	);
+
+/** The Issue, refusing a missing one as not found and a closed one as closed. */
+export async function requireOpenIssue(
+	tx: Executor,
+	workspaceId: string,
+	issueId: string,
+): Promise<WorkspaceIssue> {
+	const found = await requireIssue(tx, workspaceId, issueId);
+	if (found.status !== "open") throw issueClosedError();
+	return found;
+}
+
 /** Serializes work on one Issue with closing/reopening and other deliveries, without blocking Run row updates. */
 export async function lockIssue(tx: Tx, issueId: string) {
 	await tx.execute(
