@@ -103,6 +103,7 @@ import {
 	type AgentMessageMetadata,
 	agentMessageOf,
 	askedQuestion,
+	parseDeliverySubmission,
 	publicMessageText,
 } from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
@@ -695,50 +696,6 @@ type PublicAssistant = {
 	};
 };
 
-/** The explicit delivery arguments of one `issue_deliver` Tool call, when they are valid. */
-function deliverySubmission(call: Record<string, unknown>):
-	| {
-			deliveryKey: string;
-			text: string;
-			links: { url: string; title: string }[];
-	  }
-	| undefined {
-	const key = typeof call.id === "string" ? call.id.trim() : "";
-	if (!key || key.length > 500) return undefined;
-	const args = (call.arguments ?? {}) as {
-		text?: unknown;
-		links?: unknown;
-	};
-	if (typeof args.text !== "string") return undefined;
-	const text = args.text.trim();
-	if (!text || text.length > 20_000) return undefined;
-	const rawLinks = args.links ?? [];
-	if (!Array.isArray(rawLinks) || rawLinks.length > 20) return undefined;
-	const links: { url: string; title: string }[] = [];
-	for (const raw of rawLinks) {
-		if (!raw || typeof raw !== "object") return undefined;
-		const item = raw as { url?: unknown; title?: unknown };
-		if (typeof item.url !== "string") return undefined;
-		let url: URL;
-		try {
-			url = new URL(item.url.trim());
-		} catch {
-			return undefined;
-		}
-		if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-		if (
-			item.title !== undefined &&
-			(typeof item.title !== "string" || item.title.length > 200)
-		)
-			return undefined;
-		links.push({
-			url: url.toString(),
-			title: typeof item.title === "string" ? item.title : "",
-		});
-	}
-	return { deliveryKey: key, text, links };
-}
-
 /** The shared-public part of an execution Agent's assistant message; undefined for intermediate steps or errors. */
 function publicAssistantMessage(
 	m: Extract<Message, { role: "assistant" }>,
@@ -763,7 +720,7 @@ function publicAssistantMessage(
 	);
 	const timestamp = typeof m.timestamp === "number" ? m.timestamp : Date.now();
 	if (deliveries.length > 0) {
-		const delivery = deliverySubmission(deliveries[0]);
+		const delivery = parseDeliverySubmission(deliveries[0]);
 		if (!delivery) return undefined;
 		const text = delivery.text;
 		return {

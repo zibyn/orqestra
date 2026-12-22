@@ -1,6 +1,11 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import { publicMessageText } from "./shared.ts";
+import {
+	parseDeliveryContent,
+	parseDeliveryLink,
+	parseDeliverySubmission,
+	publicMessageText,
+} from "./shared.ts";
 
 const assistant = (content: unknown): Message =>
 	({ role: "assistant", content }) as Message;
@@ -43,5 +48,76 @@ describe("publicMessageText", () => {
 		],
 	])("handles %s", (_name, message, expected) => {
 		expect(publicMessageText(message)).toBe(expected);
+	});
+});
+
+
+describe("delivery parsing", () => {
+	it("accepts a valid delivery and normalises its links", () => {
+		expect(
+			parseDeliverySubmission({
+				id: " call-1 ",
+				arguments: {
+					text: "  Report  ",
+					links: [{ url: " https://example.com/a ", title: "A" }],
+				},
+			}),
+		).toEqual({
+			deliveryKey: "call-1",
+			text: "Report",
+			links: [{ url: "https://example.com/a", title: "A" }],
+		});
+	});
+
+	it.each([
+		["empty key", { id: " ", arguments: { text: "x" } }],
+		["long key", { id: "k".repeat(501), arguments: { text: "x" } }],
+		["blank text", { id: "c", arguments: { text: "  " } }],
+		["long text", { id: "c", arguments: { text: "x".repeat(20_001) } }],
+		[
+			"bad url",
+			{ id: "c", arguments: { text: "x", links: [{ url: "not a url" }] } },
+		],
+		[
+			"ftp url",
+			{ id: "c", arguments: { text: "x", links: [{ url: "ftp://x.io" }] } },
+		],
+		[
+			"long title",
+			{
+				id: "c",
+				arguments: {
+					text: "x",
+					links: [{ url: "https://x.io", title: "t".repeat(201) }],
+				},
+			},
+		],
+		[
+			"too many links",
+			{
+				id: "c",
+				arguments: {
+					text: "x",
+					links: Array.from({ length: 21 }, () => ({
+						url: "https://x.io",
+					})),
+				},
+			},
+		],
+	])("rejects %s", (_name, call) => {
+		expect(parseDeliverySubmission(call)).toBeUndefined();
+	});
+
+	it("parses handoff links without normalising their URL", () => {
+		expect(
+			parseDeliveryLink({ url: "https://example.com/x" }, { normalizeUrl: false }),
+		).toEqual({
+			ok: true,
+			link: { url: "https://example.com/x", title: "" },
+		});
+		expect(parseDeliveryContent({ text: "x", links: [] })).toEqual({
+			text: "x",
+			links: [],
+		});
 	});
 });

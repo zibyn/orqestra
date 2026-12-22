@@ -2,6 +2,11 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { arr, obj, opt, type Schema, str } from "@earendil-works/pi-schema";
 import type { Ended, RunHandle } from "@orqestra/conversations";
 import {
+	DELIVERY_LIMITS,
+	parseDeliveryLink,
+	parseDeliveryText,
+} from "@orqestra/conversations/shared";
+import {
 	recordAgentAttention,
 	recordEvent,
 	type WorkspaceAgentRunMode,
@@ -103,14 +108,14 @@ export function issueDeliverTool(run: RunHandle): AgentTool {
 		description:
 			"Submit one explicit human-facing delivery on this Issue: the finished text, links and any files you attached with the attach Tool earlier in this turn. Only this Tool creates a reviewable deliverable; an ordinary final reply is only a comment. It never opens or closes the Issue and publishes nothing outside Orqestra. Submit once when the result is ready to review; refreshing, retrying or replaying the same call creates nothing twice. Before delivering, attach files with attach and, if a person must decide something, ask them with ask_user instead.",
 		parameters: obj({
-			text: str({ minLength: 1, maxLength: 20_000 }),
+			text: str({ minLength: 1, maxLength: DELIVERY_LIMITS.text }),
 			links: opt(
 				arr(
 					obj({
 						url: str({ minLength: 1 }),
-						title: opt(str({ maxLength: 200 })),
+						title: opt(str({ maxLength: DELIVERY_LIMITS.linkTitle })),
 					}),
-					{ maxItems: 20 },
+					{ maxItems: DELIVERY_LIMITS.links },
 				),
 			),
 		}),
@@ -121,15 +126,25 @@ export function issueDeliverTool(run: RunHandle): AgentTool {
 				throw new Error("Your Workspace role cannot deliver on this Issue.");
 			if (!body.trim())
 				throw new Error("Write the delivered text or a short summary.");
+			if (parseDeliveryText(body) === undefined)
+				throw new Error(
+					`The delivered text is at most ${DELIVERY_LIMITS.text} characters.`,
+				);
+			if (links.length > DELIVERY_LIMITS.links)
+				throw new Error(
+					`A delivery has at most ${DELIVERY_LIMITS.links} links.`,
+				);
 			for (const item of links) {
-				let parsed: URL;
-				try {
-					parsed = new URL(item.url.trim());
-				} catch {
+				const parsed = parseDeliveryLink(item, { normalizeUrl: false });
+				if (!parsed.ok) {
+					if (parsed.error === "protocol")
+						throw new Error("Delivery links must be http or https URLs.");
+					if (parsed.error === "title")
+						throw new Error(
+							`A link title is at most ${DELIVERY_LIMITS.linkTitle} characters.`,
+						);
 					throw new Error(`The link "${item.url}" is not a valid URL.`);
 				}
-				if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
-					throw new Error("Delivery links must be http or https URLs.");
 			}
 			return {
 				content: text(

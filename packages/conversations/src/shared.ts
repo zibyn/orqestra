@@ -48,6 +48,104 @@ export function publicMessageText(message: Message): string {
 	return text.trim() ? `${text}\n${question}` : question;
 }
 
+/** Limits shared by `issue_deliver`, its saved publication, and Handoff links. */
+export const DELIVERY_LIMITS = {
+	text: 20_000,
+	links: 20,
+	linkTitle: 200,
+	deliveryKey: 500,
+} as const;
+
+/** A Link on a delivery or handoff, with its trimmed URL and empty title when none was given. */
+export type DeliveryLink = {
+	url: string;
+	title: string;
+};
+
+type DeliveryLinkParse =
+	| { ok: true; link: DeliveryLink }
+	| { ok: false; error: "invalid_url" | "protocol" | "title" };
+
+/** Parses one http(s) Link with the delivery and handoff rules. */
+export function parseDeliveryLink(
+	raw: unknown,
+	{ normalizeUrl = true }: { normalizeUrl?: boolean } = {},
+): DeliveryLinkParse {
+	if (!raw || typeof raw !== "object") return { ok: false, error: "invalid_url" };
+	const item = raw as { url?: unknown; title?: unknown };
+	if (typeof item.url !== "string") return { ok: false, error: "invalid_url" };
+	const trimmed = item.url.trim();
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		return { ok: false, error: "invalid_url" };
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+		return { ok: false, error: "protocol" };
+	if (
+		item.title !== undefined &&
+		(typeof item.title !== "string" ||
+			item.title.length > DELIVERY_LIMITS.linkTitle)
+	)
+		return { ok: false, error: "title" };
+	return {
+		ok: true,
+		link: {
+			url: normalizeUrl ? parsed.toString() : trimmed,
+			title: typeof item.title === "string" ? item.title : "",
+		},
+	};
+}
+
+/** The trimmed delivery text, or undefined when it is empty or over its limit. */
+export function parseDeliveryText(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const text = raw.trim();
+	if (!text || text.length > DELIVERY_LIMITS.text) return undefined;
+	return text;
+}
+
+/** The validated content of one `issue_deliver` call, or undefined when it is malformed. */
+export function parseDeliveryContent(raw: {
+	text?: unknown;
+	links?: unknown;
+}):
+	| { text: string; links: DeliveryLink[] }
+	| undefined {
+	const text = parseDeliveryText(raw.text);
+	if (text === undefined) return undefined;
+	const rawLinks = raw.links ?? [];
+	if (!Array.isArray(rawLinks) || rawLinks.length > DELIVERY_LIMITS.links)
+		return undefined;
+	const links: DeliveryLink[] = [];
+	for (const item of rawLinks) {
+		const parsed = parseDeliveryLink(item);
+		if (!parsed.ok) return undefined;
+		links.push(parsed.link);
+	}
+	return { text, links };
+}
+
+/** The explicit delivery arguments of one `issue_deliver` Tool call, when they are valid. */
+export function parseDeliverySubmission(call: {
+	id?: unknown;
+	arguments?: unknown;
+}):
+	| { deliveryKey: string; text: string; links: DeliveryLink[] }
+	| undefined {
+	const deliveryKey = typeof call.id === "string" ? call.id.trim() : "";
+	if (!deliveryKey || deliveryKey.length > DELIVERY_LIMITS.deliveryKey)
+		return undefined;
+	const args = (call.arguments ?? {}) as {
+		text?: unknown;
+		links?: unknown;
+	};
+	const content = parseDeliveryContent(args);
+	if (!content) return undefined;
+	return { deliveryKey, ...content };
+}
+
 /** A targeted Agent-to-Agent message inside an Issue, as its public expandable record carries it. */
 export type AgentMessageMetadata = {
 	id: string;

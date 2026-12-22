@@ -158,6 +158,7 @@ import {
 	deliverableOf,
 	messageAsksQuestion,
 	messageText,
+	parseDeliveryLink,
 	publicMessageText,
 } from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
@@ -2321,30 +2322,23 @@ export function createConversations({
 		// links are plain references; validate them, granting nothing
 		const links: { url: string; title: string }[] = [];
 		for (const item of input.links ?? []) {
-			const url = item.url?.trim() ?? "";
-			let parsed: URL;
-			try {
-				parsed = new URL(url);
-			} catch {
+			const parsed = parseDeliveryLink(item, { normalizeUrl: false });
+			if (!parsed.ok) {
+				if (parsed.error === "title")
+					throw new WorkspaceError(
+						"The title is at most 200 characters",
+						"links",
+						"too_long",
+					);
 				throw new WorkspaceError(
-					"The URL is not valid",
+					parsed.error === "protocol"
+						? "The URL must be http or https"
+						: "The URL is not valid",
 					"links",
 					"invalid_link",
 				);
 			}
-			if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
-				throw new WorkspaceError(
-					"The URL must be http or https",
-					"links",
-					"invalid_link",
-				);
-			if ((item.title ?? "").length > 200)
-				throw new WorkspaceError(
-					"The title is at most 200 characters",
-					"links",
-					"too_long",
-				);
-			links.push({ url, title: item.title ?? "" });
+			links.push(parsed.link);
 		}
 		const sandboxPaths = input.sandboxPaths?.length
 			? await resolveWorkspaceFilePaths(
