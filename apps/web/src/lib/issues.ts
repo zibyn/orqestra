@@ -1,95 +1,37 @@
 /** The Issue shapes the web reads: the api's Issues, Links and the Issue Detail view. */
 
 import { ISSUE_STATUSES, type IssueStatus } from "@orqestra/conversations/shared";
-import type {
-	ActorKind,
-	ThreadParticipant,
-	WorkspaceMember,
-} from "#/lib/threads";
+import type { api } from "#/lib/api";
+import type { WorkspaceMember } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
 export type { WorkspaceMember } from "#/lib/threads";
 
 export const issueStatuses = ISSUE_STATUSES;
 export type LegacyIssueStatus = "todo" | "doing" | "done" | "canceled";
-export type IssueParticipant = ThreadParticipant & {
-	name: string | null;
-	email: string | null;
-	description: string | null;
-};
 
-export type IssueRecord = {
-	id: string;
-	workspaceId: string;
-	number: number;
-	title: string;
-	body: string;
-	status: IssueStatus;
-	createdByKind: ActorKind;
-	createdById: string;
-	createdAt: Date | string;
-	updatedAt: Date | string;
-};
+type WorkspaceRoute = ReturnType<ReturnType<typeof api>["api"]["workspaces"]>;
+type IssueRoute = ReturnType<WorkspaceRoute["issues"]>;
+type IssueDetailResponse = NonNullable<
+	Awaited<ReturnType<IssueRoute["get"]>>["data"]
+>;
+type IssueListResponse = NonNullable<
+	Awaited<ReturnType<WorkspaceRoute["issues"]["get"]>>["data"]
+>;
 
-export type IssueLink = {
-	id: string;
-	workspaceId: string;
-	subjectKind: "thread" | "issue";
-	subjectId: string;
-	url: string;
-	title: string;
-	createdByKind: ActorKind;
-	createdById: string;
-	createdAt: Date | string;
-};
-
-export type IssueEvent = {
-	id: string;
-	actorKind: ActorKind | "system";
-	actorId: string;
-	kind: string;
-	payload: unknown;
-	createdAt: Date | string;
-};
-
-export type IssueAgentQuestion = {
-	/** The recorded Question's exact id, when the server returns one. */
-	id?: string;
-	issueId?: string;
-	agentId?: string;
-	conversationId?: string;
-	question: string;
-	suggestions: string[];
-	/** The execution message id the Question came from, when the server provides it. */
-	messageId?: number;
-};
+export type IssueParticipant = IssueDetailResponse["participants"][number];
+export type IssueRecord = IssueDetailResponse["issue"];
+export type IssueLink = IssueDetailResponse["links"][number];
+export type IssueEvent = IssueDetailResponse["activity"][number];
 
 /** One Agent's execution root on an Issue, keyed by Agent and Conversation. */
-export type IssueExecutionSummary = {
-	agentId: string;
-	name?: string;
-	conversationId: string;
-	status: "idle" | "running" | "failed";
-	awaitingReply: boolean;
-	question: IssueAgentQuestion | null;
-	failure: "spending_limit" | "error" | null;
-	/** Set when a person stopped this execution root; the commented page summary carries it. */
-	stopped?: boolean;
-};
+export type IssueExecutionSummary =
+	IssueDetailResponse["executions"][number];
 
-export type IssueDetail = {
-	issue: IssueRecord;
-	executions: IssueExecutionSummary[];
-	participants: IssueParticipant[];
-	activity: IssueEvent[];
-	links: IssueLink[];
-};
+export type IssueDetail = IssueDetailResponse;
 
 /** One Issue as the list reads it: the row fields, without the detail's Activity or Links. */
-export type IssueListSummary = IssueRecord & {
-	participants: IssueParticipant[];
-	linkCount: number;
-};
+export type IssueListSummary = IssueListResponse["issues"][number];
 
 export const statusLabels: Record<IssueStatus, () => string> = {
 	open: m.status_open,

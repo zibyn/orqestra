@@ -24,7 +24,9 @@ export type IssueSavePlan =
 	| { kind: "save"; patch: IssuePatch };
 
 /** The editor's draft of an Issue as the api returned it. */
-export function editorDraft(detail: IssueDetail): IssueDraft {
+export function editorDraft(detail: {
+	issue: Pick<IssueDetail["issue"], "title" | "body" | "status">;
+}): IssueDraft {
 	return {
 		title: detail.issue.title,
 		body: detail.issue.body,

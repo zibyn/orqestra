@@ -13,17 +13,22 @@ const comment = (id: number, createdAt: string): Comment => ({
 	mentions: [],
 	attachments: [],
 	replyToId: null,
-	createdAt,
+	sourceConversationId: null,
+	sourceMessageId: null,
+	createdAt: new Date(createdAt),
 });
 
 /** An Activity event with only what the timeline reads. */
 const event = (id: string, createdAt: string): IssueEvent => ({
 	id,
+	workspaceId: "w1",
 	actorKind: "user",
 	actorId: "ada",
 	kind: "status_changed",
+	subjectKind: "issue",
+	subjectId: "i1",
 	payload: {},
-	createdAt,
+	createdAt: new Date(createdAt),
 });
 
 describe("mergeTimeline", () => {

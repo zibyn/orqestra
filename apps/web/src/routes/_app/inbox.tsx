@@ -45,7 +45,7 @@ export const Route = createFileRoute("/_app/inbox")({
 			}),
 		);
 		return {
-			items: work.items as unknown as WorkItem[],
+			items: work.items,
 			next: work.next as string | undefined,
 		};
 	},
@@ -101,7 +101,7 @@ function InboxPage() {
 							base,
 							items: [
 								...current.items,
-								...(page.items as unknown as WorkItem[]),
+								...page.items,
 							],
 							next: page.next as string | undefined,
 							loading: false,

@@ -131,7 +131,7 @@ export function IssueDetailView({
 	const saveRef = useRef<() => Promise<void>>(async () => {});
 
 	// Each recorded pending Question appears in the question area; legacy Questions still answer through their Agent
-	const recordedQuestions = comments.questions ?? [];
+	const recordedQuestions = comments.questions;
 	const pendingQuestions = recordedQuestions.filter(
 		(question) => question.status === "pending",
 	);
@@ -771,11 +771,7 @@ export function IssueDetailView({
 										className="scroll-mt-24 outline-none"
 									>
 										<AgentQuestionCard
-											author={
-												execution.name ??
-												memberName(members, "agent", execution.agentId) ??
-												execution.agentId
-											}
+											author={memberName(members, "agent", execution.agentId)}
 											question={execution.question?.question ?? ""}
 											suggestions={execution.question?.suggestions ?? []}
 											status="waiting"
@@ -801,7 +797,7 @@ export function IssueDetailView({
 							workspaceId={workspace.id}
 							issueId={issue.id}
 							conversationId={comments.conversationId}
-							deliverables={comments.deliverables ?? []}
+							deliverables={comments.deliverables}
 							members={members}
 							canWrite={canWrite}
 							canTrigger={canTrigger}

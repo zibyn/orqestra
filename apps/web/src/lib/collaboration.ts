@@ -3,44 +3,16 @@
 import {
 	ATTENTION_REASONS,
 	type AttentionReason,
-	type WorkCategory,
-	type WorkKind,
 } from "@orqestra/conversations/shared";
-import type { ActorKind } from "#/lib/threads";
+import type { api } from "#/lib/api";
 import { m } from "#/paraglide/messages";
 
-export type WorkItem = {
-	id: string;
-	kind: WorkKind;
-	categories: WorkCategory[];
-	workspaceId: string;
-	workspaceName: string;
-	workspaceState: "active" | "archived";
-	/** Null for Attention from a Workspace Conversation that is not about an Issue. */
-	issueId: string | null;
-	issueNumber: number | null;
-	issueTitle: string | null;
-	issueStatus: "open" | "closed" | null;
-	agentId: string | null;
-	agentName: string | null;
-	conversationId: string | null;
-	questionId: string | null;
-	deliverableId: string | null;
-	messageId: number | null;
-	subjectKind: "issue" | "message" | null;
-	subjectId: string | null;
-	hash: string | undefined;
-	attentionId: string | null;
-	readAt: Date | string | null;
-	unread: boolean;
-	reviewedAt: Date | string | null;
-	failure: "spending_limit" | "error" | null;
-	actorKind: ActorKind | "system" | null;
-	actorId: string | null;
-	actorName: string | null;
-	createdAt: Date | string;
-	updatedAt: Date | string;
-};
+type WorkPage = NonNullable<
+	Awaited<ReturnType<ReturnType<typeof api>["api"]["work"]["get"]>>["data"]
+>;
+
+/** One source-backed item of work, as the shared Work query returns it. */
+export type WorkItem = WorkPage["items"][number];
 
 /** The Issue page hash that opens the exact Question, delivery or execution a Work item points at. */
 export function workItemHash(

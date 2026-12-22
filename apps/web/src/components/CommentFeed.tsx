@@ -424,7 +424,7 @@ export function IssueTimeline({
 	const [stopping, setStopping] = useState<string | null>(null);
 	const [stopError, setStopError] = useState("");
 	const pageRef = useRef(page);
-	const questions = page.questions ?? [];
+	const questions = page.questions;
 	const hasQuestionPanel = questions.some(
 		(question) => question.status === "pending",
 	);
@@ -666,10 +666,7 @@ export function IssueTimeline({
 				)}
 			</MessageGroup>
 			{page.executions.map((execution) => {
-				const name =
-					execution.name ??
-					memberName(members, "agent", execution.agentId) ??
-					execution.agentId;
+				const name = execution.name;
 				const status = commentStatus(execution);
 				const stopButton =
 					canWrite && !execution.stopped ? (

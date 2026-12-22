@@ -214,12 +214,12 @@ describe("multi-executor question targeting", () => {
 				failure: null,
 			},
 		];
-		const states = questionStates([a, b], executions);
+		const states = questionStates([a, b], executions, []);
 		expect(states.get(1)).toBe("waiting");
 		expect(states.get(2)).toBe("waiting");
 		// only the latest question of one execution answers older ones
 		const newerA = asked(3, "plain", "conv-a", 43, "A again?");
-		const next = questionStates([a, b, newerA], executions);
+		const next = questionStates([a, b, newerA], executions, []);
 		expect(next.get(1)).toBe("answered");
 		expect(next.get(3)).toBe("waiting");
 		expect(next.get(2)).toBe("waiting");

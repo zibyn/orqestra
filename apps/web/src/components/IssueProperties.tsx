@@ -125,12 +125,7 @@ export function IssueProperties({
 						item.actorKind === "user" && item.actorId === member.sponsorUserId,
 				) ?? null)
 			: null;
-		const name =
-			execution.name ??
-			member?.name ??
-			member?.email ??
-			memberName(members, "agent", execution.agentId) ??
-			execution.agentId;
+		const name = memberName(members, "agent", execution.agentId);
 		return {
 			execution,
 			name,

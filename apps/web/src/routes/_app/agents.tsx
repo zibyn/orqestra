@@ -110,7 +110,7 @@ export const Route = createFileRoute("/_app/agents")({
 			const members = await ok(api().api.agents.members.get());
 			return {
 				tab: "team",
-				members: members as unknown as AgentMember[],
+				members,
 				items: [],
 			};
 		}
@@ -127,7 +127,7 @@ export const Route = createFileRoute("/_app/agents")({
 		return {
 			tab: "sessions",
 			members: [],
-			items: page.items as unknown as AgentRun[],
+			items: page.items,
 			next: page.next,
 		};
 	},
@@ -182,7 +182,7 @@ function AgentsPage() {
 							base,
 							items: [
 								...current.items,
-								...(page.items as unknown as AgentRun[]),
+								...page.items,
 							],
 							next: page.next,
 							loading: false,

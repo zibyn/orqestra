@@ -39,6 +39,9 @@ const participant = (
 ): IssueParticipant => ({
 	actorKind,
 	actorId,
+	addedByKind: "user",
+	addedById: "user-1",
+	createdAt: new Date("2026-01-01T00:00:00.000Z"),
 	name: null,
 	email: null,
 	description: null,
@@ -57,8 +60,8 @@ const issue = (
 	status: "open",
 	createdByKind: "user",
 	createdById: "user-1",
-	createdAt: "2026-01-01T00:00:00.000Z",
-	updatedAt: "2026-01-02T00:00:00.000Z",
+	createdAt: new Date("2026-01-01T00:00:00.000Z"),
+	updatedAt: new Date("2026-01-02T00:00:00.000Z"),
 	participants: [],
 	linkCount: 0,
 	...overrides,
@@ -292,16 +295,16 @@ describe("patchIssueView", () => {
 describe("orderIssues", () => {
 	const issues = [
 		issue("old", {
-			updatedAt: "2026-01-01T00:00:00.000Z",
-			createdAt: "2025-12-03T00:00:00.000Z",
+			updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+			createdAt: new Date("2025-12-03T00:00:00.000Z"),
 		}),
 		issue("newest", {
-			updatedAt: "2026-01-03T00:00:00.000Z",
-			createdAt: "2025-12-01T00:00:00.000Z",
+			updatedAt: new Date("2026-01-03T00:00:00.000Z"),
+			createdAt: new Date("2025-12-01T00:00:00.000Z"),
 		}),
 		issue("middle", {
-			updatedAt: "2026-01-02T00:00:00.000Z",
-			createdAt: "2025-12-02T00:00:00.000Z",
+			updatedAt: new Date("2026-01-02T00:00:00.000Z"),
+			createdAt: new Date("2025-12-02T00:00:00.000Z"),
 		}),
 	];
 	const ids = (order: "updated" | "created") =>

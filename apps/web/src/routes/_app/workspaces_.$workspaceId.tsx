@@ -96,7 +96,7 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 		);
 		// Agent status is presence only: a failed read leaves the Overview working, with every Agent idle
 		const agentMembersCall = ok(api().api.agents.members.get()).then(
-			(rows) => rows as unknown as AgentMember[],
+			(rows) => rows,
 			() => [] as AgentMember[],
 		);
 		void agentConfigsCall.catch(() => {});

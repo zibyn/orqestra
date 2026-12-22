@@ -64,7 +64,7 @@ export async function loadWorkSections(
 			);
 			return {
 				category,
-				items: page.items as unknown as WorkItem[],
+				items: page.items,
 				next: page.next as string | undefined,
 			};
 		}),
@@ -270,7 +270,7 @@ export function WorkbenchView({
 								[category]: {
 									items: [
 										...(current.pages[category]?.items ?? []),
-										...(page.items as unknown as WorkItem[]),
+										...page.items,
 									],
 									next: page.next as string | undefined,
 									loading: false,

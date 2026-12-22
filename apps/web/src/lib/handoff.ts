@@ -1,6 +1,7 @@
 /** The pure draft and payload logic of one handoff submission. */
 
 import type { IssueStatus } from "@orqestra/conversations/shared";
+import type { api } from "#/lib/api";
 import { m } from "#/paraglide/messages";
 
 export type HandoffSnippet = {
@@ -29,21 +30,10 @@ export type HandoffDraft = {
 	links?: { url: string; title?: string }[];
 };
 
-export type HandoffBody = {
-	issueId?: string;
-	issue?: {
-		title: string;
-		body?: string;
-		status?: IssueStatus;
-		participantIds?: HandoffParticipant[];
-	};
-	instruction: string;
-	agentIds: string[];
-	fileIds?: string[];
-	snippets?: HandoffSnippet[];
-	sandboxPaths?: string[];
-	links?: { url: string; title?: string }[];
-};
+type WorkspaceRoute = ReturnType<ReturnType<typeof api>["api"]["workspaces"]>;
+type HandoffRequest = Parameters<WorkspaceRoute["handoffs"]["post"]>[0];
+
+export type HandoffBody = Omit<HandoffRequest, "submissionId">;
 
 export type HandoffBuild =
 	| { ok: true; body: HandoffBody }

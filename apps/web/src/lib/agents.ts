@@ -1,5 +1,17 @@
+import type { api } from "#/lib/api";
 import { agentStatusLabels } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
+
+type AgentRunsResponse = NonNullable<
+	Awaited<
+		ReturnType<ReturnType<typeof api>["api"]["agents"]["runs"]["get"]>
+	>["data"]
+>;
+type AgentMembersResponse = NonNullable<
+	Awaited<
+		ReturnType<ReturnType<typeof api>["api"]["agents"]["members"]["get"]>
+	>["data"]
+>;
 
 /** How a Workspace Agent session stands, as `GET /api/agents/runs` derives it from the Conversation. */
 export type AgentRunStatus = "running" | "waiting" | "failed" | "idle";
@@ -26,43 +38,10 @@ export const agentStatusDotClasses: Record<AgentRunStatus, string> = {
 };
 
 /** One global Agents row, as `GET /api/agents/runs` returns it. */
-export type AgentRun = {
-	id: string;
-	kind: "issue" | "workspace";
-	workspaceId: string;
-	workspaceName: string;
-	workspaceState: "active" | "archived" | "deleting";
-	issueId: string | null;
-	issueNumber: number | null;
-	issueTitle: string | null;
-	title: string | null;
-	agentId: string;
-	agentName: string;
-	status: AgentRunStatus;
-	awaitingReply: boolean;
-	questionId: string | null;
-	questionMessageId: number | null;
-	failure: "spending_limit" | "error" | null;
-	updatedAt: string | Date;
-	canStop: boolean;
-};
+export type AgentRun = AgentRunsResponse["items"][number];
 
 /** One Agent Member row, as `GET /api/agents/members` returns it. */
-export type AgentMember = {
-	workspaceId: string;
-	workspaceName: string;
-	workspaceState: "active" | "archived" | "deleting";
-	agentId: string;
-	agentName: string;
-	agentDescription: string;
-	role: "editor" | "viewer";
-	sponsorUserId: string;
-	sponsorName: string;
-	status: AgentRunStatus;
-	/** Sessions that are not idle. */
-	activeCount: number;
-	totalCount: number;
-};
+export type AgentMember = AgentMembersResponse[number];
 
 /** The Issue page hash locating this run's exact pending Question or execution. */
 export function agentRunHash(
