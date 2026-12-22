@@ -10,7 +10,6 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { HandoffDialog } from "#/components/IssueForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -178,7 +177,6 @@ function CommandMenu({
 	const router = useRouter();
 	const [query, setQuery] = useState("");
 	const [picker, setPicker] = useState<Picker | null>(null);
-	const [handoffIssueId, setHandoffIssueId] = useState<string | null>(null);
 	const [error, setError] = useState("");
 	const [results, setResults] = useState<SearchResults>(emptySearch);
 	const issueId = openIssueId ?? context?.highlightedIssueId ?? null;
@@ -338,14 +336,6 @@ function CommandMenu({
 									label: m.command_change_status(),
 									run: () => changePicker("status"),
 								},
-								{
-									id: "issue-handoff",
-									label: m.handoff_action(),
-									run: () => {
-										setHandoffIssueId(issueId);
-										close();
-									},
-								},
 							]
 						: []),
 					{
@@ -483,81 +473,65 @@ function CommandMenu({
 	).filter((group) => group.options.length > 0);
 
 	return (
-		<>
-			<Dialog open={open} onOpenChange={handleOpenChange}>
-				<DialogContent
-					initialFocus={() =>
-						document.querySelector<HTMLElement>(
-							'[data-slot="dialog-content"] [cmdk-input]',
-						)
-					}
-					showCloseButton={false}
-					className="top-[18%] flex max-h-[min(32rem,calc(100dvh-4rem))] translate-y-0 flex-col gap-2 p-2 sm:max-w-[38rem]"
+		<Dialog open={open} onOpenChange={handleOpenChange}>
+			<DialogContent
+				initialFocus={() =>
+					document.querySelector<HTMLElement>(
+						'[data-slot="dialog-content"] [cmdk-input]',
+					)
+				}
+				showCloseButton={false}
+				className="top-[18%] flex max-h-[min(32rem,calc(100dvh-4rem))] translate-y-0 flex-col gap-2 p-2 sm:max-w-[38rem]"
+			>
+				<DialogTitle className="sr-only">{title}</DialogTitle>
+				<Command
+					label={picker ? title : m.command_filter()}
+					className="min-h-0 gap-1 rounded-lg! bg-transparent p-0"
 				>
-					<DialogTitle className="sr-only">{title}</DialogTitle>
-					<Command
-						label={picker ? title : m.command_filter()}
-						className="min-h-0 gap-1 rounded-lg! bg-transparent p-0"
+					{picker && (
+						<div className="p-1 pb-0">
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								aria-label={m.command_back()}
+								onClick={() => changePicker(null)}
+							>
+								<ArrowLeftIcon />
+							</Button>
+						</div>
+					)}
+					<CommandInput
+						placeholder={m.command_placeholder()}
+						value={query}
+						onValueChange={setQuery}
+					/>
+					<CommandList label={title} className="max-h-none min-h-0 flex-1">
+						<CommandEmpty>{m.command_no_results()}</CommandEmpty>
+						{groups.map((group) => (
+							<CommandGroup
+								key={group.key}
+								value={group.key}
+								heading={group.heading}
+							>
+								{group.options.map(renderOption)}
+							</CommandGroup>
+						))}
+					</CommandList>
+					{error && (
+						<Alert variant="destructive" className="mx-1 px-3 py-2">
+							<AlertDescription>{error}</AlertDescription>
+						</Alert>
+					)}
+					<Separator />
+					<p
+						aria-hidden="true"
+						className="px-2.5 pb-1 text-xs text-muted-foreground"
 					>
-						{picker && (
-							<div className="p-1 pb-0">
-								<Button
-									variant="ghost"
-									size="icon-sm"
-									aria-label={m.command_back()}
-									onClick={() => changePicker(null)}
-								>
-									<ArrowLeftIcon />
-								</Button>
-							</div>
-						)}
-						<CommandInput
-							placeholder={m.command_placeholder()}
-							value={query}
-							onValueChange={setQuery}
-						/>
-						<CommandList label={title} className="max-h-none min-h-0 flex-1">
-							<CommandEmpty>{m.command_no_results()}</CommandEmpty>
-							{groups.map((group) => (
-								<CommandGroup
-									key={group.key}
-									value={group.key}
-									heading={group.heading}
-								>
-									{group.options.map(renderOption)}
-								</CommandGroup>
-							))}
-						</CommandList>
-						{error && (
-							<Alert variant="destructive" className="mx-1 px-3 py-2">
-								<AlertDescription>{error}</AlertDescription>
-							</Alert>
-						)}
-						<Separator />
-						<p
-							aria-hidden="true"
-							className="px-2.5 pb-1 text-xs text-muted-foreground"
-						>
-							{m.command_hint()}
-						</p>
-					</Command>
-				</DialogContent>
-			</Dialog>
-			{context && handoffIssueId && (
-				<HandoffDialog
-					open
-					onOpenChange={(open) => {
-						if (!open) setHandoffIssueId(null);
-					}}
-					workspaceId={context.workspace.id}
-					issueId={handoffIssueId}
-					onDone={() => {
-						setHandoffIssueId(null);
-						void router.invalidate();
-					}}
-				/>
-			)}
-		</>
+						{m.command_hint()}
+					</p>
+				</Command>
+			</DialogContent>
+		</Dialog>
 	);
 }
 

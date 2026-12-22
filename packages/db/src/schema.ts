@@ -325,6 +325,56 @@ export const issueInvitation = pgTable(
 	],
 );
 
+/** The stable receipt of one material share submission. */
+export type IssueShareReceipt = {
+	issueId: string;
+	commentConversationId: string;
+	commentId: number | null;
+};
+
+// One explicit share of selected material into an Issue, kept so retrying the same submission writes nothing twice
+export const issueShare = pgTable(
+	"issue_share",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		// the client's stable id for one submission, unique per Workspace and submitter
+		submissionId: text("submission_id").notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+		// the shared comment Conversation and public comment the share wrote
+		commentConversationId: uuid("comment_conversation_id").references(
+			() => conversation.id,
+			{ onDelete: "set null" },
+		),
+		commentMessageId: bigint("comment_message_id", {
+			mode: "number",
+		}).references(() => message.id, { onDelete: "set null" }),
+		result: jsonb("result").$type<IssueShareReceipt>().notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_share_submission_unique").on(
+			table.workspaceId,
+			table.actorKind,
+			table.actorId,
+			table.submissionId,
+		),
+		check(
+			"issue_share_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		index("issue_share_issue_idx").on(table.issueId, table.createdAt),
+	],
+);
+
 // Who takes part in an Issue's contract, apart from the authors of its comment Conversation
 export const issueParticipant = pgTable(
 	"issue_participant",

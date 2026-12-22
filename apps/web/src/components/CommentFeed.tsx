@@ -781,7 +781,7 @@ export function IssueTimeline({
 	);
 }
 
-/** The Issue's explicit human-facing deliveries: public comments, files and links with review and handoff actions. */
+/** The Issue's explicit human-facing deliveries: public comments, files and links with review and continuation actions. */
 export function DeliverableList({
 	workspaceId,
 	issueId,
@@ -1059,7 +1059,7 @@ export function CommentComposer({
 		.filter(Boolean);
 
 	return (
-		<div className="flex flex-col gap-2">
+		<div id="issue-comment-composer" className="flex flex-col gap-2">
 			{replyToId !== undefined && (
 				<div className="flex items-center gap-2 text-sm text-muted-foreground">
 					<ReplyIcon className="size-4" />

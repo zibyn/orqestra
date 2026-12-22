@@ -333,17 +333,15 @@ describe.skipIf(!url)("Conversation references through the api", () => {
 			).toBe(404);
 
 		// an Issue's comment conversation does not take references
-		const handed = await call(
+		const invited = await call(
 			"POST",
-			`/api/workspaces/${workspaceId}/handoffs`,
+			`/api/workspaces/${workspaceId}/issues/${issue.id}/invitations`,
 			{
-				submissionId: "references-handoff",
-				issueId: issue.id,
-				instruction: "work",
-				agentIds: ["faux"],
+				submissionId: "references-invite",
+				agentId: "faux",
 			},
 		);
-		expect(handed.status).toBe(200);
+		expect(invited.status).toBe(200);
 		const comments = await call(
 			"GET",
 			`/api/workspaces/${workspaceId}/issues/${issue.id}/comments`,

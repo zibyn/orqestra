@@ -194,16 +194,17 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				title: "Two questions",
 			})
 		).body.issue.id as string;
-		const handed = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/handoffs`,
-			{
-				submissionId: "api-two-questions",
-				instruction: "Both ask",
-				agentIds: ["faux", "other"],
-			},
-		);
-		expect(handed.status).toBe(200);
+		for (const agentId of ["faux", "other"]) {
+			const invited = await call(
+				"POST",
+				`/api/workspaces/${workspaceId}/issues/${issueId}/invitations`,
+				{
+					submissionId: `api-two-questions-${agentId}`,
+					agentId,
+				},
+			);
+			expect(invited.status).toBe(200);
+		}
 		const commentsUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
 		const waiting = await waitFor(
 			async () => (await call("GET", commentsUrl)).body,
@@ -225,7 +226,7 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 		expect(otherQuestion).toMatchObject({
 			issueId,
 			agentId: "other",
-			conversationId: handed.body.executions.find(
+			conversationId: waiting.executions.find(
 				(e: { agentId: string }) => e.agentId === "other",
 			).conversationId,
 			status: "pending",
@@ -395,16 +396,15 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				title: "Deliver",
 			})
 		).body.issue.id as string;
-		const handed = await call(
+		const invited = await call(
 			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/handoffs`,
+			`/api/workspaces/${workspaceId}/issues/${issueId}/invitations`,
 			{
 				submissionId: "api-deliver",
-				instruction: "Deliver the report",
-				agentIds: ["faux"],
+				agentId: "faux",
 			},
 		);
-		expect(handed.status).toBe(200);
+		expect(invited.status).toBe(200);
 		const commentsUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
 		const page = await waitFor(
 			async () => (await call("GET", commentsUrl)).body,
@@ -428,17 +428,14 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 		// a Workspace Member opens the public file; a non-Member or reading it through the execution root does not
 		const fileUrl = (conversationId: string) =>
 			`/api/conversations/${conversationId}/files?name=report.txt`;
+		expect((await app(bob)("GET", fileUrl(page.conversationId))).status).toBe(
+			200,
+		);
+		expect((await app(cara)("GET", fileUrl(page.conversationId))).status).toBe(
+			404,
+		);
 		expect(
-			(await app(bob)("GET", fileUrl(handed.body.commentConversationId)))
-				.status,
-		).toBe(200);
-		expect(
-			(await app(cara)("GET", fileUrl(handed.body.commentConversationId)))
-				.status,
-		).toBe(404);
-		expect(
-			(await app(bob)("GET", fileUrl(handed.body.executions[0].conversationId)))
-				.status,
+			(await app(bob)("GET", fileUrl(invited.body.conversationId))).status,
 		).toBe(404);
 
 		// delivery Attention reaches the Sponsor/starter, with the public message as target
@@ -451,7 +448,7 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				subjectId: String(delivery.publicMessageId),
 				messageId: delivery.publicMessageId,
 				issueId,
-				conversationId: handed.body.executions[0].conversationId,
+				conversationId: invited.body.conversationId,
 				actorKind: "agent",
 				actorId: "faux",
 				readAt: null,

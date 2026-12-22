@@ -18,7 +18,6 @@ import {
 	DeliverableList,
 	IssueTimeline,
 } from "#/components/CommentFeed";
-import { HandoffDialog } from "#/components/IssueForm";
 import { IssueProperties, type Person } from "#/components/IssueProperties";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -125,7 +124,6 @@ export function IssueDetailView({
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
 	const [takeOverError, setTakeOverError] = useState("");
-	const [handoffOpen, setHandoffOpen] = useState(false);
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
 	const draftRef = useRef(draft);
@@ -498,8 +496,15 @@ export function IssueDetailView({
 		}
 	}
 
+	/** Brings the Issue's comment composer into view so continuing goes through comments or an existing @. */
+	function focusComment() {
+		const composer = document.getElementById("issue-comment-composer");
+		composer?.scrollIntoView({ block: "center" });
+		composer?.querySelector("textarea")?.focus();
+	}
+
 	// taking over stops the selected current execution root and its descendants through the existing stop entry;
-	// a historical delivery's execution is already gone, so it opens the handoff directly
+	// continuing stays in the Issue's comments and existing @ rather than starting an Agent automatically
 	async function takeOver(conversationId: string) {
 		if (!canTrigger) return;
 		setTakeOverError("");
@@ -514,7 +519,7 @@ export function IssueDetailView({
 				);
 				await router.invalidate();
 			}
-			setHandoffOpen(true);
+			focusComment();
 		} catch (e) {
 			setTakeOverError(issueErrorText(e));
 		}
@@ -637,15 +642,6 @@ export function IssueDetailView({
 							>
 								<ChevronDownIcon />
 							</Button>
-							{canTrigger && (
-								<Button
-									variant="outline"
-									size="sm"
-									onClick={() => setHandoffOpen(true)}
-								>
-									{m.handoff_action()}
-								</Button>
-							)}
 							<Button variant="ghost" size="sm" onClick={() => void copyLink()}>
 								{copied ? (
 									<CheckIcon data-icon="inline-start" />
@@ -917,7 +913,7 @@ export function IssueDetailView({
 							members={members}
 							canWrite={canWrite}
 							canTrigger={canTrigger}
-							onContinue={() => setHandoffOpen(true)}
+							onContinue={focusComment}
 							onTakeOver={(deliverable) =>
 								void takeOver(deliverable.conversationId)
 							}
@@ -955,19 +951,9 @@ export function IssueDetailView({
 						peopleError={peopleError}
 						onAddParticipant={(member) => void addParticipant(member)}
 						onRemoveParticipant={(person) => void removeParticipant(person)}
-						onHandOff={() => setHandoffOpen(true)}
 					/>
 				</div>
 			</article>
-			{canTrigger && (
-				<HandoffDialog
-					open={handoffOpen}
-					onOpenChange={setHandoffOpen}
-					workspaceId={workspace.id}
-					issueId={issue.id}
-					onDone={() => void router.invalidate()}
-				/>
-			)}
 		</div>
 	);
 }

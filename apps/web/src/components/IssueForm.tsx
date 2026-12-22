@@ -9,7 +9,6 @@ import { MarkdownEditor } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Avatar, AvatarFallback } from "#/components/ui/avatar";
 import { Button } from "#/components/ui/button";
-import { Checkbox } from "#/components/ui/checkbox";
 import {
 	Dialog,
 	DialogClose,
@@ -52,22 +51,21 @@ import { api, ok } from "#/lib/api";
 import type { FormError } from "#/lib/form-errors";
 import { formErrorMessage } from "#/lib/form-errors";
 import {
-	buildHandoff,
-	type HandoffDraft,
-	type HandoffSnippet,
-	handoffErrorText,
-	handoffFieldError,
-	handoffPrivateVisibility,
-	handoffVisibility,
-	parseParticipantKey,
-	toggleAgent,
-} from "#/lib/handoff";
-import {
 	issueErrorText,
 	issueStatuses,
 	statusLabels,
 	type WorkspaceMember,
 } from "#/lib/issues";
+import {
+	buildShare,
+	parseParticipantKey,
+	type ShareDraft,
+	type ShareSnippet,
+	shareErrorText,
+	shareFieldError,
+	sharePrivateVisibility,
+	shareVisibility,
+} from "#/lib/share";
 import { memberName } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
 
@@ -87,10 +85,8 @@ const pillTriggerClass =
 	"h-7 gap-1 rounded-full border-input px-2.5 py-0 text-xs shadow-none data-[size=sm]:h-7";
 const pillLabelClass = "text-muted-foreground";
 
-/** The shared handoff submission state: recipients, instruction, idempotency key, busy and error. */
-function useHandoffForm() {
-	const [agentIds, setAgentIds] = useState<string[]>([]);
-	const [instruction, setInstruction] = useState("");
+/** The shared material submission state: idempotency key, busy and error. */
+function useShareForm() {
 	const [error, setError] = useState("");
 	const [saving, setSaving] = useState(false);
 	const submissionRef = useRef<string>(crypto.randomUUID());
@@ -99,35 +95,21 @@ function useHandoffForm() {
 		setError("");
 	};
 	const reset = () => {
-		setAgentIds([]);
-		setInstruction("");
 		resetSubmission();
 	};
-	const toggleRecipient = (agentId: string, checked: boolean) => {
-		resetSubmission();
-		setAgentIds((current) =>
-			checked
-				? toggleAgent(current, agentId)
-				: current.filter((item) => item !== agentId),
-		);
-	};
-	const changeInstruction = (value: string) => {
-		resetSubmission();
-		setInstruction(value);
-	};
-	async function submitHandoff({
+	async function submitShare({
 		workspaceId,
 		draft,
 		onDone,
 	}: {
 		workspaceId: string;
-		draft: HandoffDraft;
+		draft: ShareDraft;
 		onDone: (result: { issueId: string }) => void | Promise<void>;
 	}) {
 		if (saving) return;
-		const built = buildHandoff(draft);
+		const built = buildShare(draft);
 		if (!built.ok) {
-			setError(handoffFieldError(built.field));
+			setError(shareFieldError(built.field));
 			return;
 		}
 		setSaving(true);
@@ -136,7 +118,7 @@ function useHandoffForm() {
 			const result = await ok(
 				api()
 					.api.workspaces({ id: workspaceId })
-					.handoffs.post({
+					.shares.post({
 						...built.body,
 						submissionId: submissionRef.current,
 					}),
@@ -144,119 +126,18 @@ function useHandoffForm() {
 			submissionRef.current = crypto.randomUUID();
 			await onDone(result);
 		} catch (e) {
-			setError(handoffErrorText(e));
+			setError(shareErrorText(e));
 		} finally {
 			setSaving(false);
 		}
 	}
 	return {
-		agentIds,
-		setAgentIds,
-		instruction,
 		error,
 		saving,
 		resetSubmission,
 		reset,
-		toggleRecipient,
-		changeInstruction,
-		submitHandoff,
+		submitShare,
 	};
-}
-
-/** The explicit Agent recipients both handoff forms offer. */
-function HandoffRecipientField({
-	agents,
-	members,
-	agentIds,
-	onToggle,
-	idPrefix,
-	showSponsor = false,
-	emptyInFlex = false,
-}: {
-	agents: WorkspaceMember[];
-	members: WorkspaceMember[];
-	agentIds: string[];
-	onToggle: (agentId: string, checked: boolean) => void;
-	idPrefix: string;
-	showSponsor?: boolean;
-	emptyInFlex?: boolean;
-}) {
-	const empty = (
-		<p className="text-xs text-muted-foreground">
-			{m.handoff_need_recipients()}
-		</p>
-	);
-	return (
-		<Field className="gap-1.5">
-			<FieldLabel>{m.handoff_recipients()}</FieldLabel>
-			{agents.length === 0 ? (
-				emptyInFlex ? (
-					<div className="flex flex-wrap gap-2">{empty}</div>
-				) : (
-					empty
-				)
-			) : (
-				<div className="flex flex-wrap gap-2">
-					{agents.map((member) => {
-						const id = `${idPrefix}-${member.actorId}`;
-						return (
-							<Field
-								key={member.actorId}
-								orientation="horizontal"
-								className="w-auto gap-1.5"
-							>
-								<Checkbox
-									id={id}
-									checked={agentIds.includes(member.actorId)}
-									onCheckedChange={(checked) =>
-										onToggle(member.actorId, Boolean(checked))
-									}
-								/>
-								<FieldLabel htmlFor={id} className="font-normal">
-									{memberName(members, member.actorKind, member.actorId)}
-									{showSponsor && member.sponsorUserId ? (
-										<span className="text-xs text-muted-foreground">
-											{" "}
-											· {memberName(members, "user", member.sponsorUserId)}
-										</span>
-									) : null}
-								</FieldLabel>
-							</Field>
-						);
-					})}
-				</div>
-			)}
-			<p className="text-xs text-muted-foreground">
-				{m.handoff_recipients_hint()}
-			</p>
-		</Field>
-	);
-}
-
-/** The next instruction both handoff forms send with the selected recipients. */
-function HandoffInstructionField({
-	id,
-	rows,
-	value,
-	onChange,
-}: {
-	id: string;
-	rows: number;
-	value: string;
-	onChange: (value: string) => void;
-}) {
-	return (
-		<Field className="gap-1.5">
-			<FieldLabel htmlFor={id}>{m.handoff_next_step()}</FieldLabel>
-			<Textarea
-				id={id}
-				rows={rows}
-				value={value}
-				placeholder={m.handoff_next_step_placeholder()}
-				onChange={(event) => onChange(event.currentTarget.value)}
-			/>
-		</Field>
-	);
 }
 
 /** The form rules: a trimmed title and a fixed Status. */
@@ -574,15 +455,15 @@ export function IssueForm({
 	);
 }
 
-export type HandoffMaterial = {
+export type ShareMaterial = {
 	files?: { id: string; name: string }[];
 	sandboxPaths?: string[];
-	snippets?: HandoffSnippet[];
+	snippets?: ShareSnippet[];
 	/** Private material copied from a personal Conversation. */
 	private?: boolean;
 };
 
-export type HandoffWorkspaceOption = {
+export type ShareWorkspaceOption = {
 	id: string;
 	name: string;
 	state?: string;
@@ -590,10 +471,10 @@ export type HandoffWorkspaceOption = {
 };
 
 /**
- * One handoff dialog for an existing Issue or a new one: explicit Agent recipients, the next instruction, and the
- * selected material with its visibility. Opening it from a Workspace or a Conversation selects the target accordingly.
+ * One material share dialog for an existing Issue or a new one: the selected material with its visibility, and no
+ * Agent recipient or instruction. Opening it from a Workspace or a Conversation selects the target accordingly.
  */
-export function HandoffDialog({
+export function ShareDialog({
 	open,
 	onOpenChange,
 	workspaceId,
@@ -606,10 +487,10 @@ export function HandoffDialog({
 	onOpenChange: (open: boolean) => void;
 	workspaceId?: string;
 	/** Selectable Workspaces; omitted when `workspaceId` fixes the target. */
-	workspaces?: HandoffWorkspaceOption[];
+	workspaces?: ShareWorkspaceOption[];
 	/** The existing Issue; omitted to choose an existing one or create a new one. */
 	issueId?: string;
-	material?: HandoffMaterial;
+	material?: ShareMaterial;
 	onDone?: (result: { issueId: string; workspaceId: string }) => void;
 }) {
 	const router = useRouter();
@@ -625,21 +506,10 @@ export function HandoffDialog({
 	const [selectedIssueId, setSelectedIssueId] = useState(issueId ?? "");
 	const [title, setTitle] = useState("");
 	const [body, setBody] = useState("");
-	const {
-		agentIds,
-		setAgentIds,
-		instruction,
-		error,
-		saving,
-		resetSubmission,
-		reset,
-		toggleRecipient,
-		changeInstruction,
-		submitHandoff,
-	} = useHandoffForm();
+	const { error, saving, resetSubmission, reset, submitShare } = useShareForm();
 	const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
 	const [sandboxPaths, setSandboxPaths] = useState<string[]>([]);
-	const [snippets, setSnippets] = useState<HandoffSnippet[]>([]);
+	const [snippets, setSnippets] = useState<ShareSnippet[]>([]);
 	const wasOpen = useRef(false);
 
 	// Reset once when the dialog opens; changing material while closed is picked up next open.
@@ -663,18 +533,12 @@ export function HandoffDialog({
 
 	const activeWorkspace = !!targetWorkspaceId;
 	const workspaceQuery = useQuery({
-		queryKey: ["handoff-workspace", targetWorkspaceId],
+		queryKey: ["share-workspace", targetWorkspaceId],
 		enabled: open && activeWorkspace,
 		queryFn: () => ok(api().api.workspaces({ id: targetWorkspaceId }).get()),
 	});
-	const membersQuery = useQuery({
-		queryKey: ["handoff-members", targetWorkspaceId],
-		enabled: open && activeWorkspace,
-		queryFn: () =>
-			ok(api().api.workspaces({ id: targetWorkspaceId }).members.get()),
-	});
 	const issuesQuery = useQuery({
-		queryKey: ["handoff-issues", targetWorkspaceId],
+		queryKey: ["share-issues", targetWorkspaceId],
 		enabled: open && activeWorkspace && !issueId,
 		queryFn: () =>
 			ok(
@@ -683,8 +547,6 @@ export function HandoffDialog({
 					.issues.get({ query: { limit: 100 } }),
 			).then((page) => page.issues),
 	});
-	const members = (membersQuery.data ?? []) as WorkspaceMember[];
-	const agents = members.filter((member) => member.actorKind === "agent");
 	const workspaceName =
 		workspaces?.find((workspace) => workspace.id === targetWorkspaceId)?.name ??
 		workspaceQuery.data?.name ??
@@ -696,14 +558,12 @@ export function HandoffDialog({
 
 	async function submit() {
 		if (!targetWorkspaceId) return;
-		await submitHandoff({
+		await submitShare({
 			workspaceId: targetWorkspaceId,
 			draft: {
 				issueId: mode === "existing" ? selectedIssueId : null,
 				issueTitle: title,
 				issueBody: body,
-				instruction,
-				agentIds,
 				fileIds: files.map((file) => file.id),
 				sandboxPaths,
 				snippets,
@@ -719,18 +579,18 @@ export function HandoffDialog({
 	const hasMaterial =
 		files.length > 0 || sandboxPaths.length > 0 || snippets.length > 0;
 	const visibility = material?.private
-		? handoffPrivateVisibility(workspaceName)
-		: handoffVisibility(workspaceName);
+		? sharePrivateVisibility(workspaceName)
+		: shareVisibility(workspaceName);
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 sm:max-w-[42rem]">
 				<DialogHeader className="flex-row items-center justify-between gap-2">
 					<DialogTitle className="text-base font-semibold">
-						{m.handoff_title()}
+						{m.share_title()}
 					</DialogTitle>
 					<DialogDescription className="sr-only">
-						{m.handoff_save_hint()}
+						{m.share_save_hint()}
 					</DialogDescription>
 					<DialogClose
 						render={
@@ -748,10 +608,10 @@ export function HandoffDialog({
 				<FieldGroup className="gap-3">
 					{!workspaceId && (
 						<Field className="gap-1.5">
-							<FieldLabel>{m.handoff_pick_workspace()}</FieldLabel>
+							<FieldLabel>{m.share_pick_workspace()}</FieldLabel>
 							{pickableWorkspaces.length === 0 ? (
 								<p className="text-xs text-muted-foreground">
-									{m.handoff_no_workspaces()}
+									{m.share_no_workspaces()}
 								</p>
 							) : (
 								<Select
@@ -765,10 +625,9 @@ export function HandoffDialog({
 										resetSubmission();
 										setTargetWorkspaceId(value);
 										setSelectedIssueId("");
-										setAgentIds([]);
 									}}
 								>
-									<SelectTrigger aria-label={m.handoff_pick_workspace()}>
+									<SelectTrigger aria-label={m.share_pick_workspace()}>
 										<SelectValue />
 									</SelectTrigger>
 									<SelectContent>
@@ -790,12 +649,12 @@ export function HandoffDialog({
 							<FieldLabel>{m.issue_properties()}</FieldLabel>
 							<Select
 								items={[
-									{ value: "new", label: m.handoff_new_issue() },
+									{ value: "new", label: m.share_new_issue() },
 									...(issueOptions.length
 										? [
 												{
 													value: "existing",
-													label: m.handoff_existing_issue(),
+													label: m.share_existing_issue(),
 												},
 											]
 										: []),
@@ -812,10 +671,10 @@ export function HandoffDialog({
 								</SelectTrigger>
 								<SelectContent>
 									<SelectGroup>
-										<SelectItem value="new">{m.handoff_new_issue()}</SelectItem>
+										<SelectItem value="new">{m.share_new_issue()}</SelectItem>
 										{issueOptions.length > 0 && (
 											<SelectItem value="existing">
-												{m.handoff_existing_issue()}
+												{m.share_existing_issue()}
 											</SelectItem>
 										)}
 									</SelectGroup>
@@ -827,7 +686,7 @@ export function HandoffDialog({
 					{mode === "existing" ? (
 						!issueId && (
 							<Field className="gap-1.5">
-								<FieldLabel>{m.handoff_select_issue()}</FieldLabel>
+								<FieldLabel>{m.share_select_issue()}</FieldLabel>
 								<Select
 									items={issueOptions.map((issue) => ({
 										value: issue.id,
@@ -840,7 +699,7 @@ export function HandoffDialog({
 										setSelectedIssueId(value);
 									}}
 								>
-									<SelectTrigger aria-label={m.handoff_select_issue()}>
+									<SelectTrigger aria-label={m.share_select_issue()}>
 										<SelectValue />
 									</SelectTrigger>
 									<SelectContent>
@@ -858,11 +717,11 @@ export function HandoffDialog({
 					) : (
 						<>
 							<Field className="gap-1.5">
-								<FieldLabel htmlFor="handoff-issue-title">
-									{m.handoff_issue_title()}
+								<FieldLabel htmlFor="share-issue-title">
+									{m.share_issue_title()}
 								</FieldLabel>
 								<Input
-									id="handoff-issue-title"
+									id="share-issue-title"
 									maxLength={200}
 									value={title}
 									placeholder={m.issue_title()}
@@ -873,11 +732,11 @@ export function HandoffDialog({
 								/>
 							</Field>
 							<Field className="gap-1.5">
-								<FieldLabel htmlFor="handoff-issue-body">
-									{m.handoff_issue_body()}
+								<FieldLabel htmlFor="share-issue-body">
+									{m.share_issue_body()}
 								</FieldLabel>
 								<Textarea
-									id="handoff-issue-body"
+									id="share-issue-body"
 									rows={2}
 									value={body}
 									placeholder={m.issue_body_placeholder()}
@@ -890,25 +749,9 @@ export function HandoffDialog({
 						</>
 					)}
 
-					<HandoffRecipientField
-						agents={agents}
-						members={members}
-						agentIds={agentIds}
-						onToggle={toggleRecipient}
-						idPrefix="handoff-recipient"
-						showSponsor
-					/>
-
-					<HandoffInstructionField
-						id="handoff-instruction"
-						rows={3}
-						value={instruction}
-						onChange={changeInstruction}
-					/>
-
 					{hasMaterial && (
 						<Field className="gap-1.5">
-							<FieldLabel>{m.handoff_materials()}</FieldLabel>
+							<FieldLabel>{m.share_materials()}</FieldLabel>
 							{files.length > 0 && (
 								<div className="flex flex-wrap gap-1.5">
 									{files.map((file) => (
@@ -957,13 +800,13 @@ export function HandoffDialog({
 									className="gap-1"
 								>
 									<FieldLabel
-										htmlFor={`handoff-snippet-${index}`}
+										htmlFor={`share-snippet-${index}`}
 										className="text-xs font-normal text-muted-foreground"
 									>
-										{m.handoff_snippet_preview()}
+										{m.share_snippet_preview()}
 									</FieldLabel>
 									<Textarea
-										id={`handoff-snippet-${index}`}
+										id={`share-snippet-${index}`}
 										rows={2}
 										value={snippet.text}
 										onChange={(event) => {
@@ -1003,11 +846,11 @@ export function HandoffDialog({
 					<Button
 						type="button"
 						size="sm"
-						disabled={saving || !targetWorkspaceId || agents.length === 0}
+						disabled={saving || !targetWorkspaceId || !hasMaterial}
 						onClick={() => void submit()}
 					>
 						{saving && <Spinner data-icon="inline-start" />}
-						{m.handoff_submit()}
+						{m.share_submit()}
 					</Button>
 				</DialogFooter>
 			</DialogContent>

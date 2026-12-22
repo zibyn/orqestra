@@ -323,13 +323,16 @@ describe.skipIf(!url)("Admin Workspaces through the api", () => {
 		begun = new Promise<void>((resolve) => {
 			markBegun = resolve;
 		});
-		const handed = await call("POST", `/api/workspaces/${id}/handoffs`, {
-			submissionId: "admin-archive-running",
-			issueId,
-			instruction: "hi",
-			agentIds: ["faux"],
-		});
-		const conversationId = handed.body.executions[0].conversationId as string;
+		const invited = await call(
+			"POST",
+			`/api/workspaces/${id}/issues/${issueId}/invitations`,
+			{
+				submissionId: "admin-archive-running",
+				agentId: "faux",
+			},
+		);
+		expect(invited.status).toBe(200);
+		const conversationId = invited.body.conversationId as string;
 		await begun;
 		expect(
 			(await call("GET", `/api/conversations/${conversationId}`)).body.status,

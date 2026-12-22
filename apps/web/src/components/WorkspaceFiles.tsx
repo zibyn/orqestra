@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { BotIcon, FileIcon, FolderIcon } from "lucide-react";
+import { FileIcon, FolderIcon, Share2Icon } from "lucide-react";
 import { Fragment, useState } from "react";
-import { HandoffDialog } from "#/components/IssueForm";
+import { ShareDialog } from "#/components/IssueForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
 	Breadcrumb,
@@ -82,15 +82,15 @@ function crumbs(path: string) {
  */
 export function WorkspaceFiles({
 	workspaceId,
-	canHandOff = false,
+	canShare = false,
 }: {
 	workspaceId: string;
-	/** Whether the User may hand this Workspace's Sandbox files to Agents. */
-	canHandOff?: boolean;
+	/** Whether the User may share this Workspace's Sandbox files into an Issue. */
+	canShare?: boolean;
 }) {
 	const [path, setPath] = useState(ROOT);
 	const [selected, setSelected] = useState<string>();
-	const [handoffOpen, setHandoffOpen] = useState(false);
+	const [shareOpen, setShareOpen] = useState(false);
 	const navigate = useNavigate();
 
 	const list = useQuery<DirectoryView>({
@@ -288,15 +288,15 @@ export function WorkspaceFiles({
 									<div className="flex min-w-0 items-center gap-2 text-sm font-medium">
 										<FileIcon className="size-4 shrink-0" />
 										<span className="min-w-0 flex-1 truncate">{selected}</span>
-										{canHandOff && selected && (
+										{canShare && selected && (
 											<Button
 												type="button"
 												size="sm"
 												variant="outline"
-												onClick={() => setHandoffOpen(true)}
+												onClick={() => setShareOpen(true)}
 											>
-												<BotIcon data-icon="inline-start" />
-												{m.handoff_action()}
+												<Share2Icon data-icon="inline-start" />
+												{m.share_action()}
 											</Button>
 										)}
 									</div>
@@ -318,9 +318,9 @@ export function WorkspaceFiles({
 					</div>
 				</div>
 			)}
-			<HandoffDialog
-				open={handoffOpen}
-				onOpenChange={setHandoffOpen}
+			<ShareDialog
+				open={shareOpen}
+				onOpenChange={setShareOpen}
 				workspaceId={workspaceId}
 				material={{ sandboxPaths: selected ? [selected] : [] }}
 				onDone={({ issueId, workspaceId }) => {

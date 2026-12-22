@@ -9,7 +9,7 @@ import {
 	ItemList,
 	useSheet,
 } from "#/components/ConsolePage";
-import { HandoffDialog } from "#/components/IssueForm";
+import { ShareDialog } from "#/components/IssueForm";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import {
 	AlertDialog,
@@ -93,7 +93,7 @@ export function LibraryFiles({
 	const [selectedFiles, setSelectedFiles] = useState<
 		{ id: string; name: string }[]
 	>([]);
-	const [handoffOpen, setHandoffOpen] = useState(false);
+	const [shareOpen, setShareOpen] = useState(false);
 	const sheet = useSheet<LibraryFile>();
 	const navigate = useNavigate();
 
@@ -109,7 +109,7 @@ export function LibraryFiles({
 		? selectedWorkspace.state === "active" &&
 			selectedWorkspace.role !== "viewer"
 		: canDelete;
-	const canHandOff = fixedWorkspaceId ? canDeleteFiles : canDelete;
+	const canShare = fixedWorkspaceId ? canDeleteFiles : canDelete;
 	const toggleSelected = (file: LibraryFile, checked: boolean) =>
 		setSelectedFiles((current) =>
 			checked
@@ -317,21 +317,21 @@ export function LibraryFiles({
 					{selectedFiles.length > 0 && (
 						<div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
 							<span className="text-sm text-muted-foreground">
-								{m.handoff_attachment_count({ count: selectedFiles.length })}
+								{m.share_attachment_count({ count: selectedFiles.length })}
 							</span>
 							<Button
 								size="sm"
 								className="ml-auto"
-								onClick={() => setHandoffOpen(true)}
+								onClick={() => setShareOpen(true)}
 							>
-								{m.handoff_handoff_selected({ count: selectedFiles.length })}
+								{m.share_selected({ count: selectedFiles.length })}
 							</Button>
 							<Button
 								size="sm"
 								variant="ghost"
 								onClick={() => setSelectedFiles([])}
 							>
-								{m.handoff_clear_selection()}
+								{m.share_clear_selection()}
 							</Button>
 						</div>
 					)}
@@ -357,9 +357,9 @@ export function LibraryFiles({
 								key={file.id}
 								title={
 									<div className="flex min-w-0 flex-1 items-center gap-2">
-										{canHandOff && (
+										{canShare && (
 											<Checkbox
-												aria-label={m.handoff_select_files()}
+												aria-label={m.share_select_files()}
 												checked={selectedFiles.some(
 													(item) => item.id === file.id,
 												)}
@@ -479,9 +479,9 @@ export function LibraryFiles({
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
-			<HandoffDialog
-				open={handoffOpen}
-				onOpenChange={setHandoffOpen}
+			<ShareDialog
+				open={shareOpen}
+				onOpenChange={setShareOpen}
 				workspaceId={fixedWorkspaceId}
 				workspaces={workspaces?.map((workspace) => ({
 					id: workspace.id,

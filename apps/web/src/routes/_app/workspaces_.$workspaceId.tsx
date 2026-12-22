@@ -580,7 +580,7 @@ function WorkspaceView() {
 								{tab === "workspace" && (
 									<WorkspaceFiles
 										workspaceId={workspace.id}
-										canHandOff={canWrite}
+										canShare={canWrite}
 									/>
 								)}
 							</TabsContent>

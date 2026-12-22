@@ -93,7 +93,6 @@ export function IssueProperties({
 	peopleError,
 	onAddParticipant,
 	onRemoveParticipant,
-	onHandOff,
 }: {
 	detail: IssueDetail;
 	members: WorkspaceMember[];
@@ -105,7 +104,6 @@ export function IssueProperties({
 	peopleError: string;
 	onAddParticipant: (member: WorkspaceMember) => void;
 	onRemoveParticipant: (person: Person) => void;
-	onHandOff: () => void;
 }) {
 	const router = useRouter();
 	const locale = getLocale();
@@ -268,20 +266,6 @@ export function IssueProperties({
 								))}
 							</ul>
 						)}
-						{canWrite &&
-							detail.issue.status === "open" &&
-							agentMembers.length > 0 && (
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									className="w-fit"
-									onClick={onHandOff}
-								>
-									<BotIcon data-icon="inline-start" />
-									{m.handoff_action()}
-								</Button>
-							)}
 					</div>
 				</Field>
 			</FieldGroup>
