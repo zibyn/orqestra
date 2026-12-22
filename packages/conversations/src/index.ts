@@ -14,6 +14,7 @@ import {
 	conversation,
 	type InputOrigin,
 	type IntegrationKind,
+	ISSUE_STATUSES,
 	type IssueStatus,
 	inbox,
 	integrationSession,
@@ -2173,7 +2174,7 @@ export function createConversations({
 				);
 			if (
 				input.issue.status !== undefined &&
-				!["open", "closed"].includes(input.issue.status)
+				!(ISSUE_STATUSES as readonly string[]).includes(input.issue.status)
 			)
 				throw new WorkspaceError(
 					"The status must be open or closed",

@@ -157,6 +157,76 @@ describe.skipIf(!url)("collaboration constraints (Postgres)", () => {
 		await rejects(issue(6, null, "open", "user"), "23502");
 	});
 
+	it("accepts every exported enum value and rejects values outside its check", async () => {
+		let number = 1;
+		for (const reason of schema.ATTENTION_REASONS)
+			await client.query(
+				`insert into attention
+				 (user_id, workspace_id, reason, subject_kind, subject_id, actor_kind, actor_id)
+				 values ('user-1', $1, $2, 'issue', gen_random_uuid()::text, 'user', 'owner')`,
+				[workspaceId, reason],
+			);
+		await rejects(
+			client.query(
+				`insert into attention
+				 (user_id, workspace_id, reason, subject_kind, subject_id, actor_kind, actor_id)
+				 values ('user-1', $1, 'nope', 'issue', gen_random_uuid()::text, 'user', 'owner')`,
+				[workspaceId],
+			),
+		);
+		for (const status of schema.ISSUE_STATUSES) {
+			await client.query(
+				`insert into issue
+				 (workspace_id, number, title, status, created_by_kind, created_by_id)
+				 values ($1, $2, 'ok', $3, 'user', 'owner-1')`,
+				[workspaceId, number++, status],
+			);
+			await rejects(
+				client.query(
+					`insert into issue
+					 (workspace_id, number, title, status, created_by_kind, created_by_id)
+					 values ($1, $2, 'ok', $3, 'user', 'owner-1')`,
+					[workspaceId, number++, "nope"],
+				),
+			);
+		}
+		for (const purpose of schema.CONVERSATION_PURPOSES) {
+			const issue = await client.query<{ id: string }>(
+				`insert into issue
+				 (workspace_id, number, title, status, created_by_kind, created_by_id)
+				 values ($1, $2, 'ok', 'open', 'user', 'owner-1') returning id`,
+				[workspaceId, number++],
+			);
+			await client.query(
+				`insert into conversation
+				 (user_id, workspace_id, issue_id, agent_id, purpose)
+				 values ('user-1', $1, $2, $3, $4)`,
+				[
+					workspaceId,
+					purpose === "conversation" ? null : issue.rows[0].id,
+					purpose === "issue_execution" ? "agent-1" : null,
+					purpose,
+				],
+			);
+			await rejects(
+				client.query(
+					`insert into conversation (user_id, workspace_id, purpose)
+					 values ('user-1', $1, 'nope')`,
+					[workspaceId],
+				),
+			);
+		}
+		expect([...schema.WORK_KIND_FILTERS]).toEqual([
+			...schema.WORK_KINDS,
+			"review",
+		]);
+		expect(schema.WORK_CATEGORIES).toEqual([
+			"needs_me",
+			"in_progress",
+			"delivery",
+		]);
+	});
+
 	it("rejects a bad Issue Participant actor kinds", async () => {
 		const issue = await client.query<{ id: string }>(
 			`insert into issue

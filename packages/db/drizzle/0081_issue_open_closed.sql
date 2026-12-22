@@ -9,7 +9,16 @@ INSERT INTO issue_open_closed_map (issue_id, legacy_status, new_status, reason)
 SELECT i.id, i.status,
 	CASE
 		WHEN i.status IN ('todo', 'doing') THEN 'open'
-		WHEN EXISTS (
+		WHEN active.busy THEN 'open'
+		ELSE 'closed'
+	END,
+	CASE
+		WHEN i.status IN ('done', 'canceled') AND active.busy THEN 'legacy_active_work'
+	END
+FROM issue i
+CROSS JOIN LATERAL (
+	SELECT (
+		EXISTS (
 			SELECT 1 FROM issue_question q
 			WHERE q.issue_id = i.id AND q.status = 'pending'
 		) OR EXISTS (
@@ -24,44 +33,16 @@ SELECT i.id, i.status,
 						WHERE (c.root_id = root.id OR c.id = root.id)
 							AND (
 								c.status = 'running'
-								OR EXISTS (SELECT 1 FROM inbox ib WHERE ib.conversation_id = c.id)
+								OR EXISTS (SELECT 1 FROM inbox ib WHERE ib.conversation_id = c.id AND ib.wake)
 								OR EXISTS (SELECT 1 FROM subagent s WHERE s.conversation_id = c.id AND s.outcome IN ('queued', 'running'))
 								OR EXISTS (SELECT 1 FROM background_call b WHERE b.conversation_id = c.id AND b.status = 'running')
 								OR EXISTS (SELECT 1 FROM timer t WHERE t.conversation_id = c.id)
 							)
 					)
 				)
-		) THEN 'open'
-		ELSE 'closed'
-	END,
-	CASE
-		WHEN i.status IN ('done', 'canceled') AND (
-			EXISTS (
-				SELECT 1 FROM issue_question q
-				WHERE q.issue_id = i.id AND q.status = 'pending'
-			) OR EXISTS (
-				SELECT 1 FROM conversation root
-				WHERE root.issue_id = i.id AND root.parent_id IS NULL
-					AND root.purpose = 'issue_execution' AND root.revoked_at IS NULL
-					AND (
-						root.status = 'running'
-						OR root.awaiting_reply
-						OR EXISTS (
-							SELECT 1 FROM conversation c
-							WHERE (c.root_id = root.id OR c.id = root.id)
-								AND (
-									c.status = 'running'
-									OR EXISTS (SELECT 1 FROM inbox ib WHERE ib.conversation_id = c.id)
-									OR EXISTS (SELECT 1 FROM subagent s WHERE s.conversation_id = c.id AND s.outcome IN ('queued', 'running'))
-									OR EXISTS (SELECT 1 FROM background_call b WHERE b.conversation_id = c.id AND b.status = 'running')
-									OR EXISTS (SELECT 1 FROM timer t WHERE t.conversation_id = c.id)
-								)
-						)
-					)
-			)
-		) THEN 'legacy_active_work'
-	END
-FROM issue i;--> statement-breakpoint
+		)
+	) AS busy
+) active;--> statement-breakpoint
 INSERT INTO workspace_event (
 	workspace_id, actor_kind, actor_id, kind, subject_kind, subject_id, payload, created_at
 )

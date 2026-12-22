@@ -5,7 +5,7 @@ import {
 	createIssue,
 	deleteIssue,
 	getIssue,
-	type IssueStatus,
+	ISSUE_STATUSES,
 	listIssues,
 	listLinks,
 	recordAssignedAttention,
@@ -24,7 +24,18 @@ import type { SignedIn } from "./app.ts";
 const idParams = z.object({ id: z.uuid() });
 const issueParams = idParams.extend({ issueId: z.uuid() });
 const actor = z.enum(["user", "agent"]);
-const issueStatus = z.string() as unknown as z.ZodType<IssueStatus>;
+const issueStatusValues = z.enum(ISSUE_STATUSES);
+/** Validated through the single list of Statuses, keeping the domain's error code for an unknown value. */
+const issueStatus = z.string().transform((value) => {
+	const parsed = issueStatusValues.safeParse(value);
+	if (!parsed.success)
+		throw new WorkspaceError(
+			"The status must be open or closed",
+			"status",
+			"invalid_status",
+		);
+	return parsed.data;
+});
 const limit = z.coerce.number().int().positive().max(100).optional();
 const participant = z.object({
 	actorKind: actor,

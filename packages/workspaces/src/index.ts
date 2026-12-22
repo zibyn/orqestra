@@ -27,7 +27,16 @@ import {
 } from "drizzle-orm";
 import type { Tx } from "./issue-refs.ts";
 
-export type { IssueStatus } from "@orqestra/db/schema";
+export type { ConversationPurpose, WorkKindFilter } from "@orqestra/db/schema";
+export {
+	ATTENTION_REASONS,
+	CONVERSATION_PURPOSES,
+	ISSUE_STATUSES,
+	MAX_AGENT_DELIVERIES,
+	WORK_CATEGORIES,
+	WORK_KIND_FILTERS,
+	WORK_KINDS,
+} from "@orqestra/db/schema";
 export type {
 	UpdateWorkspaceAgentConfigInput,
 	WorkspaceAgentConfig,

@@ -1,5 +1,6 @@
 import { db } from "@orqestra/db";
 import {
+	ATTENTION_REASONS,
 	type AttentionReason,
 	agent,
 	attention,
@@ -10,6 +11,10 @@ import {
 	message,
 	type RunFailure,
 	user,
+	WORK_KINDS,
+	type WorkCategory,
+	type WorkKind,
+	type WorkKindFilter,
 	type WorkspaceMemberKind,
 	workspace,
 	workspaceMember,
@@ -27,7 +32,12 @@ import {
 import { requireMember, WorkspaceError } from "./index.ts";
 import type { Tx } from "./issue-refs.ts";
 
-export type { AttentionReason };
+export type {
+	AttentionReason,
+	WorkCategory,
+	WorkKind,
+	WorkKindFilter,
+} from "@orqestra/db/schema";
 
 /** One Inbox row as stored. */
 export type Attention = typeof attention.$inferSelect;
@@ -72,14 +82,7 @@ export type AttentionPage = {
 
 const MAX_LIMIT = 100;
 
-const REASONS = new Set<AttentionReason>([
-	"mention",
-	"reply",
-	"assigned",
-	"question",
-	"delivery",
-	"run_failed",
-]);
+const REASONS = new Set<AttentionReason>(ATTENTION_REASONS);
 
 const SUBJECT_KINDS = new Set<AttentionSubjectKind>(["issue", "message"]);
 
@@ -624,26 +627,12 @@ export async function markAllAttentionRead(
 	return marked.length;
 }
 
-/** One kind of actionable work an Issue shows on the Workbench, My Work and Inbox. */
-export type WorkKind =
-	| "question"
-	| "run_failed"
-	| "delivery"
-	| "execution"
-	| "mention"
-	| "reply"
-	| "assigned"
-	| "draft";
-
-/** Where a Work item appears on the Workbench: waiting on a person, running, or recently delivered. */
-export type WorkCategory = "needs_me" | "in_progress" | "delivery";
-
 export type ListWorkQuery = {
 	workspaceId?: string;
 	/** `mine` is the personal Workbench; `workspace` is a Workspace's own home. */
 	scope?: "mine" | "workspace";
 	category?: WorkCategory;
-	kind?: WorkKind | "review";
+	kind?: WorkKindFilter;
 	/** The legacy Inbox reason filter; mapped onto kinds. */
 	reason?: string;
 	group?: "priority" | "other";
@@ -752,25 +741,17 @@ const dateValue = (value: Date | string): Date =>
 	value instanceof Date ? value : new Date(value);
 
 const workKindFilter = (
-	kind: WorkKind | "review" | undefined,
+	kind: WorkKindFilter | undefined,
 	reason: string | undefined,
 ): SQL | undefined => {
 	if (kind === "review")
 		return sql`and kind = 'delivery' and reviewed_at is null`;
 	if (kind) return sql`and kind = ${kind}`;
-	if (!reason) return undefined;
-	if (
-		reason === "mention" ||
-		reason === "reply" ||
-		reason === "assigned" ||
-		reason === "question" ||
-		reason === "run_failed" ||
-		reason === "delivery" ||
-		reason === "execution" ||
-		reason === "draft"
-	)
-		return sql`and kind = ${reason}`;
-	return undefined;
+	if (reason === undefined) return undefined;
+	const allowed = WORK_KINDS.find((candidate) => candidate === reason);
+	if (!allowed)
+		throw new WorkspaceError("Unknown Work reason", "reason", "invalid");
+	return sql`and kind = ${allowed}`;
 };
 
 /**

@@ -3,6 +3,7 @@ import {
 	agent,
 	attention,
 	conversation,
+	ISSUE_STATUSES,
 	type IssueStatus,
 	issue,
 	issueDeliverable,
@@ -136,7 +137,7 @@ export type IssuePage = {
 	next?: string;
 };
 
-const ISSUE_STATUSES = new Set<IssueStatus>(["open", "closed"]);
+const ISSUE_STATUS_VALUES = new Set<string>(ISSUE_STATUSES);
 
 const MAX_TITLE = 200;
 const MAX_BODY = 20_000;
@@ -210,7 +211,7 @@ function issueBody(raw: string): string {
 }
 
 function issueStatus(raw: IssueStatus): IssueStatus {
-	if (!ISSUE_STATUSES.has(raw))
+	if (!ISSUE_STATUS_VALUES.has(raw))
 		throw new WorkspaceError(
 			"The status must be open or closed",
 			"status",
