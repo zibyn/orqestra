@@ -1,3 +1,8 @@
+import {
+	WORK_CATEGORIES,
+	type WorkCategory,
+	type WorkKind,
+} from "@orqestra/conversations/shared";
 import { Link } from "@tanstack/react-router";
 import { InboxIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -20,11 +25,6 @@ import {
 } from "#/components/ui/item";
 import { Spinner } from "#/components/ui/spinner";
 import { useTimeZone } from "#/hooks/use-time-zone";
-import {
-	type WorkCategory,
-	type WorkKind,
-	WORK_CATEGORIES,
-} from "@orqestra/conversations/shared";
 import { api, ok } from "#/lib/api";
 import { type WorkItem, workQuery } from "#/lib/collaboration";
 import { useCursorSections } from "#/lib/cursor-pages";

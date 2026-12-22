@@ -289,12 +289,18 @@ export function WorkspaceMembers({
 										{member.actorKind === "agent" ? (
 											<BotIcon aria-hidden="true" className="size-4" />
 										) : (
-											memberName(members, member.actorKind, member.actorId).charAt(0)
+											memberName(
+												members,
+												member.actorKind,
+												member.actorId,
+											).charAt(0)
 										)}
 									</AvatarFallback>
 								</Avatar>
 								<div className="min-w-0 flex-1">
-									<p className="truncate font-medium">{memberName(members, member.actorKind, member.actorId)}</p>
+									<p className="truncate font-medium">
+										{memberName(members, member.actorKind, member.actorId)}
+									</p>
 									<p className="truncate text-xs text-muted-foreground">
 										{member.description ?? member.email ?? member.actorId}
 									</p>
@@ -397,7 +403,11 @@ export function WorkspaceMembers({
 							<DialogTitle>{m.member_transfer()}</DialogTitle>
 							<DialogDescription>
 								{m.member_transfer_confirm({
-									name: memberName(members, dialog.member.actorKind, dialog.member.actorId),
+									name: memberName(
+										members,
+										dialog.member.actorKind,
+										dialog.member.actorId,
+									),
 								})}
 							</DialogDescription>
 						</DialogHeader>
@@ -438,7 +448,13 @@ export function WorkspaceMembers({
 						<AlertDialogHeader>
 							<AlertDialogTitle>{m.member_remove()}</AlertDialogTitle>
 							<AlertDialogDescription>
-								{m.member_remove_confirm({ name: memberName(members, dialog.member.actorKind, dialog.member.actorId) })}
+								{m.member_remove_confirm({
+									name: memberName(
+										members,
+										dialog.member.actorKind,
+										dialog.member.actorId,
+									),
+								})}
 							</AlertDialogDescription>
 						</AlertDialogHeader>
 						{dialogError && (
@@ -831,7 +847,11 @@ function AddMemberDialog({
 													<Select
 														items={sponsors.map((member) => ({
 															value: member.actorId,
-															label: memberName(members, member.actorKind, member.actorId),
+															label: memberName(
+																members,
+																member.actorKind,
+																member.actorId,
+															),
 														}))}
 														value={sponsorValue || null}
 														disabled={isSubmitting || sponsors.length === 0}
@@ -853,7 +873,11 @@ function AddMemberDialog({
 																		key={member.actorId}
 																		value={member.actorId}
 																	>
-																		{memberName(members, member.actorKind, member.actorId)}
+																		{memberName(
+																			members,
+																			member.actorKind,
+																			member.actorId,
+																		)}
 																	</SelectItem>
 																))}
 															</SelectGroup>

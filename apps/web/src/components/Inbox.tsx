@@ -1,3 +1,7 @@
+import {
+	ATTENTION_REASONS,
+	type AttentionReason,
+} from "@orqestra/conversations/shared";
 import { useRouter } from "@tanstack/react-router";
 import { CheckCheckIcon, InboxIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
@@ -23,10 +27,6 @@ import {
 } from "#/components/ui/select";
 import { Spinner } from "#/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
-import {
-	ATTENTION_REASONS,
-	type AttentionReason,
-} from "@orqestra/conversations/shared";
 import { api } from "#/lib/api";
 import {
 	attentionReasonLabels,

@@ -1,17 +1,18 @@
 // No Node imports: browser code can use this module (as @orqestra/workspaces/shared)
-export {
-	ATTENTION_REASONS,
-	ISSUE_STATUSES,
-	WORK_CATEGORIES,
-	WORK_KIND_FILTERS,
-	WORK_KINDS,
-} from "@orqestra/db/shared";
+
 export type {
 	AttentionReason,
 	IssueStatus,
 	WorkCategory,
 	WorkKind,
 	WorkKindFilter,
+} from "@orqestra/db/shared";
+export {
+	ATTENTION_REASONS,
+	ISSUE_STATUSES,
+	WORK_CATEGORIES,
+	WORK_KIND_FILTERS,
+	WORK_KINDS,
 } from "@orqestra/db/shared";
 
 /** A Question an Agent's `ask_user` tool call asked, with its suggested answers. */

@@ -742,7 +742,10 @@ export function IssueDetailView({
 								{pendingQuestions.map((question) => (
 									<div
 										key={question.id}
-										id={issueHash("question", question.publicMessageId ?? question.id)}
+										id={issueHash(
+											"question",
+											question.publicMessageId ?? question.id,
+										)}
 										tabIndex={-1}
 										className="scroll-mt-24 outline-none"
 									>

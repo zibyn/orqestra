@@ -41,9 +41,9 @@ import {
 	type AgentRun,
 	type AgentStatus,
 	agentRunHash,
+	agentRunTitle,
 	agentStatuses,
 	agentStatusLabels,
-	agentRunTitle,
 	isAgentStatus,
 } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
@@ -411,11 +411,7 @@ function AgentsPage() {
 
 					{next && (
 						<div className="flex flex-col items-center gap-2">
-							<Button
-								variant="outline"
-								disabled={loading}
-								onClick={loadMore}
-							>
+							<Button variant="outline" disabled={loading} onClick={loadMore}>
 								{loading && <Spinner data-icon="inline-start" />}
 								{m.agents_load_more()}
 							</Button>

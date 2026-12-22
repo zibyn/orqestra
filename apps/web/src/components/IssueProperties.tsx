@@ -1,3 +1,4 @@
+import type { IssueStatus } from "@orqestra/conversations/shared";
 import { BotIcon, PlusIcon, XIcon } from "lucide-react";
 import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { Links } from "#/components/Links";
@@ -30,9 +31,8 @@ import {
 } from "#/components/ui/select";
 import { Separator } from "#/components/ui/separator";
 import { useTimeZone } from "#/hooks/use-time-zone";
-import type { IssueStatus } from "@orqestra/conversations/shared";
-import type { IssueDraft } from "#/lib/issue-editor";
 import { agentStatus } from "#/lib/agents";
+import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
 	issueStatuses,
@@ -137,11 +137,7 @@ export function IssueProperties({
 					: "",
 		};
 	});
-	const createdBy = memberName(
-		members,
-		issue.createdByKind,
-		issue.createdById,
-	);
+	const createdBy = memberName(members, issue.createdByKind, issue.createdById);
 	return (
 		<aside
 			aria-labelledby="issue-properties-heading"
@@ -287,11 +283,7 @@ export function IssueProperties({
 												onClick={() => onAddParticipant(member)}
 											>
 												{member.actorKind === "agent" && <BotIcon />}
-												{memberName(
-												members,
-												member.actorKind,
-												member.actorId,
-											)}
+												{memberName(members, member.actorKind, member.actorId)}
 											</DropdownMenuItem>
 										))}
 										{addable.length === 0 && (

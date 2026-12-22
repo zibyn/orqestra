@@ -114,10 +114,7 @@ export function useCursorSections<TBase, TKey extends string, TItem>({
 	errorText,
 }: {
 	base: TBase;
-	loadPage: (
-		key: TKey,
-		cursor: string,
-	) => Promise<CursorPageResult<TItem>>;
+	loadPage: (key: TKey, cursor: string) => Promise<CursorPageResult<TItem>>;
 	errorText: string;
 }) {
 	const { buckets, load } = useCursorBuckets<TBase, TItem>(base);

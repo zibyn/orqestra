@@ -1,6 +1,9 @@
 /** The Issue shapes the web reads: the api's Issues, Links and the Issue Detail view. */
 
-import { ISSUE_STATUSES, type IssueStatus } from "@orqestra/conversations/shared";
+import {
+	ISSUE_STATUSES,
+	type IssueStatus,
+} from "@orqestra/conversations/shared";
 import type { api } from "#/lib/api";
 import { firstFieldErrorText } from "#/lib/form-errors";
 import { m } from "#/paraglide/messages";
@@ -25,8 +28,7 @@ export type IssueLink = IssueDetailResponse["links"][number];
 export type IssueEvent = IssueDetailResponse["activity"][number];
 
 /** One Agent's execution root on an Issue, keyed by Agent and Conversation. */
-export type IssueExecutionSummary =
-	IssueDetailResponse["executions"][number];
+export type IssueExecutionSummary = IssueDetailResponse["executions"][number];
 
 export type IssueDetail = IssueDetailResponse;
 
@@ -141,4 +143,3 @@ export function throwEdenError(value: unknown): void {
 export function issueErrorText(error: unknown) {
 	return firstFieldErrorText(error, texts, m.issue_error_unknown);
 }
-

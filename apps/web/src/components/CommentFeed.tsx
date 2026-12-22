@@ -81,11 +81,7 @@ import {
 } from "#/lib/issues";
 import { activityKindLabel } from "#/lib/labels";
 import { errorText } from "#/lib/save-errors";
-import {
-	memberName,
-	threadTime,
-	type WorkspaceMember,
-} from "#/lib/threads";
+import { memberName, threadTime, type WorkspaceMember } from "#/lib/threads";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
@@ -856,7 +852,10 @@ export function DeliverableList({
 					return (
 						<article
 							key={deliverable.id}
-							id={issueHash("delivery", deliverable.publicMessageId ?? deliverable.id)}
+							id={issueHash(
+								"delivery",
+								deliverable.publicMessageId ?? deliverable.id,
+							)}
 							tabIndex={-1}
 							className="flex scroll-mt-24 flex-col gap-3 rounded-xl border bg-muted/10 p-4 outline-none"
 						>

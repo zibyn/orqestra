@@ -1,3 +1,4 @@
+import type { IssueStatus } from "@orqestra/conversations/shared";
 import { useForm, useSelector } from "@tanstack/react-form";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
@@ -53,15 +54,14 @@ import { formErrorMessage } from "#/lib/form-errors";
 import {
 	buildHandoff,
 	type HandoffDraft,
+	type HandoffSnippet,
 	handoffErrorText,
 	handoffFieldError,
-	type HandoffSnippet,
 	handoffPrivateVisibility,
 	handoffVisibility,
 	parseParticipantKey,
 	toggleAgent,
 } from "#/lib/handoff";
-import type { IssueStatus } from "@orqestra/conversations/shared";
 import {
 	issueErrorText,
 	issueStatuses,
@@ -217,8 +217,7 @@ function HandoffRecipientField({
 									{showSponsor && member.sponsorUserId ? (
 										<span className="text-xs text-muted-foreground">
 											{" "}
-											·{" "}
-											{memberName(members, "user", member.sponsorUserId)}
+											· {memberName(members, "user", member.sponsorUserId)}
 										</span>
 									) : null}
 								</FieldLabel>
@@ -485,7 +484,11 @@ export function IssueForm({
 											(item) => memberKey(item) === key,
 										);
 										if (!member) return null;
-										const name = memberName(members, member.actorKind, member.actorId);
+										const name = memberName(
+											members,
+											member.actorKind,
+											member.actorId,
+										);
 										return (
 											<span
 												key={key}
@@ -571,7 +574,11 @@ export function IssueForm({
 																}}
 															>
 																{member.actorKind === "agent" && <BotIcon />}
-																{memberName(members, member.actorKind, member.actorId)}
+																{memberName(
+																	members,
+																	member.actorKind,
+																	member.actorId,
+																)}
 															</DropdownMenuCheckboxItem>
 														);
 													})

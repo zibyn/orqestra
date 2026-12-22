@@ -1,11 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-	ATTENTION_REASONS,
-	type AttentionReason,
-	ISSUE_STATUSES,
-	type IssueStatus,
-} from "./shared.ts";
-import {
 	type AnyPgColumn,
 	bigint,
 	boolean,
@@ -24,20 +18,26 @@ import {
 	uniqueIndex,
 	uuid,
 } from "drizzle-orm/pg-core";
-
-export {
+import {
 	ATTENTION_REASONS,
+	type AttentionReason,
 	ISSUE_STATUSES,
-	WORK_CATEGORIES,
-	WORK_KIND_FILTERS,
-	WORK_KINDS,
+	type IssueStatus,
 } from "./shared.ts";
+
 export type {
 	AttentionReason,
 	IssueStatus,
 	WorkCategory,
 	WorkKind,
 	WorkKindFilter,
+} from "./shared.ts";
+export {
+	ATTENTION_REASONS,
+	ISSUE_STATUSES,
+	WORK_CATEGORIES,
+	WORK_KIND_FILTERS,
+	WORK_KINDS,
 } from "./shared.ts";
 
 // drizzle 0.45 has no bytea column; node-postgres reads it as a Buffer
