@@ -2531,12 +2531,7 @@ describe("runAgent traces", () => {
 });
 
 describe("runAgent in a Workspace", () => {
-	const workspaceOf = (
-		brief = "",
-		canWrite = true,
-		guidance = "",
-		runMode: NonNullable<RunHandle["workspace"]>["runMode"] = "ask_sensitive",
-	) => {
+	const workspaceOf = (brief = "", canWrite = true, guidance = "") => {
 		let stored = brief;
 		return {
 			handle: {
@@ -2544,7 +2539,6 @@ describe("runAgent in a Workspace", () => {
 				name: "Paper",
 				brief,
 				guidance,
-				runMode,
 				canWrite,
 				readBrief: async () => stored,
 				updateBrief: async (text) => (stored = text),
@@ -2619,12 +2613,11 @@ describe("runAgent in a Workspace", () => {
 		);
 	});
 
-	it("puts the Workspace guidance and runMode instruction in the prompt", async () => {
+	it("puts the Workspace guidance in the prompt", async () => {
 		const workspace = workspaceOf(
 			"Goal: reproduce the result.",
 			true,
 			"Cite primary sources.",
-			"plan_first",
 		);
 		let prompt = "";
 		script([
@@ -2642,8 +2635,7 @@ describe("runAgent in a Workspace", () => {
 			deps(),
 		);
 		expect(prompt).toContain("Cite primary sources.");
-		expect(prompt).toContain("plan_first");
-		expect(prompt).toContain("ask_user");
+		expect(prompt).not.toContain("workspace_run_mode");
 	});
 
 	it("offers a top-level writer the workspace_brief Tool, which reads and replaces the Brief whole", async () => {

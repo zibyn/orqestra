@@ -118,7 +118,6 @@ const texts: Record<string, () => string> = {
 	issue_closed: m.issue_error_issue_closed,
 	agent_not_pickable: m.issue_error_agent_not_pickable,
 	invalid_link: m.issue_error_invalid_link,
-	invalid_run_mode: m.workspace_agents_error_run_mode,
 	invalid_skills: m.workspace_agents_error_skills,
 	reply_depth: m.comment_reply_depth,
 	question_answered: m.issue_error_question_answered,

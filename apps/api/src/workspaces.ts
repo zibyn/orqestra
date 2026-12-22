@@ -35,9 +35,6 @@ const memberParams = idParams.extend({
 const agentConfigParams = idParams.extend({ agentId: z.string().min(1) });
 const agentConfigInput = z.object({
 	guidance: z.string().max(20_000).optional(),
-	runMode: z
-		.enum(["plan_first", "ask_sensitive", "auto_until_review"])
-		.optional(),
 	allowedSkillIds: z.array(z.string()).nullable().optional(),
 });
 const role = z.enum(["editor", "viewer"]);

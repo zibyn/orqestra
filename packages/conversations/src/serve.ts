@@ -42,7 +42,6 @@ import {
 	recordAgentAttention,
 	requireOpenIssue,
 	updateWorkspace,
-	type WorkspaceAgentRunMode,
 	WorkspaceError,
 	type WorkspaceRole,
 } from "@orqestra/workspaces";
@@ -146,8 +145,6 @@ export type RunWorkspace = {
 	brief: string;
 	/** The Agent Member's Workspace guidance as it stood when the Run started; empty when none. */
 	guidance: string;
-	/** The Agent Member's runMode as it stood when the Run started; guidance only, never a tool gate. */
-	runMode: WorkspaceAgentRunMode;
 	/** The Run's User may write the Workspace: an Owner or Editor of an active Workspace. */
 	canWrite: boolean;
 	/** The Brief stored now, rather than the Run-start snapshot. */
@@ -1206,7 +1203,6 @@ async function open(
 			name: viewed.name,
 			brief: viewed.brief,
 			guidance: agentConfig?.guidance ?? "",
-			runMode: agentConfig?.runMode ?? "ask_sensitive",
 			canWrite: viewed.state === "active" && viewed.role !== "viewer",
 			readBrief: async () => (await getWorkspace(actorId, id))?.brief ?? "",
 			updateBrief: async (text) =>

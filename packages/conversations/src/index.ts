@@ -465,27 +465,16 @@ async function writableWorkspaceOrThrow(userId: string, workspaceId: string) {
 	);
 }
 
-/** An Agent Definition's Tools as display names, an MCP Server by name, and the MCP Servers among them. */
+/** Tool display names, including MCP servers by name. */
 function toolSummary(
 	cfg: Snapshots,
 	agent: Pick<AgentDefinition, "tools">,
 	available: readonly ToolRef[],
 ) {
-	const tools = effectiveTools(agent, available);
-	return {
-		tools: tools.map((tool) => {
-			const server = mcpServerOf(tool);
-			return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
-		}),
-		mcpServers: [
-			...new Set(
-				tools.flatMap((tool) => {
-					const server = mcpServerOf(tool);
-					return server ? [cfg.allMcpServers[server]?.name ?? server] : [];
-				}),
-			),
-		],
-	};
+	return effectiveTools(agent, available).map((tool) => {
+		const server = mcpServerOf(tool);
+		return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
+	});
 }
 
 /** What a Conversation's list shows. */
@@ -3535,11 +3524,11 @@ export function createConversations({
 					description,
 				})),
 				// omitted `tools` means every Tool available now; an MCP Server shows by name
-				tools: toolSummary(cfg, a, available).tools,
+				tools: toolSummary(cfg, a, available),
 			}));
 		},
 
-		/** An Agent Member's Workspace config plus the read-only preview of its Agent Definition; Members only. */
+		/** An Agent Member's Workspace config and skill choices; Members only. */
 		async workspaceAgentConfig(
 			userId: string,
 			workspaceId: string,
@@ -3552,14 +3541,12 @@ export function createConversations({
 			return {
 				...base,
 				definition: {
-					instructions: definition.instructions,
 					// every Skill the Agent Definition allows, even when unavailable now
 					allowedSkills: [...definition.skills],
 					skills: turnSkills(cfg, definition).map(({ name, description }) => ({
 						name,
 						description,
 					})),
-					...toolSummary(cfg, definition, availableTools(cfg)),
 				},
 			};
 		},

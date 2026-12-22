@@ -6,11 +6,7 @@ import {
 	parseDeliveryLink,
 	parseDeliveryText,
 } from "@orqestra/conversations/shared";
-import {
-	recordAgentAttention,
-	recordEvent,
-	type WorkspaceAgentRunMode,
-} from "@orqestra/workspaces";
+import { recordAgentAttention, recordEvent } from "@orqestra/workspaces";
 
 const text = (t: string) => [{ type: "text" as const, text: t }];
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
@@ -19,18 +15,9 @@ const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 /** `s` unable to close the Workspace block, or a tag inside it, early. */
 const inside = (s: string) => s.replace(/<\/workspace/gi, "<\\/workspace");
 
-const runModePrompt: Record<WorkspaceAgentRunMode, string> = {
-	plan_first:
-		"Run mode: plan_first. Before changing files, Issues or external systems, present a short plan and wait for the User's confirmation using the ask_user Question tool. Only proceed after they approve.",
-	ask_sensitive:
-		"Run mode: ask_sensitive. Proceed with ordinary work, but before any sensitive action — deleting or overwriting data, publishing or sharing, spending, or external side effects — ask the User with the ask_user Question tool and wait for their answer.",
-	auto_until_review:
-		"Run mode: auto_until_review. Carry out the task autonomously without routine confirmation; use the ask_user Question tool only when truly blocked or an action is clearly risky, and present the result for the User's review when done.",
-};
-
 /**
  * The Workspace block of a Workspace Run's system prompt: the Workspace's name, the Brief as the Run started, then the
- * Agent Member's guidance and runMode instruction (guidance only, using the existing Question tool).
+ * Agent Member's guidance.
  * An empty Brief names the Workspace alone; nothing is invented to fill it.
  */
 export const workspacePrompt = (
@@ -38,7 +25,6 @@ export const workspacePrompt = (
 	brief: string,
 	agent?: {
 		guidance?: string;
-		runMode?: WorkspaceAgentRunMode;
 		/** The Run's working directory, such as its Issue's folder or a Subagent's own folder under it. */
 		workdir?: string;
 		/** Whether the Run is a Subagent, whose working directory is under its parent Issue's. */
@@ -46,7 +32,6 @@ export const workspacePrompt = (
 	},
 ) => {
 	const guidance = agent?.guidance ?? "";
-	const runMode = agent?.runMode;
 	const workdir = agent?.workdir;
 	return `\n\n<workspace name="${inside(name)}">\nThis Run belongs to the shared Workspace "${inside(name)}".\n\n/workspace is the Workspace's shared persistent Sandbox, shared with other Members and Runs: files, clones and experiment outputs there persist between Runs and Conversations.${
 		workdir
@@ -57,10 +42,6 @@ export const workspacePrompt = (
 	}${
 		guidance
 			? `\n\n<workspace_guidance>\n${inside(guidance)}\n</workspace_guidance>`
-			: ""
-	}${
-		runMode
-			? `\n\n<workspace_run_mode mode="${runMode}">\n${runModePrompt[runMode]}\n</workspace_run_mode>`
 			: ""
 	}\n</workspace>`;
 };

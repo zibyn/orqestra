@@ -1,48 +1,35 @@
-/** The Workspace Agent config shapes, runMode list and save payload the Workspace Settings Agents section reads. */
+/** The Workspace Agent config shapes and save payload the Workspace Settings Agents section reads. */
 
-export const agentRunModes = [
-	"plan_first",
-	"ask_sensitive",
-	"auto_until_review",
-] as const;
-
-export type WorkspaceAgentRunMode = (typeof agentRunModes)[number];
-
-/** The read-only Agent Definition preview served to Workspace Members with the config. */
-export type WorkspaceAgentDefinitionPreview = {
-	instructions: string;
+/** The skill choices available to Workspace Members. */
+export type WorkspaceAgentSkills = {
 	allowedSkills: string[];
 	skills: { name: string; description: string }[];
-	tools: string[];
-	mcpServers: string[];
 };
 
 export type WorkspaceAgentConfig = {
 	workspaceId: string;
 	agentId: string;
 	guidance: string;
-	runMode: WorkspaceAgentRunMode;
 	allowedSkillIds: string[] | null;
 	configured: boolean;
 	updatedByUserId: string | null;
 	updatedAt: Date | string | null;
-	definition: WorkspaceAgentDefinitionPreview | null;
+	definition: WorkspaceAgentSkills | null;
 };
 
 /** What the Agent config form edits. */
 export type AgentConfigDraft = {
 	guidance: string;
-	runMode: WorkspaceAgentRunMode;
 	inherit: boolean;
 	selectedSkills: string[];
 };
 
-/** The PUT body: `allowedSkillIds` is left out while the Definition preview is unavailable so the stored value stays. */
+/** The PUT body: `allowedSkillIds` is left out while skill choices are unavailable so the stored value stays. */
 export function workspaceAgentConfigInput(
 	draft: AgentConfigDraft,
-	definition: WorkspaceAgentDefinitionPreview | null | undefined,
+	definition: WorkspaceAgentSkills | null | undefined,
 ) {
-	const base = { guidance: draft.guidance, runMode: draft.runMode };
+	const base = { guidance: draft.guidance };
 	if (!definition) return base;
 	return {
 		...base,

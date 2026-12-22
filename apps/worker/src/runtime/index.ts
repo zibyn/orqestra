@@ -470,7 +470,6 @@ async function reply(
 					(run.workspace
 						? workspacePrompt(run.workspace.name, run.workspace.brief, {
 								guidance: run.workspace.guidance,
-								runMode: run.workspace.runMode,
 								...(run.issue ? { workdir: workdir(run), subagent: sub } : {}),
 							})
 						: "") +

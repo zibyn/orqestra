@@ -575,6 +575,13 @@
       "when": 1797862809607,
       "tag": "0081_issue_open_closed",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797919382865,
+      "tag": "0082_drop_workspace_agent_run_mode",
+      "breakpoints": true
     }
   ]
 }

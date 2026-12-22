@@ -129,7 +129,6 @@ function runOf({
 			name: "Paper",
 			brief: "",
 			guidance: "",
-			runMode: "ask_sensitive" as const,
 			canWrite: true,
 			readBrief: async () => "",
 			updateBrief: async (text: string) => text,
