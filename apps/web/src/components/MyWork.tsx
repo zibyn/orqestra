@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { InboxIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -26,7 +26,8 @@ import {
 	WORK_CATEGORIES,
 } from "@orqestra/conversations/shared";
 import { api, ok } from "#/lib/api";
-import type { WorkItem } from "#/lib/collaboration";
+import { type WorkItem, workQuery } from "#/lib/collaboration";
+import { useCursorSections } from "#/lib/cursor-pages";
 import { threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
@@ -50,23 +51,15 @@ export async function loadWorkSections(
 		WORK_CATEGORIES.map(async (category) => {
 			const page = await ok(
 				api().api.work.get({
-					query: {
+					query: workQuery({
 						category,
-						...(options.scope === "workspace"
-							? { scope: "workspace" as const }
-							: {}),
-						...(options.workspaceId
-							? { workspaceId: options.workspaceId }
-							: {}),
+						scope: options.scope,
+						workspaceId: options.workspaceId,
 						limit: options.limit ?? 20,
-					},
+					}),
 				}),
 			);
-			return {
-				category,
-				items: page.items,
-				next: page.next as string | undefined,
-			};
+			return { category, items: page.items, next: page.next };
 		}),
 	);
 }
@@ -185,34 +178,23 @@ export function WorkRow({
 	return <Item className={className}>{content}</Item>;
 }
 
-const sectionMeta: {
-	category: WorkCategory;
-	title: () => string;
-	empty: () => string;
-}[] = [
-	{
-		category: "needs_me",
+const sectionMeta: Record<
+	WorkCategory,
+	{ title: () => string; empty: () => string }
+> = {
+	needs_me: {
 		title: m.workbench_needs_me,
 		empty: m.workbench_needs_me_empty,
 	},
-	{
-		category: "in_progress",
+	in_progress: {
 		title: m.workbench_in_progress,
 		empty: m.workbench_in_progress_empty,
 	},
-	{
-		category: "delivery",
+	delivery: {
 		title: m.workbench_recent_delivery,
 		empty: m.workbench_delivery_empty,
 	},
-];
-
-type ExtraPages = Partial<
-	Record<
-		WorkCategory,
-		{ items: WorkItem[]; next?: string; loading: boolean; error: string }
-	>
->;
+};
 
 /**
  * The Workbench: needs me, in progress and recent deliveries, each paged from the server instead of
@@ -227,90 +209,39 @@ export function WorkbenchView({
 	workspaceId?: string;
 	scope?: "mine" | "workspace";
 }) {
-	const [extra, setExtra] = useState<{
-		base: WorkSectionPage[];
-		pages: ExtraPages;
-	} | null>(null);
-	const pages = extra && extra.base === initial ? extra.pages : {};
-
-	const loadMore = async (category: WorkCategory, cursor: string) => {
-		if (pages[category]?.loading) return;
-		const base = initial;
-		const loaded = pages[category]?.items ?? [];
-		setExtra({
-			base,
-			pages: {
-				...pages,
-				[category]: {
-					items: loaded,
-					next: cursor,
-					loading: true,
-					error: "",
-				},
-			},
-		});
-		try {
+	const { page, loadMore } = useCursorSections<
+		WorkSectionPage[],
+		WorkCategory,
+		WorkItem
+	>({
+		base: initial,
+		loadPage: async (category, cursor) => {
 			const page = await ok(
 				api().api.work.get({
-					query: {
+					query: workQuery({
 						category,
-						...(scope === "workspace" ? { scope: "workspace" as const } : {}),
-						...(workspaceId ? { workspaceId } : {}),
+						scope,
+						workspaceId,
 						cursor,
 						limit: 20,
-					},
+					}),
 				}),
 			);
-			setExtra((current) =>
-				current?.base === base
-					? {
-							base,
-							pages: {
-								...current.pages,
-								[category]: {
-									items: [
-										...(current.pages[category]?.items ?? []),
-										...page.items,
-									],
-									next: page.next as string | undefined,
-									loading: false,
-									error: "",
-								},
-							},
-						}
-					: current,
-			);
-		} catch {
-			setExtra((current) =>
-				current?.base === base
-					? {
-							base,
-							pages: {
-								...current.pages,
-								[category]: {
-									items: current.pages[category]?.items ?? [],
-									next: cursor,
-									loading: false,
-									error: m.my_work_load_failed(),
-								},
-							},
-						}
-					: current,
-			);
-		}
-	};
+			return { items: page.items, next: page.next };
+		},
+		errorText: m.my_work_load_failed(),
+	});
 
 	return (
 		<div className="flex flex-col gap-8">
-			{sectionMeta.map((section) => {
-				const basePage = initial.find(
-					(page) => page.category === section.category,
-				);
-				const more = pages[section.category];
+			{WORK_CATEGORIES.map((category) => {
+				const section = sectionMeta[category];
+				const basePage = initial.find((page) => page.category === category);
+				const more = page(category);
 				const items = [...(basePage?.items ?? []), ...(more?.items ?? [])];
 				const next = more ? more.next : basePage?.next;
 				return (
-					<section key={section.category} className="flex flex-col gap-2">
+					<section key={category} className="flex flex-col gap-2">
 						<h2 className="text-base font-medium">{section.title()}</h2>
 						{items.length ? (
 							<ItemGroup className="gap-0 rounded-xl border">
@@ -336,7 +267,7 @@ export function WorkbenchView({
 									variant="outline"
 									size="sm"
 									disabled={more?.loading ?? false}
-									onClick={() => void loadMore(section.category, next)}
+									onClick={() => loadMore(category, next)}
 								>
 									{more?.loading && <Spinner data-icon="inline-start" />}
 									{m.my_work_load_more()}

@@ -47,6 +47,7 @@ import {
 	isAgentStatus,
 } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
+import { useCursorPages } from "#/lib/cursor-pages";
 import { roleLabels } from "#/lib/labels";
 import { threadTime } from "#/lib/threads";
 import { m } from "#/paraglide/messages";
@@ -74,14 +75,6 @@ type AgentsData = {
 	members: AgentMember[];
 	items: AgentRun[];
 	next?: string;
-};
-
-type AgentsLoad = {
-	base: AgentsData;
-	items: AgentRun[];
-	next?: string;
-	loading: boolean;
-	error: string;
 };
 
 const all = "all";
@@ -144,27 +137,11 @@ function AgentsPage() {
 	const { workspaces, agents } = app.useLoaderData();
 	const locale = getLocale();
 	const tab: AgentsTab = search.tab ?? "team";
-	const [more, setMore] = useState<AgentsLoad | null>(null);
-	const active = more && more.base === data ? more : null;
-	const items =
-		data.tab === "sessions" && active
-			? [...data.items, ...active.items]
-			: data.items;
-	const next = data.tab === "sessions" && active ? active.next : data.next;
-
-	const loadMore = async () => {
-		if (!next || active?.loading) return;
-		const base = data;
-		const cursor = next;
-		const loaded = active?.items ?? [];
-		setMore({
-			base,
-			items: loaded,
-			next: cursor,
-			loading: true,
-			error: "",
-		});
-		try {
+	const { items, next, loading, error, loadMore } = useCursorPages({
+		base: data,
+		items: data.items,
+		next: data.next,
+		loadPage: async (cursor) => {
 			const page = await ok(
 				api().api.agents.runs.get({
 					query: {
@@ -176,32 +153,10 @@ function AgentsPage() {
 					},
 				}),
 			);
-			setMore((current) =>
-				current?.base === base
-					? {
-							base,
-							items: [
-								...current.items,
-								...page.items,
-							],
-							next: page.next,
-							loading: false,
-							error: "",
-						}
-					: current,
-			);
-		} catch {
-			setMore((current) =>
-				current?.base === base
-					? {
-							...current,
-							loading: false,
-							error: m.agents_load_more_failed(),
-						}
-					: current,
-			);
-		}
-	};
+			return { items: page.items, next: page.next };
+		},
+		errorText: m.agents_load_more_failed(),
+	});
 
 	// Every Agent either an Agent Definition offers or a loaded session names, so the filter still
 	// knows names while offline or after an Agent Definition is gone.
@@ -458,15 +413,15 @@ function AgentsPage() {
 						<div className="flex flex-col items-center gap-2">
 							<Button
 								variant="outline"
-								disabled={active?.loading ?? false}
-								onClick={() => void loadMore()}
+								disabled={loading}
+								onClick={loadMore}
 							>
-								{active?.loading && <Spinner data-icon="inline-start" />}
+								{loading && <Spinner data-icon="inline-start" />}
 								{m.agents_load_more()}
 							</Button>
-							{active?.error && (
+							{error && (
 								<Alert variant="destructive" className="w-full max-w-md">
-									<AlertDescription>{active.error}</AlertDescription>
+									<AlertDescription>{error}</AlertDescription>
 								</Alert>
 							)}
 						</div>

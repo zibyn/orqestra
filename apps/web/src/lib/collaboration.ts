@@ -3,6 +3,7 @@
 import {
 	ATTENTION_REASONS,
 	type AttentionReason,
+	type WorkCategory,
 } from "@orqestra/conversations/shared";
 import type { api } from "#/lib/api";
 import { m } from "#/paraglide/messages";
@@ -10,9 +11,50 @@ import { m } from "#/paraglide/messages";
 type WorkPage = NonNullable<
 	Awaited<ReturnType<ReturnType<typeof api>["api"]["work"]["get"]>>["data"]
 >;
+type WorkQuery = NonNullable<
+	Parameters<ReturnType<typeof api>["api"]["work"]["get"]>[0]
+>["query"];
 
 /** One source-backed item of work, as the shared Work query returns it. */
 export type WorkItem = WorkPage["items"][number];
+
+/** The two Inbox views: waiting on a person, or everything else. */
+export type InboxGroup = "priority" | "other";
+
+export const isInboxGroup = (value: unknown): value is InboxGroup =>
+	value === "priority" || value === "other";
+
+/** The query the Workbench and Inbox share for `GET /api/work`. */
+export function workQuery({
+	workspaceId,
+	scope,
+	category,
+	reason,
+	unread,
+	group,
+	cursor,
+	limit,
+}: {
+	workspaceId?: string;
+	scope?: "mine" | "workspace";
+	category?: WorkCategory;
+	reason?: AttentionReason;
+	unread?: boolean;
+	group?: InboxGroup;
+	cursor?: string;
+	limit?: number;
+}): WorkQuery {
+	return {
+		...(workspaceId ? { workspaceId } : {}),
+		...(scope === "workspace" ? { scope: "workspace" as const } : {}),
+		...(category ? { category } : {}),
+		...(reason ? { reason } : {}),
+		...(unread ? { unread: true } : {}),
+		...(group ? { group } : {}),
+		...(cursor ? { cursor } : {}),
+		...(limit !== undefined ? { limit } : {}),
+	};
+}
 
 export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	mention: m.attention_mention,

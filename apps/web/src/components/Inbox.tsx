@@ -28,7 +28,11 @@ import {
 	type AttentionReason,
 } from "@orqestra/conversations/shared";
 import { api } from "#/lib/api";
-import { attentionReasonLabels, type WorkItem } from "#/lib/collaboration";
+import {
+	attentionReasonLabels,
+	type InboxGroup,
+	type WorkItem,
+} from "#/lib/collaboration";
 import { m } from "#/paraglide/messages";
 
 export type InboxFilter = {
@@ -36,8 +40,6 @@ export type InboxFilter = {
 	reason?: AttentionReason;
 	unread?: boolean;
 };
-
-export type InboxGroup = "priority" | "other";
 
 const all = "all";
 
