@@ -74,6 +74,7 @@ import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
 import {
 	type IssueEvent,
 	issueErrorText,
+	issueHash,
 	issueStatusChangeText,
 } from "#/lib/issues";
 import { errorText } from "#/lib/save-errors";
@@ -699,7 +700,7 @@ export function IssueTimeline({
 					) : null;
 				const anchor = {
 					key: execution.conversationId,
-					id: `issue-execution-${execution.conversationId}`,
+					id: issueHash("execution", execution.conversationId),
 					tabIndex: -1,
 					className:
 						"flex scroll-mt-24 flex-wrap items-center gap-2 text-sm outline-none",
@@ -853,7 +854,7 @@ export function DeliverableList({
 					return (
 						<article
 							key={deliverable.id}
-							id={`issue-delivery-${deliverable.publicMessageId ?? deliverable.id}`}
+							id={issueHash("delivery", deliverable.publicMessageId ?? deliverable.id)}
 							tabIndex={-1}
 							className="flex scroll-mt-24 flex-col gap-3 rounded-xl border bg-muted/10 p-4 outline-none"
 						>

@@ -3,6 +3,7 @@ import { m } from "#/paraglide/messages";
 import {
 	canTriggerIssueWork,
 	issueAgentStatus,
+	issueHash,
 	issueHashTarget,
 	issueStatusChangeText,
 	shouldStopOnTakeOver,
@@ -29,6 +30,15 @@ describe("issueAgentStatus", () => {
 		expect(issueAgentStatus({ status: "failed", awaitingReply: true })).toBe(
 			"failed",
 		);
+	});
+});
+
+describe("issueHash", () => {
+	it("builds the exact element id of a Question, delivery or execution", () => {
+		expect(issueHash("question", 55)).toBe("issue-question-55");
+		expect(issueHash("question", "q2")).toBe("issue-question-q2");
+		expect(issueHash("delivery", 66)).toBe("issue-delivery-66");
+		expect(issueHash("execution", "conv-1")).toBe("issue-execution-conv-1");
 	});
 });
 

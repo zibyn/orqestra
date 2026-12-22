@@ -53,6 +53,7 @@ import {
 	canTriggerIssueWork,
 	type IssueDetail,
 	issueErrorText,
+	issueHash,
 	issueHashTarget,
 	shouldStopOnTakeOver,
 	type WorkspaceMember,
@@ -741,7 +742,7 @@ export function IssueDetailView({
 								{pendingQuestions.map((question) => (
 									<div
 										key={question.id}
-										id={`issue-question-${question.publicMessageId ?? question.id}`}
+										id={issueHash("question", question.publicMessageId ?? question.id)}
 										tabIndex={-1}
 										className="scroll-mt-24 outline-none"
 									>
@@ -766,7 +767,10 @@ export function IssueDetailView({
 								{fallbackQuestions.map((execution) => (
 									<div
 										key={execution.conversationId}
-										id={`issue-question-${execution.question?.messageId ?? execution.conversationId}`}
+										id={issueHash(
+											"question",
+											execution.question?.messageId ?? execution.conversationId,
+										)}
 										tabIndex={-1}
 										className="scroll-mt-24 outline-none"
 									>

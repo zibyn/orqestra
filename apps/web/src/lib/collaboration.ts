@@ -14,34 +14,6 @@ type WorkPage = NonNullable<
 /** One source-backed item of work, as the shared Work query returns it. */
 export type WorkItem = WorkPage["items"][number];
 
-/** The Issue page hash that opens the exact Question, delivery or execution a Work item points at. */
-export function workItemHash(
-	item: Pick<
-		WorkItem,
-		| "hash"
-		| "kind"
-		| "messageId"
-		| "questionId"
-		| "deliverableId"
-		| "conversationId"
-	>,
-): string | undefined {
-	if (item.hash) return item.hash;
-	switch (item.kind) {
-		case "question":
-			return `issue-question-${item.messageId ?? item.questionId}`;
-		case "run_failed":
-		case "execution":
-			return item.conversationId
-				? `issue-execution-${item.conversationId}`
-				: undefined;
-		case "delivery":
-			return `issue-delivery-${item.messageId ?? item.deliverableId}`;
-		default:
-			return undefined;
-	}
-}
-
 export const attentionReasonLabels: Record<AttentionReason, () => string> = {
 	mention: m.attention_mention,
 	reply: m.attention_reply,

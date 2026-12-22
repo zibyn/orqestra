@@ -1,5 +1,5 @@
 import type { api } from "#/lib/api";
-import { agentStatusLabels } from "#/lib/issues";
+import { agentStatusLabels, issueHash } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
 type AgentRunsResponse = NonNullable<
@@ -59,12 +59,12 @@ export function agentRunHash(
 	if (run.kind !== "issue" || !run.issueId) return undefined;
 	if (run.awaitingReply || run.status === "waiting") {
 		if (run.questionMessageId !== null)
-			return `issue-question-${run.questionMessageId}`;
-		if (run.questionId) return `issue-question-${run.questionId}`;
+			return issueHash("question", run.questionMessageId);
+		if (run.questionId) return issueHash("question", run.questionId);
 		return "issue-question";
 	}
 	if (run.status === "running" || run.status === "failed")
-		return `issue-execution-${run.id}`;
+		return issueHash("execution", run.id);
 	return undefined;
 }
 

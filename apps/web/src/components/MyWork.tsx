@@ -26,7 +26,7 @@ import {
 	WORK_CATEGORIES,
 } from "@orqestra/conversations/shared";
 import { api, ok } from "#/lib/api";
-import { type WorkItem, workItemHash } from "#/lib/collaboration";
+import type { WorkItem } from "#/lib/collaboration";
 import { threadTime } from "#/lib/threads";
 import { cn } from "#/lib/utils";
 import { m } from "#/paraglide/messages";
@@ -158,7 +158,7 @@ export function WorkRow({
 					<Link
 						to="/workspaces/$workspaceId/issues/$issueId"
 						params={{ workspaceId: item.workspaceId, issueId: item.issueId }}
-						hash={workItemHash(item)}
+						hash={item.hash}
 						onClick={onOpen}
 					/>
 				}

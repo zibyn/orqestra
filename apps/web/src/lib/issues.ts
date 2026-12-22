@@ -65,6 +65,12 @@ export function issueStatusChangeText(payload: unknown): string | null {
 	});
 }
 
+/** The Issue page element id of a Question, delivery or execution, shared by links and the feed. */
+export const issueHash = (
+	kind: "question" | "execution" | "delivery",
+	id: string | number,
+) => `issue-${kind}-${id}`;
+
 /** Where an Issue page's router hash points: an element id, and whether it falls back to the question area. */
 export function issueHashTarget(hash: string): {
 	id: string;
