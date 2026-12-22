@@ -1,6 +1,10 @@
 // No Node imports: browser code can use this module (as @orqestra/conversations/shared)
 import type { Message } from "@earendil-works/pi-ai";
+import { askedQuestion, messageAsksQuestion } from "@orqestra/workspaces/shared";
 import { z } from "zod";
+
+export { askedQuestion, messageAsksQuestion };
+export type { AskedQuestion } from "@orqestra/workspaces/shared";
 
 /** A Spending Limit: none, or so many dollars a calendar month; $0 lets nothing be spent. */
 export const spendingLimit = z.discriminatedUnion("mode", [
@@ -39,19 +43,7 @@ export const messageText = (message: Message) =>
 export function publicMessageText(message: Message): string {
 	const text = messageText(message);
 	if (typeof message.content === "string") return text;
-	let question: string | undefined;
-	for (const part of message.content as unknown[]) {
-		if (!part || typeof part !== "object") continue;
-		const call = part as {
-			type?: unknown;
-			name?: unknown;
-			arguments?: unknown;
-		};
-		if (call.type !== "toolCall" || call.name !== "ask_user") continue;
-		const args = (call.arguments ?? {}) as { question?: unknown };
-		if (typeof args.question === "string" && args.question.trim())
-			question = args.question.trim();
-	}
+	const question = askedQuestion(message)?.question.trim();
 	if (!question) return text;
 	return text.trim() ? `${text}\n${question}` : question;
 }

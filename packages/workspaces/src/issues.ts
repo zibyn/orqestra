@@ -31,6 +31,7 @@ import {
 } from "drizzle-orm";
 import { requireMember, requireWriter, WorkspaceError } from "./index.ts";
 import { recordIssueEvent, type Tx } from "./issue-refs.ts";
+import { askedQuestion } from "./shared.ts";
 
 /** An Issue as stored. */
 export type WorkspaceIssue = typeof issue.$inferSelect;
@@ -100,37 +101,6 @@ export type IssueExecutionSummary = {
 	failure: RunFailure | null;
 	stopped: boolean;
 };
-
-/** The `ask_user` Question an assistant message asked, if any. */
-function askedQuestion(value: unknown): IssueAgentQuestion | null {
-	const content = (value as { content?: unknown } | null)?.content;
-	if (!Array.isArray(content)) return null;
-	let asked: IssueAgentQuestion | null = null;
-	for (const part of content) {
-		if (!part || typeof part !== "object") continue;
-		const call = part as {
-			type?: unknown;
-			name?: unknown;
-			arguments?: unknown;
-		};
-		if (call.type !== "toolCall" || call.name !== "ask_user") continue;
-		const args = (call.arguments ?? {}) as {
-			question?: unknown;
-			suggestions?: unknown;
-		};
-		if (typeof args.question !== "string") continue;
-		asked = {
-			question: args.question,
-			suggestions: Array.isArray(args.suggestions)
-				? args.suggestions.filter(
-						(suggestion): suggestion is string =>
-							typeof suggestion === "string",
-					)
-				: [],
-		};
-	}
-	return asked;
-}
 
 export type IssuePage = {
 	issues: IssueSummary[];

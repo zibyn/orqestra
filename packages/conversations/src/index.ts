@@ -151,7 +151,9 @@ import {
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
+	askedQuestion,
 	deliverableOf,
+	messageAsksQuestion,
 	messageText,
 	publicMessageText,
 } from "./shared.ts";
@@ -482,40 +484,6 @@ const listed = {
 };
 
 /** What of the capabilities Conversations use. */
-/** The `ask_user` Question a message asked, with the message's id as its source id. */
-function askedQuestionOf(value: unknown): {
-	question: string;
-	suggestions: string[];
-} | null {
-	const content = (value as { content?: unknown } | null)?.content;
-	if (!Array.isArray(content)) return null;
-	let asked: { question: string; suggestions: string[] } | null = null;
-	for (const part of content) {
-		if (!part || typeof part !== "object") continue;
-		const call = part as {
-			type?: unknown;
-			name?: unknown;
-			arguments?: unknown;
-		};
-		if (call.type !== "toolCall" || call.name !== "ask_user") continue;
-		const args = (call.arguments ?? {}) as {
-			question?: unknown;
-			suggestions?: unknown;
-		};
-		if (typeof args.question !== "string") continue;
-		asked = {
-			question: args.question,
-			suggestions: Array.isArray(args.suggestions)
-				? args.suggestions.filter(
-						(suggestion): suggestion is string =>
-							typeof suggestion === "string",
-					)
-				: [],
-		};
-	}
-	return asked;
-}
-
 /** The refusal for anything that would start or deliver work on a closed Issue. */
 const issueClosedError = () =>
 	new WorkspaceError(
@@ -1251,17 +1219,6 @@ export function createConversations({
 		});
 	}
 
-	/** Whether a public comment's raw message carries an `ask_user` Question. */
-	function messageAsksQuestion(value: unknown): boolean {
-		const content = (value as { content?: unknown } | null)?.content;
-		if (!Array.isArray(content)) return false;
-		return content.some((part) => {
-			if (!part || typeof part !== "object") return false;
-			const call = part as { type?: unknown; name?: unknown };
-			return call.type === "toolCall" && call.name === "ask_user";
-		});
-	}
-
 	/**
 	 * The Issue's comments newest-first, from its shared comment root only, with their authors, mentions, Attachments
 	 * and each execution's status; a Viewer reads. Reading an Issue with no comments creates nothing and returns an
@@ -1365,7 +1322,7 @@ export function createConversations({
 								)
 								.orderBy(desc(message.id))
 								.limit(1);
-							const asked = last ? askedQuestionOf(last.message) : null;
+							const asked = last ? askedQuestion(last.message) : null;
 							if (asked)
 								question = {
 									...asked,

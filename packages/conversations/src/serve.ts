@@ -102,6 +102,7 @@ import { ensureSandbox } from "./sandbox.ts";
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
+	askedQuestion,
 	publicMessageText,
 } from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
@@ -759,33 +760,14 @@ function publicAssistantMessage(
 			delivery,
 		};
 	}
-	const question = ask.length > 0;
+	const asked = ask.length > 0 ? askedQuestion(m) : null;
+	const question = asked !== null;
 	if (!question) {
 		if (otherCalls.length > 0) return undefined;
 		const text = texts
 			.map((part) => (typeof part.text === "string" ? part.text : ""))
 			.join("");
 		if (!text.trim()) return undefined;
-	}
-	let asked: { question: string; suggestions: string[] } | undefined;
-	if (question) {
-		const last = ask.at(-1) as {
-			arguments?: { question?: unknown; suggestions?: unknown };
-		};
-		const args = last.arguments ?? {};
-		const prompt =
-			typeof args.question === "string" && args.question.trim()
-				? args.question
-				: "Question";
-		asked = {
-			question: prompt,
-			suggestions: Array.isArray(args.suggestions)
-				? args.suggestions.filter(
-						(suggestion): suggestion is string =>
-							typeof suggestion === "string",
-					)
-				: [],
-		};
 	}
 	return {
 		value: {
