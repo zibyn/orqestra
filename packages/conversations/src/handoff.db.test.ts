@@ -457,7 +457,11 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		await addUser("bob", "bob@x.io");
 		const personal = await db
 			.insert(schema.conversation)
-			.values({ userId: "ada", actorId: "ada" })
+			.values({
+				userId: "ada",
+				actorId: "ada",
+				title: "Private handoff notes",
+			})
 			.returning({ id: schema.conversation.id });
 		const [sourceMessage] = await db
 			.insert(schema.message)
@@ -661,6 +665,12 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		expect(copies).toHaveLength(1);
 		expect(copies[0].id).not.toBe(personalFileId);
 		expect(copies[0].key).not.toBe(personalKey);
+		const listed = await conversations.listFiles("owner", { workspaceId });
+		expect(
+			listed?.files.find((file) => file.name === "notes.txt"),
+		).toMatchObject({ name: "notes.txt", conversation: null });
+		expect(JSON.stringify(listed)).not.toContain(personal[0].id);
+		expect(JSON.stringify(listed)).not.toContain("Private handoff notes");
 		expect(
 			await db
 				.select({ id: schema.libraryFile.id })

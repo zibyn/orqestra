@@ -2662,6 +2662,39 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(retried.body.issue.body).toBe("Second");
 	});
 
+	it("accepts exactly one of two concurrent body writes from the same baseline", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{ title: "Concurrent body", body: "Base" },
+		);
+		const issueId = created.body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const baseline = created.body.issue.bodyVersion as number;
+
+		const results = await Promise.all([
+			call("PATCH", detailUrl, { body: "Alpha", bodyVersion: baseline }),
+			call("PATCH", detailUrl, { body: "Beta", bodyVersion: baseline }),
+		]);
+		expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+		const won = results.find((result) => result.status === 200);
+		const lost = results.find((result) => result.status === 409);
+		expect(lost).toEqual({
+			status: 409,
+			body: { errors: { bodyVersion: { code: "body_conflict" } } },
+		});
+		expect(won?.body.issue.body).toBe(
+			results[0]?.status === 200 ? "Alpha" : "Beta",
+		);
+		expect((await call("GET", detailUrl)).body.issue).toMatchObject({
+			body: won?.body.issue.body,
+			bodyVersion: won?.body.issue.bodyVersion,
+		});
+	});
+
 	it("requires the read baseline for body updates without changing non-body PATCH rules", async () => {
 		await addUser(ada);
 		const call = app(ada);
