@@ -14,7 +14,7 @@ import {
 } from "#/components/ui/card";
 import { Empty, EmptyHeader, EmptyTitle } from "#/components/ui/empty";
 import { Item, ItemContent, ItemGroup } from "#/components/ui/item";
-import type { AgentRunStatus } from "#/lib/agents";
+import type { AgentStatus } from "#/lib/agents";
 import { memberLabel } from "#/lib/issues";
 import { roleLabels } from "#/lib/labels";
 import type { WorkspaceMember } from "#/lib/threads";
@@ -33,7 +33,7 @@ export function WorkspaceOverview({
 	workspace: { id: string; brief: string };
 	work: WorkSectionPage[];
 	members: WorkspaceMember[];
-	agentStatuses: Record<string, AgentRunStatus>;
+	agentStatuses: Record<string, AgentStatus>;
 }) {
 	const userMembers = members.filter((member) => member.actorKind === "user");
 	const agentMembers = members.filter((member) => member.actorKind === "agent");

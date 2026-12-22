@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type AgentRun, agentRunHash } from "./agents";
+import { type AgentRun, agentRunHash, agentStatus } from "./agents";
 
 const run = (overrides: Partial<AgentRun> = {}): AgentRun => ({
 	id: "conv-1",
@@ -21,6 +21,27 @@ const run = (overrides: Partial<AgentRun> = {}): AgentRun => ({
 	updatedAt: new Date("2026-01-01T00:00:00.000Z"),
 	canStop: true,
 	...overrides,
+});
+
+describe("agentStatus", () => {
+	it("summarizes an execution as running, waiting, failed or idle", () => {
+		expect(agentStatus({ status: "running", awaitingReply: false })).toBe(
+			"running",
+		);
+		expect(agentStatus({ status: "running", awaitingReply: true })).toBe(
+			"running",
+		);
+		expect(agentStatus({ status: "idle", awaitingReply: true })).toBe(
+			"waiting",
+		);
+		expect(agentStatus({ status: "idle", awaitingReply: false })).toBe("idle");
+		expect(agentStatus({ status: "failed", awaitingReply: false })).toBe(
+			"failed",
+		);
+		expect(agentStatus({ status: "failed", awaitingReply: true })).toBe(
+			"failed",
+		);
+	});
 });
 
 describe("agentRunHash", () => {

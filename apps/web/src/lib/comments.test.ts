@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	type Comment,
 	commentActivity,
-	commentStatus,
 	groupComments,
 	hasStoppableExecutions,
 	mentionTargets,
@@ -55,20 +54,6 @@ describe("replyTarget", () => {
 	it("answers a reply on its parent, keeping one level", () => {
 		expect(replyTarget(comment(1))).toBe(1);
 		expect(replyTarget(comment(2, 1))).toBe(1);
-	});
-});
-
-describe("commentStatus", () => {
-	it("reports the Agent working, waiting, or idle", () => {
-		expect(commentStatus({ status: "running", awaitingReply: false })).toBe(
-			"working",
-		);
-		expect(commentStatus({ status: "idle", awaitingReply: true })).toBe(
-			"waiting",
-		);
-		expect(commentStatus({ status: "idle", awaitingReply: false })).toBe(
-			"idle",
-		);
 	});
 });
 

@@ -103,26 +103,6 @@ export function shouldStopOnTakeOver(
 	);
 }
 
-/** How one Agent execution on an Issue currently stands. */
-export type IssueAgentStatus = "idle" | "running" | "waiting" | "failed";
-
-export function issueAgentStatus(page: {
-	status: string;
-	awaitingReply: boolean;
-}): IssueAgentStatus {
-	if (page.status === "failed") return "failed";
-	if (page.status === "running") return "running";
-	if (page.awaitingReply) return "waiting";
-	return "idle";
-}
-
-export const agentStatusLabels: Record<IssueAgentStatus, () => string> = {
-	idle: m.issue_agent_status_idle,
-	running: m.issue_agent_status_running,
-	waiting: m.issue_agent_status_waiting,
-	failed: m.issue_agent_status_failed,
-};
-
 const texts: Record<string, () => string> = {
 	required: m.issue_error_required,
 	too_long: m.issue_error_too_long,

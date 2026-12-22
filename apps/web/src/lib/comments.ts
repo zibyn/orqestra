@@ -30,9 +30,6 @@ export type Comment = CommentPage["comments"][number];
 /** A top-level comment and the replies shown under it, oldest first. */
 export type CommentThread = { comment: Comment; replies: Comment[] };
 
-/** What the Agent is doing, as the feed's status line says it. */
-export type CommentStatus = "working" | "waiting" | "idle";
-
 /**
  * The comments grouped for display: top-level comments stay in the api's newest-first order, each followed by its
  * replies oldest-first. A reply whose parent is on another page shows as top-level, since it has nowhere to nest.
@@ -59,15 +56,6 @@ export function groupComments(comments: Comment[]): CommentThread[] {
 /** The top-level comment a reply to `comment` answers: one reply level only, so a reply's target is its parent. */
 export const replyTarget = (comment: Comment) =>
 	comment.replyToId ?? comment.id;
-
-/** One execution's state, for a status line. */
-export function commentStatus(
-	page: Pick<IssueExecutionSummary, "status" | "awaitingReply">,
-): CommentStatus {
-	if (page.status === "running") return "working";
-	if (page.awaitingReply) return "waiting";
-	return "idle";
-}
 
 /** Whether an Issue has any execution running, waiting or failed that Stop all should stop. */
 export function hasStoppableExecutions(

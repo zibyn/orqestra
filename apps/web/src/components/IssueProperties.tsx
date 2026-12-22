@@ -32,9 +32,9 @@ import { Separator } from "#/components/ui/separator";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import type { IssueStatus } from "@orqestra/conversations/shared";
 import type { IssueDraft } from "#/lib/issue-editor";
+import { agentStatus } from "#/lib/agents";
 import {
 	type IssueDetail,
-	issueAgentStatus,
 	issueStatuses,
 	memberLabel,
 	statusLabels,
@@ -131,7 +131,7 @@ export function IssueProperties({
 			name,
 			sponsor: sponsorMember?.name ?? sponsorMember?.email ?? null,
 			stopped: execution.stopped === true,
-			status: issueAgentStatus(execution),
+			status: agentStatus(execution),
 			failure:
 				execution.status === "failed" && execution.failure
 					? execution.failure === "spending_limit"

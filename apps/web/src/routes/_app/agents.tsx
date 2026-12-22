@@ -39,12 +39,12 @@ import { useTimeZone } from "#/hooks/use-time-zone";
 import {
 	type AgentMember,
 	type AgentRun,
-	type AgentRunStatus,
+	type AgentStatus,
 	agentRunHash,
-	agentRunStatuses,
-	agentRunStatusLabels,
+	agentStatuses,
+	agentStatusLabels,
 	agentRunTitle,
-	isAgentRunStatus,
+	isAgentStatus,
 } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import { roleLabels } from "#/lib/labels";
@@ -66,7 +66,7 @@ type AgentsSearch = {
 	tab?: AgentsTab;
 	workspaceId?: string;
 	agentId?: string;
-	status?: AgentRunStatus;
+	status?: AgentStatus;
 };
 
 type AgentsData = {
@@ -97,7 +97,7 @@ export const Route = createFileRoute("/_app/agents")({
 			typeof search.agentId === "string" && search.agentId
 				? search.agentId
 				: undefined,
-		status: isAgentRunStatus(search.status) ? search.status : undefined,
+		status: isAgentStatus(search.status) ? search.status : undefined,
 	}),
 	loaderDeps: ({ search: { tab, workspaceId, agentId, status } }) => ({
 		tab: tab ?? "team",
@@ -395,9 +395,9 @@ function AgentsPage() {
 						<Select
 							items={[
 								{ value: all, label: m.agents_filter_all_statuses() },
-								...agentRunStatuses.map((status) => ({
+								...agentStatuses.map((status) => ({
 									value: status,
-									label: agentRunStatusLabels[status](),
+									label: agentStatusLabels[status](),
 								})),
 							]}
 							value={search.status ?? all}
@@ -407,7 +407,7 @@ function AgentsPage() {
 									status:
 										value === all
 											? undefined
-											: isAgentRunStatus(value)
+											: isAgentStatus(value)
 												? value
 												: undefined,
 								})
@@ -424,9 +424,9 @@ function AgentsPage() {
 									<SelectItem value={all}>
 										{m.agents_filter_all_statuses()}
 									</SelectItem>
-									{agentRunStatuses.map((status) => (
+									{agentStatuses.map((status) => (
 										<SelectItem key={status} value={status}>
-											{agentRunStatusLabels[status]()}
+											{agentStatusLabels[status]()}
 										</SelectItem>
 									))}
 								</SelectGroup>

@@ -58,13 +58,13 @@ import {
 	TraceTitle,
 } from "#/components/ui/trace";
 import { useTimeZone } from "#/hooks/use-time-zone";
+import { agentStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
 	type CommentPage,
 	commentActivity,
 	commentAuthor,
-	commentStatus,
 	groupComments,
 	hasStoppableExecutions,
 	type IssueDeliverable,
@@ -658,7 +658,7 @@ export function IssueTimeline({
 			</MessageGroup>
 			{page.executions.map((execution) => {
 				const name = execution.name;
-				const status = commentStatus(execution);
+				const status = agentStatus(execution);
 				const stopButton =
 					canWrite && !execution.stopped ? (
 						<Button
@@ -705,7 +705,7 @@ export function IssueTimeline({
 							{m.comment_executions_stopped({ name })}
 						</p>
 					);
-				if (execution.status === "failed")
+				if (status === "failed")
 					return (
 						<p {...anchor} className={`${anchor.className} text-destructive`}>
 							<BotIcon className="size-4" />
@@ -714,7 +714,7 @@ export function IssueTimeline({
 							{stopButton}
 						</p>
 					);
-				if (status === "working")
+				if (status === "running")
 					return (
 						<p
 							{...anchor}

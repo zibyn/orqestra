@@ -1,5 +1,5 @@
 import type { api } from "#/lib/api";
-import { agentStatusLabels, issueHash } from "#/lib/issues";
+import { issueHash } from "#/lib/issues";
 import { m } from "#/paraglide/messages";
 
 type AgentRunsResponse = NonNullable<
@@ -13,24 +13,38 @@ type AgentMembersResponse = NonNullable<
 	>["data"]
 >;
 
-/** How a Workspace Agent session stands, as `GET /api/agents/runs` derives it from the Conversation. */
-export type AgentRunStatus = "running" | "waiting" | "failed" | "idle";
+/** How an Agent session or execution stands. */
+export type AgentStatus = "running" | "waiting" | "failed" | "idle";
 
-export const agentRunStatuses: AgentRunStatus[] = [
+export const agentStatuses: AgentStatus[] = [
 	"running",
 	"waiting",
 	"failed",
 	"idle",
 ];
 
-export const isAgentRunStatus = (value: unknown): value is AgentRunStatus =>
-	typeof value === "string" && (agentRunStatuses as string[]).includes(value);
+export const isAgentStatus = (value: unknown): value is AgentStatus =>
+	typeof value === "string" && (agentStatuses as string[]).includes(value);
 
-/** The same status words the Issue Properties rail uses, so every Agent state reads alike. */
-export const agentRunStatusLabels: Record<AgentRunStatus, () => string> =
-	agentStatusLabels;
+/** One execution's state, for the status badge and the comment feed's status line. */
+export function agentStatus(execution: {
+	status: string;
+	awaitingReply: boolean;
+}): AgentStatus {
+	if (execution.status === "failed") return "failed";
+	if (execution.status === "running") return "running";
+	if (execution.awaitingReply) return "waiting";
+	return "idle";
+}
 
-export const agentStatusDotClasses: Record<AgentRunStatus, string> = {
+export const agentStatusLabels: Record<AgentStatus, () => string> = {
+	idle: m.issue_agent_status_idle,
+	running: m.issue_agent_status_running,
+	waiting: m.issue_agent_status_waiting,
+	failed: m.issue_agent_status_failed,
+};
+
+export const agentStatusDotClasses: Record<AgentStatus, string> = {
 	running: "bg-signal",
 	waiting: "bg-warning",
 	failed: "bg-destructive",
