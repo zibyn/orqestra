@@ -73,8 +73,10 @@ export type {
 } from "./issues.ts";
 export {
 	addParticipant,
+	addParticipantIn,
 	changeStatus,
 	createIssue,
+	createIssueIn,
 	deleteIssue,
 	getIssue,
 	listIssues,

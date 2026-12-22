@@ -29,6 +29,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
+import { recordAssignedAttentionIn } from "./attention.ts";
 import { requireMember, requireWriter, WorkspaceError } from "./index.ts";
 import { recordIssueEvent, type Tx } from "./issue-refs.ts";
 import { askedQuestion } from "./shared.ts";
@@ -357,6 +358,12 @@ export async function addParticipantIn(
 		"issue_participant_added",
 		issueId,
 		{ actorKind: participant.actorKind, actorId: participant.actorId },
+	);
+	await recordAssignedAttentionIn(
+		tx,
+		participant,
+		{ workspaceId, issueId },
+		{ actorKind, actorId },
 	);
 	return created;
 }

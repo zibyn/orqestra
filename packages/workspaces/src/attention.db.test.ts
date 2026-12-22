@@ -837,7 +837,6 @@ describe.skipIf(!url)("Workspace Work aggregation (Postgres)", () => {
 			});
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Mixed work",
-			participantIds: [{ actorKind: "user", actorId: "ada" }],
 		});
 		const comments = await newConversation("owner", workspaceId, null, {
 			issueId: issue.id,
@@ -1166,10 +1165,12 @@ describe.skipIf(!url)("Workspace Work aggregation (Postgres)", () => {
 			),
 		).toEqual(expect.arrayContaining([deliverable.id, reviewed.id]));
 		expect(
-			(await listWork("ada", { workspaceId: otherWorkspace })).items.map(
-				(item) => item.issueId,
+			new Set(
+				(await listWork("ada", { workspaceId: otherWorkspace })).items.map(
+					(item) => item.issueId,
+				),
 			),
-		).toEqual([otherIssue.id]);
+		).toEqual(new Set([otherIssue.id]));
 		expect(
 			(await listWork("ada", { kind: "review" })).items.map((item) => item.id),
 		).toEqual([deliverable.id]);
@@ -1217,7 +1218,6 @@ describe.skipIf(!url)("Workspace Work aggregation (Postgres)", () => {
 		});
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Many",
-			participantIds: [{ actorKind: "user", actorId: "ada" }],
 		});
 		const ids: string[] = [];
 		for (let index = 0; index < 5; index++) {

@@ -1,4 +1,11 @@
-import { ConversationError, type Conversations } from "@orqestra/conversations";
+import {
+	ConversationError,
+	type Conversations,
+	handoffInputSchema,
+	handoffIssueInput,
+	handoffLinkInput,
+	handoffParticipant,
+} from "@orqestra/conversations";
 import {
 	addLink,
 	addParticipant,
@@ -8,7 +15,6 @@ import {
 	ISSUE_STATUSES,
 	listIssues,
 	listLinks,
-	recordAssignedAttention,
 	removeLink,
 	removeParticipant,
 	requireIssueDeletion,
@@ -37,10 +43,7 @@ const issueStatus = z.string().transform((value) => {
 	return parsed.data;
 });
 const limit = z.coerce.number().int().positive().max(100).optional();
-const participant = z.object({
-	actorKind: actor,
-	actorId: z.string().min(1),
-});
+const participant = handoffParticipant;
 
 const issueQuery = z.object({
 	status: issueStatus.optional(),
@@ -51,64 +54,22 @@ const issueQuery = z.object({
 	limit,
 });
 
-const issueInput = z.object({
+const issueInput = handoffIssueInput.extend({
 	// allocated by the server; refused if supplied
 	number: z.never().optional(),
-	title: z.string().trim().min(1).max(200),
-	body: z.string().max(20_000).optional(),
-	status: issueStatus.optional(),
-	participantIds: z.array(participant).max(100).optional(),
 });
 
-const issuePatch = z.object({
-	// immutable; refused if supplied
-	number: z.never().optional(),
-	title: z.string().trim().min(1).max(200).optional(),
-	body: z.string().max(20_000).optional(),
-	status: issueStatus.optional(),
-});
+const issuePatch = handoffIssueInput
+	.pick({ title: true, body: true, status: true })
+	.partial()
+	.extend({
+		// immutable; refused if supplied
+		number: z.never().optional(),
+	});
 
-const linkInput = z.object({
-	url: z.string().trim().min(1),
-	title: z.string().max(200).optional(),
-});
+const linkInput = handoffLinkInput;
 
-const handoffBody = z.object({
-	submissionId: z.string().trim().min(1).max(200),
-	issueId: z.uuid().optional(),
-	issue: z
-		.object({
-			title: z.string().trim().min(1).max(200),
-			body: z.string().max(20_000).optional(),
-			status: issueStatus.optional(),
-			participantIds: z.array(participant).max(100).optional(),
-		})
-		.optional(),
-	instruction: z.string().trim().min(1).max(20_000),
-	agentIds: z.array(z.string().min(1)).min(1).max(16),
-	mentions: z.array(participant).max(100).optional(),
-	fileIds: z.array(z.uuid()).max(20).optional(),
-	snippets: z
-		.array(
-			z.object({
-				conversationId: z.uuid(),
-				messageId: z.number().int().positive(),
-				text: z.string().min(1).max(20_000),
-			}),
-		)
-		.max(20)
-		.optional(),
-	sandboxPaths: z.array(z.string().min(1)).max(20).optional(),
-	links: z
-		.array(
-			z.object({
-				url: z.string().trim().min(1),
-				title: z.string().max(200).optional(),
-			}),
-		)
-		.max(20)
-		.optional(),
-});
+const handoffBody = handoffInputSchema;
 
 /**
  * The Issue detail after Conversations settles lapsed execution authority through its own revocation path:
@@ -165,18 +126,6 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			"/workspaces/:id/issues",
 			async ({ user, params, body }) => {
 				const issue = await createIssue("user", user.id, params.id, body);
-				for (const participant of body.participantIds ?? [])
-					if (
-						!(
-							participant.actorKind === "user" &&
-							participant.actorId === user.id
-						)
-					)
-						await recordAssignedAttention(
-							participant,
-							{ workspaceId: params.id, issueId: issue.id },
-							{ actorKind: "user", actorId: user.id },
-						);
 				return getIssue("user", user.id, params.id, issue.id);
 			},
 			{ params: idParams, body: issueInput },
@@ -209,20 +158,13 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		.post(
 			"/workspaces/:id/issues/:issueId/participants",
 			async ({ user, params, body }) => {
-				const participant = await addParticipant(
+				return addParticipant(
 					"user",
 					user.id,
 					params.id,
 					params.issueId,
 					body,
 				);
-				if (body.actorKind === "user")
-					await recordAssignedAttention(
-						body,
-						{ workspaceId: params.id, issueId: params.issueId },
-						{ actorKind: "user", actorId: user.id },
-					);
-				return participant;
 			},
 			{ params: issueParams, body: participant },
 		)

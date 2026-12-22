@@ -15,17 +15,14 @@ import {
 	type InputOrigin,
 	type IntegrationKind,
 	ISSUE_STATUSES,
-	type IssueStatus,
 	inbox,
 	integrationSession,
 	issue,
 	issueAgentMessage,
 	issueDeliverable,
 	issueHandoff,
-	issueParticipant,
 	issueQuestion,
 	libraryFile,
-	limits,
 	link,
 	message,
 	messageMention,
@@ -63,11 +60,12 @@ import {
 } from "@orqestra/skills/shared";
 import { mcpServerOf, mcpToolRef, type ToolRef } from "@orqestra/tools/shared";
 import {
+	addParticipantIn,
+	createIssueIn,
 	finishPurge,
 	getWorkspace,
 	getWorkspaceAgentConfig,
 	readableWorkspace,
-	recordAssignedAttention,
 	lockIssue,
 	recordMentionAttention,
 	recordReplyAttention,
@@ -109,6 +107,7 @@ import {
 	runningCalls,
 } from "./background-calls.ts";
 import { ConversationError } from "./errors.ts";
+import type { HandoffInput } from "./handoff-input.ts";
 import {
 	deleteLibraryFile as deleteLibraryFileOf,
 	listFiles as listFilesOf,
@@ -192,6 +191,13 @@ export {
 	type Recall,
 	type Recalled,
 } from "./recall.ts";
+export {
+	type HandoffInput,
+	handoffInputSchema,
+	handoffIssueInput,
+	handoffLinkInput,
+	handoffParticipant,
+} from "./handoff-input.ts";
 export type {
 	ReferenceChip,
 	ReferenceInput,
@@ -499,34 +505,6 @@ const agentDeliveryLimitError = () =>
 		"message",
 		"agent_delivery_limit",
 	);
-
-/** What one handoff submission asks for. */
-export type HandoffInput = {
-	/** Stable id of the submission; retrying it replays the first result. */
-	submissionId: string;
-	/** An existing Issue, or a new one created in the same transaction. */
-	issueId?: string;
-	issue?: {
-		title: string;
-		body?: string;
-		status?: IssueStatus;
-		participantIds?: { actorKind: WorkspaceMemberKind; actorId: string }[];
-	};
-	/** The human-visible instruction and next step. */
-	instruction: string;
-	/** Explicit Agent recipients; each receives the instruction once. */
-	agentIds: string[];
-	/** Effective mentions recorded on the instruction; they do not add recipients. */
-	mentions?: { actorKind: WorkspaceMemberKind; actorId: string }[];
-	/** Selected Library files: this Workspace's stay in place, personal ones are copied in. */
-	fileIds?: string[];
-	/** Selected snippets from personal conversations, copied into the instruction. */
-	snippets?: { conversationId: string; messageId: number; text: string }[];
-	/** Selected files in this Workspace's Sandbox, restricted under /workspace. */
-	sandboxPaths?: string[];
-	/** External URLs attached as Links; they grant no access. */
-	links?: { url: string; title?: string }[];
-};
 
 /** The stable result of one handoff submission. */
 export type HandoffResult = (typeof issueHandoff.$inferSelect)["result"];
@@ -2352,15 +2330,6 @@ export function createConversations({
 					input.sandboxPaths,
 				)
 			: [];
-		const recordNewIssueAttention = async (issueId: string) => {
-			if (input.issueId) return;
-			for (const participant of issueParticipants)
-				await recordAssignedAttention(
-					participant,
-					{ workspaceId, issueId },
-					{ actorKind, actorId },
-				);
-		};
 		const lockKey = `${workspaceId}:${actorKind}:${actorId}:${submissionId}`;
 		const copiedKeys: string[] = [];
 		let committed = false;
@@ -2405,90 +2374,27 @@ export function createConversations({
 					if (found.status !== "open") throw issueClosedError();
 					issueRecord = found;
 				} else {
-					const newTitle = (input.issue?.title ?? "").trim();
-					const newBody = input.issue?.body ?? "";
 					const newStatus = input.issue?.status ?? "open";
 					if (newStatus !== "open") throw issueClosedError();
-					const [stored] = await tx
-						.select({ max: limits.maxIssuesPerWorkspace })
-						.from(limits);
-					const [{ count }] = await tx
-						.select({ count: sql<number>`count(*)::int` })
-						.from(issue)
-						.where(eq(issue.workspaceId, workspaceId));
-					if (count >= (stored?.max ?? 500))
-						throw new WorkspaceError(
-							"This Workspace has reached its Issue limit",
-							"workspace",
-							"limit",
-						);
-					const [counter] = await tx
-						.update(workspace)
-						.set({
-							issueCounter: sql`${workspace.issueCounter} + 1`,
-							updatedAt: workspace.updatedAt,
-						})
-						.where(eq(workspace.id, workspaceId))
-						.returning({ number: workspace.issueCounter });
-					const [created] = await tx
-						.insert(issue)
-						.values({
-							workspaceId,
-							number: counter.number,
-							title: newTitle,
-							body: newBody,
-							status: newStatus,
-							createdByKind: actorKind,
-							createdById: actorId,
-						})
-						.returning();
-					await tx.insert(workspaceEvent).values({
-						workspaceId,
+					issueRecord = await createIssueIn(
+						tx,
 						actorKind,
 						actorId,
-						kind: "issue_created",
-						subjectKind: "issue",
-						subjectId: created.id,
-						payload: { title: newTitle, status: newStatus },
-						createdAt: sql`clock_timestamp()`,
-					});
-					issueRecord = created;
+						workspaceId,
+						{
+							title: input.issue?.title ?? "",
+							body: input.issue?.body,
+							status: input.issue?.status,
+							participantIds: issueParticipants,
+						},
+					);
 				}
 				const issueId = issueRecord.id;
-				const addParticipant = async (participant: {
-					actorKind: WorkspaceMemberKind;
-					actorId: string;
-				}) => {
-					const inserted = await tx
-						.insert(issueParticipant)
-						.values({
-							issueId,
-							actorKind: participant.actorKind,
-							actorId: participant.actorId,
-							addedByKind: actorKind,
-							addedById: actorId,
-						})
-						.onConflictDoNothing()
-						.returning({ actorId: issueParticipant.actorId });
-					if (inserted.length)
-						await tx.insert(workspaceEvent).values({
-							workspaceId,
-							actorKind,
-							actorId,
-							kind: "issue_participant_added",
-							subjectKind: "issue",
-							subjectId: issueId,
-							payload: participant,
-							createdAt: sql`clock_timestamp()`,
-						});
-				};
-				if (!input.issueId) {
-					await addParticipant({ actorKind, actorId });
-					for (const participant of issueParticipants)
-						await addParticipant(participant);
-				}
 				for (const agentId of agentIds)
-					await addParticipant({ actorKind: "agent", actorId: agentId });
+					await addParticipantIn(tx, actorKind, actorId, workspaceId, issueId, {
+						actorKind: "agent",
+						actorId: agentId,
+					});
 
 				const sharedId = await ensureSharedCommentsIn(
 					tx,
@@ -2839,7 +2745,6 @@ export function createConversations({
 						attachmentNames,
 						{ sandboxProvider: cfg.sandboxProvider, parse: false },
 					);
-				await recordNewIssueAttention(prior.issueId);
 				await saved(prior.commentConversationId);
 				for (const execution of prior.executions)
 					await ensureRun(execution.conversationId);
@@ -2854,7 +2759,6 @@ export function createConversations({
 					result.fresh.attachmentNames,
 					{ sandboxProvider: cfg.sandboxProvider, parse: false },
 				);
-			await recordNewIssueAttention(result.fresh.result.issueId);
 			for (const mention of mentions)
 				if (mention.actorKind === "user")
 					await recordMentionAttention(
