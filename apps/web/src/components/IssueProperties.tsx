@@ -1,5 +1,7 @@
 import type { IssueStatus } from "@orqestra/conversations/shared";
+import { useRouter } from "@tanstack/react-router";
 import { BotIcon, PlusIcon, XIcon } from "lucide-react";
+import { useRef, useState } from "react";
 import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { Links } from "#/components/Links";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -30,11 +32,14 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { Separator } from "#/components/ui/separator";
+import { Spinner } from "#/components/ui/spinner";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import { agentStatus } from "#/lib/agents";
+import { api, ok } from "#/lib/api";
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
+	issueErrorText,
 	issueStatuses,
 	statusLabels,
 	type WorkspaceMember,
@@ -102,9 +107,14 @@ export function IssueProperties({
 	onRemoveParticipant: (person: Person) => void;
 	onHandOff: () => void;
 }) {
+	const router = useRouter();
 	const locale = getLocale();
 	const timeZone = useTimeZone();
 	const issue = detail.issue;
+	const [inviting, setInviting] = useState<string | null>(null);
+	const [inviteMessage, setInviteMessage] = useState("");
+	const [inviteError, setInviteError] = useState("");
+	const inviteSubmission = useRef<{ agentId: string; id: string } | null>(null);
 	const persons = people(detail, members);
 	const personKeys = new Set(persons.map((person) => person.key));
 	const addable = members.filter(
@@ -138,6 +148,37 @@ export function IssueProperties({
 		};
 	});
 	const createdBy = memberName(members, issue.createdByKind, issue.createdById);
+	async function inviteAgent(member: WorkspaceMember) {
+		if (inviting !== null) return;
+		const submissionId =
+			inviteSubmission.current?.agentId === member.actorId
+				? inviteSubmission.current.id
+				: crypto.randomUUID();
+		inviteSubmission.current = { agentId: member.actorId, id: submissionId };
+		setInviting(member.actorId);
+		setInviteMessage("");
+		setInviteError("");
+		try {
+			const receipt = await ok(
+				api()
+					.api.workspaces({ id: issue.workspaceId })
+					.issues({ issueId: issue.id })
+					.invitations.post({ submissionId, agentId: member.actorId }),
+			);
+			inviteSubmission.current = null;
+			const name = memberName(members, "agent", member.actorId);
+			setInviteMessage(
+				receipt.started
+					? m.issue_invite_started({ name })
+					: m.issue_invite_existing({ name }),
+			);
+			await router.invalidate();
+		} catch (e) {
+			setInviteError(issueErrorText(e));
+		} finally {
+			setInviting(null);
+		}
+	}
 	return (
 		<aside
 			aria-labelledby="issue-properties-heading"
@@ -360,6 +401,70 @@ export function IssueProperties({
 						))}
 					</ul>
 				)}
+				{canWrite &&
+					detail.issue.status === "open" &&
+					agentMembers.length > 0 && (
+						<div className="flex flex-col gap-1.5">
+							<DropdownMenu>
+								<DropdownMenuTrigger
+									render={
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											className="w-fit"
+											disabled={inviting !== null}
+										/>
+									}
+								>
+									{inviting !== null ? (
+										<Spinner data-icon="inline-start" />
+									) : (
+										<BotIcon data-icon="inline-start" />
+									)}
+									{m.issue_invite_action()}
+								</DropdownMenuTrigger>
+								<DropdownMenuContent align="start">
+									<DropdownMenuGroup>
+										<DropdownMenuLabel>
+											{m.issue_invite_action()}
+										</DropdownMenuLabel>
+										{agentMembers.map((member) => (
+											<DropdownMenuItem
+												key={member.actorId}
+												disabled={inviting !== null}
+												onClick={() => void inviteAgent(member)}
+											>
+												<BotIcon />
+												{memberName(members, "agent", member.actorId)}
+												{member.sponsorUserId && (
+													<span className="text-xs text-muted-foreground">
+														{" "}
+														·{" "}
+														{memberName(members, "user", member.sponsorUserId)}
+													</span>
+												)}
+											</DropdownMenuItem>
+										))}
+									</DropdownMenuGroup>
+								</DropdownMenuContent>
+							</DropdownMenu>
+							{inviteMessage && (
+								<p
+									role="status"
+									aria-live="polite"
+									className="text-xs text-muted-foreground"
+								>
+									{inviteMessage}
+								</p>
+							)}
+							{inviteError && (
+								<Alert variant="destructive">
+									<AlertDescription>{inviteError}</AlertDescription>
+								</Alert>
+							)}
+						</div>
+					)}
 			</FieldSet>
 			<Links
 				workspaceId={issue.workspaceId}

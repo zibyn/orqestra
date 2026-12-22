@@ -275,6 +275,54 @@ export const issueHandoff = pgTable(
 	],
 );
 
+/** The stable receipt of one invitation submission. */
+export type IssueInvitationReceipt = {
+	issueId: string;
+	agentId: string;
+	conversationId: string;
+	/** Whether this submission created the Agent's execution on the Issue. */
+	started: boolean;
+};
+
+// One explicit human invitation of an Agent Member to an existing Issue, kept so retrying the same submission changes nothing
+export const issueInvitation = pgTable(
+	"issue_invitation",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		// the client's stable id for one submission, unique per Workspace and submitter
+		submissionId: text("submission_id").notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+		agentId: text("agent_id").notNull(),
+		conversationId: uuid("conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		result: jsonb("result").$type<IssueInvitationReceipt>().notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_invitation_submission_unique").on(
+			table.workspaceId,
+			table.actorKind,
+			table.actorId,
+			table.submissionId,
+		),
+		check(
+			"issue_invitation_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		index("issue_invitation_issue_idx").on(table.issueId, table.createdAt),
+	],
+);
+
 // Who takes part in an Issue's contract, apart from the authors of its comment Conversation
 export const issueParticipant = pgTable(
 	"issue_participant",

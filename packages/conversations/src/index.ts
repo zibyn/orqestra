@@ -15,12 +15,14 @@ import {
 	type InputOrigin,
 	type IntegrationKind,
 	ISSUE_STATUSES,
+	type IssueInvitationReceipt,
 	inbox,
 	integrationSession,
 	issue,
 	issueAgentMessage,
 	issueDeliverable,
 	issueHandoff,
+	issueInvitation,
 	issueQuestion,
 	libraryFile,
 	link,
@@ -183,6 +185,7 @@ import {
 	uploadPath,
 } from "./uploads.ts";
 
+export type { IssueInvitationReceipt } from "@orqestra/db/schema";
 export type {
 	AgentRun,
 	AgentRunPage,
@@ -1927,6 +1930,200 @@ export function createConversations({
 		});
 	}
 
+	/** A person's explicit invitation of one Agent Member to an existing Issue: starts its execution once, with no public instruction comment. */
+	async function inviteIssueAgent(
+		userId: string,
+		workspaceId: string,
+		issueId: string,
+		input: { submissionId: string; agentId: string },
+	): Promise<IssueInvitationReceipt> {
+		await requireWriter("user", userId, workspaceId);
+		const submissionId = input.submissionId?.trim() ?? "";
+		if (!submissionId)
+			throw new ConversationError(
+				"A submission id is required",
+				"submissionId",
+				"required",
+			);
+		if (submissionId.length > 200)
+			throw new ConversationError(
+				"The submission id is too long",
+				"submissionId",
+				"too_long",
+			);
+		const agentId = input.agentId?.trim() ?? "";
+		if (!agentId)
+			throw new ConversationError(
+				"An Agent is required",
+				"agentId",
+				"required",
+			);
+		const cfg = await config();
+		const state = await executionState(
+			db,
+			{
+				id: "",
+				purpose: "issue_execution",
+				workspaceId,
+				issueId: null,
+				agentId,
+				parentId: null,
+				rootId: "",
+				revokedAt: null,
+				stoppedAt: null,
+				humanEnabled: true,
+				handoffId: null,
+			},
+			cfg,
+		);
+		if (!state.agentMember)
+			throw new ConversationError(
+				"This Agent is not a Member of the Workspace",
+				"agentId",
+				"agent_not_pickable",
+			);
+		if (!state.turn)
+			throw new ConversationError(
+				"This Agent is offline",
+				"agentId",
+				"agent_offline",
+			);
+		if (!state.pickable)
+			throw new ConversationError(
+				"This Agent cannot be picked",
+				"agentId",
+				"agent_not_pickable",
+			);
+		if (!state.sponsorValid || !state.sponsorUserId)
+			throw new ConversationError(
+				"This Agent has no valid Sponsor",
+				"agentId",
+				"agent_offline",
+			);
+		if ((await spendingLimitStatus(state.sponsorUserId))?.reached)
+			throw new ConversationError(
+				SPENDING_LIMIT_USED_UP,
+				"agentId",
+				"spending_limit_reached",
+			);
+		const sponsorUserId = state.sponsorUserId;
+		const turn = state.turn;
+		const lockKey = `invitation:${workspaceId}:user:${userId}:${submissionId}`;
+		const result = await db.transaction(async (tx) => {
+			await tx.execute(
+				sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+			);
+			await lockIssue(tx, issueId);
+			const [prior] = await tx
+				.select({ result: issueInvitation.result })
+				.from(issueInvitation)
+				.where(
+					and(
+						eq(issueInvitation.workspaceId, workspaceId),
+						eq(issueInvitation.actorKind, "user"),
+						eq(issueInvitation.actorId, userId),
+						eq(issueInvitation.submissionId, submissionId),
+					),
+				);
+			if (prior) return { replay: prior.result };
+			const issueRecord = await requireOpenIssue(tx, workspaceId, issueId);
+			await addParticipantIn(tx, "user", userId, workspaceId, issueId, {
+				actorKind: "agent",
+				actorId: agentId,
+			});
+			await ensureSharedCommentsIn(tx, userId, userId, workspaceId, issueId);
+			const [existingRoot] = await tx
+				.select(executionColumns)
+				.from(conversation)
+				.where(
+					and(
+						eq(conversation.workspaceId, workspaceId),
+						eq(conversation.issueId, issueId),
+						eq(conversation.purpose, "issue_execution"),
+						eq(conversation.agentId, agentId),
+						isNull(conversation.parentId),
+						isNull(conversation.revokedAt),
+					),
+				)
+				.for("update");
+			let conversationId: string;
+			let started = false;
+			if (existingRoot) {
+				const existingState = await executionState(tx, existingRoot, cfg);
+				if (!existingState.allowed)
+					throw new ConversationError(
+						"This Agent can no longer work on this Issue",
+						"agentId",
+						"agent_offline",
+					);
+				conversationId = existingRoot.id;
+			} else {
+				const [inserted] = await tx
+					.insert(conversation)
+					.values({
+						userId: sponsorUserId,
+						actorId: userId,
+						workspaceId,
+						issueId,
+						agentId,
+						purpose: "issue_execution",
+					})
+					.returning({ id: conversation.id });
+				conversationId = inserted.id;
+				await tx
+					.update(conversation)
+					.set({
+						actorId: userId,
+						userId: sponsorUserId,
+						subagentsSinceUser: 0,
+						timerRingsSinceUser: 0,
+						awaitingReply: false,
+						unattended: false,
+						humanEnabled: true,
+						stoppedAt: null,
+					})
+					.where(eq(conversation.id, conversationId));
+				await tx.insert(inbox).values({
+					conversationId,
+					message: {
+						role: "user",
+						content:
+							"A person invited you to participate in this Issue. Read the current Issue and its shared discussion, then contribute what is useful; no next step was given.",
+						timestamp: Date.now(),
+					},
+					model: modelRef(turn.model),
+					thinkingLevel: turn.thinking,
+					wake: true,
+				});
+				started = true;
+			}
+			const receipt: IssueInvitationReceipt = {
+				issueId: issueRecord.id,
+				agentId,
+				conversationId,
+				started,
+			};
+			await tx.insert(issueInvitation).values({
+				workspaceId,
+				issueId,
+				submissionId,
+				actorKind: "user",
+				actorId: userId,
+				agentId,
+				conversationId,
+				result: receipt,
+			});
+			return { fresh: receipt };
+		});
+		if ("replay" in result && result.replay) {
+			if (result.replay.started) await ensureRun(result.replay.conversationId);
+			return result.replay;
+		}
+		const receipt = result.fresh;
+		if (receipt.started) await ensureRun(receipt.conversationId);
+		return receipt;
+	}
+
 	/**
 	 * Hands one human instruction to one or more explicit Agent recipients on an existing or new Issue: creates the
 	 * shared instruction once, gives each Agent its execution root and directed wake input, attaches only selected
@@ -3600,6 +3797,7 @@ export function createConversations({
 		sendIssueComment,
 		answerIssueQuestion,
 		reviewIssueDeliverable,
+		inviteIssueAgent,
 		handoff,
 		listIssueAgentRecipients,
 		sendIssueAgentMessage,

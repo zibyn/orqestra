@@ -2,7 +2,7 @@ import type { IssueStatus } from "@orqestra/conversations/shared";
 import { useForm, useSelector } from "@tanstack/react-form";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { BotIcon, PlusIcon, UsersIcon, XIcon } from "lucide-react";
+import { BotIcon, UsersIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { MarkdownEditor } from "#/components/MarkdownEditor";
@@ -283,16 +283,6 @@ export function IssueForm({
 	currentUserId: string;
 	onCreated: (issueId: string) => void;
 }) {
-	const {
-		agentIds: recipientIds,
-		instruction,
-		error: handoffError,
-		saving: handoffBusy,
-		resetSubmission,
-		toggleRecipient,
-		changeInstruction,
-		submitHandoff,
-	} = useHandoffForm();
 	const form = useForm({
 		defaultValues: {
 			title: "",
@@ -342,31 +332,12 @@ export function IssueForm({
 		(member) =>
 			!(member.actorKind === "user" && member.actorId === currentUserId),
 	);
-	const agentMembers = members.filter((member) => member.actorKind === "agent");
 
 	function submitOnModifierEnter(event: React.KeyboardEvent<HTMLFormElement>) {
 		if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
 			event.preventDefault();
 			event.currentTarget.requestSubmit();
 		}
-	}
-
-	async function handOff() {
-		const values = form.state.values;
-		await submitHandoff({
-			workspaceId,
-			draft: {
-				issueTitle: values.title,
-				issueBody: values.body,
-				issueStatus: values.status,
-				participantIds: values.participantKeys.map(parseParticipantKey),
-				instruction,
-				agentIds: recipientIds,
-			},
-			onDone: (created) => {
-				onCreated(created.issueId);
-			},
-		});
 	}
 
 	return (
@@ -397,10 +368,9 @@ export function IssueForm({
 									aria-invalid={isInvalid}
 									className="h-auto rounded-none border-0 bg-transparent px-0 py-0 text-xl font-semibold tracking-tight shadow-none focus-visible:border-transparent focus-visible:ring-0 aria-invalid:border-transparent aria-invalid:ring-0 md:text-xl"
 									onBlur={formField.handleBlur}
-									onChange={(event) => {
-										resetSubmission();
-										formField.handleChange(event.currentTarget.value);
-									}}
+									onChange={(event) =>
+										formField.handleChange(event.currentTarget.value)
+									}
 								/>
 								<FieldError errors={formField.state.meta.errors} />
 							</Field>
@@ -420,10 +390,7 @@ export function IssueForm({
 								placeholder={m.issue_body_placeholder()}
 								ariaLabel={m.issue_body()}
 								rows={4}
-								onChange={(value) => {
-									resetSubmission();
-									formField.handleChange(value);
-								}}
+								onChange={(value) => formField.handleChange(value)}
 							/>
 						</Field>
 					)}
@@ -445,10 +412,7 @@ export function IssueForm({
 									}))}
 									value={formField.state.value}
 									onValueChange={(value) => {
-										if (value) {
-											resetSubmission();
-											formField.handleChange(value as IssueStatus);
-										}
+										if (value) formField.handleChange(value as IssueStatus);
 									}}
 								>
 									<SelectTrigger
@@ -510,12 +474,11 @@ export function IssueForm({
 													size="icon-xs"
 													className="rounded-full text-muted-foreground hover:text-foreground"
 													aria-label={m.issue_participants_remove({ name })}
-													onClick={() => {
-														resetSubmission();
+													onClick={() =>
 														formField.handleChange(
 															participantKeys.filter((item) => item !== key),
-														);
-													}}
+														)
+													}
 												>
 													<XIcon />
 												</Button>
@@ -563,7 +526,6 @@ export function IssueForm({
 																checked={participantKeys.includes(key)}
 																closeOnClick={false}
 																onCheckedChange={(checked) => {
-																	resetSubmission();
 																	formField.handleChange(
 																		checked === true
 																			? [...participantKeys, key]
@@ -593,60 +555,18 @@ export function IssueForm({
 				</FieldSet>
 
 				<Separator />
-
-				<FieldGroup className="gap-2">
-					<HandoffRecipientField
-						agents={agentMembers}
-						members={members}
-						agentIds={recipientIds}
-						onToggle={toggleRecipient}
-						idPrefix="new-issue-recipient"
-						emptyInFlex
-					/>
-					<HandoffInstructionField
-						id="new-issue-instruction"
-						rows={2}
-						value={instruction}
-						onChange={changeInstruction}
-					/>
-				</FieldGroup>
-
-				<Separator />
 				<div className="flex flex-wrap items-center gap-3">
 					{formError && (
 						<Alert variant="destructive" className="mr-auto w-auto px-3 py-2">
 							<AlertDescription>{formError}</AlertDescription>
 						</Alert>
 					)}
-					{handoffError && (
-						<Alert variant="destructive" className="mr-auto w-auto px-3 py-2">
-							<AlertDescription>{handoffError}</AlertDescription>
-						</Alert>
-					)}
 					<span className="ml-auto text-xs text-muted-foreground">
-						{m.handoff_save_hint()}
+						{m.issue_create_hint()}
 					</span>
-					<Button
-						type="submit"
-						variant="outline"
-						size="sm"
-						disabled={isSubmitting}
-					>
+					<Button type="submit" size="sm" disabled={isSubmitting}>
 						{isSubmitting && <Spinner data-icon="inline-start" />}
-						{m.handoff_save()}
-					</Button>
-					<Button
-						type="button"
-						size="sm"
-						disabled={isSubmitting || handoffBusy || agentMembers.length === 0}
-						onClick={() => void handOff()}
-					>
-						{handoffBusy ? (
-							<Spinner data-icon="inline-start" />
-						) : (
-							<PlusIcon data-icon="inline-start" />
-						)}
-						{m.handoff_submit()}
+						{m.issue_create_submit()}
 					</Button>
 				</div>
 			</FieldGroup>

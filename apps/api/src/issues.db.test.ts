@@ -6,7 +6,11 @@ import {
 	expect,
 	it,
 } from "bun:test";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import {
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+} from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
 import {
 	createConversations,
@@ -1133,6 +1137,523 @@ describe.skipIf(!url)("Issues through the api", () => {
 			body: { errors: { workspace: { code: "archived" } } },
 		});
 	}, 15_000);
+
+	it("invites an Agent once on an existing Issue without a public instruction comment", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Invite me",
+				body: "Existing issue body",
+			})
+		).body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const commentsUrl = `${detailUrl}/comments`;
+
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let markStarted: () => void = () => {};
+		const started = new Promise<void>((resolve) => {
+			markStarted = resolve;
+		});
+		let released = false;
+		const releaseOnce = () => {
+			if (released) return;
+			released = true;
+			release();
+		};
+		let runs = 0;
+		let seen:
+			| { input: string; issueId?: string; issueTitle?: string }
+			| undefined;
+		stopWorker?.();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs++;
+			const last = run.transcript.messages.at(-1)?.message;
+			seen = {
+				input: last?.role === "user" ? String(last.content) : "",
+				issueId: run.issue?.id,
+				issueTitle: run.issue?.title,
+			};
+			markStarted();
+			await gate;
+			await run.save(fauxAssistantMessage("Invited reply"));
+			await run.finish();
+		});
+		try {
+			const invited = await call("POST", `${detailUrl}/invitations`, {
+				submissionId: "invite-one",
+				agentId: "faux",
+			});
+			expect(invited.status).toBe(200);
+			expect(invited.body).toMatchObject({
+				issueId,
+				agentId: "faux",
+				started: true,
+			});
+			expect(typeof invited.body.conversationId).toBe("string");
+			await started;
+			expect(runs).toBe(1);
+			expect(seen?.input).toContain("invited you to participate");
+			expect(seen?.issueId).toBe(issueId);
+			expect(seen?.issueTitle).toBe("Invite me");
+
+			// the execution is visible while running, and no fake user instruction comment exists
+			const before = await call("GET", commentsUrl);
+			expect(before.body.comments).toEqual([]);
+			expect(before.body.executions).toEqual([
+				expect.objectContaining({
+					agentId: "faux",
+					conversationId: invited.body.conversationId,
+				}),
+			]);
+			releaseOnce();
+			const page = await waitFor(
+				async () => (await call("GET", commentsUrl)).body,
+				(body) =>
+					body.comments.some(
+						(comment: { text: string }) => comment.text === "Invited reply",
+					),
+			);
+			expect(page.comments).toHaveLength(1);
+			expect(page.comments[0]).toMatchObject({
+				authorKind: "agent",
+				authorId: "faux",
+				text: "Invited reply",
+			});
+			const detail = await call("GET", detailUrl);
+			expect(detail.body.participants).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ actorKind: "agent", actorId: "faux" }),
+				]),
+			);
+			expect(detail.body.executions).toEqual([
+				expect.objectContaining({
+					agentId: "faux",
+					conversationId: invited.body.conversationId,
+				}),
+			]);
+		} finally {
+			releaseOnce();
+		}
+	}, 15_000);
+
+	it("retries and concurrent invitations produce one execution and one initial run", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		for (const agentId of ["faux", "other"])
+			await call("POST", `/api/workspaces/${workspaceId}/members`, {
+				kind: "agent",
+				agentId,
+				role: "editor",
+			});
+		const issueA = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Same submission",
+			})
+		).body.issue.id as string;
+		const issueB = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Different submissions",
+			})
+		).body.issue.id as string;
+		const runs = new Map<string, number>();
+		stopWorker?.();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs.set(run.conversationId, (runs.get(run.conversationId) ?? 0) + 1);
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+
+		const body = { submissionId: "retry-one", agentId: "faux" };
+		const urlA = `/api/workspaces/${workspaceId}/issues/${issueA}/invitations`;
+		const [first, second] = await Promise.all([
+			call("POST", urlA, body),
+			call("POST", urlA, body),
+		]);
+		expect(first.status).toBe(200);
+		expect(first.body).toMatchObject({
+			issueId: issueA,
+			agentId: "faux",
+			started: true,
+		});
+		expect(typeof first.body.conversationId).toBe("string");
+		expect(second.body).toEqual(first.body);
+		const retried = await call("POST", urlA, body);
+		expect(retried.body).toEqual(first.body);
+		await waitFor(
+			async () => runs.get(first.body.conversationId) ?? 0,
+			(count) => count >= 1,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(runs.get(first.body.conversationId)).toBe(1);
+
+		const urlB = `/api/workspaces/${workspaceId}/issues/${issueB}/invitations`;
+		const distinctA = { submissionId: "co-a", agentId: "other" };
+		const distinctB = { submissionId: "co-b", agentId: "other" };
+		const [a, b] = await Promise.all([
+			call("POST", urlB, distinctA),
+			call("POST", urlB, distinctB),
+		]);
+		expect(a.status).toBe(200);
+		expect(b.status).toBe(200);
+		expect(a.body.conversationId).toBe(b.body.conversationId);
+		expect([a.body.started, b.body.started].sort()).toEqual([false, true]);
+		const conversationId = a.body.conversationId as string;
+		await waitFor(
+			async () => runs.get(conversationId) ?? 0,
+			(count) => count >= 1,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(runs.get(conversationId)).toBe(1);
+		expect((await call("POST", urlB, distinctA)).body).toEqual(a.body);
+		expect((await call("POST", urlB, distinctB)).body).toEqual(b.body);
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueB}`))
+				.body.executions,
+		).toHaveLength(1);
+	}, 15_000);
+
+	it("does not wake, clear a pending Question or reset budget on an existing valid execution", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Already invited",
+			})
+		).body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const commentsUrl = `${detailUrl}/comments`;
+		let runs = 0;
+		stopWorker?.();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs++;
+			if (runs === 1) {
+				await run.save(
+					fauxAssistantMessage(
+						fauxToolCall("ask_user", {
+							question: "Which option?",
+							suggestions: ["A", "B"],
+						}),
+					),
+				);
+				await run.finish(undefined, { question: true });
+			} else {
+				await run.save(fauxAssistantMessage(`reply-${runs}`));
+				await run.finish();
+			}
+		});
+		const first = await call("POST", `${detailUrl}/invitations`, {
+			submissionId: "pending-invite",
+			agentId: "faux",
+		});
+		expect(first.status).toBe(200);
+		const conversationId = first.body.conversationId as string;
+		await waitFor(
+			async () => (await call("GET", detailUrl)).body,
+			(body) =>
+				body.executions.some(
+					(execution: {
+						awaitingReply: boolean;
+						question?: { question: string };
+					}) =>
+						execution.awaitingReply &&
+						execution.question?.question === "Which option?",
+				),
+		);
+		// budgets are observable only in the stored execution row
+		await db
+			.update(conversation)
+			.set({ subagentsSinceUser: 5, timerRingsSinceUser: 2 })
+			.where(eq(conversation.id, conversationId));
+
+		const repeat = await call("POST", `${detailUrl}/invitations`, {
+			submissionId: "pending-invite-2",
+			agentId: "faux",
+		});
+		expect(repeat.status).toBe(200);
+		expect(repeat.body).toMatchObject({
+			issueId,
+			agentId: "faux",
+			conversationId,
+			started: false,
+		});
+		const replay = await call("POST", `${detailUrl}/invitations`, {
+			submissionId: "pending-invite",
+			agentId: "faux",
+		});
+		expect(replay.body).toEqual(first.body);
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(runs).toBe(1);
+		const detail = await call("GET", detailUrl);
+		expect(detail.body.executions).toEqual([
+			expect.objectContaining({
+				agentId: "faux",
+				conversationId,
+				awaitingReply: true,
+				question: expect.objectContaining({ question: "Which option?" }),
+			}),
+		]);
+		const page = await call("GET", commentsUrl);
+		expect(
+			page.body.questions.filter(
+				(question: { status: string }) => question.status === "pending",
+			),
+		).toHaveLength(1);
+		const [budget] = await db
+			.select({
+				subagentsSinceUser: conversation.subagentsSinceUser,
+				timerRingsSinceUser: conversation.timerRingsSinceUser,
+			})
+			.from(conversation)
+			.where(eq(conversation.id, conversationId));
+		expect(budget).toEqual({
+			subagentsSinceUser: 5,
+			timerRingsSinceUser: 2,
+		});
+	}, 15_000);
+
+	it("refuses invitations for closed, archived, viewer, lost sponsor, unavailable and over-limit cases", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "editor",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "cara@x.io",
+			role: "viewer",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "other",
+			role: "editor",
+			sponsorUserId: "bob",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Guarded invitation",
+			})
+		).body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const inviteUrl = `${detailUrl}/invitations`;
+		let runs = 0;
+		stopWorker?.();
+		stopWorker = await conversations.serveRuns(async () => {
+			runs++;
+		});
+		const invite = (submissionId: string, agentId: string, user = ada) =>
+			app(user)("POST", inviteUrl, { submissionId, agentId });
+
+		expect(await invite("viewer", "faux", cara)).toEqual({
+			status: 403,
+			body: { errors: { workspace: { code: "forbidden" } } },
+		});
+		expect(
+			await app({
+				id: "stranger",
+				name: "Stranger",
+				email: "stranger@x.io",
+				admin: false,
+			})("POST", inviteUrl, { submissionId: "stranger", agentId: "faux" }),
+		).toEqual({
+			status: 404,
+			body: { errors: { workspace: { code: "not_found" } } },
+		});
+		const cleanIssue = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Clean refusal",
+			})
+		).body.issue.id as string;
+		const cleanUrl = `/api/workspaces/${workspaceId}/issues/${cleanIssue}`;
+		const cleanInvite = (submissionId: string, agentId: string) =>
+			call("POST", `${cleanUrl}/invitations`, { submissionId, agentId });
+
+		await call("PATCH", cleanUrl, { status: "closed" });
+		expect(await cleanInvite("closed", "faux")).toEqual({
+			status: 409,
+			body: { errors: { status: { code: "issue_closed" } } },
+		});
+		await call("PATCH", cleanUrl, { status: "open" });
+
+		expect(await cleanInvite("missing", "ghost")).toEqual({
+			status: 422,
+			body: { errors: { agentId: { code: "agent_not_pickable" } } },
+		});
+
+		const originalAgents = config.agents;
+		config.agents = originalAgents.filter((item) => item.id !== "faux");
+		try {
+			expect(await cleanInvite("offline", "faux")).toEqual({
+				status: 422,
+				body: { errors: { agentId: { code: "agent_offline" } } },
+			});
+		} finally {
+			config.agents = originalAgents;
+		}
+
+		await call("PATCH", `/api/workspaces/${workspaceId}/members/user/bob`, {
+			role: "viewer",
+		});
+		expect(await cleanInvite("lost-sponsor", "other")).toEqual({
+			status: 422,
+			body: { errors: { agentId: { code: "agent_offline" } } },
+		});
+		await call("PATCH", `/api/workspaces/${workspaceId}/members/user/bob`, {
+			role: "editor",
+		});
+
+		await db.execute(
+			`update "user" set spending_limit = '{"mode":"limited","usd":0}'::jsonb where id = 'bob'`,
+		);
+		expect(await cleanInvite("limit", "other")).toEqual({
+			status: 422,
+			body: { errors: { agentId: { code: "spending_limit_reached" } } },
+		});
+		expect(runs).toBe(0);
+		expect((await call("GET", cleanUrl)).body.executions).toEqual([]);
+
+		await call("POST", `/api/workspaces/${workspaceId}/archive`);
+		expect(await cleanInvite("archived", "faux")).toEqual({
+			status: 409,
+			body: { errors: { workspace: { code: "archived" } } },
+		});
+	}, 15_000);
+
+	it("starts no Agent from creation, ordinary comments, edits or an uninvited @, and wakes only an invited Agent with @", async () => {
+		await addUser(ada);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		for (const agentId of ["faux", "other"])
+			await call("POST", `/api/workspaces/${workspaceId}/members`, {
+				kind: "agent",
+				agentId,
+				role: "editor",
+			});
+		const runs = new Map<string, number>();
+		stopWorker?.();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			const count = (runs.get(run.conversationId) ?? 0) + 1;
+			runs.set(run.conversationId, count);
+			await run.save(fauxAssistantMessage(`answer ${count}`));
+			await run.finish();
+		});
+		const created = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues`,
+			{
+				title: "Quiet issue",
+				body: "Initial body",
+				participantIds: [{ actorKind: "agent", actorId: "faux" }],
+			},
+		);
+		expect(created.status).toBe(200);
+		const issueId = created.body.issue.id as string;
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const commentsUrl = `${detailUrl}/comments`;
+		expect((await call("GET", detailUrl)).body.executions).toEqual([]);
+
+		expect(
+			(
+				await call("PATCH", detailUrl, {
+					title: "Quiet issue edited",
+					body: "Edited body",
+				})
+			).status,
+		).toBe(200);
+		expect(
+			(await call("POST", commentsUrl, { text: "An ordinary comment" })).status,
+		).toBe(200);
+		expect(
+			(
+				await call("POST", `${detailUrl}/participants`, {
+					actorKind: "agent",
+					actorId: "other",
+				})
+			).status,
+		).toBe(200);
+		expect(
+			(
+				await call("POST", commentsUrl, {
+					text: "@Faux before invitation",
+					mentions: [{ actorKind: "agent", actorId: "faux" }],
+				})
+			).status,
+		).toBe(200);
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(runs.size).toBe(0);
+		const before = await call("GET", detailUrl);
+		expect(before.body.executions).toEqual([]);
+		expect(
+			(await call("GET", commentsUrl)).body.comments.some(
+				(comment: { text: string }) =>
+					comment.text === "@Faux before invitation",
+			),
+		).toBe(true);
+
+		const invited = await call("POST", `${detailUrl}/invitations`, {
+			submissionId: "wake-invite",
+			agentId: "faux",
+		});
+		expect(invited.status).toBe(200);
+		const conversationId = invited.body.conversationId as string;
+		await waitFor(
+			async () => (await call("GET", commentsUrl)).body,
+			(body) =>
+				body.comments.some(
+					(comment: { text: string }) => comment.text === "answer 1",
+				),
+		);
+		expect(runs.get(conversationId)).toBe(1);
+		expect(
+			(
+				await call("POST", commentsUrl, {
+					text: "@Faux follow up",
+					mentions: [{ actorKind: "agent", actorId: "faux" }],
+				})
+			).status,
+		).toBe(200);
+		await waitFor(
+			async () => (await call("GET", commentsUrl)).body,
+			(body) =>
+				body.comments.some(
+					(comment: { text: string }) => comment.text === "answer 2",
+				),
+		);
+		expect(runs.get(conversationId)).toBe(2);
+		const after = await call("GET", detailUrl);
+		expect(after.body.executions).toEqual([
+			expect.objectContaining({
+				agentId: "faux",
+				conversationId,
+			}),
+		]);
+	}, 20_000);
 
 	it("hands off to several Agents through the API and replays a submission id without duplicates", async () => {
 		await addUser(ada);

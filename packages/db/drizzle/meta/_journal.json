@@ -582,6 +582,13 @@
       "when": 1797919382865,
       "tag": "0082_drop_workspace_agent_run_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797921185073,
+      "tag": "0083_issue_invitations",
+      "breakpoints": true
     }
   ]
 }
