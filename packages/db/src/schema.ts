@@ -25,6 +25,10 @@ const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
 	toDriver: (value) => Buffer.from(value),
 });
 
+/** A SQL list of string literals for a check constraint. */
+const sqlStrings = (values: readonly string[]) =>
+	sql.raw(values.map((value) => `'${value.replaceAll("'", "''")}'`).join(", "));
+
 /** Why a Run failed: the User's Spending Limit was used up, or anything else. */
 export type RunFailure = "spending_limit" | "error";
 
@@ -138,7 +142,10 @@ export const workspaceMember = pgTable(
 );
 
 /** Whether a person keeps an Issue open for work or has closed it; execution progress is separate. */
-export type IssueStatus = "open" | "closed";
+export const ISSUE_STATUSES = ["open", "closed"] as const;
+
+/** An Issue's status. */
+export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 // A token of work in a Workspace
 export const issue = pgTable(
@@ -170,7 +177,10 @@ export const issue = pgTable(
 			"issue_created_by_kind",
 			sql`${table.createdByKind} in ('user', 'agent')`,
 		),
-		check("issue_status", sql`${table.status} in ('open', 'closed')`),
+		check(
+			"issue_status",
+			sql`${table.status} in (${sqlStrings(ISSUE_STATUSES)})`,
+		),
 		check(
 			"issue_title_length",
 			sql`char_length(${table.title}) between 1 and 200`,
@@ -189,6 +199,9 @@ export const issue = pgTable(
 		),
 	],
 );
+
+/** Automatic Agent-to-Agent deliveries (asks and replies) one human instruction allows. */
+export const MAX_AGENT_DELIVERIES = 8;
 
 // One human handoff submission to one or more Agents, kept so retrying the same submission creates nothing twice
 export const issueHandoff = pgTable(
@@ -241,7 +254,7 @@ export const issueHandoff = pgTable(
 		),
 		check(
 			"issue_handoff_agent_deliveries",
-			sql`${table.agentDeliveries} between 0 and 8`,
+			sql`${table.agentDeliveries} between 0 and ${sql.raw(String(MAX_AGENT_DELIVERIES))}`,
 		),
 		index("issue_handoff_issue_idx").on(table.issueId, table.createdAt),
 	],
@@ -281,13 +294,44 @@ export const issueParticipant = pgTable(
 );
 
 /** Why a User was put in their Inbox. */
-export type AttentionReason =
-	| "mention"
-	| "reply"
-	| "assigned"
-	| "question"
-	| "delivery"
-	| "run_failed";
+export const ATTENTION_REASONS = [
+	"mention",
+	"reply",
+	"assigned",
+	"question",
+	"delivery",
+	"run_failed",
+] as const;
+
+/** An Attention reason. */
+export type AttentionReason = (typeof ATTENTION_REASONS)[number];
+
+/** Every kind of work an Issue shows on the Workbench, My Work and Inbox. */
+export const WORK_KINDS = [
+	"question",
+	"run_failed",
+	"delivery",
+	"execution",
+	"mention",
+	"reply",
+	"assigned",
+	"draft",
+] as const;
+
+/** A kind of work item. */
+export type WorkKind = (typeof WORK_KINDS)[number];
+
+/** Every Work kind filter, including `review` for unreviewed deliveries. */
+export const WORK_KIND_FILTERS = [...WORK_KINDS, "review"] as const;
+
+/** A Work kind filter. */
+export type WorkKindFilter = (typeof WORK_KIND_FILTERS)[number];
+
+/** Where a Work item appears on the Workbench: waiting on a person, running, or recently delivered. */
+export const WORK_CATEGORIES = ["needs_me", "in_progress", "delivery"] as const;
+
+/** A Work category. */
+export type WorkCategory = (typeof WORK_CATEGORIES)[number];
 
 /** What a Workspace Event records. */
 export type WorkspaceEventKind =
@@ -312,10 +356,14 @@ export type WorkspaceAgentRunMode =
 	| "auto_until_review";
 
 /** What a Conversation is for: a personal or Subagent chat, an Issue's shared comments, or one Agent's execution. */
-export type ConversationPurpose =
-	| "conversation"
-	| "issue_comments"
-	| "issue_execution";
+export const CONVERSATION_PURPOSES = [
+	"conversation",
+	"issue_comments",
+	"issue_execution",
+] as const;
+
+/** A Conversation purpose. */
+export type ConversationPurpose = (typeof CONVERSATION_PURPOSES)[number];
 
 // Visible only to its owner: every query filters on userId, Admins included
 export const conversation = pgTable(
@@ -437,7 +485,7 @@ export const conversation = pgTable(
 			),
 		check(
 			"conversation_purpose",
-			sql`${table.purpose} in ('conversation', 'issue_comments', 'issue_execution')`,
+			sql`${table.purpose} in (${sqlStrings(CONVERSATION_PURPOSES)})`,
 		),
 		check(
 			"conversation_issue_purpose",
@@ -920,7 +968,7 @@ export const attention = pgTable(
 	(table) => [
 		check(
 			"attention_reason",
-			sql`${table.reason} in ('mention', 'reply', 'assigned', 'question', 'delivery', 'run_failed')`,
+			sql`${table.reason} in (${sqlStrings(ATTENTION_REASONS)})`,
 		),
 		check(
 			"attention_subject_kind",

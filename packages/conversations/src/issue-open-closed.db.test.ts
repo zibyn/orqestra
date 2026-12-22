@@ -152,9 +152,15 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 			issue.id,
 		);
 		expect(read.comments.length).toBeGreaterThanOrEqual(3);
-		await conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
-			text: "Still open for discussion",
-		});
+		const root = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issue.id,
+			{
+				text: "Still open for discussion",
+			},
+		);
 		const discussed = await conversations.listIssueComments(
 			"user",
 			"viewer",
@@ -203,6 +209,16 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 			conversations.send("owner", {
 				conversationId: other,
 				text: "late direct message",
+			}),
+		).rejects.toMatchObject({
+			field: "conversationId",
+			code: "not_executable",
+		});
+		// so is one into the shared comment root
+		await expect(
+			conversations.send("owner", {
+				conversationId: root.conversationId,
+				text: "not here",
 			}),
 		).rejects.toMatchObject({
 			field: "conversationId",

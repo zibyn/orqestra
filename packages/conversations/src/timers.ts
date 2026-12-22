@@ -3,7 +3,7 @@ import { conversation, message, timer } from "@orqestra/db/schema";
 import { and, eq, sql } from "drizzle-orm";
 import {
 	ensureRun,
-	executionAllowed,
+	executionState,
 	lockRoot,
 	queueInput,
 	runQueue,
@@ -140,13 +140,10 @@ export async function ring(conversationId: string, ringsAt: number) {
 		const conv = await tx.query.conversation.findFirst({
 			where: eq(conversation.id, conversationId),
 		});
-		if (
-			conv?.purpose === "issue_execution" &&
-			(conv.stoppedAt ||
-				conv.revokedAt ||
-				!(await executionAllowed(tx, conv)).allowed)
-		)
-			return false;
+		if (conv?.purpose === "issue_execution") {
+			const state = await executionState(tx, conv);
+			if (state.stopped || state.revoked || !state.allowed) return false;
+		}
 		await tx
 			.update(conversation)
 			.set({

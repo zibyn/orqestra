@@ -15,12 +15,9 @@ import {
 	addLink,
 	addParticipant,
 	createIssue,
-	deleteIssue,
 	getIssue,
-	recordAssignedAttention,
 	removeLink,
 	removeParticipant,
-	requireIssueDeletion,
 	updateIssue,
 } from "@orqestra/workspaces";
 
@@ -29,9 +26,9 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
 
 /** The Issue collaboration operations an Agent's Tools reach, as the Conversations service has it. */
-export type IssueAssignments = Pick<
+export type IssueCollaboration = Pick<
 	Conversations,
-	"listIssueAgentRecipients" | "sendIssueAgentMessage" | "stopIssueWork"
+	"listIssueAgentRecipients" | "sendIssueAgentMessage" | "deleteIssueWithWork"
 >;
 
 /** Which Agent acts, in which Workspace, with what role, and from which execution conversation. */
@@ -39,7 +36,7 @@ export type AgentContext = {
 	workspaceId: string;
 	agentId: string;
 	role: WorkspaceRole;
-	conversationId?: string;
+	conversationId: string;
 };
 
 const actor = obj({
@@ -56,7 +53,7 @@ const readOnly = (role: WorkspaceRole) => role === "viewer";
  */
 export function issueTools(
 	context: AgentContext,
-	assignments: IssueAssignments,
+	issueOps: IssueCollaboration,
 	runIssueId: string | undefined,
 ): AgentTool[] {
 	const { workspaceId, agentId, role } = context;
@@ -103,13 +100,6 @@ export function issueTools(
 				body: input.body,
 				participantIds: input.participantIds,
 			});
-			// as the API does: User Participants get an `assigned` Inbox row, Agent ones are woken instead
-			for (const participant of input.participantIds ?? [])
-				await recordAssignedAttention(
-					participant,
-					{ workspaceId, issueId: created.id },
-					{ actorKind: "agent", actorId: agentId },
-				);
 			return {
 				content: text(
 					`Created the Issue "${created.title}" (${created.id}); it is ${created.status}.`,
@@ -168,12 +158,6 @@ export function issueTools(
 				actorKind: input.actorKind,
 				actorId: input.actorId,
 			});
-			if (input.actorKind === "user")
-				await recordAssignedAttention(
-					{ actorKind: "user", actorId: input.actorId },
-					{ workspaceId, issueId: id },
-					{ actorKind: "agent", actorId: agentId },
-				);
 			return { content: text("Added the Participant."), details: undefined };
 		},
 	});
@@ -224,10 +208,7 @@ export function issueTools(
 				throw new Error(
 					"Not deleted: ask the User in this conversation whether to delete the Issue, and call again with confirm: true only after they say yes.",
 				);
-			// permission first, so a refused delete stops nothing, then stop the roots and their work
-			await requireIssueDeletion("agent", agentId, workspaceId, id);
-			await assignments.stopIssueWork(workspaceId, id);
-			await deleteIssue(...as, id);
+			await issueOps.deleteIssueWithWork("agent", agentId, workspaceId, id);
 			return { content: text("Deleted the Issue."), details: undefined };
 		},
 	});
@@ -260,11 +241,7 @@ export function issueTools(
 			return { content: text("Removed the Link."), details: undefined };
 		},
 	});
-	const senderConversation = () => {
-		if (!context.conversationId)
-			throw new Error("This conversation has no Issue execution context.");
-		return context.conversationId;
-	};
+	const senderConversation = () => context.conversationId;
 	const agentList = tool({
 		name: "issue_agent_list",
 		label: "List Agents to ask",
@@ -272,7 +249,7 @@ export function issueTools(
 			"List the other Agents working on this Issue that you may ask: only Agents a person enabled on this Issue, still executable, with the same Sponsor, excluding yourself.",
 		parameters: obj({}),
 		execute: async () => {
-			const recipients = await assignments.listIssueAgentRecipients(
+			const recipients = await issueOps.listIssueAgentRecipients(
 				senderConversation(),
 			);
 			return {
@@ -291,15 +268,12 @@ export function issueTools(
 			message: str({ minLength: 1, maxLength: 20_000 }),
 		}),
 		execute: async (toolCallId, { to, message }) => {
-			const sent = await assignments.sendIssueAgentMessage(
-				senderConversation(),
-				{
-					deliveryKey: toolCallId,
-					kind: "ask",
-					to,
-					body: message,
-				},
-			);
+			const sent = await issueOps.sendIssueAgentMessage(senderConversation(), {
+				deliveryKey: toolCallId,
+				kind: "ask",
+				to,
+				body: message,
+			});
 			return {
 				content: text(
 					`Sent to ${sent.toAgentId}; the request id is ${sent.requestId}. You may end your reply; an answer will arrive as a message from that Agent.`,
@@ -322,15 +296,12 @@ export function issueTools(
 			message: str({ minLength: 1, maxLength: 20_000 }),
 		}),
 		execute: async (toolCallId, { requestId, message }) => {
-			const sent = await assignments.sendIssueAgentMessage(
-				senderConversation(),
-				{
-					deliveryKey: toolCallId,
-					kind: "reply",
-					requestId,
-					body: message,
-				},
-			);
+			const sent = await issueOps.sendIssueAgentMessage(senderConversation(), {
+				deliveryKey: toolCallId,
+				kind: "reply",
+				requestId,
+				body: message,
+			});
 			return {
 				content: text(
 					`Replied to ${sent.toAgentId} (request ${sent.requestId}).`,

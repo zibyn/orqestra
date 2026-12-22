@@ -9,7 +9,6 @@ import {
 	type IntegrationKind,
 	inbox,
 	integrationSession,
-	issue,
 	issueDeliverable,
 	issueQuestion,
 	link,
@@ -39,7 +38,9 @@ import {
 	getIssue,
 	getWorkspace,
 	getWorkspaceAgentConfig,
+	lockIssue,
 	recordAgentAttention,
+	requireOpenIssue,
 	updateWorkspace,
 	type WorkspaceAgentRunMode,
 	WorkspaceError,
@@ -81,7 +82,7 @@ import {
 	enqueue,
 	enqueueWorkspacePurge,
 	ensureRun,
-	executionAllowed,
+	executionState,
 	FIRINGS_QUEUE,
 	failRun,
 	lastModel,
@@ -101,13 +102,21 @@ import { ensureSandbox } from "./sandbox.ts";
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
+	askedQuestion,
+	parseDeliverySubmission,
 	publicMessageText,
 } from "./shared.ts";
+import { sharedCommentsId } from "./shared-comments.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { spendingLimitStatus } from "./spending.ts";
 import { fire } from "./tasks.ts";
 import { cancelTimer, ring, setTimer, TIMERS_QUEUE } from "./timers.ts";
-import { storeAttachment, sweepPendingFiles, uploadPath } from "./uploads.ts";
+import {
+	freeName,
+	storeAttachment,
+	sweepPendingFiles,
+	uploadPath,
+} from "./uploads.ts";
 
 export class NoSuchSubagent extends Error {
 	override name = "NoSuchSubagent";
@@ -531,7 +540,11 @@ async function execute(
 				where: eq(conversation.id, conv.rootId),
 			})
 		: conv;
-	if (root?.purpose === "issue_execution" && root.stoppedAt) {
+	const rootState =
+		root?.purpose === "issue_execution"
+			? await executionState(db, root)
+			: undefined;
+	if (rootState?.stopped) {
 		await db.delete(inbox).where(eq(inbox.conversationId, conversationId));
 		if (conv.parentId)
 			await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
@@ -541,12 +554,21 @@ async function execute(
 		return;
 	}
 	// a closed Issue never executes: a late wake input is dropped and the Run ends without a handler
-	if (root?.purpose === "issue_execution" && root.issueId) {
-		const [issueRow] = await db
-			.select({ status: issue.status })
-			.from(issue)
-			.where(eq(issue.id, root.issueId));
-		if (issueRow?.status !== "open") {
+	if (root?.purpose === "issue_execution" && root.issueId && root.workspaceId) {
+		let open = true;
+		try {
+			await requireOpenIssue(db, root.workspaceId, root.issueId);
+		} catch (error) {
+			if (
+				!(
+					error instanceof WorkspaceError &&
+					(error.code === "issue_closed" || error.code === "not_found")
+				)
+			)
+				throw error;
+			open = false;
+		}
+		if (!open) {
 			await db.delete(inbox).where(eq(inbox.conversationId, conversationId));
 			if (conv.parentId)
 				await endSubagent(conversationId, { outcome: "stopped" }, jobId ?? "");
@@ -557,8 +579,7 @@ async function execute(
 		}
 	}
 	if (root?.purpose === "issue_execution") {
-		const allowed = await executionAllowed(db, root);
-		if (!allowed.allowed) {
+		if (!rootState?.allowed) {
 			if (root.revokedAt === null)
 				await db
 					.update(conversation)
@@ -574,18 +595,11 @@ async function execute(
 	}
 	let commentConversationId: string | undefined;
 	if (root?.purpose === "issue_execution" && root.issueId && root.workspaceId) {
-		const [shared] = await db
-			.select({ id: conversation.id })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.issueId, root.issueId),
-					eq(conversation.workspaceId, root.workspaceId),
-					eq(conversation.purpose, "issue_comments"),
-				),
-			)
-			.limit(1);
-		commentConversationId = shared?.id;
+		commentConversationId = await sharedCommentsId(
+			db,
+			root.workspaceId,
+			root.issueId,
+		);
 	}
 	// a Subagent's events go to its root's page; public-safe events also wake the Issue's comment feed
 	const emit = async (event: ConversationEvent) => {
@@ -678,50 +692,6 @@ type PublicAssistant = {
 	};
 };
 
-/** The explicit delivery arguments of one `issue_deliver` Tool call, when they are valid. */
-function deliverySubmission(call: Record<string, unknown>):
-	| {
-			deliveryKey: string;
-			text: string;
-			links: { url: string; title: string }[];
-	  }
-	| undefined {
-	const key = typeof call.id === "string" ? call.id.trim() : "";
-	if (!key || key.length > 500) return undefined;
-	const args = (call.arguments ?? {}) as {
-		text?: unknown;
-		links?: unknown;
-	};
-	if (typeof args.text !== "string") return undefined;
-	const text = args.text.trim();
-	if (!text || text.length > 20_000) return undefined;
-	const rawLinks = args.links ?? [];
-	if (!Array.isArray(rawLinks) || rawLinks.length > 20) return undefined;
-	const links: { url: string; title: string }[] = [];
-	for (const raw of rawLinks) {
-		if (!raw || typeof raw !== "object") return undefined;
-		const item = raw as { url?: unknown; title?: unknown };
-		if (typeof item.url !== "string") return undefined;
-		let url: URL;
-		try {
-			url = new URL(item.url.trim());
-		} catch {
-			return undefined;
-		}
-		if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-		if (
-			item.title !== undefined &&
-			(typeof item.title !== "string" || item.title.length > 200)
-		)
-			return undefined;
-		links.push({
-			url: url.toString(),
-			title: typeof item.title === "string" ? item.title : "",
-		});
-	}
-	return { deliveryKey: key, text, links };
-}
-
 /** The shared-public part of an execution Agent's assistant message; undefined for intermediate steps or errors. */
 function publicAssistantMessage(
 	m: Extract<Message, { role: "assistant" }>,
@@ -746,7 +716,7 @@ function publicAssistantMessage(
 	);
 	const timestamp = typeof m.timestamp === "number" ? m.timestamp : Date.now();
 	if (deliveries.length > 0) {
-		const delivery = deliverySubmission(deliveries[0]);
+		const delivery = parseDeliverySubmission(deliveries[0]);
 		if (!delivery) return undefined;
 		const text = delivery.text;
 		return {
@@ -759,33 +729,14 @@ function publicAssistantMessage(
 			delivery,
 		};
 	}
-	const question = ask.length > 0;
+	const asked = ask.length > 0 ? askedQuestion(m) : null;
+	const question = asked !== null;
 	if (!question) {
 		if (otherCalls.length > 0) return undefined;
 		const text = texts
 			.map((part) => (typeof part.text === "string" ? part.text : ""))
 			.join("");
 		if (!text.trim()) return undefined;
-	}
-	let asked: { question: string; suggestions: string[] } | undefined;
-	if (question) {
-		const last = ask.at(-1) as {
-			arguments?: { question?: unknown; suggestions?: unknown };
-		};
-		const args = last.arguments ?? {};
-		const prompt =
-			typeof args.question === "string" && args.question.trim()
-				? args.question
-				: "Question";
-		asked = {
-			question: prompt,
-			suggestions: Array.isArray(args.suggestions)
-				? args.suggestions.filter(
-						(suggestion): suggestion is string =>
-							typeof suggestion === "string",
-					)
-				: [],
-		};
 	}
 	return {
 		value: {
@@ -796,18 +747,6 @@ function publicAssistantMessage(
 		} as PublicAssistant["value"],
 		...(asked ? { question: asked } : {}),
 	};
-}
-
-/** `name`, or `stem (n).ext` with the first n not taken. */
-function freeAttachmentName(name: string, taken: Set<string>) {
-	if (!taken.has(name)) return name;
-	const dot = name.lastIndexOf(".");
-	const stem = dot > 0 ? name.slice(0, dot) : name;
-	const ext = dot > 0 ? name.slice(dot) : "";
-	for (let n = 1; ; n++) {
-		const candidate = `${stem} (${n})${ext}`;
-		if (!taken.has(candidate)) return candidate;
-	}
 }
 
 type PublishedAssistant =
@@ -847,20 +786,11 @@ async function publishAssistantToComments(
 		return undefined;
 	const assistant = publicAssistantMessage(m);
 	if (!assistant) return undefined;
-	const [shared] = await tx
-		.select({ id: conversation.id })
-		.from(conversation)
-		.where(
-			and(
-				eq(conversation.issueId, conv.issueId),
-				eq(conversation.workspaceId, conv.workspaceId),
-				eq(conversation.purpose, "issue_comments"),
-			),
-		)
-		.limit(1)
-		// serialize publication so concurrent Agents pick distinct Attachment names
-		.for("update");
-	if (!shared) return undefined;
+	// serialize publication so concurrent Agents pick distinct Attachment names
+	const sharedId = await sharedCommentsId(tx, conv.workspaceId, conv.issueId, {
+		forUpdate: true,
+	});
+	if (!sharedId) return undefined;
 	if (assistant.delivery) {
 		const [prior] = await tx
 			.select({
@@ -898,7 +828,7 @@ async function publishAssistantToComments(
 		.from(message)
 		.where(
 			and(
-				eq(message.conversationId, shared.id),
+				eq(message.conversationId, sharedId),
 				eq(message.sourceConversationId, conv.id),
 			),
 		);
@@ -934,10 +864,10 @@ async function publishAssistantToComments(
 	const takenRows = await tx
 		.select({ name: attachment.name })
 		.from(attachment)
-		.where(eq(attachment.conversationId, shared.id));
+		.where(eq(attachment.conversationId, sharedId));
 	const taken = new Set(takenRows.map((row) => row.name));
 	const attachmentsOut = executionAttachments.map((row) => {
-		const name = freeAttachmentName(row.name, taken);
+		const name = freeName(row.name, taken);
 		taken.add(name);
 		return { fileId: row.fileId, name };
 	});
@@ -947,7 +877,7 @@ async function publishAssistantToComments(
 			? {
 					attachments: attachmentsOut.map((row) => ({
 						name: row.name,
-						path: uploadPath(row.name, shared.id),
+						path: uploadPath(row.name, sharedId),
 						fileId: row.fileId,
 					})),
 				}
@@ -958,7 +888,7 @@ async function publishAssistantToComments(
 		const [published] = await tx
 			.insert(message)
 			.values({
-				conversationId: shared.id,
+				conversationId: sharedId,
 				authorKind: "agent",
 				authorId: conv.agentId,
 				message: {
@@ -979,7 +909,7 @@ async function publishAssistantToComments(
 		if (attachmentsOut.length)
 			await tx.insert(attachment).values(
 				attachmentsOut.map((row) => ({
-					conversationId: shared.id,
+					conversationId: sharedId,
 					fileId: row.fileId,
 					name: row.name,
 					messageId: published.id,
@@ -1023,7 +953,7 @@ async function publishAssistantToComments(
 	const [published] = await tx
 		.insert(message)
 		.values({
-			conversationId: shared.id,
+			conversationId: sharedId,
 			authorKind: "agent",
 			authorId: conv.agentId,
 			message: value,
@@ -1038,7 +968,7 @@ async function publishAssistantToComments(
 	if (attachmentsOut.length)
 		await tx.insert(attachment).values(
 			attachmentsOut.map((row) => ({
-				conversationId: shared.id,
+				conversationId: sharedId,
 				fileId: row.fileId,
 				name: row.name,
 				messageId: published.id,
@@ -1201,18 +1131,12 @@ async function open(
 			: undefined;
 	let issueComments: PublicIssueComment[] | undefined;
 	if (isThread && rootThread?.issueId && workspaceId) {
-		const [shared] = await db
-			.select({ id: conversation.id })
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.issueId, rootThread.issueId),
-					eq(conversation.workspaceId, workspaceId),
-					eq(conversation.purpose, "issue_comments"),
-				),
-			)
-			.limit(1);
-		if (shared) {
+		const sharedId = await sharedCommentsId(
+			db,
+			workspaceId,
+			rootThread.issueId,
+		);
+		if (sharedId) {
 			const rows = await db
 				.select({
 					id: message.id,
@@ -1226,7 +1150,7 @@ async function open(
 				.from(message)
 				.where(
 					and(
-						eq(message.conversationId, shared.id),
+						eq(message.conversationId, sharedId),
 						isNotNull(message.authorKind),
 					),
 				)
@@ -1375,9 +1299,7 @@ async function open(
 					conv.purpose === "issue_execution" && !sub && m.role === "assistant";
 				if (publish && conv.issueId && conv.workspaceId && conv.agentId) {
 					// serialize publication with closing/reopening, Stop and revocation, then decide from the locked root
-					await tx.execute(
-						sql`select pg_advisory_xact_lock(hashtextextended(${`issue:${conv.issueId}`}, 0))`,
-					);
+					await lockIssue(tx, conv.issueId);
 					await lockRoot(tx, conversationId);
 					const [root] = await tx
 						.select({
@@ -1394,23 +1316,31 @@ async function open(
 						})
 						.from(conversation)
 						.where(eq(conversation.id, conv.rootId));
-					const allowed = root
-						? await executionAllowed(tx, root)
-						: { allowed: false };
-					const [issueRow] = root?.issueId
-						? await tx
-								.select({ status: issue.status })
-								.from(issue)
-								.where(eq(issue.id, root.issueId))
-						: [];
+					const state = root ? await executionState(tx, root) : undefined;
+					let issueOpen = false;
+					if (root?.issueId && root.workspaceId) {
+						try {
+							await requireOpenIssue(tx, root.workspaceId, root.issueId);
+							issueOpen = true;
+						} catch (error) {
+							if (
+								!(
+									error instanceof WorkspaceError &&
+									(error.code === "issue_closed" || error.code === "not_found")
+								)
+							)
+								throw error;
+						}
+					}
 					publish =
 						!!root &&
 						root.purpose === "issue_execution" &&
-						!root.stoppedAt &&
-						!root.revokedAt &&
-						root.humanEnabled &&
-						allowed.allowed &&
-						issueRow?.status === "open";
+						!!state &&
+						state.allowed &&
+						!state.stopped &&
+						!state.revoked &&
+						state.humanEnabled &&
+						issueOpen;
 				}
 				const [row] = await tx
 					.insert(message)

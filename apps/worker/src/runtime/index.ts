@@ -23,7 +23,7 @@ import type { ToolGovernor } from "@orqestra/integrations/governor";
 import { failureReason, type McpTool } from "@orqestra/mcp";
 import { inputContent, outputContent } from "../tracing.ts";
 import { prepareContext } from "./compaction.ts";
-import { type IssueAssignments, issueTools } from "./issue.ts";
+import { type IssueCollaboration, issueTools } from "./issue.ts";
 import {
 	convertToLlm,
 	lastMemory,
@@ -75,7 +75,7 @@ export type RuntimeDeps = {
 	>;
 	openToolbox: typeof openToolbox;
 	/** The Issue collaboration operations a Workspace Agent's Tools reach; none disables the Issue Tools. */
-	threads?: IssueAssignments;
+	issueOps?: IssueCollaboration;
 	/** Paces every external Tool call by its Provider; calls go ungoverned without one. */
 	governor?: ToolGovernor;
 	/** Mints a shared Integration Session's scoped App Git credential; tests inject one. */
@@ -293,7 +293,7 @@ async function reply(
 		config,
 		streamSimple,
 		openToolbox,
-		threads,
+		issueOps,
 		governor,
 		sessionGit,
 		replied,
@@ -443,7 +443,7 @@ async function reply(
 			: "";
 		// its Issue Tools go only to that top-level Agent, and only as far as its Member role allows
 		const context =
-			run.workspace && run.agentMember && !run.isSubagent
+			run.workspace && run.agentMember && !run.isSubagent && issueOps
 				? {
 						workspaceId: run.workspace.id,
 						agentId: run.agentMember.id,
@@ -451,9 +451,8 @@ async function reply(
 						conversationId: run.conversationId,
 					}
 				: undefined;
-		const agentTools = context
-			? issueTools(context, threads as IssueAssignments, run.issue?.id)
-			: [];
+		const agentTools =
+			context && issueOps ? issueTools(context, issueOps, run.issue?.id) : [];
 		// the Brief is the Agent's to change only as far as its own role allows; a Viewer gets no Brief Tool
 		const brief =
 			workspace &&

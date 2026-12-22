@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
+import { resolveTurn } from "@orqestra/agents";
 import { type Db, db, type Tx } from "@orqestra/db";
 import {
 	backgroundCall,
@@ -8,6 +9,7 @@ import {
 	firing,
 	type InputOrigin,
 	inbox,
+	MAX_AGENT_DELIVERIES,
 	message,
 	messageMention,
 	messageReference,
@@ -22,6 +24,7 @@ import {
 import {
 	recordMentionAttention,
 	recordReplyAttention,
+	type WorkspaceRole,
 } from "@orqestra/workspaces";
 import { createPostgresBackend, Queue } from "bullmq";
 import {
@@ -48,6 +51,7 @@ import {
 } from "./notifications.ts";
 import type { TraceCarrier } from "./serve.ts";
 import { messageText } from "./shared.ts";
+import type { Snapshots } from "./snapshots.ts";
 import { SpendingLimitReached } from "./spending.ts";
 import { MAX_QUOTED_BYTES } from "./uploads.ts";
 
@@ -57,24 +61,162 @@ export const lockRoot = (tx: Tx, conversationId: string) =>
 		sql`select 1 from ${conversation} where ${conversation.id} = (select ${conversation.rootId} from ${conversation} where ${conversation.id} = ${conversationId}) for update`,
 	);
 
-/** Whether a Conversation's Run may execute under its current authority; an Issue comment root never may. */
-export async function executionAllowed(
+/** The authority and execution flags of a Conversation's Run, decided once from the live rows. */
+export type ExecutionState = {
+	/** The root is still authorised by its Workspace, Agent Member and Sponsor; an Issue comment root never is. */
+	allowed: boolean;
+	reason:
+		| "ok"
+		| "issue_comments"
+		| "missing"
+		| "revoked"
+		| "workspace"
+		| "agent"
+		| "sponsor";
+	sponsorUserId?: string;
+	agentRole?: WorkspaceRole;
+	/** The Agent is a Workspace Member with a Sponsor. */
+	agentMember: boolean;
+	/** The Agent's Sponsor is a User Member who may write. */
+	sponsorValid: boolean;
+	turn?: NonNullable<ReturnType<typeof resolveTurn>>;
+	pickable: boolean;
+	stopped: boolean;
+	humanEnabled: boolean;
+	handoffId: string | null;
+	revoked: boolean;
+};
+
+type ExecutionConversation = Pick<
+	typeof conversation.$inferSelect,
+	| "id"
+	| "purpose"
+	| "workspaceId"
+	| "issueId"
+	| "agentId"
+	| "parentId"
+	| "rootId"
+	| "revokedAt"
+> &
+	Partial<
+		Pick<
+			typeof conversation.$inferSelect,
+			"stoppedAt" | "humanEnabled" | "handoffId"
+		>
+	>;
+
+const executionDenied = (reason: ExecutionState["reason"]): ExecutionState => ({
+	allowed: false,
+	reason,
+	agentMember: false,
+	sponsorValid: false,
+	pickable: false,
+	stopped: false,
+	humanEnabled: false,
+	handoffId: null,
+	revoked: false,
+});
+
+async function executionRootState(
 	tx: Db | Tx,
-	conv: Pick<
-		typeof conversation.$inferSelect,
-		| "id"
-		| "purpose"
-		| "workspaceId"
-		| "issueId"
-		| "agentId"
-		| "parentId"
-		| "rootId"
-		| "revokedAt"
-	>,
-): Promise<{ allowed: boolean; sponsorUserId?: string }> {
-	if (conv.purpose === "issue_comments") return { allowed: false };
-	if (conv.purpose === "issue_execution") return executionRootAllowed(tx, conv);
-	// a Subagent of an Issue execution shares its root's authority
+	conv: ExecutionConversation,
+	cfg?: Snapshots,
+): Promise<ExecutionState> {
+	const revoked = conv.revokedAt !== null;
+	const stopped = conv.stoppedAt !== null && conv.stoppedAt !== undefined;
+	const humanEnabled = conv.humanEnabled ?? false;
+	const handoffId = conv.handoffId ?? null;
+	let workspaceActive = false;
+	let agentMember = false;
+	let sponsorValid = false;
+	let agentRole: WorkspaceRole | undefined;
+	let sponsorUserId: string | undefined;
+	let turn: ExecutionState["turn"];
+	let pickable = false;
+	if (conv.workspaceId) {
+		const [ws] = await tx
+			.select({ state: workspace.state })
+			.from(workspace)
+			.where(eq(workspace.id, conv.workspaceId));
+		workspaceActive = ws?.state === "active";
+		if (conv.agentId) {
+			const [member] = await tx
+				.select({
+					role: workspaceMember.role,
+					sponsorUserId: workspaceMember.sponsorUserId,
+				})
+				.from(workspaceMember)
+				.where(
+					and(
+						eq(workspaceMember.workspaceId, conv.workspaceId),
+						eq(workspaceMember.actorKind, "agent"),
+						eq(workspaceMember.actorId, conv.agentId),
+					),
+				);
+			agentRole = member?.role;
+			sponsorUserId = member?.sponsorUserId ?? undefined;
+			agentMember = !!sponsorUserId;
+			if (sponsorUserId) {
+				const [sponsor] = await tx
+					.select({ role: workspaceMember.role })
+					.from(workspaceMember)
+					.where(
+						and(
+							eq(workspaceMember.workspaceId, conv.workspaceId),
+							eq(workspaceMember.actorKind, "user"),
+							eq(workspaceMember.actorId, sponsorUserId),
+						),
+					);
+				sponsorValid = !!sponsor && sponsor.role !== "viewer";
+			}
+			if (cfg) {
+				turn = resolveTurn(cfg, conv.agentId);
+				pickable = !!turn?.agent.pickable;
+			}
+		}
+	}
+	const allowed = !revoked && workspaceActive && agentMember && sponsorValid;
+	const reason: ExecutionState["reason"] = revoked
+		? "revoked"
+		: !conv.workspaceId || !conv.agentId
+			? "missing"
+			: !workspaceActive
+				? "workspace"
+				: !agentMember
+					? "agent"
+					: !sponsorValid
+						? "sponsor"
+						: "ok";
+	return {
+		allowed,
+		reason,
+		...(sponsorUserId ? { sponsorUserId } : {}),
+		...(agentRole ? { agentRole } : {}),
+		agentMember,
+		sponsorValid,
+		...(turn ? { turn } : {}),
+		pickable,
+		stopped,
+		humanEnabled,
+		handoffId,
+		revoked,
+	};
+}
+
+/**
+ * The single authority decision for a Conversation's Run: an Issue comment root never executes, an Issue execution
+ * root needs its Workspace active, its Agent Member present and its Sponsor still an Owner or Editor, and a Subagent
+ * of an execution shares its root's authority. Returns the live flags and Agent details callers need.
+ */
+export async function executionState(
+	tx: Db | Tx,
+	conv: ExecutionConversation,
+	cfg?: Snapshots,
+): Promise<ExecutionState> {
+	if (conv.purpose === "issue_comments")
+		return executionDenied("issue_comments");
+	if (conv.purpose === "issue_execution")
+		return executionRootState(tx, conv, cfg);
 	if (conv.parentId && conv.rootId && conv.rootId !== conv.id) {
 		const [root] = await tx
 			.select({
@@ -86,59 +228,32 @@ export async function executionAllowed(
 				parentId: conversation.parentId,
 				rootId: conversation.rootId,
 				revokedAt: conversation.revokedAt,
+				stoppedAt: conversation.stoppedAt,
+				humanEnabled: conversation.humanEnabled,
+				handoffId: conversation.handoffId,
 			})
 			.from(conversation)
 			.where(eq(conversation.id, conv.rootId));
 		if (root?.purpose === "issue_execution")
-			return executionRootAllowed(tx, root);
+			return executionRootState(tx, root, cfg);
 	}
-	return { allowed: true };
-}
-
-async function executionRootAllowed(
-	tx: Db | Tx,
-	conv: Pick<
-		typeof conversation.$inferSelect,
-		"workspaceId" | "agentId" | "revokedAt"
-	>,
-) {
-	if (conv.revokedAt || !conv.workspaceId || !conv.agentId)
-		return { allowed: false };
-	const [ws] = await tx
-		.select({ state: workspace.state })
-		.from(workspace)
-		.where(eq(workspace.id, conv.workspaceId));
-	if (ws?.state !== "active") return { allowed: false };
-	const [agent] = await tx
-		.select({ sponsorUserId: workspaceMember.sponsorUserId })
-		.from(workspaceMember)
-		.where(
-			and(
-				eq(workspaceMember.workspaceId, conv.workspaceId),
-				eq(workspaceMember.actorKind, "agent"),
-				eq(workspaceMember.actorId, conv.agentId),
-			),
-		);
-	if (!agent?.sponsorUserId) return { allowed: false };
-	const [sponsor] = await tx
-		.select({ role: workspaceMember.role })
-		.from(workspaceMember)
-		.where(
-			and(
-				eq(workspaceMember.workspaceId, conv.workspaceId),
-				eq(workspaceMember.actorKind, "user"),
-				eq(workspaceMember.actorId, agent.sponsorUserId),
-			),
-		);
-	if (!sponsor || sponsor.role === "viewer") return { allowed: false };
-	return { allowed: true, sponsorUserId: agent.sponsorUserId };
+	return {
+		allowed: true,
+		reason: "ok",
+		agentMember: true,
+		sponsorValid: true,
+		pickable: true,
+		stopped: false,
+		humanEnabled: true,
+		handoffId: null,
+		revoked: false,
+	};
 }
 
 /** Subagents and Background Calls a tree's Agents may start, or Subagents continue, in all since the User's last message to its root, so Notifications cannot keep them delegating forever. */
 export const MAX_SUBAGENTS_PER_USER_MESSAGE = 16;
 
-/** Automatic Agent-to-Agent deliveries (asks and replies) one human instruction allows, in all and across restarts. */
-export const MAX_AGENT_DELIVERIES = 8;
+export { MAX_AGENT_DELIVERIES };
 
 /** Starting or continuing these Subagents, or starting a Background Call, would spend more than the budget since the User's last message; `used` were already. */
 export class BudgetExceeded extends Error {
@@ -435,24 +550,14 @@ export async function ensureRun(conversationId: string, hasInput = false) {
 		if (!conv || conv.status === "running") return undefined;
 		// an Issue's shared comment root never runs; a revoked or unauthorised execution does not either
 		if (conv.purpose === "issue_comments") return undefined;
-		if (conv.purpose === "issue_execution" && conv.stoppedAt) {
-			await tx.delete(inbox).where(eq(inbox.conversationId, conversationId));
+		const state = await executionState(tx, conv);
+		if (state.stopped) {
+			if (conv.purpose === "issue_execution")
+				await tx.delete(inbox).where(eq(inbox.conversationId, conversationId));
 			return undefined;
 		}
-		if (conv.parentId) {
-			const [root] = await tx
-				.select({
-					purpose: conversation.purpose,
-					stoppedAt: conversation.stoppedAt,
-				})
-				.from(conversation)
-				.where(eq(conversation.id, conv.rootId));
-			if (root?.purpose === "issue_execution" && root.stoppedAt)
-				return undefined;
-		}
 		if (conv.purpose === "issue_execution" || conv.parentId) {
-			const allowed = await executionAllowed(tx, conv);
-			if (!allowed.allowed) {
+			if (!state.allowed) {
 				if (conv.purpose === "issue_execution" && conv.revokedAt === null)
 					await tx
 						.update(conversation)

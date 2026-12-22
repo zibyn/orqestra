@@ -1421,4 +1421,60 @@ describe.skipIf(!url)("Issue open/closed (Postgres)", () => {
 			await closeOk(issue.id);
 		}
 	});
+
+	it("writes assigned Attention with Participants and never for the actor themselves", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		await addAgent("bot", "Bot");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		for (const email of ["ada@x.io", "bob@x.io"])
+			await addUserMember("owner", workspaceId, { email, role: "editor" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "bot",
+			role: "editor",
+		});
+		const attention = async (userId: string, issueId: string) =>
+			await db
+				.select({
+					id: schema.attention.id,
+					actorKind: schema.attention.actorKind,
+					actorId: schema.attention.actorId,
+				})
+				.from(schema.attention)
+				.where(
+					sql`${schema.attention.userId} = ${userId}
+							and ${schema.attention.reason} = 'assigned'
+							and ${schema.attention.subjectId} = ${issueId}`,
+				);
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Assign",
+			participantIds: [
+				{ actorKind: "user", actorId: "owner" },
+				{ actorKind: "user", actorId: "ada" },
+			],
+		});
+		expect(await attention("owner", issue.id)).toEqual([]);
+		expect(await attention("ada", issue.id)).toHaveLength(1);
+		await addParticipant("user", "owner", workspaceId, issue.id, {
+			actorKind: "user",
+			actorId: "bob",
+		});
+		expect(await attention("bob", issue.id)).toHaveLength(1);
+		const second = await createIssue("user", "owner", workspaceId, {
+			title: "Self add",
+		});
+		await addParticipant("user", "ada", workspaceId, second.id, {
+			actorKind: "user",
+			actorId: "ada",
+		});
+		expect(await attention("ada", second.id)).toEqual([]);
+		await addParticipant("agent", "bot", workspaceId, second.id, {
+			actorKind: "user",
+			actorId: "bob",
+		});
+		expect(await attention("bob", second.id)).toEqual([
+			expect.objectContaining({ actorKind: "agent", actorId: "bot" }),
+		]);
+	});
 });

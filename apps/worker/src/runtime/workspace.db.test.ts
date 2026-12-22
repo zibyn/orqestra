@@ -20,7 +20,19 @@ const { createModels, fauxProvider, fauxAssistantMessage, fauxToolCall } =
 	await import("@earendil-works/pi-ai");
 const { runAgent, titlesSettled } = await import("./index.ts");
 const { issueTools } = await import("./issue.ts");
-type IssueAssignments = import("./issue.ts").IssueAssignments;
+type IssueCollaboration = import("./issue.ts").IssueCollaboration;
+
+const issueOps: IssueCollaboration = {
+	listIssueAgentRecipients: async () => {
+		throw new Error("unused");
+	},
+	sendIssueAgentMessage: async () => {
+		throw new Error("unused");
+	},
+	deleteIssueWithWork: async () => {
+		throw new Error("unused");
+	},
+};
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const models = createModels();
@@ -231,8 +243,9 @@ describeDb("Workspace Runs (Postgres)", () => {
 				workspaceId: context.workspaceId,
 				agentId: "plain",
 				role: "editor",
+				conversationId: context.thread.id,
 			},
-			{} as IssueAssignments,
+			issueOps,
 			undefined,
 		);
 		expect(tools.map((tool) => tool.name)).not.toContain("issue_schema");
@@ -274,8 +287,9 @@ describeDb("Workspace Runs (Postgres)", () => {
 				workspaceId: context.workspaceId,
 				agentId: "plain",
 				role: "editor",
+				conversationId: context.thread.id,
 			},
-			{} as IssueAssignments,
+			issueOps,
 			undefined,
 		);
 		const create = tools.find((tool) => tool.name === "issue_create");

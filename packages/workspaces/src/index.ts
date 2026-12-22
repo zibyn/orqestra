@@ -27,7 +27,16 @@ import {
 } from "drizzle-orm";
 import type { Tx } from "./issue-refs.ts";
 
-export type { IssueStatus } from "@orqestra/db/schema";
+export type { ConversationPurpose, WorkKindFilter } from "@orqestra/db/schema";
+export {
+	ATTENTION_REASONS,
+	CONVERSATION_PURPOSES,
+	ISSUE_STATUSES,
+	MAX_AGENT_DELIVERIES,
+	WORK_CATEGORIES,
+	WORK_KIND_FILTERS,
+	WORK_KINDS,
+} from "@orqestra/db/schema";
 export type {
 	UpdateWorkspaceAgentConfigInput,
 	WorkspaceAgentConfig,
@@ -60,17 +69,31 @@ export {
 export { listActivity, recordEvent } from "./events.ts";
 export type {
 	IssueAgentQuestion,
+	IssueDeliverableSummary,
+	IssueExecutionQuestion,
+	IssueExecutionRoot,
 	IssueExecutionSummary,
+	IssueQuestionSummary,
 } from "./issues.ts";
 export {
 	addParticipant,
+	addParticipantIn,
 	changeStatus,
 	createIssue,
+	createIssueIn,
 	deleteIssue,
 	getIssue,
+	issueClosedError,
+	issueDeliverablesOf,
+	issueExecutionQuestion,
+	issueExecutionSummary,
+	issueQuestionsOf,
+	lastAskedQuestion,
 	listIssues,
+	lockIssue,
 	removeParticipant,
 	requireIssueDeletion,
+	requireOpenIssue,
 	updateIssue,
 } from "./issues.ts";
 export {

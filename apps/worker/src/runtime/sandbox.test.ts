@@ -48,12 +48,20 @@ describe("workdir", () => {
 		).toBe("/workspace/issues/7/agents/c1/subagents/c2");
 	});
 	it("keeps non-Issue Conversations at the Workspace root", () => {
-		expect(workdir({ isSubagent: false, conversationId: "c1" })).toBe(
-			"/workspace",
-		);
-		expect(workdir({ isSubagent: true, conversationId: "c2" })).toBe(
-			"/workspace/subagents/c2",
-		);
+		expect(
+			workdir({
+				isSubagent: false,
+				conversationId: "c1",
+				rootConversationId: "c1",
+			}),
+		).toBe("/workspace");
+		expect(
+			workdir({
+				isSubagent: true,
+				conversationId: "c2",
+				rootConversationId: "c1",
+			}),
+		).toBe("/workspace/subagents/c2");
 	});
 });
 
