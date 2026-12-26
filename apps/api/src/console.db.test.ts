@@ -365,6 +365,43 @@ describe.skipIf(!url)("the console through the api", () => {
 		expect(await ids()).toEqual(["general"]);
 	});
 
+	it("saves and lists a unified Tool Policy, refusing a mix with legacy fields", async () => {
+		const toolPolicy = {
+			builtin: "all",
+			mcp: ["github"],
+			skills: [],
+			personal: true,
+		};
+		const definition = {
+			name: "Other",
+			description: "d",
+			instructions: "",
+			toolPolicy,
+		};
+		expect(
+			await call("POST", "/agents", { id: "other", create: true, definition }),
+		).toEqual({ status: 200, body: { errors: {} } });
+		const listed = (await call("GET", "/agents")).body.agents.find(
+			(a: { id: string }) => a.id === "other",
+		);
+		expect(listed.definition.toolPolicy).toEqual(toolPolicy);
+		expect(listed.toolPolicy).toEqual(toolPolicy);
+		expect(
+			await call("POST", "/agents", {
+				id: "mixed",
+				create: true,
+				definition: { ...definition, tools: ["search"] },
+			}),
+		).toEqual({
+			status: 422,
+			body: {
+				errors: {
+					toolPolicy: { code: "invalid", detail: expect.any(String) },
+				},
+			},
+		});
+	});
+
 	it("refuses a Member and a signed-out caller on every platform management route", async () => {
 		const routes: [string, string, unknown?][] = [
 			["GET", "/providers"],

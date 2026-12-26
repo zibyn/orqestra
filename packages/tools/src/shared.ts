@@ -17,6 +17,21 @@ export const mcpToolRef = (id: string) => `mcp:${id}` as const;
 export const mcpServerOf = (tool: string) =>
 	tool.startsWith("mcp:") ? tool.slice(4) : undefined;
 
+/** Splits Tool entries into built-in Tool names and MCP Server ids, each in the order written. */
+export function splitToolRefs(refs: readonly ToolRef[]): {
+	builtin: ToolName[];
+	mcp: string[];
+} {
+	const builtin: ToolName[] = [];
+	const mcp: string[] = [];
+	for (const ref of refs) {
+		const server = mcpServerOf(ref);
+		if (server === undefined) builtin.push(ref as ToolName);
+		else mcp.push(server);
+	}
+	return { builtin, mcp };
+}
+
 export const toolName = z.enum(toolNames);
 export const searchToolName = z.enum(searchToolNames);
 export const searchProviderId = z.enum(searchProviders.map((p) => p.id));

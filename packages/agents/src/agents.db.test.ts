@@ -38,7 +38,7 @@ describe.skipIf(!url)("@orqestra/agents writes (Postgres)", () => {
 	// leaves only a default Agent, as the baseline does, also for the next package's tests
 	const reset = async () => {
 		await db.execute(
-			sql`truncate provider, enabled_model, agent, skill cascade`,
+			sql`truncate provider, enabled_model, mcp_server, agent, skill cascade`,
 		);
 		await agents.save({ id: "general", create: true, definition: general });
 	};
@@ -81,6 +81,161 @@ describe.skipIf(!url)("@orqestra/agents writes (Postgres)", () => {
 		});
 	});
 
+	describe("Tool Policy", () => {
+		const skillZip = (name: string) =>
+			zip([
+				{
+					path: `${name}/SKILL.md`,
+					content: `---\nname: ${name}\ndescription: d\n---\nBody\n`,
+				},
+			]);
+		const policy = {
+			builtin: "all",
+			mcp: ["github"],
+			skills: "all",
+			personal: true,
+		} as const;
+
+		it("stores a Tool Policy canonically and lists its canonical form", async () => {
+			await skills.upload(skillZip("pdf"), false);
+			const [pdf] = await skills.list();
+			await agents.save({
+				id: "general",
+				create: false,
+				definition: { ...general, toolPolicy: policy },
+			});
+			const empty = {
+				builtin: "all",
+				mcp: [],
+				skills: [],
+				personal: false,
+			} as const;
+			await agents.save({
+				id: "empty",
+				create: true,
+				definition: { ...other, toolPolicy: empty },
+			});
+			const listed = await agents.list();
+			const stored = listed.agents.find((a) => a.id === "general");
+			expect(stored?.definition.toolPolicy).toEqual(policy);
+			expect(stored?.toolPolicy).toEqual(policy);
+			expect(listed.agents.find((a) => a.id === "empty")?.toolPolicy).toEqual(
+				empty,
+			);
+			const current = await agents.current();
+			expect(current.defaultAgent.toolPolicy).toEqual(policy);
+			expect(current.defaultAgent.skills).toEqual(["pdf"]);
+			expect(current.agents.find((a) => a.id === "empty")?.toolPolicy).toEqual(
+				empty,
+			);
+			expect(pdf).toBeDefined();
+		});
+
+		it("removes a deleted Skill's stable ID and a forgotten MCP Server from a Tool Policy", async () => {
+			await skills.upload(skillZip("pdf"), false);
+			const [pdf] = await skills.list();
+			await agents.save({
+				id: "general",
+				create: false,
+				definition: {
+					...general,
+					toolPolicy: {
+						builtin: ["search"],
+						mcp: ["docs", "wiki"],
+						skills: [pdf.id],
+						personal: false,
+					},
+				},
+			});
+			await agents.forget({ tool: "mcp:docs" });
+			await agents.deleteSkill("pdf");
+			const stored = (await agents.list()).agents.find(
+				(a) => a.id === "general",
+			);
+			expect(stored?.definition.toolPolicy).toEqual({
+				builtin: ["search"],
+				mcp: ["wiki"],
+				skills: [],
+				personal: false,
+			});
+		});
+
+		it("refuses a Tool Policy mixed with legacy fields", async () => {
+			const { errors } = await agents.save({
+				id: "x",
+				create: true,
+				definition: { ...other, tools: ["search"], toolPolicy: policy },
+			});
+			expect(errors).toEqual({
+				toolPolicy: { code: "invalid", detail: expect.any(String) },
+			});
+		});
+
+		it("lists the pickable Agents a per-User OAuth server applies to from their Tool Policy", async () => {
+			await db.insert(schema.mcpServer).values({
+				id: "github",
+				name: "GitHub",
+				url: "https://mcp.example.com/mcp",
+				auth: "oauth",
+			});
+			await agents.save({
+				id: "general",
+				create: false,
+				definition: {
+					...general,
+					toolPolicy: {
+						builtin: "all",
+						mcp: "all",
+						skills: [],
+						personal: false,
+					},
+				},
+			});
+			await agents.save({
+				id: "coder",
+				create: true,
+				definition: {
+					...other,
+					toolPolicy: {
+						builtin: [],
+						mcp: ["github"],
+						skills: [],
+						personal: false,
+					},
+				},
+			});
+			await agents.save({
+				id: "none",
+				create: true,
+				definition: {
+					...other,
+					toolPolicy: {
+						builtin: [],
+						mcp: [],
+						skills: [],
+						personal: false,
+					},
+				},
+			});
+			await agents.save({
+				id: "template",
+				create: true,
+				definition: {
+					...other,
+					pickable: false,
+					toolPolicy: {
+						builtin: [],
+						mcp: ["github"],
+						skills: [],
+						personal: false,
+					},
+				},
+			});
+			const [github] = await agents.userConnections("u1");
+			expect(github?.agents).toEqual(["General", "Other"]);
+		});
+	});
+
 	describe("Agent Definitions", () => {
 		it("stores legacy tools and skills shapes without rewriting them", async () => {
 			const shapes = {
@@ -103,6 +258,10 @@ describe.skipIf(!url)("@orqestra/agents writes (Postgres)", () => {
 				one: ["mcp:github"],
 				mixed: ["search", "mcp:github"],
 			});
+			// old readers' definitions stay in the legacy shape: no Tool Policy is written until 06
+			expect(
+				listed.agents.every((a) => a.definition.toolPolicy === undefined),
+			).toBe(true);
 			const current = await agents.current();
 			expect(
 				Object.fromEntries(current.agents.map((a) => [a.id, a.skills])),

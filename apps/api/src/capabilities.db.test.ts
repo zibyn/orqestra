@@ -1,5 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { availableTools, turnSkills } from "@orqestra/agents";
+import {
+	availableTools,
+	effectiveToolScope,
+	turnSkills,
+} from "@orqestra/agents";
+import type { ToolPolicy } from "@orqestra/agents/shared";
 import { limitsInput } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import { decryptSecret } from "@orqestra/db/secret";
@@ -345,6 +350,49 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			});
 			expect(availableTools(loaded)).not.toContain("mcp:docs");
 			expect(turnSkills(loaded, loaded.defaultAgent)).toEqual([]);
+		} finally {
+			await fresh.close();
+		}
+	});
+
+	it("keeps an offline Tool Policy selection by stable ID and never by a later same-named Skill", async () => {
+		await config.mcpServers.save(mcp("docs"));
+		await config.skills.create("pdf", "d");
+		const [pdf] = await config.skills.list();
+		await config.tools.sandboxProvider.save({
+			url: "http://127.0.0.1:9",
+			token: "orr_1_s",
+			template: "",
+			cpu: 2,
+			memory: 2147483648,
+		});
+		const policy: ToolPolicy = {
+			builtin: ["search"],
+			mcp: ["docs"],
+			skills: [pdf.id],
+			personal: false,
+		};
+		await config.agents.save({
+			id: "general",
+			create: false,
+			definition: { ...general, toolPolicy: policy },
+		});
+		await db.execute(sql`delete from mcp_server where id = 'docs'`);
+		await db.execute(sql`delete from skill where name = 'pdf'`);
+		// a new Skill with the same name has a different stable ID
+		await config.skills.create("pdf", "again");
+		const fresh = createCapabilities(db, memoryStore().store);
+		try {
+			const loaded = await fresh.current();
+			expect(loaded.defaultAgent.toolPolicy).toEqual(policy);
+			expect(turnSkills(loaded, loaded.defaultAgent)).toEqual([]);
+			const scope = effectiveToolScope(loaded, loaded.defaultAgent);
+			expect(scope.skills).toEqual([]);
+			expect(scope.unavailable).toEqual({
+				builtin: ["search"],
+				mcp: ["docs"],
+				skills: [pdf.id],
+			});
 		} finally {
 			await fresh.close();
 		}

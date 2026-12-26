@@ -5,7 +5,7 @@ import { decryptSecret } from "@orqestra/db/secret";
 import { connectionStatus, type McpServices } from "@orqestra/mcp";
 import type { SkillInfo, Skills } from "@orqestra/skills";
 import type { ToolServices } from "@orqestra/tools";
-import { mcpToolRef, type ToolRef } from "@orqestra/tools/shared";
+import { mcpServerOf, mcpToolRef, type ToolRef } from "@orqestra/tools/shared";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { availableTools, resolveAgents, turnSkills } from "./index.ts";
@@ -13,6 +13,7 @@ import {
 	type AgentSaveError,
 	agentDefinition,
 	agentId,
+	decodeToolPolicy,
 	definitionIssues,
 } from "./shared.ts";
 
@@ -52,22 +53,36 @@ export function createAgents(
 ) {
 	const stored = live(db, {
 		channel: AGENTS_CHANNEL,
-		load: async () =>
-			resolveAgents(await db.select().from(agent).orderBy(agent.createdAt)),
+		load: async () => {
+			const [rows, skillRows, mcpRows] = await Promise.all([
+				db.select().from(agent).orderBy(agent.createdAt),
+				db.select({ id: skill.id, name: skill.name }).from(skill),
+				db.select({ id: mcpServer.id }).from(mcpServer),
+			]);
+			return resolveAgents(rows, {
+				skills: skillRows,
+				mcp: mcpRows.map((r) => r.id),
+			});
+		},
 	});
 	const { current } = stored;
 	const { write } = stored;
 
-	/** Removes a Tool or Skill from every Agent Definition that allows it. */
-	const forget = (ref: { tool: ToolRef } | { skill: string }) => {
-		const [field, value] =
-			"tool" in ref ? ["tools", ref.tool] : ["skills", ref.skill];
-		return write((tx) =>
-			tx.execute(
-				sql`update ${agent} set definition = jsonb_set(definition, ${`{${field}}`}::text[], (definition->${field}) - ${value}::text) where definition->${field} @> ${JSON.stringify([value])}::jsonb`,
-			),
-		);
-	};
+	/** Removes a Tool or Skill from every Agent Definition that allows it, both legacy and Tool Policy forms. */
+	const forget = (ref: { tool: ToolRef } | { skill: string; id?: string }) =>
+		write(async (tx) => {
+			const rows = await tx
+				.select({ id: agent.id, definition: agent.definition })
+				.from(agent);
+			for (const row of rows) {
+				const definition = forgetInDefinition(row.definition, ref);
+				if (definition !== undefined)
+					await tx
+						.update(agent)
+						.set({ definition })
+						.where(eq(agent.id, row.id));
+			}
+		});
 
 	return {
 		current,
@@ -77,8 +92,12 @@ export function createAgents(
 
 		/** Deletes a Skill, then removes it from every Agent Definition. */
 		async deleteSkill(name: string) {
+			const [found] = await db
+				.select({ id: skill.id })
+				.from(skill)
+				.where(eq(skill.name, name));
 			await skills.delete(name);
-			await forget({ skill: name });
+			await forget({ skill: name, id: found?.id });
 		},
 
 		/** Agent Definitions as stored and as resolved, with what an Admin can pick from when editing one. */
@@ -90,14 +109,25 @@ export function createAgents(
 					.select({ id: mcpServer.id, name: mcpServer.name })
 					.from(mcpServer)
 					.orderBy(mcpServer.createdAt),
-				db.select({ name: skill.name }).from(skill).orderBy(skill.name),
+				db
+					.select({ id: skill.id, name: skill.name })
+					.from(skill)
+					.orderBy(skill.name),
 			]);
 			const skillNames = skillRows.map((s) => s.name);
+			const catalog = {
+				skills: skillRows,
+				mcp: servers.map((s) => s.id),
+			};
 			return {
-				agents: rows.map((r) => ({
-					id: r.id,
-					definition: agentDefinition.parse(r.definition),
-				})),
+				agents: rows.map((r) => {
+					const definition = agentDefinition.parse(r.definition);
+					return {
+						id: r.id,
+						definition,
+						toolPolicy: decodeToolPolicy(definition, catalog).policy,
+					};
+				}),
 				/** Every configured MCP Server, enabled or not. */
 				mcpServers: servers,
 				/** Built-in Tools with a usable Search Provider or Document Parser, and `mcp:<id>` of available MCP Servers. */
@@ -197,8 +227,11 @@ export function createAgents(
 						.filter(
 							(a) =>
 								a.pickable &&
-								(a.tools === undefined ||
-									a.tools.includes(mcpToolRef(server.id))),
+								(a.toolPolicy
+									? a.toolPolicy.mcp === "all" ||
+										a.toolPolicy.mcp.includes(server.id)
+									: a.tools === undefined ||
+										a.tools.includes(mcpToolRef(server.id))),
 						)
 						.map((a) => a.name),
 					status:
@@ -213,3 +246,65 @@ export function createAgents(
 }
 
 export type Agents = ReturnType<typeof createAgents>;
+
+/** Removes a forgotten Tool or Skill from a stored Definition, keeping its written format. */
+function forgetInDefinition(
+	definition: unknown,
+	ref: { tool: ToolRef } | { skill: string; id?: string },
+): unknown | undefined {
+	if (
+		!definition ||
+		typeof definition !== "object" ||
+		Array.isArray(definition)
+	)
+		return undefined;
+	const current = definition as Record<string, unknown>;
+	const next = { ...current };
+	let changed = false;
+	if ("tool" in ref) {
+		if (Array.isArray(current.tools)) {
+			const tools = current.tools.filter((t) => t !== ref.tool);
+			if (tools.length !== current.tools.length) {
+				next.tools = tools;
+				changed = true;
+			}
+		}
+		const policy = current.toolPolicy;
+		if (policy && typeof policy === "object" && !Array.isArray(policy)) {
+			const p = policy as Record<string, unknown>;
+			const server = mcpServerOf(ref.tool);
+			const key = server === undefined ? "builtin" : "mcp";
+			const value = server ?? ref.tool;
+			const list = p[key];
+			if (Array.isArray(list)) {
+				const filtered = list.filter((x) => x !== value);
+				if (filtered.length !== list.length) {
+					next.toolPolicy = { ...p, [key]: filtered };
+					changed = true;
+				}
+			}
+		}
+	} else {
+		if (Array.isArray(current.skills)) {
+			const skills = current.skills.filter((s) => s !== ref.skill);
+			if (skills.length !== current.skills.length) {
+				next.skills = skills;
+				changed = true;
+			}
+		}
+		if (ref.id !== undefined) {
+			const policy = current.toolPolicy;
+			if (policy && typeof policy === "object" && !Array.isArray(policy)) {
+				const p = policy as Record<string, unknown>;
+				if (Array.isArray(p.skills)) {
+					const skills = p.skills.filter((x) => x !== ref.id);
+					if (skills.length !== p.skills.length) {
+						next.toolPolicy = { ...p, skills };
+						changed = true;
+					}
+				}
+			}
+		}
+	}
+	return changed ? next : undefined;
+}

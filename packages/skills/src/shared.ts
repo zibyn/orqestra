@@ -1,4 +1,13 @@
 // No Node imports: browser code can use this module (as @orqestra/skills/shared)
+import { z } from "zod";
+
+/** A platform Skill's stable ID, independent of its name. */
+export const skillId = z.uuid();
+export type SkillId = z.infer<typeof skillId>;
+
+/** A Skill selection: every platform Skill now and added later, or only those stable IDs. */
+export const skillSelection = z.union([z.literal("all"), z.array(skillId)]);
+export type SkillSelection = z.infer<typeof skillSelection>;
 
 /** The largest Skill zip an Admin can upload: 10 MB of files unzipped, stored as they are, plus room for the zip's headers. */
 export const SKILL_ZIP_MAX_BYTES = 12 * 1024 * 1024;
