@@ -24,6 +24,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
 import type { ConversationEvent } from "@orqestra/conversations";
+import { commentToAgents } from "@orqestra/conversations/testing";
 import { memoryStore } from "@orqestra/db/store";
 import {
 	commentEvent,
@@ -533,17 +534,14 @@ describe.skipIf(!url)(
 				);
 				// hand off once through the public service, then stop it so the test's ask comment is the first Run
 				await stopWorker?.();
-				const handed = await conversations.handoff(
-					"user",
-					userId,
+				const handed = await commentToAgents(conversations, {
+					actorId: userId,
 					workspaceId,
-					{
-						submissionId: crypto.randomUUID(),
-						issueId: issue.id,
-						instruction: "Start",
-						agentIds: ["faux"],
-					},
-				);
+					submissionId: crypto.randomUUID(),
+					issueId: issue.id,
+					instruction: "Start",
+					agentIds: ["faux"],
+				});
 				const conversationId = handed.executions[0].conversationId;
 				await conversations.stop(userId, conversationId);
 				await start();
@@ -852,17 +850,14 @@ describe.skipIf(!url)(
 						},
 					],
 				});
-				const handed = await conversations.handoff(
-					"user",
-					userId,
+				const handed = await commentToAgents(conversations, {
+					actorId: userId,
 					workspaceId,
-					{
-						submissionId: "two-agents-worker",
-						issueId: issue.id,
-						instruction: "Compare the pricing model",
-						agentIds: ["faux", "small"],
-					},
-				);
+					submissionId: "two-agents-worker",
+					issueId: issue.id,
+					instruction: "Compare the pricing model",
+					agentIds: ["faux", "small"],
+				});
 				const ids = handed.executions.map((e) => e.conversationId);
 				const sponsorOf = new Map(
 					handed.executions.map((e) => [
@@ -1011,17 +1006,14 @@ describe.skipIf(!url)(
 					return fauxAssistantMessage("ok");
 				};
 				faux.setResponses(Array.from({ length: 40 }, () => route));
-				const handed = await conversations.handoff(
-					"user",
-					userId,
+				const handed = await commentToAgents(conversations, {
+					actorId: userId,
 					workspaceId,
-					{
-						submissionId: "agent-round",
-						issueId: issue.id,
-						instruction: "Compare pricing",
-						agentIds: ["faux", "reviewer"],
-					},
-				);
+					submissionId: "agent-round",
+					issueId: issue.id,
+					instruction: "Compare pricing",
+					agentIds: ["faux", "reviewer"],
+				});
 				const a = handed.executions.find((e) => e.agentId === "faux")
 					?.conversationId as string;
 				const b = handed.executions.find((e) => e.agentId === "reviewer")
@@ -1658,7 +1650,9 @@ describe.skipIf(!url)(
 						},
 					],
 				});
-				await conversations.handoff("user", userId, workspaceId, {
+				await commentToAgents(conversations, {
+					actorId: userId,
+					workspaceId,
 					submissionId: "question-for-reviewer",
 					issueId: issue.id,
 					instruction: "Ask",
@@ -1675,7 +1669,9 @@ describe.skipIf(!url)(
 					(page) =>
 						page.questions.some((question) => question.status === "pending"),
 				);
-				await conversations.handoff("user", userId, workspaceId, {
+				await commentToAgents(conversations, {
+					actorId: userId,
+					workspaceId,
 					submissionId: "review-question",
 					issueId: issue.id,
 					instruction: "Review the question",

@@ -23,7 +23,7 @@ const {
 const { createConversations, DEFAULT_LIMITS } = await import(
 	"@orqestra/conversations"
 );
-const { memoryRun, noMcpServerDeletes } = await import(
+const { commentToAgents, memoryRun, noMcpServerDeletes } = await import(
 	"@orqestra/conversations/testing"
 );
 const { memoryStore } = await import("@orqestra/db/store");
@@ -517,7 +517,9 @@ describeDb("Workspace Runs (Postgres)", () => {
 				issueOps: conversations,
 			});
 		});
-		await conversations.handoff("user", "owner", context.workspaceId, {
+		await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: context.workspaceId,
 			submissionId: "worker-inputs",
 			issueId: context.issue.id,
 			instruction: "Worker start",
@@ -2202,17 +2204,14 @@ describeDb("Workspace Runs (Postgres)", () => {
 				});
 			});
 
-			const handed = await conversations.handoff(
-				"user",
-				"owner",
-				context.workspaceId,
-				{
-					submissionId: `old-task-${withCompaction}`,
-					issueId: context.issue.id,
-					instruction: "OLD-TASK-MARKER: start old work",
-					agentIds: ["plain"],
-				},
-			);
+			const handed = await commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId: context.workspaceId,
+				submissionId: `old-task-${withCompaction}`,
+				issueId: context.issue.id,
+				instruction: "OLD-TASK-MARKER: start old work",
+				agentIds: ["plain"],
+			});
 			const a = handed.executions[0].conversationId;
 			await waitFor(
 				() =>
@@ -2411,17 +2410,14 @@ describeDb("Workspace Runs (Postgres)", () => {
 				issueOps: conversations,
 			});
 		});
-		const handed = await conversations.handoff(
-			"user",
-			"owner",
-			context.workspaceId,
-			{
-				submissionId: "ask-source-question",
-				issueId: context.issue.id,
-				instruction: "ASK-ROUND-MARKER: start and ask",
-				agentIds: ["plain"],
-			},
-		);
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: context.workspaceId,
+			submissionId: "ask-source-question",
+			issueId: context.issue.id,
+			instruction: "ASK-ROUND-MARKER: start and ask",
+			agentIds: ["plain"],
+		});
 		const waiting = await waitFor(
 			() =>
 				conversations.listIssueComments(
@@ -3019,13 +3015,17 @@ describeDb("Workspace Runs (Postgres)", () => {
 			});
 		});
 		await Promise.all([
-			conversations.handoff("user", "ada", context.workspaceId, {
+			commentToAgents(conversations, {
+				actorId: "ada",
+				workspaceId: context.workspaceId,
 				submissionId: "two-issues-a",
 				issueId: context.issue.id,
 				instruction: "ISSUE-A-ONLY instruction",
 				agentIds: ["plain"],
 			}),
-			conversations.handoff("user", "owner", context.workspaceId, {
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId: context.workspaceId,
 				submissionId: "two-issues-b",
 				issueId: otherIssue.id,
 				instruction: "ISSUE-B-ONLY instruction",
