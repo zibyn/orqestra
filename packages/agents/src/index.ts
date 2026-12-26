@@ -207,6 +207,41 @@ export const effectiveTools = (
 	return [...tools, ...servers];
 };
 
+/**
+ * Narrows an Agent's Skill selection to a Workspace's allowed platform Skill IDs. The IDs may name Skills that are
+ * offline now; they stay selected and become usable again once enabled, and never match a same-named replacement.
+ */
+export function restrictSkillSelection(
+	agent: Pick<AgentDefinition, "skills" | "toolPolicy">,
+	allowedSkillIds: readonly string[],
+	skills: Record<string, Pick<SkillInfo, "id">>,
+): { skills: string[]; toolPolicy?: ToolPolicy } {
+	const allowed = new Set(allowedSkillIds);
+	if (!agent.toolPolicy) {
+		const allowedNames = new Set(
+			Object.entries(skills)
+				.filter(([, info]) => allowed.has(info.id))
+				.map(([name]) => name),
+		);
+		return {
+			skills: (agent.skills ?? []).filter((name) => allowedNames.has(name)),
+		};
+	}
+	const selected =
+		agent.toolPolicy.skills === "all"
+			? Object.values(skills)
+					.map((info) => info.id)
+					.filter((id) => allowed.has(id))
+			: agent.toolPolicy.skills.filter((id) => allowed.has(id));
+	const chosen = new Set(selected);
+	return {
+		toolPolicy: { ...agent.toolPolicy, skills: selected },
+		skills: Object.entries(skills)
+			.filter(([, info]) => chosen.has(info.id))
+			.map(([name]) => name),
+	};
+}
+
 /** The Skills a Run of `agent` offers: those its Tool Policy selects that are enabled, none without a Sandbox Provider. */
 export const turnSkills = (
 	config: { skills: Record<string, SkillInfo>; sandboxProvider?: unknown },

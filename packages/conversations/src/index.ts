@@ -4,9 +4,11 @@ import {
 	availableTools,
 	effectiveTools,
 	resolveTurn,
+	restrictSkillSelection,
 	turnSkills,
 } from "@orqestra/agents";
-import { db, type Tx } from "@orqestra/db";
+import { agentDefinition, decodeToolPolicy } from "@orqestra/agents/shared";
+import { type Db, db, type Tx } from "@orqestra/db";
 import {
 	agent,
 	attachment,
@@ -32,6 +34,8 @@ import {
 	link,
 	message,
 	messageMention,
+	skill,
+	skillVersion,
 	subagent,
 	timer,
 	user,
@@ -89,7 +93,9 @@ import {
 	requireMember,
 	requireOpenIssue,
 	requireWriter,
+	type UpdateWorkspaceAgentConfigInput,
 	updateIssue,
+	updateWorkspaceAgentConfig as updateWorkspaceAgentConfigRow,
 	WorkspaceError,
 	type WorkspaceMemberKind,
 	workspaceAccessChannel,
@@ -598,6 +604,59 @@ export interface ConversationCapabilities {
 	agents: { forget: (ref: { tool: `mcp:${string}` }) => Promise<unknown> };
 }
 
+/** Every platform Skill, enabled or not, with its current version's description; personal Skills never enter this list. */
+async function platformSkillCatalog(tx: Db | Tx) {
+	return tx
+		.select({
+			id: skill.id,
+			name: skill.name,
+			enabled: skill.enabled,
+			description: sql<string>`coalesce(${skillVersion.description}, '')`,
+		})
+		.from(skill)
+		.leftJoin(skillVersion, eq(skill.currentVersionId, skillVersion.id))
+		.orderBy(skill.name);
+}
+
+/**
+ * Refuses Workspace Skill IDs outside the platform Skills the Agent Definition selects. Runs inside the Workspace
+ * config write's transaction, so a concurrent Definition change cannot leave an out-of-range subset stored.
+ */
+async function validateWorkspaceSkillIds(
+	tx: Tx,
+	agentId: string,
+	allowedSkillIds: string[],
+) {
+	const [row, catalog] = await Promise.all([
+		tx
+			.select({ definition: agent.definition })
+			.from(agent)
+			.where(eq(agent.id, agentId)),
+		platformSkillCatalog(tx),
+	]);
+	const platformIds = new Set(catalog.map((entry) => entry.id));
+	let allowed = new Set<string>();
+	const parsed = row[0]
+		? agentDefinition.safeParse(row[0].definition)
+		: undefined;
+	if (parsed?.success) {
+		const decoded = decodeToolPolicy(parsed.data, {
+			skills: catalog.map(({ id, name }) => ({ id, name })),
+		});
+		allowed =
+			decoded.policy.skills === "all"
+				? platformIds
+				: new Set(decoded.policy.skills.filter((id) => platformIds.has(id)));
+	}
+	for (const id of allowedSkillIds)
+		if (!allowed.has(id))
+			throw new WorkspaceError(
+				`Skill "${id}" is not allowed by this Agent's Definition`,
+				"allowedSkillIds",
+				"invalid_skills",
+			);
+}
+
 /** Every outside dependency of Conversations and their Runs, given once: the Runs' handler gets what it needs from its RunHandle. */
 export function createConversations({
 	capabilities,
@@ -630,7 +689,7 @@ export function createConversations({
 	/** The User's text, with the current SKILL.md of the Skill it invokes as `/skill:name` put in, so later versions leave it as sent. */
 	async function expandSkill(
 		cfg: Snapshots,
-		agent: Pick<AgentDefinition, "id" | "skills">,
+		agent: Pick<AgentDefinition, "id" | "skills" | "toolPolicy">,
 		text: string,
 		scope?: { userId: string; workspaceId: string },
 	) {
@@ -641,6 +700,7 @@ export function createConversations({
 				scope.userId,
 				scope.workspaceId,
 				agent,
+				cfg,
 			);
 		const { name, args } = invoked;
 		const skill = turnSkills(cfg, agent).find((s) => s.name === name);
@@ -664,8 +724,9 @@ export function createConversations({
 	async function workspaceScopedAgent(
 		userId: string,
 		workspaceId: string,
-		agent: Pick<AgentDefinition, "id" | "skills">,
-	): Promise<Pick<AgentDefinition, "id" | "skills">> {
+		agent: Pick<AgentDefinition, "id" | "skills" | "toolPolicy">,
+		cfg: Snapshots,
+	): Promise<Pick<AgentDefinition, "id" | "skills" | "toolPolicy">> {
 		const agentConfig = await getWorkspaceAgentConfig(
 			userId,
 			workspaceId,
@@ -681,10 +742,9 @@ export function createConversations({
 			throw error;
 		});
 		if (!agentConfig || agentConfig.allowedSkillIds === null) return agent;
-		const allowed = new Set(agentConfig.allowedSkillIds);
 		return {
 			...agent,
-			skills: agent.skills.filter((name) => allowed.has(name)),
+			...restrictSkillSelection(agent, agentConfig.allowedSkillIds, cfg.skills),
 		};
 	}
 
@@ -3852,7 +3912,7 @@ export function createConversations({
 			}));
 		},
 
-		/** An Agent Member's Workspace config and skill choices; Members only. */
+		/** An Agent Member's Workspace config and platform Skill choices; Members only. */
 		async workspaceAgentConfig(
 			userId: string,
 			workspaceId: string,
@@ -3862,17 +3922,58 @@ export function createConversations({
 			const cfg = await config();
 			const definition = cfg.agents.find((a) => a.id === agentId);
 			if (!definition) return { ...base, definition: null };
+			const catalog = await platformSkillCatalog(db);
+			const byId = new Map(catalog.map((entry) => [entry.id, entry]));
+			const decoded = definition.toolPolicy
+				? {
+						policy: definition.toolPolicy,
+						missingSkills: [...(definition.missingSkills ?? [])],
+					}
+				: decodeToolPolicy(
+						{ tools: definition.tools, skills: definition.skills },
+						{ skills: catalog.map(({ id, name }) => ({ id, name })) },
+					);
+			const hasSandbox = !!cfg.sandboxProvider;
+			const allowedIds =
+				decoded.policy.skills === "all"
+					? catalog.map((entry) => entry.id)
+					: decoded.policy.skills.filter((id) => byId.has(id));
+			const skills = allowedIds.flatMap((id) => {
+				const entry = byId.get(id);
+				return entry
+					? [
+							{
+								id: entry.id,
+								name: entry.name,
+								description: entry.description,
+								available: entry.enabled && hasSandbox,
+							},
+						]
+					: [];
+			});
 			return {
 				...base,
 				definition: {
-					// every Skill the Agent Definition allows, even when unavailable now
-					allowedSkills: [...definition.skills],
-					skills: turnSkills(cfg, definition).map(({ name, description }) => ({
-						name,
-						description,
-					})),
+					allowedSkillIds: skills.map((skill) => skill.id),
+					skills,
 				},
 			};
+		},
+
+		/** Saves a Workspace Agent config, validating its Skill subset against the Definition in one transaction. */
+		async updateWorkspaceAgentConfig(
+			userId: string,
+			workspaceId: string,
+			agentId: string,
+			input: UpdateWorkspaceAgentConfigInput,
+		) {
+			return updateWorkspaceAgentConfigRow(
+				userId,
+				workspaceId,
+				agentId,
+				input,
+				validateWorkspaceSkillIds,
+			);
 		},
 
 		/** The enabled Models, with the thinking levels each offers, and the default one ("" while none is enabled). */

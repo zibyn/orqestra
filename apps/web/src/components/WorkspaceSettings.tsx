@@ -477,10 +477,17 @@ function AgentConfigEditor({
 		definition: null,
 	};
 	const definition = config?.definition ?? null;
-	const parentSkills = definition?.allowedSkills ?? [];
-	const skillDescriptions = new Map(
-		(definition?.skills ?? []).map((skill) => [skill.name, skill.description]),
+	const parentSkillIds = definition?.allowedSkillIds ?? [];
+	const skillDetails = new Map(
+		(definition?.skills ?? []).map((skill) => [skill.id, skill]),
 	);
+	const skillLabel = (id: string) => {
+		const skill = skillDetails.get(id);
+		if (!skill) return id;
+		return skill.available
+			? skill.name
+			: m.skill_unavailable_label({ name: skill.name });
+	};
 	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">(
 		"idle",
 	);
@@ -489,7 +496,7 @@ function AgentConfigEditor({
 		defaultValues: {
 			guidance: initial.guidance,
 			inherit: initial.allowedSkillIds === null,
-			selectedSkills: initial.allowedSkillIds ?? [],
+			selectedSkillIds: initial.allowedSkillIds ?? [],
 		},
 		validators: {
 			onSubmit: z.object({
@@ -497,7 +504,7 @@ function AgentConfigEditor({
 					.string()
 					.refine((value) => value.length <= 20_000, m.issue_error_too_long()),
 				inherit: z.boolean(),
-				selectedSkills: z.array(z.string()),
+				selectedSkillIds: z.array(z.string()),
 			}),
 		},
 		onSubmit: async ({ value, formApi }) => {
@@ -514,7 +521,7 @@ function AgentConfigEditor({
 				formApi.setErrorMap({
 					onSubmit: workspaceFormErrors(e, {
 						guidance: "guidance",
-						allowedSkillIds: "selectedSkills",
+						allowedSkillIds: "selectedSkillIds",
 					}),
 				});
 				setStatus("failed");
@@ -598,7 +605,7 @@ function AgentConfigEditor({
 						<FieldLegend variant="label">
 							{m.workspace_agents_skills()}
 						</FieldLegend>
-						{parentSkills.length > 0 && (
+						{parentSkillIds.length > 0 && (
 							<FieldDescription>
 								{m.workspace_agents_skills_hint()}
 							</FieldDescription>
@@ -607,12 +614,12 @@ function AgentConfigEditor({
 							<p className="text-sm text-muted-foreground">
 								{m.workspace_agents_skills_unavailable()}
 							</p>
-						) : parentSkills.length === 0 ? (
+						) : parentSkillIds.length === 0 ? (
 							<p className="text-sm text-muted-foreground">
 								{m.workspace_agents_skills_none()}
 							</p>
 						) : (
-							<form.Field name="selectedSkills">
+							<form.Field name="selectedSkillIds">
 								{(skillsField) => {
 									const isInvalid =
 										skillsField.state.meta.isTouched &&
@@ -628,7 +635,7 @@ function AgentConfigEditor({
 															</span>
 															<span className="text-xs text-muted-foreground">
 																{m.workspace_agents_skills_inherit_detail({
-																	count: parentSkills.length,
+																	count: parentSkillIds.length,
 																})}
 															</span>
 															{canWrite && (
@@ -639,7 +646,9 @@ function AgentConfigEditor({
 																	disabled={fieldsDisabled}
 																	onClick={() => {
 																		inheritField.handleChange(false);
-																		skillsField.handleChange([...parentSkills]);
+																		skillsField.handleChange([
+																			...parentSkillIds,
+																		]);
 																		touch();
 																	}}
 																>
@@ -647,9 +656,9 @@ function AgentConfigEditor({
 																</Button>
 															)}
 															<div className="flex w-full flex-wrap gap-1.5">
-																{parentSkills.map((name) => (
-																	<Badge key={name} variant="secondary">
-																		{name}
+																{parentSkillIds.map((id) => (
+																	<Badge key={id} variant="secondary">
+																		{skillLabel(id)}
 																	</Badge>
 																))}
 															</div>
@@ -658,20 +667,19 @@ function AgentConfigEditor({
 														<div className="flex flex-col gap-3">
 															<p className="text-sm font-medium">
 																{m.workspace_agents_selected({
-																	count: parentSkills.filter((name) =>
-																		skillsField.state.value.includes(name),
+																	count: parentSkillIds.filter((id) =>
+																		skillsField.state.value.includes(id),
 																	).length,
-																	total: parentSkills.length,
+																	total: parentSkillIds.length,
 																})}
 															</p>
 															<FieldGroup className="gap-3">
-																{parentSkills.map((name) => {
-																	const description =
-																		skillDescriptions.get(name);
-																	const checkboxId = `agent-skill-${member.actorId}-${name.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+																{parentSkillIds.map((id) => {
+																	const skill = skillDetails.get(id);
+																	const checkboxId = `agent-skill-${member.actorId}-${id}`;
 																	return (
 																		<Field
-																			key={name}
+																			key={id}
 																			orientation="horizontal"
 																			data-disabled={
 																				fieldsDisabled || undefined
@@ -680,7 +688,7 @@ function AgentConfigEditor({
 																			<Checkbox
 																				id={checkboxId}
 																				checked={skillsField.state.value.includes(
-																					name,
+																					id,
 																				)}
 																				disabled={fieldsDisabled}
 																				onCheckedChange={(checked) => {
@@ -689,11 +697,11 @@ function AgentConfigEditor({
 																							? [
 																									...new Set([
 																										...skillsField.state.value,
-																										name,
+																										id,
 																									]),
 																								]
 																							: skillsField.state.value.filter(
-																									(skill) => skill !== name,
+																									(skillId) => skillId !== id,
 																								),
 																					);
 																					touch();
@@ -703,10 +711,10 @@ function AgentConfigEditor({
 																				htmlFor={checkboxId}
 																				className="flex-col items-start gap-0.5 font-normal"
 																			>
-																				<span>{name}</span>
-																				{description && (
+																				<span>{skillLabel(id)}</span>
+																				{skill?.description && (
 																					<span className="text-xs font-normal text-muted-foreground">
-																						{description}
+																						{skill.description}
 																					</span>
 																				)}
 																			</FieldLabel>

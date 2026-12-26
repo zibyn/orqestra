@@ -207,7 +207,7 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			.values({ id: "plain", definition })
 			.onConflictDoUpdate({ target: schema.agent.id, set: { definition } });
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
-			allowedSkillIds: ["pdf"],
+			allowedSkillIds: ["pdf-id"],
 		});
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Use a Skill",
@@ -1369,7 +1369,7 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			});
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 			guidance: "Always ask before deleting.",
-			allowedSkillIds: ["pdf"],
+			allowedSkillIds: ["pdf-id"],
 		});
 		const seen = new Map<
 			string,
@@ -1464,7 +1464,7 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			if (seen.length === 0) {
 				await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 					guidance: "Second guidance.",
-					allowedSkillIds: ["doc"],
+					allowedSkillIds: ["doc-id"],
 				});
 				// the Run keeps the config it started with
 				seen.push({
@@ -1617,7 +1617,7 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			});
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 			guidance: "Parent guidance.",
-			allowedSkillIds: ["pdf"],
+			allowedSkillIds: ["pdf-id"],
 		});
 		let started = false;
 		const seen: {

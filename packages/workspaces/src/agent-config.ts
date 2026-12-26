@@ -1,6 +1,5 @@
-import { db } from "@orqestra/db";
+import { db, type Tx } from "@orqestra/db";
 import {
-	agent,
 	workspaceAgentConfig,
 	workspaceEvent,
 	workspaceMember,
@@ -45,17 +44,12 @@ export type UpdateWorkspaceAgentConfigInput = {
 	allowedSkillIds?: string[] | null;
 };
 
-/** The Skills the Agent Definition currently allows, as stored; none when the Definition is gone. */
-async function definitionSkills(agentId: string): Promise<string[]> {
-	const [row] = await db
-		.select({ definition: agent.definition })
-		.from(agent)
-		.where(eq(agent.id, agentId));
-	const skills = (row?.definition as { skills?: unknown } | undefined)?.skills;
-	return Array.isArray(skills)
-		? skills.filter((name): name is string => typeof name === "string")
-		: [];
-}
+/** Refuses Skill IDs the Agent Definition does not allow; runs inside the config write's transaction. */
+export type WorkspaceAgentConfigSkillValidator = (
+	tx: Tx,
+	agentId: string,
+	allowedSkillIds: string[],
+) => Promise<void>;
 
 const MAX_GUIDANCE = 20_000;
 
@@ -75,25 +69,14 @@ function validateGuidance(guidance: unknown): string {
 	return guidance;
 }
 
-function validateAllowedSkillIds(
-	raw: unknown,
-	allowedByDefinition: string[],
-): string[] | null {
+function validateAllowedSkillIds(raw: unknown): string[] | null {
 	if (raw === null) return null;
-	if (!Array.isArray(raw) || raw.some((name) => typeof name !== "string"))
+	if (!Array.isArray(raw) || raw.some((id) => typeof id !== "string"))
 		throw new WorkspaceError(
-			"allowedSkillIds must be a list of Skill names or null",
+			"allowedSkillIds must be a list of Skill IDs or null",
 			"allowedSkillIds",
 			"invalid_skills",
 		);
-	const allowed = new Set(allowedByDefinition);
-	for (const name of raw as string[])
-		if (!allowed.has(name))
-			throw new WorkspaceError(
-				`Skill "${name}" is not allowed by this Agent's Definition`,
-				"allowedSkillIds",
-				"invalid_skills",
-			);
 	return [...new Set(raw as string[])].sort();
 }
 
@@ -102,7 +85,7 @@ const sameSkillIds = (a: string[] | null, b: string[] | null) =>
 	(a !== null &&
 		b !== null &&
 		a.length === b.length &&
-		a.every((name, i) => name === b[i]));
+		a.every((id, i) => id === b[i]));
 
 /** The Agent Member's effective config; any User Member may read it. */
 export async function getWorkspaceAgentConfig(
@@ -145,12 +128,14 @@ export async function getWorkspaceAgentConfig(
 /**
  * Saves an Agent Member's config for an Owner or Editor and records `agent_config_changed` Activity in the same
  * transaction; absent fields keep their stored or default value, and `allowedSkillIds: null` restores inheritance.
+ * Callers that enforce the Agent Definition's Skill selection pass `validateSkills`, which runs in that transaction.
  */
 export async function updateWorkspaceAgentConfig(
 	userId: string,
 	workspaceId: string,
 	agentId: string,
 	input: UpdateWorkspaceAgentConfigInput,
+	validateSkills?: WorkspaceAgentConfigSkillValidator,
 ): Promise<WorkspaceAgentConfig> {
 	await requireWriter("user", userId, workspaceId);
 	await requireAgentMember(workspaceId, agentId);
@@ -174,15 +159,18 @@ export async function updateWorkspaceAgentConfig(
 	const allowedSkillIds =
 		input.allowedSkillIds === undefined
 			? previous.allowedSkillIds
-			: validateAllowedSkillIds(
-					input.allowedSkillIds,
-					await definitionSkills(agentId),
-				);
+			: validateAllowedSkillIds(input.allowedSkillIds);
 	const changed: string[] = [];
 	if (guidance !== previous.guidance) changed.push("guidance");
 	if (!sameSkillIds(allowedSkillIds, previous.allowedSkillIds))
 		changed.push("allowedSkillIds");
 	return db.transaction(async (tx) => {
+		if (
+			input.allowedSkillIds !== undefined &&
+			allowedSkillIds !== null &&
+			validateSkills
+		)
+			await validateSkills(tx, agentId, allowedSkillIds);
 		const [saved] = await tx
 			.insert(workspaceAgentConfig)
 			.values({

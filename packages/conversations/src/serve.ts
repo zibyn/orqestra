@@ -1,5 +1,9 @@
 import type { Message } from "@earendil-works/pi-ai";
-import { resolveTurn, subagentInstructions } from "@orqestra/agents";
+import {
+	resolveTurn,
+	restrictSkillSelection,
+	subagentInstructions,
+} from "@orqestra/agents";
 import { db, type Tx } from "@orqestra/db";
 import {
 	attachment,
@@ -1676,10 +1680,13 @@ async function open(
 			: undefined;
 	// the Workspace's Skill subset narrows the Agent Member's own Run; Subagents keep their own template's Skills
 	if (!sub && agentConfig && agentConfig.allowedSkillIds !== null) {
-		const allowed = new Set(agentConfig.allowedSkillIds);
 		turn.agent = {
 			...turn.agent,
-			skills: turn.agent.skills.filter((name) => allowed.has(name)),
+			...restrictSkillSelection(
+				turn.agent,
+				agentConfig.allowedSkillIds,
+				cfg.skills,
+			),
 		};
 	}
 	let runWorkspace: RunWorkspace | undefined;

@@ -15,7 +15,13 @@ import {
 } from "@orqestra/conversations";
 import { noMcpServerDeletes } from "@orqestra/conversations/testing";
 import { db } from "@orqestra/db";
-import { usage, workspace } from "@orqestra/db/schema";
+import {
+	agent as agentTable,
+	skill,
+	skillVersion,
+	usage,
+	workspace,
+} from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
 import { eq, sql } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
@@ -109,6 +115,37 @@ const addAgentRow = (
 			default: false,
 			skills,
 		})}::jsonb)`);
+
+/** An Agent Definition stored as the console writes it. */
+const setAgentDefinition = (id: string, definition: Record<string, unknown>) =>
+	db
+		.insert(agentTable)
+		.values({ id, definition })
+		.onConflictDoUpdate({ target: agentTable.id, set: { definition } });
+
+/** A platform Skill with one current version. */
+async function addPlatformSkill(
+	id: string,
+	name: string,
+	description: string,
+	enabled = true,
+) {
+	await db.insert(skill).values({ id, name, enabled });
+	const [version] = await db
+		.insert(skillVersion)
+		.values({
+			skillId: id,
+			skillName: name,
+			number: 1,
+			description,
+			disableModelInvocation: false,
+		})
+		.returning({ id: skillVersion.id });
+	await db
+		.update(skill)
+		.set({ currentVersionId: version.id })
+		.where(eq(skill.id, id));
+}
 
 /** A Usage row: one request, ten input and twenty output tokens, at a cost. */
 const used = (
@@ -216,7 +253,7 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		begun = Promise.resolve();
 		markBegun = () => {};
 		await db.$client.query(
-			'truncate workspace, conversation, usage, limits, agent, "user" cascade',
+			'truncate workspace, conversation, usage, limits, agent, skill, "user" cascade',
 		);
 		await seedGeneralAgent(db);
 	});
@@ -1107,7 +1144,11 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		});
 	});
 
-	it("serves only skill choices from the Agent Definition to Members, even while no Model is enabled", async () => {
+	it("serves only platform Skill choices from the Agent Definition to Members, even while no Model is enabled", async () => {
+		const pdfId = "00000000-0000-4000-8000-000000000001";
+		const docId = "00000000-0000-4000-8000-000000000002";
+		await addPlatformSkill(pdfId, "pdf", "PDFs");
+		await addPlatformSkill(docId, "doc", "Docs");
 		const call = app(ada);
 		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
 			.id as string;
@@ -1129,13 +1170,13 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				models: [],
 				skills: {
 					pdf: {
-						id: "pdf-id",
+						id: pdfId,
 						versionId: 1,
 						description: "PDFs",
 						disableModelInvocation: false,
 					},
 					doc: {
-						id: "doc-id",
+						id: docId,
 						versionId: 2,
 						description: "Docs",
 						disableModelInvocation: false,
@@ -1169,26 +1210,98 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 					status: 404,
 					body: { errors: { workspace: { code: "not_found" } } },
 				});
-				// Members get skill choices without instructions, tools or connection names
-				expect(await app(ada)("GET", path)).toEqual({
+				// Members get platform Skill choices by ID without instructions, tools or connection names
+				const response = await app(ada)("GET", path);
+				expect(response).toEqual({
 					status: 200,
 					body: expect.objectContaining({
 						workspaceId: id,
 						agentId: "faux",
 						definition: {
-							allowedSkills: ["pdf", "doc"],
+							allowedSkillIds: [pdfId, docId],
 							skills: [
-								{ name: "pdf", description: "PDFs" },
-								{ name: "doc", description: "Docs" },
+								{
+									id: pdfId,
+									name: "pdf",
+									description: "PDFs",
+									available: true,
+								},
+								{
+									id: docId,
+									name: "doc",
+									description: "Docs",
+									available: true,
+								},
 							],
 						},
 					}),
+				});
+				expect(JSON.stringify(response.body)).not.toContain("You are Faux.");
+				expect(JSON.stringify(response.body)).not.toContain("GitHub");
+			},
+		);
+	});
+
+	it("refuses a Workspace Skill outside the Agent selection", async () => {
+		await addUser(ada);
+		const pdfId = "00000000-0000-4000-8000-000000000001";
+		const docId = "00000000-0000-4000-8000-000000000002";
+		await addPlatformSkill(pdfId, "pdf", "PDFs");
+		await addPlatformSkill(docId, "doc", "Docs");
+		const toolPolicy = {
+			builtin: [],
+			mcp: [],
+			skills: [pdfId],
+			personal: false,
+		};
+		await setAgentDefinition("faux", {
+			name: "faux",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			toolPolicy,
+		});
+		const call = app(ada);
+		const workspaceId = (
+			await call("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const path = `/api/workspaces/${workspaceId}/agents/faux/config`;
+		await withSnapshot(
+			{
+				agents: [
+					{
+						...agent("faux"),
+						skills: ["pdf"],
+						toolPolicy,
+					},
+				],
+			},
+			async () => {
+				expect(await call("PUT", path, { allowedSkillIds: [docId] })).toEqual({
+					status: 422,
+					body: { errors: { allowedSkillIds: { code: "invalid_skills" } } },
+				});
+				expect(
+					await call("PUT", path, { allowedSkillIds: [pdfId] }),
+				).toMatchObject({
+					status: 200,
+					body: { allowedSkillIds: [pdfId] },
 				});
 			},
 		);
 	});
 
 	it("reads and saves an Agent Member's config through the api and records Activity", async () => {
+		const pdfId = "00000000-0000-4000-8000-000000000001";
+		const docId = "00000000-0000-4000-8000-000000000002";
+		await addPlatformSkill(pdfId, "pdf", "PDFs");
+		await addPlatformSkill(docId, "doc", "Docs");
 		const call = app(ada);
 		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
 			.id as string;
@@ -1197,77 +1310,253 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 			agentId: "faux",
 			role: "editor",
 		});
-		await addAgentRow("faux", "Faux", "test Agent", ["pdf", "doc"]);
+		const toolPolicy = {
+			builtin: [],
+			mcp: [],
+			skills: [pdfId, docId],
+			personal: false,
+		};
+		await setAgentDefinition("faux", {
+			name: "Faux",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			toolPolicy,
+		});
 		const definition = {
-			allowedSkills: [],
-			skills: [],
+			allowedSkillIds: [pdfId, docId],
+			skills: [
+				{ id: pdfId, name: "pdf", description: "PDFs", available: true },
+				{ id: docId, name: "doc", description: "Docs", available: true },
+			],
 		};
 
-		expect(
-			await call("GET", `/api/workspaces/${id}/agents/faux/config`),
-		).toEqual({
-			status: 200,
-			body: {
-				workspaceId: id,
-				agentId: "faux",
-				guidance: "",
-				allowedSkillIds: null,
-				configured: false,
-				updatedByUserId: null,
-				updatedAt: null,
-				definition,
-			},
-		});
-		const saved = await call(
-			"PUT",
-			`/api/workspaces/${id}/agents/faux/config`,
+		await withSnapshot(
 			{
-				guidance: "Cite primary sources.",
-				allowedSkillIds: ["pdf"],
+				agents: [
+					{
+						...agent("faux"),
+						skills: ["pdf", "doc"],
+						toolPolicy,
+					},
+				],
+				sandboxProvider: {
+					url: "http://o",
+					token: "t",
+					cpu: 2,
+					memory: 2 ** 31,
+				},
+			},
+			async () => {
+				expect(
+					await call("GET", `/api/workspaces/${id}/agents/faux/config`),
+				).toEqual({
+					status: 200,
+					body: {
+						workspaceId: id,
+						agentId: "faux",
+						guidance: "",
+						allowedSkillIds: null,
+						configured: false,
+						updatedByUserId: null,
+						updatedAt: null,
+						definition,
+					},
+				});
+				const saved = await call(
+					"PUT",
+					`/api/workspaces/${id}/agents/faux/config`,
+					{
+						guidance: "Cite primary sources.",
+						allowedSkillIds: [pdfId],
+					},
+				);
+				expect(saved).toEqual({
+					status: 200,
+					body: {
+						workspaceId: id,
+						agentId: "faux",
+						guidance: "Cite primary sources.",
+						allowedSkillIds: [pdfId],
+						configured: true,
+						updatedByUserId: "ada",
+						updatedAt: expect.any(String),
+					},
+				});
+				expect(
+					await call("GET", `/api/workspaces/${id}/agents/faux/config`),
+				).toEqual({ status: 200, body: { ...saved.body, definition } });
+				expect(await call("GET", `/api/workspaces/${id}/activity`)).toEqual({
+					status: 200,
+					body: expect.objectContaining({
+						events: expect.arrayContaining([
+							expect.objectContaining({
+								actorKind: "user",
+								actorId: "ada",
+								kind: "agent_config_changed",
+								subjectKind: "member",
+								subjectId: "faux",
+								payload: {
+									agentId: "faux",
+									changed: ["guidance", "allowedSkillIds"],
+								},
+							}),
+						]),
+					}),
+				});
 			},
 		);
-		expect(saved).toEqual({
+	});
+
+	it("distinguishes inheriting, disabling and omitting the Workspace Skill subset", async () => {
+		const pdfId = "00000000-0000-4000-8000-000000000001";
+		const docId = "00000000-0000-4000-8000-000000000002";
+		await addPlatformSkill(pdfId, "pdf", "PDFs");
+		await addPlatformSkill(docId, "doc", "Docs");
+		const toolPolicy = {
+			builtin: [],
+			mcp: [],
+			skills: [pdfId, docId],
+			personal: false,
+		};
+		await setAgentDefinition("faux", {
+			name: "Faux",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			toolPolicy,
+		});
+		const call = app(ada);
+		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/workspaces/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const path = `/api/workspaces/${id}/agents/faux/config`;
+
+		expect(
+			await call("PUT", path, { guidance: "First.", allowedSkillIds: [pdfId] }),
+		).toMatchObject({
+			status: 200,
+			body: { guidance: "First.", allowedSkillIds: [pdfId], configured: true },
+		});
+		// omitted allowedSkillIds keeps the stored selection
+		expect(await call("PUT", path, { guidance: "Second." })).toMatchObject({
+			status: 200,
+			body: { guidance: "Second.", allowedSkillIds: [pdfId], configured: true },
+		});
+		// an empty list disables Skills instead of inheriting
+		expect(await call("PUT", path, { allowedSkillIds: [] })).toMatchObject({
+			status: 200,
+			body: { allowedSkillIds: [], configured: true },
+		});
+		// null restores inheritance
+		expect(await call("PUT", path, { allowedSkillIds: null })).toMatchObject({
+			status: 200,
+			body: { allowedSkillIds: null, configured: true },
+		});
+		expect(await call("GET", `/api/workspaces/${id}/activity`)).toMatchObject({
 			status: 200,
 			body: {
-				workspaceId: id,
-				agentId: "faux",
-				guidance: "Cite primary sources.",
-				allowedSkillIds: ["pdf"],
-				configured: true,
-				updatedByUserId: "ada",
-				updatedAt: expect.any(String),
-			},
-		});
-		expect(
-			await call("GET", `/api/workspaces/${id}/agents/faux/config`),
-		).toEqual({ status: 200, body: { ...saved.body, definition } });
-		expect(await call("GET", `/api/workspaces/${id}/activity`)).toEqual({
-			status: 200,
-			body: expect.objectContaining({
 				events: expect.arrayContaining([
 					expect.objectContaining({
-						actorKind: "user",
-						actorId: "ada",
 						kind: "agent_config_changed",
-						subjectKind: "member",
-						subjectId: "faux",
 						payload: {
 							agentId: "faux",
-							changed: ["guidance", "allowedSkillIds"],
+							changed: ["allowedSkillIds"],
 						},
 					}),
 				]),
-			}),
+			},
 		});
 	});
 
+	it("accepts an offline platform Skill the Definition selects and refuses personal or unknown Skill IDs", async () => {
+		const pdfId = "00000000-0000-4000-8000-000000000001";
+		const docId = "00000000-0000-4000-8000-000000000002";
+		const personalId = "00000000-0000-4000-8000-000000000099";
+		await addPlatformSkill(pdfId, "pdf", "PDFs");
+		await addPlatformSkill(docId, "doc", "Docs", false);
+		const toolPolicy = {
+			builtin: [],
+			mcp: [],
+			skills: "all",
+			personal: false,
+		};
+		await setAgentDefinition("faux", {
+			name: "Faux",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			toolPolicy,
+		});
+		const call = app(ada);
+		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
+			.id as string;
+		await call("POST", `/api/workspaces/${id}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const path = `/api/workspaces/${id}/agents/faux/config`;
+		await withSnapshot(
+			{
+				agents: [
+					{
+						...agent("faux"),
+						skills: ["pdf", "doc"],
+						toolPolicy,
+					},
+				],
+				sandboxProvider: {
+					url: "http://o",
+					token: "t",
+					cpu: 2,
+					memory: 2 ** 31,
+				},
+			},
+			async () => {
+				expect(
+					await call("PUT", path, { allowedSkillIds: [docId] }),
+				).toMatchObject({
+					status: 200,
+					body: { allowedSkillIds: [docId] },
+				});
+				const read = await call("GET", path);
+				expect(read.body.definition).toEqual({
+					allowedSkillIds: [docId, pdfId],
+					skills: [
+						{ id: docId, name: "doc", description: "Docs", available: false },
+						{ id: pdfId, name: "pdf", description: "PDFs", available: true },
+					],
+				});
+				for (const id of [personalId, "doc"])
+					expect(await call("PUT", path, { allowedSkillIds: [id] })).toEqual({
+						status: 422,
+						body: {
+							errors: { allowedSkillIds: { code: "invalid_skills" } },
+						},
+					});
+			},
+		);
+	});
+
 	it("enforces config permissions, archival, Agent Member target and input validation", async () => {
+		const pdfId = "00000000-0000-4000-8000-000000000001";
+		const docId = "00000000-0000-4000-8000-000000000002";
+		await addPlatformSkill(pdfId, "pdf", "PDFs");
+		await addPlatformSkill(docId, "doc", "Docs");
 		await addUser(bob);
 		await addUser(cara);
 		const call = app(ada);
 		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
 			.id as string;
-		await addAgentRow("faux", "Faux", "test Agent", ["pdf", "doc"]);
+		await addAgentRow("faux", "Faux", "test Agent", ["pdf"]);
 		await call("POST", `/api/workspaces/${id}/members`, {
 			kind: "agent",
 			agentId: "faux",
@@ -1289,6 +1578,14 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		expect(
 			await app(cara)("PUT", path, { guidance: "Editor guidance." }),
 		).toMatchObject({ status: 200, body: { guidance: "Editor guidance." } });
+		// an Editor may narrow to the Definition's platform Skill, never beyond it
+		expect(
+			await app(cara)("PUT", path, { allowedSkillIds: [pdfId] }),
+		).toMatchObject({ status: 200, body: { allowedSkillIds: [pdfId] } });
+		expect(await app(cara)("PUT", path, { allowedSkillIds: [docId] })).toEqual({
+			status: 422,
+			body: { errors: { allowedSkillIds: { code: "invalid_skills" } } },
+		});
 		expect(await app(bob)("PUT", path, { guidance: "Nope." })).toEqual({
 			status: 403,
 			body: { errors: { workspace: { code: "forbidden" } } },

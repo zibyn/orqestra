@@ -110,11 +110,14 @@ export function createAgents(
 					.from(mcpServer)
 					.orderBy(mcpServer.createdAt),
 				db
-					.select({ id: skill.id, name: skill.name })
+					.select({ id: skill.id, name: skill.name, enabled: skill.enabled })
 					.from(skill)
 					.orderBy(skill.name),
 			]);
 			const skillNames = skillRows.map((s) => s.name);
+			const availableSkillNames = new Set(
+				turnSkills(usable, { skills: skillNames }).map((s) => s.name),
+			);
 			const catalog = {
 				skills: skillRows,
 				mcp: servers.map((s) => s.id),
@@ -122,22 +125,29 @@ export function createAgents(
 			return {
 				agents: rows.map((r) => {
 					const definition = agentDefinition.parse(r.definition);
+					const decoded = decodeToolPolicy(definition, catalog);
 					return {
 						id: r.id,
 						definition,
-						toolPolicy: decodeToolPolicy(definition, catalog).policy,
+						toolPolicy: decoded.policy,
+						...(decoded.missingSkills.length
+							? { missingSkills: decoded.missingSkills }
+							: {}),
 					};
 				}),
 				/** Every configured MCP Server, enabled or not. */
 				mcpServers: servers,
 				/** Built-in Tools with a usable Search Provider or Document Parser, and `mcp:<id>` of available MCP Servers. */
 				availableTools: availableTools(usable),
+				/** Every platform Skill by stable ID, enabled or not, and whether a Run can use it now. */
+				platformSkills: skillRows.map((s) => ({
+					...s,
+					available: availableSkillNames.has(s.name),
+				})),
 				/** Every Skill's name, enabled or not. */
 				skills: skillNames,
 				/** Skills a Run can use: enabled, with a Sandbox Provider configured. */
-				availableSkills: turnSkills(usable, { skills: skillNames }).map(
-					(s) => s.name,
-				),
+				availableSkills: [...availableSkillNames],
 			};
 		},
 
@@ -180,6 +190,65 @@ export function createAgents(
 					.onConflictDoUpdate({ target: agent.id, set: { definition: def } });
 			});
 			return { errors: {} };
+		},
+
+		/**
+		 * Turns on the Personal Tools source for the selected Agents, converting legacy definitions to the canonical
+		 * Tool Policy without touching other Agents or other fields; reports each id that could not be saved.
+		 */
+		async enablePersonal(ids: string[]) {
+			return write(async (tx) => {
+				const [rows, skillRows, mcpRows] = await Promise.all([
+					tx.select({ id: agent.id, definition: agent.definition }).from(agent),
+					tx.select({ id: skill.id, name: skill.name }).from(skill),
+					tx.select({ id: mcpServer.id }).from(mcpServer),
+				]);
+				const byId = new Map(rows.map((row) => [row.id, row]));
+				const catalog = {
+					skills: skillRows,
+					mcp: mcpRows.map((row) => row.id),
+				};
+				const updated: string[] = [];
+				const failed: { id: string; code: "not_found" | "invalid" }[] = [];
+				for (const id of new Set(ids)) {
+					const row = byId.get(id);
+					if (!row) {
+						failed.push({ id, code: "not_found" });
+						continue;
+					}
+					const parsed = agentDefinition.safeParse(row.definition);
+					if (!parsed.success) {
+						failed.push({ id, code: "invalid" });
+						continue;
+					}
+					const {
+						tools: _tools,
+						skills: _skills,
+						toolPolicy,
+						...rest
+					} = parsed.data;
+					const policy = toolPolicy
+						? { ...toolPolicy, personal: true }
+						: {
+								...decodeToolPolicy(parsed.data, catalog).policy,
+								personal: true,
+							};
+					const next = agentDefinition.safeParse({
+						...rest,
+						toolPolicy: policy,
+					});
+					if (!next.success) {
+						failed.push({ id, code: "invalid" });
+						continue;
+					}
+					await tx
+						.update(agent)
+						.set({ definition: next.data })
+						.where(eq(agent.id, id));
+					updated.push(id);
+				}
+				return { updated, failed };
+			});
 		},
 
 		/** Its Conversations become read-only; Runs already using it finish. The default Agent cannot be deleted, so one always exists. */

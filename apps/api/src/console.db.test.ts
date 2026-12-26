@@ -4,7 +4,12 @@ import {
 	createConversations,
 } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
-import { backgroundCall, conversation, message } from "@orqestra/db/schema";
+import {
+	agent as agentTable,
+	backgroundCall,
+	conversation,
+	message,
+} from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
 import { fakeMcpServer } from "@orqestra/mcp/testing";
 import { catalogProviders } from "@orqestra/models";
@@ -402,6 +407,121 @@ describe.skipIf(!url)("the console through the api", () => {
 		});
 	});
 
+	it("lists platform Skills by stable ID and availability for the Agent editor", async () => {
+		await config.skills.create("pdf", "PDFs");
+		await config.skills.create("doc", "Docs");
+		await config.skills.setEnabled("doc", false);
+		const platformSkills = (await config.skills.list()).map((s) => ({
+			id: s.id,
+			name: s.name,
+		}));
+		const pdf = platformSkills.find((s) => s.name === "pdf")!;
+		const doc = platformSkills.find((s) => s.name === "doc")!;
+		expect((await call("GET", "/agents")).body.platformSkills).toEqual([
+			{ id: doc.id, name: "doc", enabled: false, available: false },
+			{ id: pdf.id, name: "pdf", enabled: true, available: false },
+		]);
+		await call("POST", "/sandbox-provider", {
+			url: "http://127.0.0.1:9",
+			token: "t",
+			template: "",
+			cpu: 1,
+			memory: 1024,
+		});
+		expect((await call("GET", "/agents")).body.platformSkills).toEqual([
+			{ id: doc.id, name: "doc", enabled: false, available: false },
+			{ id: pdf.id, name: "pdf", enabled: true, available: true },
+		]);
+	});
+
+	it("enables Personal Tools for selected Agents at once, keeping unselected Agents and other fields, and reports failures", async () => {
+		const other = {
+			name: "Other",
+			description: "d2",
+			instructions: "hi",
+			tools: ["search"],
+			model: "faux/faux-1",
+			thinking: "high",
+			pickable: false,
+			default: false,
+		};
+		const kept = {
+			name: "Kept",
+			description: "k",
+			instructions: "",
+			tools: ["scrape"],
+			default: false,
+		};
+		await call("POST", "/agents", {
+			id: "other",
+			create: true,
+			definition: other,
+		});
+		await call("POST", "/agents", {
+			id: "kept",
+			create: true,
+			definition: kept,
+		});
+		await db
+			.insert(agentTable)
+			.values({ id: "broken", definition: { name: "" } });
+		expect(
+			await call("POST", "/agents/personal", {
+				ids: ["general", "other", "missing", "broken"],
+			}),
+		).toEqual({
+			status: 200,
+			body: {
+				updated: ["general", "other"],
+				failed: [
+					{ id: "missing", code: "not_found" },
+					{ id: "broken", code: "invalid" },
+				],
+			},
+		});
+		await db.delete(agentTable).where(eq(agentTable.id, "broken"));
+		const listed = (await call("GET", "/agents")).body.agents as {
+			id: string;
+			definition: Record<string, unknown>;
+			toolPolicy: unknown;
+		}[];
+		const saved = listed.find((a) => a.id === "general")!;
+		expect(saved.toolPolicy).toEqual({
+			builtin: "all",
+			mcp: "all",
+			skills: [],
+			personal: true,
+		});
+		expect(saved.definition).toMatchObject({
+			name: "General",
+			description: "d",
+			instructions: "",
+			default: true,
+		});
+		const { tools: _tools, ...otherFields } = other;
+		expect(listed.find((a) => a.id === "other")!.definition).toEqual({
+			...otherFields,
+			toolPolicy: {
+				builtin: ["search"],
+				mcp: [],
+				skills: [],
+				personal: true,
+			},
+		});
+		const untouched = listed.find((a) => a.id === "kept")!;
+		expect(untouched.definition).toMatchObject({
+			name: "Kept",
+			tools: ["scrape"],
+		});
+		expect(untouched.definition.toolPolicy).toBeUndefined();
+		expect(untouched.toolPolicy).toEqual({
+			builtin: ["scrape"],
+			mcp: [],
+			skills: [],
+			personal: false,
+		});
+	});
+
 	it("refuses a Member and a signed-out caller on every platform management route", async () => {
 		const routes: [string, string, unknown?][] = [
 			["GET", "/providers"],
@@ -428,6 +548,7 @@ describe.skipIf(!url)("the console through the api", () => {
 			["PUT", "/limits", {}],
 			["GET", "/agents"],
 			["POST", "/agents", {}],
+			["POST", "/agents/personal", { ids: ["general"] }],
 			["DELETE", "/agents/other"],
 		];
 		const callers: [User | null, number, string][] = [
