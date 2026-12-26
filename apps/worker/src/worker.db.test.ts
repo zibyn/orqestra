@@ -109,6 +109,9 @@ const { feishu: feishuSource, commentSessionEvent } = await import(
 	"@orqestra/integrations/feishu"
 );
 const { queueEvent } = await import("@orqestra/integrations");
+const { connectionStore, finishConnection, startConnection } = await import(
+	"@orqestra/mcp"
+);
 const { createCapabilities } = await import("./capabilities.ts");
 // one store, as the api and worker share one
 const { store } = memoryStore();
@@ -245,7 +248,10 @@ const newSlow = () =>
 	});
 let slow = newSlow();
 /** Personal MCP Servers the tests add, routed by hostname. */
-let personalFakes: Record<string, ReturnType<typeof fakeMcpServer>> = {};
+let personalFakes: Record<
+	string,
+	{ fetch: (input: string | URL, init?: RequestInit) => Promise<Response> }
+> = {};
 const personalLookup = async () => [
 	{ address: "93.184.216.34", family: 4 as const },
 ];
@@ -2645,6 +2651,197 @@ describe.skipIf(!url)(
 			}
 		});
 
+		it("refreshes a refused personal OAuth token for the next call and needs reconnect when the refresh is refused", async () => {
+			const board = fakeMcpServer({
+				tools: [
+					{
+						name: "search_items",
+						description: "Query the board",
+						inputSchema: { type: "object" as const },
+						call: () => ({
+							content: [{ type: "text" as const, text: "oauth board result" }],
+						}),
+					},
+				],
+			});
+			const auth = fakeAuthorizationServer({
+				resource: "https://oauth-board.example.com/mcp",
+			});
+			as = auth;
+			personalFakes["oauth-board.example.com"] = {
+				fetch: auth.guard(board.fetch),
+			};
+			const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+				services: [
+					{
+						url: "https://oauth-board.example.com/mcp",
+						operations: { search_items: { mode: "automatic" } },
+					},
+				],
+			});
+			let serverId: string | undefined;
+			const offeredIn = (context: Context) =>
+				context.messages.flatMap(
+					(msg) =>
+						(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+							(t) => t.name,
+						) ?? [],
+				);
+			try {
+				const created = await config.personalMcpServers.create(
+					userId,
+					{ name: "OAuth Board", url: "https://oauth-board.example.com/mcp" },
+					{ fetch: fetchFake, lookup: personalLookup },
+				);
+				expect(created.errors).toEqual({});
+				expect(created.server?.status).toBe("oauth_required");
+				serverId = created.server?.id;
+				if (!serverId) throw new Error("no personal server");
+				const owned = await config.personalMcpServers.oauthServer(
+					userId,
+					serverId,
+				);
+				if (!owned) throw new Error("no owned server");
+				const started = await startConnection({
+					userId,
+					serverId,
+					server: { url: owned.url, headers: {} },
+					store: connectionStore,
+					orqestraUrl: "http://localhost:3000",
+					configKey: owned.configKey,
+					fetch: fetchFake,
+				});
+				if (!("url" in started)) throw new Error(started.detail);
+				expect(
+					await finishConnection(
+						{
+							userId,
+							store: connectionStore,
+							orqestraUrl: "http://localhost:3000",
+							fetch: fetchFake,
+							server: async () => ({
+								url: owned.url,
+								headers: {},
+								configKey: owned.configKey,
+								fetch: fetchFake,
+							}),
+						},
+						auth.authorize(started.url),
+					),
+				).toEqual({ serverId });
+				expect(
+					(
+						await config.personalMcpServers.check(userId, serverId, {
+							fetch: fetchFake,
+							lookup: personalLookup,
+						})
+					).errors,
+				).toEqual({});
+				const selected = await config.personalMcpServers.selectOperations(
+					userId,
+					serverId,
+					["search_items"],
+				);
+				expect(selected.errors).toEqual({});
+
+				// the Resource Server refuses the current access token once; the next call uses the refreshed one
+				const refreshedBefore = auth.refreshed;
+				auth.accessTokens.clear();
+				script({
+					parent: [
+						(context) => {
+							const name = offeredIn(context).find((n) => n.startsWith("pm_"));
+							return fauxAssistantMessage(
+								name ? fauxToolCall(name, {}) : "not offered",
+							);
+						},
+						(context) => {
+							const name = offeredIn(context).find((n) => n.startsWith("pm_"));
+							return fauxAssistantMessage(
+								name ? fauxToolCall(name, {}) : "not offered",
+							);
+						},
+						fauxAssistantMessage("Done"),
+					],
+				});
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "check my oauth board",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				expect(auth.refreshed).toBe(refreshedBefore + 1);
+				const connection = await connectionStore.connection(userId, serverId);
+				expect(connection?.status).toBe("connected");
+				expect(
+					auth.accessTokens.has(connection?.tokens?.access_token ?? ""),
+				).toBe(true);
+				const results =
+					view?.messages
+						.map((row) => row.message)
+						.filter(
+							(message): message is ToolResultMessage =>
+								message.role === "toolResult" &&
+								message.toolName.startsWith("pm_"),
+						) ?? [];
+				expect(results).toHaveLength(2);
+				expect(results[0]?.isError).toBe(true);
+				expect(results[1]?.isError).toBe(false);
+				expect(JSON.stringify(results[1]?.content)).toContain(
+					"oauth board result",
+				);
+				expect(
+					board.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(1);
+
+				// once the refresh token is refused too, the Connection needs reconnecting
+				auth.accessTokens.clear();
+				auth.refreshTokens.clear();
+				script({
+					parent: [
+						(context) => {
+							const name = offeredIn(context).find((n) => n.startsWith("pm_"));
+							return fauxAssistantMessage(
+								name ? fauxToolCall(name, {}) : "not offered",
+							);
+						},
+						fauxAssistantMessage("Done"),
+					],
+				});
+				const secondId = await conversations.send(userId, {
+					agentId: "personal",
+					text: "check again",
+				});
+				await waitFor(
+					() => conversations.get(userId, secondId),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				expect(
+					(await connectionStore.connection(userId, serverId))?.status,
+				).toBe("needs_reconnect");
+			} finally {
+				if (serverId)
+					await config.personalMcpServers
+						.remove(userId, serverId, {
+							fetch: fetchFake,
+							lookup: personalLookup,
+						})
+						.catch(() => {});
+				personalFakes = {};
+				as = undefined;
+				if (prior === undefined)
+					delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+				else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
+			}
+		});
+
 		it("rechecks revocation, disabling, definition changes and parameters before each call with no business request", async () => {
 			const board = fakeMcpServer({
 				tools: [
@@ -3495,6 +3692,202 @@ describe.skipIf(!url)(
 				});
 			} finally {
 				await config.skills.delete("weekly", userId);
+			}
+		});
+
+		it("keeps every explicitly selected personal Skill in a Run that batches multiple user messages", async () => {
+			let loaded: Awaited<ReturnType<typeof current>> | undefined;
+			let previousProvider:
+				| Awaited<ReturnType<typeof current>>["sandboxProvider"]
+				| undefined;
+			const uploaded = await config.skills.upload(
+				zip([
+					{
+						path: "weekly/SKILL.md",
+						content:
+							"---\nname: weekly\ndescription: Ada manual format\n---\nRead references/format.md.\n",
+					},
+					{
+						path: "weekly/references/format.md",
+						content: "Ada manual reference content\n",
+					},
+					{
+						path: "weekly/scripts/process.py",
+						content: "print('manual script ran')\n",
+					},
+					{
+						path: "weekly/samples/sample.txt",
+						content: "manual data\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			expect(uploaded.errors).toEqual({});
+			const [saved] = await config.skills.list(userId);
+			await config.skills.setInvocation("weekly", "manual", userId);
+			const currentLoaded = await current();
+			loaded = currentLoaded;
+			previousProvider = currentLoaded.sandboxProvider;
+			currentLoaded.sandboxProvider = {
+				...(previousProvider ?? {}),
+				url: "http://orrery",
+				token: "t",
+				cpu: 1,
+				memory: 1,
+				scriptTemplate: "scripts-isolated",
+			};
+			let offered: string[] = [];
+			script({
+				parent: [
+					(context) => {
+						offered =
+							context.messages.flatMap(
+								(msg) =>
+									(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+										(t) => t.name,
+									) ?? [],
+							) ?? [];
+						return fauxAssistantMessage(
+							fauxToolCall("load_skill", {
+								skill_id: saved.id,
+								path: "references/format.md",
+							}),
+						);
+					},
+					fauxAssistantMessage(
+						fauxToolCall("run_skill_script", {
+							skill_id: saved.id,
+							script: "scripts/process.py",
+						}),
+					),
+					fauxAssistantMessage("Done"),
+				],
+			});
+			let firstId: string | undefined;
+			let restarted = false;
+			try {
+				await stopWorker();
+				firstId = await conversations.send(userId, {
+					agentId: "personal",
+					text: "/skill:weekly make my report",
+				});
+				await conversations.send(userId, {
+					conversationId: firstId,
+					text: "use this extra context",
+				});
+				await start();
+				restarted = true;
+				const view = await waitFor(
+					() => conversations.get(userId, firstId as string),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				expect(offered).toContain("load_skill");
+				expect(offered).toContain("run_skill_script");
+				const results =
+					view?.messages
+						.map((row) => row.message)
+						.filter(
+							(message): message is ToolResultMessage =>
+								message.role === "toolResult",
+						) ?? [];
+				const referenced = results.find((r) => r.toolName === "load_skill");
+				expect(referenced?.isError).toBe(false);
+				expect(JSON.stringify(referenced?.content)).toContain(
+					"Ada manual reference content",
+				);
+				const ran = results.find((r) => r.toolName === "run_skill_script");
+				expect(ran?.isError).toBe(false);
+				expect(JSON.stringify(ran?.content)).toContain("processed:manual data");
+			} finally {
+				if (!restarted) await start().catch(() => {});
+				await config.skills.delete("weekly", userId).catch(() => {});
+				if (loaded) loaded.sandboxProvider = previousProvider;
+			}
+		});
+
+		it("adds an explicitly invoked personal Skill appended while a Run is already going", async () => {
+			await config.skills.upload(
+				zip([
+					{
+						path: "auto/SKILL.md",
+						content:
+							"---\nname: auto\ndescription: Ada automatic format\n---\nAda automatic body\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			await config.skills.upload(
+				zip([
+					{
+						path: "weekly/SKILL.md",
+						content:
+							"---\nname: weekly\ndescription: Ada manual format\n---\nRead references/format.md.\n",
+					},
+					{
+						path: "weekly/references/format.md",
+						content: "Ada appended reference content\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			const skills = await config.skills.list(userId);
+			const auto = skills.find((skill) => skill.name === "auto");
+			const weekly = skills.find((skill) => skill.name === "weekly");
+			if (!auto || !weekly) throw new Error("skills missing");
+			await config.skills.setInvocation("weekly", "manual", userId);
+			const convId = await conversations.start(userId, "personal");
+			script({
+				parent: [
+					async () => {
+						await conversations.send(userId, {
+							conversationId: convId,
+							text: "/skill:weekly use this too",
+						});
+						return fauxAssistantMessage(
+							fauxToolCall("load_skill", { skill_id: auto.id }),
+						);
+					},
+					fauxAssistantMessage(
+						fauxToolCall("load_skill", {
+							skill_id: weekly.id,
+							path: "references/format.md",
+						}),
+					),
+					fauxAssistantMessage("Done"),
+				],
+			});
+			try {
+				await conversations.send(userId, {
+					conversationId: convId,
+					text: "start working",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, convId),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				const loaded =
+					view?.messages
+						.map((row) => row.message)
+						.filter(
+							(message): message is ToolResultMessage =>
+								message.role === "toolResult" &&
+								message.toolName === "load_skill",
+						) ?? [];
+				expect(loaded).toHaveLength(2);
+				expect(loaded[1]?.isError).toBe(false);
+				expect(JSON.stringify(loaded[1]?.content)).toContain(
+					"Ada appended reference content",
+				);
+			} finally {
+				await config.skills.delete("auto", userId).catch(() => {});
+				await config.skills.delete("weekly", userId).catch(() => {});
 			}
 		});
 

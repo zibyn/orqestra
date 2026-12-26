@@ -143,6 +143,33 @@ export const defaultResolver: AddressResolver = async (hostname) =>
 		family: (a.family === 6 ? 6 : 4) as 4 | 6,
 	}));
 
+/**
+ * Wraps a fetch so the given signal bounds it even when the underlying implementation ignores signals: the returned
+ * promise rejects as soon as the signal aborts, and each request carries the combined signal.
+ */
+export function boundedFetch(fetch: Fetch, signal: AbortSignal): Fetch {
+	return (input, init) => {
+		const combined = init?.signal
+			? AbortSignal.any([init.signal, signal])
+			: signal;
+		if (combined.aborted) return Promise.reject(combined.reason);
+		return new Promise((resolve, reject) => {
+			const onAbort = () => reject(combined.reason);
+			combined.addEventListener("abort", onAbort, { once: true });
+			fetch(input, { ...init, signal: combined }).then(
+				(response) => {
+					combined.removeEventListener("abort", onAbort);
+					resolve(response);
+				},
+				(error) => {
+					combined.removeEventListener("abort", onAbort);
+					reject(error);
+				},
+			);
+		});
+	};
+}
+
 async function resolveTarget(url: URL, resolver: AddressResolver) {
 	const host = hostnameOf(url);
 	const literal = isIP(host);
@@ -410,15 +437,20 @@ export function controlledFetch({
 					"The redirect URL is not valid.",
 				);
 			}
-			if (next.origin !== url.origin && carriesCredential(headers)) {
+			const method = (init.method ?? "GET").toUpperCase();
+			if (
+				next.origin !== url.origin &&
+				(carriesCredential(headers) ||
+					(method !== "GET" && method !== "HEAD") ||
+					(init.body !== undefined && init.body !== null))
+			) {
 				void response.body?.cancel().catch(() => {});
 				throw new McpOutboundError(
 					"redirect_blocked",
-					"Credentials are not forwarded to another origin.",
+					"Credentials and request bodies are not forwarded to another origin.",
 				);
 			}
 			void response.body?.cancel().catch(() => {});
-			const method = (init.method ?? "GET").toUpperCase();
 			const switchToGet =
 				response.status === 303 ||
 				((response.status === 301 || response.status === 302) &&

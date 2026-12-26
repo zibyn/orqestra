@@ -32,6 +32,7 @@ import type { Fetch, McpServer } from "./index.ts";
 import { discoverAuthorization, type OAuthDiscoveryStep } from "./oauth.ts";
 import {
 	type AddressResolver,
+	boundedFetch,
 	controlledFetch,
 	McpOutboundError,
 } from "./transport.ts";
@@ -301,13 +302,16 @@ export async function probePersonalMcpServer(
 	} catch {
 		return { status: "offline", tools: [], detail: "The URL is not valid." };
 	}
-	const transport = controlledFetch({
-		fetch: options.fetch,
-		lookup: options.lookup,
-		credentialOrigin: key ? origin : undefined,
-		maxResponseBytes,
-	});
 	const signal = AbortSignal.timeout(timeoutMs);
+	const transport = boundedFetch(
+		controlledFetch({
+			fetch: options.fetch,
+			lookup: options.lookup,
+			credentialOrigin: key ? origin : undefined,
+			maxResponseBytes,
+		}),
+		signal,
+	);
 	let connection: McpConnection | undefined;
 	try {
 		connection = await connectMcpServer(
@@ -336,14 +340,11 @@ export async function probePersonalMcpServer(
 			try {
 				await discoverAuthorization(
 					{ url, headers: {} },
-					controlledFetch({
-						fetch: options.fetch,
-						lookup: options.lookup,
-						maxResponseBytes,
-					}),
+					transport,
 					(s) => {
 						step = s;
 					},
+					signal,
 				);
 				return {
 					status: "oauth_required",
@@ -361,14 +362,20 @@ export async function probePersonalMcpServer(
 						detail: clean(`${outbound.reason}: ${outbound.message}`),
 					};
 				const discoveryReason = failureReason(discoveryError);
-				if (discoveryReason === "timeout" || discoveryReason === "unreachable")
+				if (
+					signal.aborted ||
+					discoveryReason === "timeout" ||
+					discoveryReason === "unreachable"
+				)
 					return {
 						status: "offline",
 						tools: [],
 						detail: clean(
-							discoveryError instanceof Error
-								? discoveryError.message
-								: String(discoveryError),
+							signal.aborted
+								? "The server did not answer in time."
+								: discoveryError instanceof Error
+									? discoveryError.message
+									: String(discoveryError),
 						),
 					};
 				if (step && step !== "resource_metadata")
@@ -844,10 +851,11 @@ async function findAuthorizationServer(
 	try {
 		const { authorizationServerMetadata } = await discoverAuthorization(
 			server,
-			(input, init) => fetch(input, { ...init, signal }),
+			fetch,
 			(s) => {
 				step = s;
 			},
+			signal,
 		);
 		return {
 			ok: true,

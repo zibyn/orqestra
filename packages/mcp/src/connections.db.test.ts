@@ -4,7 +4,9 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
-const { mcpServer } = await import("@orqestra/db/schema");
+const { mcpServer, conversation, personalMcpApproval } = await import(
+	"@orqestra/db/schema"
+);
 const { sql } = await import("drizzle-orm");
 const { connectionStore, deleteConnection } = await import("./connections.ts");
 const { connectionToken, finishConnection, openMcpTools, startConnection } =
@@ -180,5 +182,71 @@ describe.skipIf(!url)("Connections in Postgres", () => {
 			},
 		]);
 		expect(fetched.filter((u) => u.includes("/.well-known/"))).toEqual([]);
+	});
+
+	it("closes dispatching approvals as unknown when their service is disabled, deleted or changed", async () => {
+		const { closeOpenPersonalMcpApprovalsForServer } = await import(
+			"./approvals.ts"
+		);
+		const [conv] = await db
+			.insert(conversation)
+			.values({ userId: "ada", agentId: "a" })
+			.returning({ id: conversation.id });
+		const base = {
+			userId: "ada",
+			conversationId: conv.id,
+			runId: "run",
+			mcpServerId: "board",
+			serverName: "Board",
+			target: "https://board.example.com/mcp",
+			operation: "publish",
+			definitionDigest: "d",
+			configKey: "c",
+			arguments: {},
+			argumentsDigest: "a",
+			expiresAt: new Date(Date.now() + 60_000),
+		};
+		try {
+			await db.insert(personalMcpApproval).values([
+				{ ...base, toolCallId: "pending", status: "pending" },
+				{ ...base, toolCallId: "approved", status: "approved" },
+				{ ...base, toolCallId: "dispatching", status: "dispatching" },
+				{ ...base, toolCallId: "done", status: "done" },
+			]);
+			expect(
+				await closeOpenPersonalMcpApprovalsForServer(db, {
+					ownerId: "ada",
+					serverId: "board",
+					reason: "disabled",
+				}),
+			).toBe(3);
+			const rows = await db.query.personalMcpApproval.findMany();
+			const byCall = Object.fromEntries(
+				rows.map((row) => [row.toolCallId, row]),
+			);
+			expect(byCall.pending).toMatchObject({
+				status: "cancelled",
+				closeReason: "disabled",
+			});
+			expect(byCall.approved).toMatchObject({
+				status: "cancelled",
+				closeReason: "disabled",
+			});
+			expect(byCall.dispatching).toMatchObject({
+				status: "unknown",
+				closeReason: "disabled",
+			});
+			expect(byCall.done).toMatchObject({ status: "done", closeReason: null });
+			// already closed rows are not touched again
+			expect(
+				await closeOpenPersonalMcpApprovalsForServer(db, {
+					ownerId: "ada",
+					serverId: "board",
+					reason: "disabled",
+				}),
+			).toBe(0);
+		} finally {
+			await db.execute(sql`truncate conversation cascade`);
+		}
 	});
 });

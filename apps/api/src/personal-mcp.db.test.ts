@@ -598,6 +598,61 @@ describe.skipIf(!url)("personal MCP Servers through the api", () => {
 		]);
 	});
 
+	it("reports a failed revocation when deleting or moving a personal OAuth server", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const connect = async (serverId: string) => {
+			const started = await call("a", "POST", `/connections/${serverId}`);
+			expect(started.status).toBe(200);
+			const back = await call(
+				"a",
+				"GET",
+				`/connections/callback?${as.authorize(started.body.url)}`,
+			);
+			expect(back.location).toBe(`/connections?connected=${serverId}`);
+		};
+		await connect(id);
+		as.revocation = "fails";
+		const deleted = await call("a", "DELETE", `/personal-mcp-servers/${id}`);
+		expect(deleted.status).toBe(502);
+		expect(deleted.body.errors.server.code).toBe("revoke_failed");
+		expect(await connectionStore.connection("u-a", id)).toBeUndefined();
+		expect((await call("a", "GET", "/personal-mcp-servers")).body).toEqual([]);
+
+		const movedCreated = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const movedId = movedCreated.body.server.id;
+		await connect(movedId);
+		const other = fakeMcpServer({ tools: [docsTool] });
+		extraFakes["other.example.com"] = other;
+		const routed = customFetch;
+		if (!routed) throw new Error("the OAuth server is not set up");
+		customFetch = (input, init) => {
+			if (new URL(String(input)).hostname === "other.example.com")
+				return other.fetch(input, init);
+			return routed(input, init);
+		};
+		const moved = await call("a", "PUT", `/personal-mcp-servers/${movedId}`, {
+			url: "https://other.example.com/mcp",
+		});
+		expect(moved.status).toBe(502);
+		expect(moved.body.errors.server.code).toBe("revoke_failed");
+		expect(moved.body.server).toMatchObject({
+			id: movedId,
+			url: "https://other.example.com/mcp",
+		});
+		expect((await call("a", "GET", "/personal-mcp-servers")).body[0].url).toBe(
+			"https://other.example.com/mcp",
+		);
+		expect(await connectionStore.connection("u-a", movedId)).toBeUndefined();
+	});
+
 	it("rejects an OAuth callback completed by another User", async () => {
 		const as = oauthFake();
 		const created = await add("a", {
@@ -1061,6 +1116,21 @@ describe.skipIf(!url)("personal MCP Servers through the api", () => {
 		expect(rechecked.text).not.toContain("secret");
 	});
 
+	it("reports a DNS answer to a private address as url_forbidden when checking a URL", async () => {
+		const before = fake.requests.length;
+		const checked = await call(
+			"a",
+			"POST",
+			"/personal-mcp-servers/check",
+			{ url: "https://internal.example.com/mcp", key: "secret" },
+			{ lookup: async () => [{ address: "10.0.0.7", family: 4 as const }] },
+		);
+		expect(checked.status).toBe(422);
+		expect(checked.body.errors.url.code).toBe("url_forbidden");
+		expect(checked.text).not.toContain("secret");
+		expect(fake.requests.length).toBe(before);
+	});
+
 	it("refuses to forward a key across origins on a redirect", async () => {
 		const requested: string[] = [];
 		customFetch = async (input, init) => {
@@ -1177,6 +1247,50 @@ describe.skipIf(!url)("personal MCP Servers through the api", () => {
 		expect(third.status).toBe(429);
 		expect(third.body.errors.server.code).toBe("rate_limited");
 		expect(fake.requests.length).toBe(before);
+	});
+
+	it("releases a probe slot when OAuth discovery hangs past its timeout", async () => {
+		const metadata =
+			"https://hang.example.com/.well-known/oauth-protected-resource/mcp";
+		const hangFetch = async (input: string | URL) => {
+			if (String(input).startsWith(metadata))
+				return new Promise<Response>(() => {});
+			return new Response(null, {
+				status: 401,
+				headers: {
+					"www-authenticate": `Bearer resource_metadata="${metadata}"`,
+				},
+			});
+		};
+		const started = Date.now();
+		const first = await config.personalMcpServers.create(
+			"u-hang",
+			{ name: "Hang", url: "https://hang.example.com/mcp" },
+			{
+				fetch: hangFetch,
+				lookup,
+				timeoutMs: 80,
+				personalMcpLimits: { maxConcurrent: 1, maxProbesPerMinute: 10 },
+			},
+		);
+		expect(first.errors).toEqual({});
+		expect(first.server?.status).toBe("offline");
+		expect(Date.now() - started).toBeLessThan(1_500);
+		const second = await config.personalMcpServers.create(
+			"u-hang",
+			{
+				name: "Docs",
+				url: "https://mcp.example.com/mcp",
+				key: "key",
+			},
+			{
+				fetch: dispatch,
+				lookup,
+				personalMcpLimits: { maxConcurrent: 1, maxProbesPerMinute: 10 },
+			},
+		);
+		expect(second.errors).toEqual({});
+		expect(second.server?.status).toBe("connected");
 	});
 
 	it("keeps two Users' same-named servers apart and blocks Admin writes to personal records", async () => {
@@ -1311,9 +1425,16 @@ describe.skipIf(!url)("personal MCP Servers through the api", () => {
 			"GET",
 			"/personal-mcp-servers/platform",
 		);
-		expect(platformDirectory.body.map((s: { id: string }) => s.id)).toEqual([
-			"platform-docs",
+		expect(platformDirectory.body).toEqual([
+			{
+				id: "platform-docs",
+				name: "Platform Docs",
+				enabled: true,
+				auth: "shared",
+			},
 		]);
+		expect(platformDirectory.body[0]).not.toHaveProperty("url");
+		expect(platformDirectory.text).not.toContain("https://mcp.example.com/mcp");
 		const adminList = await call("admin", "GET", "/mcp-servers");
 		expect(adminList.body.map((s: { id: string }) => s.id)).toEqual([
 			"platform-docs",
@@ -1545,6 +1666,10 @@ describe.skipIf(!url)("personal MCP Servers through the api", () => {
 			await call("a", "PUT", `/personal-mcp-servers/${id}/operations`, {
 				operations: ["search_docs", "publish_report"],
 			});
+			const oldChecked = "2020-01-01T00:00:00.000Z";
+			await db.execute(
+				sql`update mcp_server set checked_at = ${oldChecked}::timestamptz where id = ${id}`,
+			);
 			const probes = fake.requests.length;
 			const base = await config.current();
 			const current = async () => ({
@@ -1559,6 +1684,7 @@ describe.skipIf(!url)("personal MCP Servers through the api", () => {
 					id,
 					name: "Board",
 					state: "available",
+					checkedAt: oldChecked,
 					operations: [
 						expect.objectContaining({
 							name: "search_docs",

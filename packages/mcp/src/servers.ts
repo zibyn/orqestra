@@ -548,6 +548,8 @@ export type PersonalMcpPreviewServer = {
 	state: PersonalMcpServerState;
 	reason?: string;
 	operations: PersonalMcpOperationView[];
+	/** When the Server was last actually checked by Orqestra; null when never. Never the preview's own generation time. */
+	checkedAt: string | null;
 };
 
 /** What a User sees of their own personal MCP Server; never its key. */
@@ -579,7 +581,8 @@ export type PersonalMcpSaveErrors = Record<
 				| "url_forbidden"
 				| "rate_limited"
 				| "operations_invalid"
-				| "not_connected";
+				| "not_connected"
+				| "revoke_failed";
 	  }
 	| { code: "id_invalid" | "not_found" | "server_disabled" }
 >;
@@ -611,7 +614,10 @@ export const personalMcpServerEnabledInput = z.object({
 type PersonalMcpReach = Pick<
 	OrqestraReach,
 	"fetch" | "lookup" | "personalMcpLimits"
->;
+> & {
+	/** How long one probe may take in all; defaults to PERSONAL_MCP_PROBE.timeoutMs. */
+	timeoutMs?: number;
+};
 
 const blockedProblem = (discovery: PersonalMcpDiscovery) =>
 	discovery.status === "offline" &&
@@ -813,7 +819,10 @@ const personalView = (
  * every network probe going through the controlled outbound path. One per process; probe budgets stay in memory.
  */
 export function createPersonalMcpServers(from: Db) {
-	const budgets = new Map<string, { times: number[]; active: number }>();
+	const budgets = new Map<
+		string,
+		{ times: number[]; active: number; lastUsed: number }
+	>();
 
 	async function probe(
 		ownerId: string,
@@ -827,7 +836,20 @@ export function createPersonalMcpServers(from: Db) {
 			...reach.personalMcpLimits,
 		};
 		const now = Date.now();
-		const bucket = budgets.get(ownerId) ?? { times: [], active: 0 };
+		// forget idle owners once their recent probes are older than the window
+		for (const [id, bucket] of budgets)
+			if (
+				bucket.active === 0 &&
+				now - bucket.lastUsed >= 60_000 &&
+				bucket.times.every((t) => now - t >= 60_000)
+			)
+				budgets.delete(id);
+		const bucket = budgets.get(ownerId) ?? {
+			times: [],
+			active: 0,
+			lastUsed: now,
+		};
+		bucket.lastUsed = now;
 		bucket.times = bucket.times.filter((t) => now - t < 60_000);
 		if (
 			bucket.times.length >= configured.maxProbesPerMinute ||
@@ -841,10 +863,14 @@ export function createPersonalMcpServers(from: Db) {
 			const discovery = await probePersonalMcpServer(input, {
 				fetch: reach.fetch,
 				lookup: reach.lookup,
+				timeoutMs: reach.timeoutMs,
 			});
 			return { discovery };
 		} finally {
 			bucket.active = Math.max(0, bucket.active - 1);
+			bucket.lastUsed = Date.now();
+			if (bucket.active === 0 && bucket.times.length === 0)
+				budgets.delete(ownerId);
 		}
 	}
 
@@ -864,29 +890,61 @@ export function createPersonalMcpServers(from: Db) {
 	const owned = (ownerId: string, id: string) =>
 		and(eq(mcpServer.id, id), eq(mcpServer.ownerId, ownerId));
 
+	/** Every Connection the owner has, by server id, read once for list, preview and run. */
+	async function connectionsFor(
+		ownerId: string,
+	): Promise<Map<string, PersonalMcpConnectionContext>> {
+		const rows = await from
+			.select()
+			.from(mcpConnection)
+			.where(eq(mcpConnection.userId, ownerId));
+		return new Map(
+			rows.map((connection) => [
+				connection.mcpServerId,
+				{
+					status: connectionStatus({
+						status: connection.status,
+						tokens: decryptSecret(connection.tokens),
+					}),
+					connectedAt: connection.connectedAt,
+					accountKey: connection.accountKey,
+					configKey: connection.configKey,
+					scope: connection.scope,
+				},
+			]),
+		);
+	}
+
+	function connectionForRow(
+		row: typeof mcpServer.$inferSelect,
+		connections: Map<string, PersonalMcpConnectionContext>,
+	): PersonalMcpConnectionContext | undefined {
+		if (row.auth !== "oauth") return undefined;
+		const connection = connections.get(row.id);
+		if (!connection || connection.configKey !== personalConfigKey(row))
+			return undefined;
+		return connection;
+	}
+
 	async function connectionFor(
 		ownerId: string,
 		row: typeof mcpServer.$inferSelect,
 	): Promise<PersonalMcpConnectionContext | undefined> {
 		if (row.auth !== "oauth") return undefined;
-		const connection = await from.query.mcpConnection.findFirst({
-			where: and(
-				eq(mcpConnection.userId, ownerId),
-				eq(mcpConnection.mcpServerId, row.id),
-			),
-		});
-		if (!connection || connection.configKey !== personalConfigKey(row))
-			return undefined;
-		return {
-			status: connectionStatus({
-				status: connection.status,
-				tokens: decryptSecret(connection.tokens),
+		return connectionForRow(row, await connectionsFor(ownerId));
+	}
+
+	async function revokeCleared(
+		cleared: Awaited<ReturnType<typeof clearConnections>>,
+		reach: Pick<OrqestraReach, "fetch" | "lookup">,
+	): Promise<boolean> {
+		if (!cleared.length) return true;
+		return revokeConnections(cleared, {
+			fetch: controlledFetch({
+				fetch: reach.fetch,
+				lookup: reach.lookup,
 			}),
-			connectedAt: connection.connectedAt,
-			accountKey: connection.accountKey,
-			configKey: connection.configKey,
-			scope: connection.scope,
-		};
+		});
 	}
 
 	async function grantsFor(ownerId: string, serverId?: string) {
@@ -1155,6 +1213,56 @@ export function createPersonalMcpServers(from: Db) {
 		return !!row;
 	}
 
+	/**
+	 * After the Resource Server refuses an OAuth token, refreshes it once for the next call (never replaying the call
+	 * that was sent) and leaves the Connection needing reconnecting when the refresh is refused or fails.
+	 */
+	async function refreshAfterRefusedToken(
+		row: Pick<typeof mcpServer.$inferSelect, "id" | "url" | "auth">,
+		ownerId: string,
+		serverId: string,
+		refused: string,
+		reach: Pick<OrqestraReach, "fetch" | "lookup">,
+	): Promise<void> {
+		if (row.auth !== "oauth") return;
+		let refreshed: string | undefined;
+		try {
+			refreshed = await personalConnectionToken(
+				connectionStore,
+				ownerId,
+				serverId,
+				{
+					url: row.url,
+					marginMs: 0,
+					fetch: reach.fetch,
+					lookup: reach.lookup,
+					forceRefreshToken: refused,
+				},
+			);
+		} catch (error) {
+			console.error(
+				`Refreshing the personal Connection of ${ownerId} to MCP Server "${serverId}" failed`,
+				error,
+			);
+		}
+		if (refreshed && refreshed !== refused) return;
+		// only the connection still holding the refused token: never overwrite a concurrent new authorization
+		await connectionStore
+			.lockConnection(ownerId, serverId, async (current, change) => {
+				if (
+					current?.status === "connected" &&
+					current.tokens?.access_token === refused
+				)
+					await change({ status: "needs_reconnect" });
+			})
+			.catch((error) =>
+				console.error(
+					`Marking the personal Connection of ${ownerId} to MCP Server "${serverId}" as needing reconnect failed`,
+					error,
+				),
+			);
+	}
+
 	async function credentialFor(
 		row: typeof mcpServer.$inferSelect,
 		ownerId: string,
@@ -1421,13 +1529,14 @@ export function createPersonalMcpServers(from: Db) {
 			policy?: PersonalMcpPolicy,
 		): Promise<PersonalMcpServerView[]> {
 			const resolved = resolvedPolicy(policy);
-			const [rows, grants] = await Promise.all([
+			const [rows, grants, connections] = await Promise.all([
 				from
 					.select()
 					.from(mcpServer)
 					.where(eq(mcpServer.ownerId, ownerId))
 					.orderBy(mcpServer.createdAt),
 				grantsFor(ownerId),
+				connectionsFor(ownerId),
 			]);
 			const byServer = new Map<string, PersonalMcpGrantRow[]>();
 			for (const grant of grants) {
@@ -1439,6 +1548,7 @@ export function createPersonalMcpServers(from: Db) {
 				rows.map((row) =>
 					viewFor(ownerId, row, resolved, {
 						grants: byServer.get(row.id) ?? [],
+						connection: connectionForRow(row, connections),
 					}),
 				),
 			);
@@ -1489,13 +1599,12 @@ export function createPersonalMcpServers(from: Db) {
 				);
 		},
 
-		/** The platform MCP directory as ordinary Users see it; always platform-owned. */
+		/** The platform MCP directory as ordinary Users see it; always platform-owned, never its internal URL. */
 		async platform() {
 			return from
 				.select({
 					id: mcpServer.id,
 					name: mcpServer.name,
-					url: mcpServer.url,
 					enabled: mcpServer.enabled,
 					auth: mcpServer.auth,
 				})
@@ -1521,6 +1630,8 @@ export function createPersonalMcpServers(from: Db) {
 				reach,
 			);
 			if ("errors" in probed) return probed;
+			const blocked = blockedProblem(probed.discovery);
+			if (blocked) return { errors: { url: { code: blocked } } };
 			return {
 				...probed.discovery,
 				checkedAt: new Date().toISOString(),
@@ -1668,19 +1779,15 @@ export function createPersonalMcpServers(from: Db) {
 				});
 				return cleared;
 			});
-			if (cleared.length)
-				await revokeConnections(cleared, {
-					fetch: controlledFetch({
-						fetch: reach.fetch,
-						lookup: reach.lookup,
-					}),
-				});
+			const revoked = await revokeCleared(cleared, reach);
 			const current = await from.query.mcpServer.findFirst({
 				where: owned(ownerId, id),
 			});
-			return current
-				? { errors: {}, server: await viewFor(ownerId, current) }
-				: { errors: { id: { code: "not_found" } } };
+			if (!current) return { errors: { id: { code: "not_found" } } };
+			return {
+				errors: revoked ? {} : { server: { code: "revoke_failed" } },
+				server: await viewFor(ownerId, current),
+			};
 		},
 
 		/** Checks the owner's saved server again; a disabled one is never probed. */
@@ -1755,13 +1862,7 @@ export function createPersonalMcpServers(from: Db) {
 						.where(owned(ownerId, id));
 					return cleared;
 				});
-				if (cleared.length)
-					await revokeConnections(cleared, {
-						fetch: controlledFetch({
-							fetch: reach.fetch,
-							lookup: reach.lookup,
-						}),
-					});
+				const revoked = await revokeCleared(cleared, reach);
 				const current = await from.query.mcpServer.findFirst({
 					where: owned(ownerId, id),
 				});
@@ -1776,9 +1877,11 @@ export function createPersonalMcpServers(from: Db) {
 						nowConnected?.accountKey ?? "",
 					);
 				}
-				return current
-					? { errors: {}, server: await viewFor(ownerId, current) }
-					: { errors: { id: { code: "not_found" } } };
+				if (!current) return { errors: { id: { code: "not_found" } } };
+				return {
+					errors: revoked ? {} : { server: { code: "revoke_failed" } },
+					server: await viewFor(ownerId, current),
+				};
 			}
 			const key = stored.credential
 				? decryptSecret(stored.credential)
@@ -1833,13 +1936,14 @@ export function createPersonalMcpServers(from: Db) {
 			policy?: PersonalMcpPolicy,
 		): Promise<PersonalMcpPreviewServer[]> {
 			const resolved = resolvedPolicy(policy);
-			const [rows, grants] = await Promise.all([
+			const [rows, grants, connections] = await Promise.all([
 				from
 					.select()
 					.from(mcpServer)
 					.where(eq(mcpServer.ownerId, ownerId))
 					.orderBy(mcpServer.createdAt),
 				grantsFor(ownerId),
+				connectionsFor(ownerId),
 			]);
 			const byServer = new Map<string, PersonalMcpGrantRow[]>();
 			for (const grant of grants) {
@@ -1847,28 +1951,27 @@ export function createPersonalMcpServers(from: Db) {
 				list.push(grant);
 				byServer.set(grant.mcpServerId, list);
 			}
-			return Promise.all(
-				rows.map(async (row) => {
-					const connection = await connectionFor(ownerId, row);
-					const evaluated = evaluatePersonalMcp(
-						row,
-						resolved,
-						byServer.get(row.id) ?? [],
-						connection,
-					);
-					return {
-						id: row.id,
-						name: row.name,
-						url: row.url,
-						enabled: row.enabled,
-						state: evaluated.state,
-						...(evaluated.reason !== undefined && {
-							reason: evaluated.reason,
-						}),
-						operations: evaluated.operations,
-					};
-				}),
-			);
+			return rows.map((row) => {
+				const connection = connectionForRow(row, connections);
+				const evaluated = evaluatePersonalMcp(
+					row,
+					resolved,
+					byServer.get(row.id) ?? [],
+					connection,
+				);
+				return {
+					id: row.id,
+					name: row.name,
+					url: row.url,
+					enabled: row.enabled,
+					state: evaluated.state,
+					...(evaluated.reason !== undefined && {
+						reason: evaluated.reason,
+					}),
+					operations: evaluated.operations,
+					checkedAt: row.checkedAt?.toISOString() ?? null,
+				};
+			});
 		},
 
 		/**
@@ -2046,9 +2149,10 @@ export function createPersonalMcpServers(from: Db) {
 			},
 		): Promise<PersonalMcpRun | undefined> {
 			const resolved = resolvedPolicy(policy);
-			const [rows, grants] = await Promise.all([
+			const [rows, grants, connections] = await Promise.all([
 				from.select().from(mcpServer).where(eq(mcpServer.ownerId, ownerId)),
 				grantsFor(ownerId),
+				connectionsFor(ownerId),
 			]);
 			const byServer = new Map<string, PersonalMcpGrantRow[]>();
 			for (const grant of grants) {
@@ -2059,7 +2163,7 @@ export function createPersonalMcpServers(from: Db) {
 			const descriptors: PersonalMcpOperation[] = [];
 			const known = new Map<string, { serverName: string; url: string }>();
 			for (const row of rows) {
-				const connection = await connectionFor(ownerId, row);
+				const connection = connectionForRow(row, connections);
 				const evaluated = evaluatePersonalMcp(
 					row,
 					resolved,
@@ -2211,6 +2315,14 @@ export function createPersonalMcpServers(from: Db) {
 							fetch: reach.fetch,
 							lookup: reach.lookup,
 						});
+						if (outcome.status === "error" && outcome.auth)
+							await refreshAfterRefusedToken(
+								assessed.row,
+								ownerId,
+								serverId,
+								credential,
+								reach,
+							);
 						if (outcome.status === "ok") {
 							const isError = outcome.result.isError === true;
 							return {
@@ -2570,6 +2682,14 @@ export function createPersonalMcpServers(from: Db) {
 						fetch: reach.fetch,
 						lookup: reach.lookup,
 					});
+					if (outcome.status === "error" && outcome.auth)
+						await refreshAfterRefusedToken(
+							recheck.row,
+							ownerId,
+							serverId,
+							credential,
+							reach,
+						);
 					if (outcome.status === "ok") {
 						const isError = outcome.result.isError === true;
 						const summary = personalResultSummary(outcome.result.content);
@@ -2668,7 +2788,7 @@ export function createPersonalMcpServers(from: Db) {
 			});
 		},
 
-		/** `false` when no such server belongs to this owner. */
+		/** `removed` false when no such server belongs to this owner; `revoked` false when the authorization server refused. */
 		async remove(ownerId: string, id: string, reach: PersonalMcpReach = {}) {
 			const cleared = await from.transaction(async (tx) => {
 				const server = await tx.query.mcpServer.findFirst({
@@ -2685,15 +2805,9 @@ export function createPersonalMcpServers(from: Db) {
 				await clearRateLimit(tx, mcpServerKey(id));
 				return cleared;
 			});
-			if (!cleared) return false;
-			if (cleared.length)
-				await revokeConnections(cleared, {
-					fetch: controlledFetch({
-						fetch: reach.fetch,
-						lookup: reach.lookup,
-					}),
-				});
-			return true;
+			if (!cleared) return { removed: false, revoked: true };
+			const revoked = await revokeCleared(cleared, reach);
+			return { removed: true, revoked };
 		},
 	};
 }

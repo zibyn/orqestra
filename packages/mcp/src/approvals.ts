@@ -395,9 +395,7 @@ export async function closeConversationApprovals(
 	return [...closed, ...unknown];
 }
 
-/** The still-open approvals of one service.
-
- */
+/** The still-open approvals of one service: pending, approved or already claimed for dispatch. */
 export async function openPersonalMcpApprovalsForServer(
 	from: Db | Tx,
 	ownerId: string,
@@ -410,7 +408,11 @@ export async function openPersonalMcpApprovalsForServer(
 			and(
 				eq(personalMcpApproval.userId, ownerId),
 				eq(personalMcpApproval.mcpServerId, serverId),
-				inArray(personalMcpApproval.status, ["pending", "approved"]),
+				inArray(personalMcpApproval.status, [
+					"pending",
+					"approved",
+					"dispatching",
+				]),
 			),
 		)
 		.orderBy(asc(personalMcpApproval.createdAt));
@@ -439,6 +441,16 @@ export async function closeOpenPersonalMcpApprovalsForServer(
 	const rows = await openPersonalMcpApprovalsForServer(from, ownerId, serverId);
 	let closed = 0;
 	for (const row of rows) {
+		// a claimed dispatch's outcome is unknown once the service is gone or changed; never resend it
+		if (row.status === "dispatching") {
+			const updated = await closePersonalMcpApproval(from, {
+				id: row.id,
+				reason: reasonFor?.(row) ?? defaultReason,
+				status: "unknown",
+			});
+			if (updated) closed++;
+			continue;
+		}
 		if (keep?.(row)) continue;
 		const updated = await closePersonalMcpApproval(from, {
 			id: row.id,

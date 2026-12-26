@@ -10,6 +10,7 @@ import {
 	skillScriptsInput,
 } from "@orqestra/skills";
 import { SKILL_ZIP_MAX_BYTES } from "@orqestra/skills/shared";
+import type { Tools } from "@orqestra/tools/live";
 import { Elysia, status } from "elysia";
 import { z } from "zod";
 import { adminOnly, signedInOnly } from "./admin.ts";
@@ -117,7 +118,11 @@ export const skills = (
 		);
 
 /** A signed-in User's own Skills: the same lifecycle as platform Skills, always within their owner. */
-export const personalSkills = (signedIn: SignedIn, skills: Skills) =>
+export const personalSkills = (
+	signedIn: SignedIn,
+	skills: Skills,
+	tools: Pick<Tools, "current">,
+) =>
 	new Elysia({ prefix: "/personal-skills" })
 		.use(signedIn)
 		.derive(signedInOnly)
@@ -127,7 +132,17 @@ export const personalSkills = (signedIn: SignedIn, skills: Skills) =>
 					errors: { [error.field]: { code: "not_found" } },
 				});
 		})
-		.get("", ({ user }) => skills.list(user.id))
+		.get("", async ({ user }) => {
+			const [{ sandboxProvider }, list] = await Promise.all([
+				tools.current(),
+				skills.list(user.id),
+			]);
+			return list.map((skill) => ({
+				...skill,
+				sandboxReady: !!sandboxProvider,
+				scriptsAvailable: !!sandboxProvider?.scriptTemplate,
+			}));
+		})
 		// The platform catalog, read-only, for the aggregate My Tools page; always platform-owned.
 		.get("/platform", () => skills.list())
 		.post(

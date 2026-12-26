@@ -134,7 +134,7 @@ export function createApp({
 				.use(integrationWebhooks(sources))
 				.use(user)
 				.use(skills(user, config.skills, config.agents))
-				.use(personalSkills(user, config.skills))
+				.use(personalSkills(user, config.skills, config.tools))
 				.use(conversationRoutes(user, conversations))
 				.use(agentRuns(user, conversations, config.agents))
 				.use(workspaceRoutes(user, conversations))

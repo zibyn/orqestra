@@ -1025,6 +1025,34 @@ describe("personal MCP outbound transport", () => {
 		).rejects.toMatchObject({ reason: "redirect_blocked" });
 		expect(calls).toEqual(["https://mcp.example.com/mcp"]);
 
+		// a cross-origin redirect never forwards a request body, even without an Authorization header (OAuth token/revocation)
+		calls.length = 0;
+		for (const status of [307, 308] as const) {
+			await expect(
+				controlledFetch({
+					fetch: async (input: string | URL) => {
+						calls.push(String(input));
+						return new Response(null, {
+							status,
+							headers: { location: "https://other.example.com/token" },
+						});
+					},
+					lookup,
+				})("https://as.example.com/token", {
+					method: "POST",
+					headers: { "content-type": "application/x-www-form-urlencoded" },
+					body: new URLSearchParams({
+						grant_type: "refresh_token",
+						refresh_token: "secret-refresh",
+					}),
+				}),
+			).rejects.toMatchObject({ reason: "redirect_blocked" });
+		}
+		expect(calls).toEqual([
+			"https://as.example.com/token",
+			"https://as.example.com/token",
+		]);
+
 		// an unauthenticated metadata/discovery request may follow to another public origin
 		calls.length = 0;
 		await controlledFetch({
@@ -1153,6 +1181,28 @@ describe("personal MCP discovery", () => {
 				{ fetch: slowFake.fetch, lookup, timeoutMs: 30 },
 			),
 		).toMatchObject({ status: "offline", tools: [] });
+	});
+
+	it("gives up on hanging OAuth discovery metadata within its total timeout", async () => {
+		const metadata =
+			"https://mcp.example.com/.well-known/oauth-protected-resource/mcp";
+		const fetcher = async (input: string | URL) => {
+			const url = new URL(String(input));
+			if (url.href.startsWith(metadata)) return new Promise<Response>(() => {});
+			return new Response(null, {
+				status: 401,
+				headers: {
+					"www-authenticate": `Bearer resource_metadata="${metadata}"`,
+				},
+			});
+		};
+		const started = Date.now();
+		const result = await probePersonalMcpServer(
+			{ url: "https://mcp.example.com/mcp" },
+			{ fetch: fetcher, lookup, timeoutMs: 80 },
+		);
+		expect(result).toMatchObject({ status: "offline", tools: [] });
+		expect(Date.now() - started).toBeLessThan(1_000);
 	});
 
 	it("redacts the key from a failure detail and never returns it", async () => {

@@ -422,16 +422,19 @@ export async function clearConnections(
 	});
 }
 
-/** Revokes deleted Connections as far as their authorization servers let it; failures are only logged. */
+/** Revokes deleted Connections as far as their authorization servers let it; logs failures and answers whether all confirmed. */
 export async function revokeConnections(
 	connections: DeletedConnection[],
 	{ fetch }: Pick<OrqestraReach, "fetch"> = {},
-) {
+): Promise<boolean> {
+	let revoked = true;
 	await Promise.all(
 		connections.map(({ tokens, issuer, ...client }) =>
-			revokeConnection({ tokens, issuer }, client, fetch).catch((error) =>
-				console.error(`Revoking a Connection at ${issuer} failed`, error),
-			),
+			revokeConnection({ tokens, issuer }, client, fetch).catch((error) => {
+				revoked = false;
+				console.error(`Revoking a Connection at ${issuer} failed`, error);
+			}),
 		),
 	);
+	return revoked;
 }

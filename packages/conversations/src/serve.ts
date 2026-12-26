@@ -1643,10 +1643,10 @@ function safeSkillPath(path: string) {
  * read in this Run, so a version change never mixes one version's body with another's references. Nothing is written
  * to the shared Sandbox.
  */
-async function personalSkillsRun(
+export async function personalSkillsRun(
 	ownerId: string,
 	skillFiles: (versionId: number, path?: string) => Promise<SkillFile[]>,
-	explicitBindings: PersonalSkillBinding[] = [],
+	explicitBindings: Map<string, PersonalSkillBinding> = new Map(),
 	scriptEnvironment?: PersonalScriptEnvironment,
 ): Promise<PersonalSkillsRun> {
 	const rows = await db
@@ -1680,9 +1680,7 @@ async function personalSkillsRun(
 			source: "personal",
 		}));
 	const candidateIds = new Set(candidates.map((candidate) => candidate.id));
-	const explicit = new Map(
-		explicitBindings.map((binding) => [binding.id, binding]),
-	);
+	const explicit = explicitBindings;
 	// the version each Skill was first loaded at in this Run
 	const bound = new Map<string, { versionId: number; version: number }>();
 	return {
@@ -1722,8 +1720,8 @@ async function personalSkillsRun(
 						? "This personal Skill version is no longer available; select it again."
 						: "This personal Skill is not available to load.",
 				);
-			let versionId = current.versionId;
-			let version = current.version;
+			let versionId: number;
+			let version: number;
 			if (explicitBinding) {
 				const [chosen] = await db
 					.select({ id: skillVersion.id, number: skillVersion.number })
@@ -1763,6 +1761,11 @@ async function personalSkillsRun(
 						);
 					versionId = same.id;
 					version = same.number;
+				} else {
+					// claim the version synchronously before any further await: concurrent loads share it
+					versionId = current.versionId;
+					version = current.version;
+					bound.set(skillId, { versionId, version });
 				}
 			}
 			let kind: "body" | "reference";
@@ -1793,7 +1796,6 @@ async function personalSkillsRun(
 				}
 				kind = "reference";
 			}
-			bound.set(skillId, { versionId, version });
 			return {
 				skill: {
 					id: current.id,
@@ -1983,7 +1985,8 @@ async function open(
 			.where(eq(inbox.conversationId, conversationId))
 	).flatMap((r) => (r.trace ? [r.trace] : []));
 	// nothing to reload: the inputs showed already, from the inbox
-	if (!(await drain(conversationId, false, jobId ?? ""))) return undefined;
+	const delivered = await drain(conversationId, false, jobId ?? "");
+	if (!delivered) return undefined;
 	const rowColumns = {
 		id: message.id,
 		message: sql<Message | MemoryMessage>`${message.message}`,
@@ -2046,6 +2049,16 @@ async function open(
 	const last = rows.at(-1);
 	if ((last?.message as Message | undefined)?.role !== "user" || !last)
 		throw new Error("Nothing to reply to");
+	let lastMessageId = rows.reduce((max, row) => Math.max(max, row.id), 0);
+	// every personal Skill explicitly selected by the inputs delivered to this Run, never by old history
+	const explicitBindings = new Map<string, PersonalSkillBinding>();
+	const batchRows =
+		!issueRoot && delivered.length > 0
+			? rows.slice(Math.max(0, rows.length - delivered.length))
+			: rows.slice(-1);
+	for (const row of batchRows)
+		if (row.skillBinding?.source === "personal")
+			explicitBindings.set(row.skillBinding.id, row.skillBinding);
 	const picked = resolveTurn(cfg, conv.agentId, {
 		model: last.model,
 		thinking: last.thinkingLevel as ThinkingLevel,
@@ -2239,15 +2252,13 @@ async function open(
 	// the Worker receives only usable items and can read only the chosen Skill versions
 	const oauth = await oauthConnectionStates(cfg, mcp.connections, runUserId);
 	const toolScope = effectiveToolScope(cfg, turn.agent, { oauth });
-	const explicitBinding =
-		last.skillBinding?.source === "personal" ? [last.skillBinding] : [];
 	const scriptTemplate = cfg.sandboxProvider?.scriptTemplate;
 	const personalSkills =
 		personalTools && cfg.sandboxProvider
 			? await personalSkillsRun(
 					runUserId,
 					skillFiles,
-					explicitBinding,
+					explicitBindings,
 					scriptTemplate
 						? {
 								provider: {
@@ -2371,7 +2382,38 @@ async function open(
 		async deliver() {
 			const messages = ((await drain(conversationId, false, jobId ?? "")) ??
 				[]) as Message[];
-			if (messages.length) await saved();
+			if (messages.length) {
+				if (personalTools) {
+					const fresh = await db
+						.select({ id: message.id, skillBinding: message.skillBinding })
+						.from(message)
+						.where(
+							and(
+								eq(message.conversationId, conversationId),
+								gt(message.id, lastMessageId),
+							),
+						)
+						.orderBy(asc(message.id));
+					for (const row of fresh) {
+						lastMessageId = Math.max(lastMessageId, row.id);
+						const binding = row.skillBinding;
+						if (binding?.source !== "personal") continue;
+						explicitBindings.set(binding.id, binding);
+						if (personalSkills) {
+							const entry = personalSkills.explicit.find(
+								(e) => e.id === binding.id,
+							);
+							if (entry) entry.name = binding.name;
+							else
+								personalSkills.explicit.push({
+									id: binding.id,
+									name: binding.name,
+								});
+						}
+					}
+				}
+				await saved();
+			}
 			return messages;
 		},
 		async save(m) {

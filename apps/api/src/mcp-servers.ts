@@ -17,7 +17,7 @@ import { Elysia, status } from "elysia";
 import { z } from "zod";
 import { adminOnly, signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
-import { saved } from "./saved.ts";
+import { type SaveErrors, saved } from "./saved.ts";
 
 // MCP Servers, edited by Admins in /console/mcp. Header values only go in. One an Integration keeps is listed, but editing, disabling or
 // deleting it answers 409 `managed`.
@@ -33,7 +33,9 @@ const personalSaved = <R extends { errors: PersonalMcpSaveErrors }>(
 ) => {
 	if (result.errors.id?.code === "not_found") return status(404, result);
 	if (result.errors.server?.code === "rate_limited") return status(429, result);
-	return saved(result);
+	if (result.errors.server?.code === "revoke_failed")
+		return status(502, result);
+	return saved(result as R & { errors: SaveErrors });
 };
 export const mcpServers = (
 	signedIn: SignedIn,
@@ -151,8 +153,13 @@ export const personalMcpServerRoutes = (
 		.delete(
 			"/:id",
 			async ({ user, params, status }) => {
-				if (!(await personal.remove(user.id, params.id)))
+				const result = await personal.remove(user.id, params.id);
+				if (!result.removed)
 					return status(404, { errors: { id: { code: "not_found" } } });
+				if (!result.revoked)
+					return status(502, {
+						errors: { server: { code: "revoke_failed" } },
+					});
 			},
 			{ params: z.object({ id: z.string().min(1) }) },
 		);

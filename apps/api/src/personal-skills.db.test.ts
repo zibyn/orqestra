@@ -78,6 +78,8 @@ const list = async (who: keyof typeof users) =>
 		invocationLocked: boolean;
 		invocationReason: "disable_model_invocation" | "manual_preference" | null;
 		scriptsEnabled: boolean;
+		sandboxReady: boolean;
+		scriptsAvailable: boolean;
 		versions: {
 			id: number;
 			number: number;
@@ -174,6 +176,50 @@ describe.skipIf(!url)("personal Skills through the api", () => {
 	afterAll(async () => {
 		await reset();
 		await config.close();
+	});
+
+	it("reports Sandbox and script readiness on each personal Skill", async () => {
+		await upload(
+			"a",
+			skillZip("weekly", "Ada's scanner", {
+				"scripts/scan.py": "print('scan')\n",
+			}),
+		);
+		expect((await list("a"))[0]).toMatchObject({
+			sandboxReady: false,
+			scriptsAvailable: false,
+		});
+		try {
+			await config.tools.sandboxProvider.save({
+				url: "http://127.0.0.1:9",
+				token: "orr_1_s",
+				template: "",
+				cpu: 2,
+				memory: 2147483648,
+			});
+			expect((await list("a"))[0]).toMatchObject({
+				sandboxReady: true,
+				scriptsAvailable: false,
+			});
+			await config.tools.sandboxProvider.save({
+				url: "http://127.0.0.1:9",
+				token: "orr_1_s",
+				template: "",
+				scriptTemplate: "scripts-isolated",
+				cpu: 2,
+				memory: 2147483648,
+			});
+			expect((await list("a"))[0]).toMatchObject({
+				sandboxReady: true,
+				scriptsAvailable: true,
+			});
+		} finally {
+			await config.tools.sandboxProvider.delete();
+		}
+		expect((await list("a"))[0]).toMatchObject({
+			sandboxReady: false,
+			scriptsAvailable: false,
+		});
 	});
 
 	it("shows whether a version has scripts and lets only its owner disable them", async () => {

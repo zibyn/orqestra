@@ -21,6 +21,7 @@ import {
 import type { Fetch, FixedAuthorization, McpServer } from "./index.ts";
 import {
 	type AddressResolver,
+	boundedFetch,
 	controlledFetch,
 	type PersonalMcpLimits,
 } from "./transport.ts";
@@ -289,14 +290,7 @@ async function refreshConnection(
 	// read outside the lock: a Run waiting for it holds a database connection, the holder must not need another
 	const registered = await store.registeredClient(serverId);
 	// the refresh runs holding the lock, so it may not hang
-	const timed: Fetch = (input, init) =>
-		fetch(input, {
-			...init,
-			signal: AbortSignal.any([
-				AbortSignal.timeout(30_000),
-				...(init?.signal ? [init.signal] : []),
-			]),
-		});
+	const timed = boundedFetch(fetch, AbortSignal.timeout(30_000));
 	let forgetClient = false;
 	const token = await store.lockConnection(
 		userId,
@@ -395,6 +389,7 @@ export async function discoverAuthorization(
 	}: Pick<McpServer, "url" | "headers" | "authorization">,
 	fetch: Fetch,
 	at: (step: OAuthDiscoveryStep) => void = () => {},
+	signal?: AbortSignal,
 ): Promise<OAuthDiscoveryState> {
 	if (authorization)
 		return {
@@ -407,8 +402,9 @@ export async function discoverAuthorization(
 			},
 			authorizationServerMetadata: fixedMetadata(authorization),
 		};
+	const send = signal ? boundedFetch(fetch, signal) : fetch;
 	// the server may name its metadata in the 401 it answers a request without a token with (RFC 9728 §5.1)
-	const probe = await fetch(url, {
+	const probe = await send(url, {
 		method: "POST",
 		headers: {
 			...headers,
@@ -424,14 +420,14 @@ export async function discoverAuthorization(
 	const resourceMetadata = await discoverOAuthProtectedResourceMetadata(
 		url,
 		{ resourceMetadataUrl },
-		fetch,
+		send,
 	);
 	const issuer = resourceMetadata.authorization_servers?.[0];
 	if (!issuer) throw new Error("No authorization_servers in its metadata");
 	at("authorization_server_metadata");
 	const authorizationServerMetadata = await discoverAuthorizationServerMetadata(
 		issuer,
-		{ fetchFn: fetch },
+		{ fetchFn: send },
 	);
 	if (!authorizationServerMetadata)
 		throw new Error(`No metadata found for ${issuer}`);
@@ -601,7 +597,10 @@ export type StartConnectionError =
 export async function startConnection(
 	context: ConnectionContext,
 ): Promise<{ url: string } | { error: StartConnectionError; detail: string }> {
-	const fetch = context.fetch ?? globalThis.fetch;
+	const fetch = boundedFetch(
+		context.fetch ?? globalThis.fetch,
+		AbortSignal.timeout(30_000),
+	);
 	try {
 		const discovery = await discoverAuthorization(context.server, fetch);
 		const pending = {
@@ -693,7 +692,10 @@ export async function finishConnection(
 	}
 	const code = query.get("code");
 	if (!code) return { serverId, error: "denied" };
-	const fetch = server.fetch ?? context.fetch ?? globalThis.fetch;
+	const fetch = boundedFetch(
+		server.fetch ?? context.fetch ?? globalThis.fetch,
+		AbortSignal.timeout(30_000),
+	);
 	try {
 		const { provider } = connectionProvider(
 			{ ...context, userId, store, serverId, server, fetch },
@@ -800,8 +802,7 @@ export async function revokeConnection(
 	},
 	fetch: Fetch = globalThis.fetch,
 ): Promise<void> {
-	const signal = AbortSignal.timeout(REVOKE_TIMEOUT_MS);
-	const timed: Fetch = (input, init) => fetch(input, { ...init, signal });
+	const timed = boundedFetch(fetch, AbortSignal.timeout(REVOKE_TIMEOUT_MS));
 	const metadata =
 		authorization?.issuer === issuer
 			? fixedMetadata(authorization)
