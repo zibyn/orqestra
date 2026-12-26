@@ -2881,6 +2881,170 @@ describe("runAgent in a Workspace", () => {
 	});
 });
 
+describe("runAgent with Personal Skills", () => {
+	const provider = { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 };
+	const personalAccess = (calls: string[] = []) => ({
+		candidates: [
+			{
+				id: "weekly-id",
+				name: "weekly",
+				description: "Ada's weekly report format",
+				source: "personal" as const,
+			},
+		],
+		explicit: [],
+		load: async ({ skillId, path }: { skillId: string; path?: string }) => {
+			calls.push(`${skillId}:${path ?? ""}`);
+			return {
+				skill: {
+					id: skillId,
+					name: "weekly",
+					source: "personal" as const,
+					versionId: 7,
+					version: 2,
+				},
+				kind: path ? ("reference" as const) : ("body" as const),
+				...(path ? { path } : {}),
+				content: path ? "Personal reference" : "Ada unique body",
+			};
+		},
+	});
+	const cfg = () => ({
+		...config,
+		agents: [
+			agent({
+				id: "personal",
+				toolPolicy: policy({ skills: ["pdf-id"], personal: true }),
+			}),
+		],
+		skills: {
+			pdf: {
+				id: "pdf-id",
+				versionId: 1,
+				description: "PDFs",
+				disableModelInvocation: false,
+			},
+		},
+		sandboxProvider: provider,
+	});
+	const skillFiles = async (versionId: number) =>
+		versionId === 1
+			? [{ path: "SKILL.md", content: Buffer.from("# PDF v1") }]
+			: [];
+	const promptOf = (c?: Context) =>
+		String(
+			(c?.messages[0] as { content?: unknown } | undefined)?.content ?? "",
+		);
+	const offeredOf = (c?: Context) =>
+		(
+			c?.messages.flatMap(
+				(msg) =>
+					(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+						(t) => t.name,
+					) ?? [],
+			) ?? []
+		).filter(
+			(n) =>
+				!n.startsWith("subagent") &&
+				n !== "ask_user" &&
+				!n.endsWith("_timer") &&
+				n !== "draft_scheduled_task",
+		);
+
+	it("offers personal candidates and load_skill only in an allowed personal Run, keeping platform Skills on the Sandbox", async () => {
+		let context: Context | undefined;
+		script([
+			(c) => {
+				context = c;
+				return fauxAssistantMessage(fauxToolCall("bash", { command: "true" }));
+			},
+			fauxAssistantMessage("Done"),
+		]);
+		const o = memoryOrrery();
+		const calls: string[] = [];
+		const m = memoryRun({
+			transcript: transcript(user("write my weekly report")),
+			turn: resolveTurn(cfg(), "personal") as Turn,
+			skillFiles,
+			orrery: o.client,
+			memoryOff: true,
+			personalSkills: personalAccess(calls),
+		});
+		await runAgent(m.run, { config: cfg(), openToolbox });
+		expect(promptOf(context)).toContain("Ada's weekly report format");
+		expect(promptOf(context)).toContain("weekly-id");
+		expect(promptOf(context)).not.toContain("Ada unique body");
+		expect(promptOf(context)).toContain("scripts cannot run");
+		expect(promptOf(context)).toContain("<name>pdf</name>");
+		expect(offeredOf(context)).toEqual([
+			"read",
+			"bash",
+			"attach",
+			"load_skill",
+		]);
+		const id = m.sandboxId as string;
+		expect([...o.files(id).keys()].sort()).toEqual(
+			[".skills/.versions.json", ".skills/pdf/SKILL.md"].sort(),
+		);
+		expect(calls).toEqual([]);
+	});
+
+	it.each([
+		["incognito", { incognito: true }],
+		[
+			"workspace",
+			{
+				scenario: "workspace" as const,
+				workspace: {
+					id: "w",
+					name: "W",
+					brief: "",
+					guidance: "",
+					canWrite: false,
+					readBrief: async () => "",
+					updateBrief: async () => "",
+				},
+			},
+		],
+		[
+			"integration",
+			{
+				scenario: "integration" as const,
+				integration: { kind: "github" as const, sessionId: "s", shared: true },
+			},
+		],
+		["scheduled", { scenario: "scheduled" as const, scheduledTaskId: "t" }],
+		["background", { scenario: "background" as const, unattended: true }],
+		["subagent", { scenario: "subagent" as const, isSubagent: true }],
+	])(
+		"withholds personal candidates, load_skill and personal files in a %s Run, while platform Skills still work",
+		async (_name, options) => {
+			let context: Context | undefined;
+			script([
+				(c) => {
+					context = c;
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			const calls: string[] = [];
+			const m = memoryRun({
+				transcript: transcript(user("hi")),
+				turn: resolveTurn(cfg(), "personal") as Turn,
+				skillFiles,
+				memoryOff: true,
+				personalSkills: personalAccess(calls),
+				...options,
+			});
+			await runAgent(m.run, { config: cfg(), openToolbox });
+			expect(promptOf(context)).not.toContain("weekly");
+			expect(promptOf(context)).not.toContain("Ada's weekly report format");
+			expect(offeredOf(context)).not.toContain("load_skill");
+			expect(promptOf(context)).toContain("<name>pdf</name>");
+			expect(calls).toEqual([]);
+		},
+	);
+});
+
 describe("Worker effective tool candidates", () => {
 	it("delivers only usable items from the evaluated scope, leaving offline selections out without affecting the rest", async () => {
 		const wiki = fakeMcpServer({

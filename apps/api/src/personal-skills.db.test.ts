@@ -73,6 +73,10 @@ const list = async (who: keyof typeof users) =>
 		description: string;
 		enabled: boolean;
 		currentVersionId: number | null;
+		invocation: "automatic" | "manual";
+		invocationPreference: "automatic" | "manual";
+		invocationLocked: boolean;
+		invocationReason: "disable_model_invocation" | "manual_preference" | null;
 		versions: { id: number; number: number; description: string }[];
 	}[];
 
@@ -525,7 +529,7 @@ describe.skipIf(!url)("personal Skills through the api", () => {
 				name: "weekly",
 				description: "Ada private",
 				source: "personal",
-				invocation: "manual",
+				invocation: "automatic",
 			},
 		]);
 		expect((await preview("agentId=restricted")).body.skills).toEqual([]);
@@ -552,6 +556,89 @@ describe.skipIf(!url)("personal Skills through the api", () => {
 					.then((r) => r.json())
 			).skills,
 		).toEqual([]);
+	});
+
+	it("allows on-demand loading by default and keeps the stricter manual setting", async () => {
+		await upload("a", skillZip("weekly", "Ada v1"));
+		const [initial] = await list("a");
+		expect(initial).toMatchObject({
+			invocation: "automatic",
+			invocationPreference: "automatic",
+			invocationLocked: false,
+		});
+		const preview = async (who: keyof typeof users, query = "agentId=faux") => {
+			const response = await app(users[who], conversations).handle(
+				new Request(`http://localhost/api/tool-preview?${query}`),
+			);
+			return response.json() as Promise<{
+				skills: { id: string; invocation: string }[];
+			}>;
+		};
+		expect((await preview("a")).skills[0].invocation).toBe("automatic");
+
+		// the owner may make it manual-only
+		expect(
+			await call(
+				"a",
+				json("PUT", "/weekly/invocation", { invocation: "manual" }),
+			),
+		).toEqual({ status: 200, body: undefined });
+		expect(await list("a")).toMatchObject([
+			{
+				invocation: "manual",
+				invocationPreference: "manual",
+				invocationLocked: false,
+			},
+		]);
+		expect((await preview("a")).skills[0].invocation).toBe("manual");
+		// Bob's same-named Skill is unaffected, and Bob cannot change Ada's
+		await upload("b", skillZip("weekly", "Bob v1"));
+		expect((await list("b"))[0].invocation).toBe("automatic");
+		expect(
+			await call(
+				"b",
+				json("PUT", "/weekly/invocation", { invocation: "manual" }),
+			).then((r) => r.status),
+		).toBe(200);
+		expect((await list("a"))[0].invocationPreference).toBe("manual");
+
+		// a version declaring disable-model-invocation forces manual even when the preference allows automatic
+		const manualZip = zip([
+			{
+				path: "weekly/SKILL.md",
+				content:
+					"---\nname: weekly\ndescription: Ada v2\ndisable-model-invocation: true\n---\nBody v2\n",
+			},
+		]);
+		expect((await upload("a", manualZip, "?replace=true")).status).toBe(200);
+		expect(
+			await call(
+				"a",
+				json("PUT", "/weekly/invocation", { invocation: "automatic" }),
+			),
+		).toEqual({ status: 200, body: undefined });
+		expect(await list("a")).toMatchObject([
+			{
+				invocation: "manual",
+				invocationPreference: "automatic",
+				invocationLocked: true,
+				invocationReason: "disable_model_invocation",
+			},
+		]);
+		expect((await preview("a")).skills[0].invocation).toBe("manual");
+
+		// a newer version that allows invocation makes the automatic preference effective again
+		expect(
+			(await upload("a", skillZip("weekly", "Ada v3"), "?replace=true")).status,
+		).toBe(200);
+		expect(await list("a")).toMatchObject([
+			{
+				invocation: "automatic",
+				invocationPreference: "automatic",
+				invocationLocked: false,
+			},
+		]);
+		expect((await preview("a")).skills[0].invocation).toBe("automatic");
 	});
 
 	it("expands the current version on each send and leaves old history readable", async () => {

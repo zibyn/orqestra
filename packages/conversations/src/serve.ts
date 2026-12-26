@@ -23,6 +23,8 @@ import {
 	issueQuestion,
 	link,
 	message,
+	skill,
+	skillVersion,
 	subagent,
 	timer,
 	type UsagePurpose,
@@ -43,6 +45,7 @@ import {
 	type StreamSimple,
 	type ThinkingLevel,
 } from "@orqestra/models";
+import { skillInstructions } from "@orqestra/skills";
 import type { SkillFile } from "@orqestra/skills/shared";
 import type { SandboxProvider } from "@orqestra/tools";
 import {
@@ -112,6 +115,7 @@ import {
 	wakeAfter,
 } from "./runs.ts";
 import { ensureSandbox } from "./sandbox.ts";
+import type { PersonalSkillBinding } from "./shared.ts";
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
@@ -396,6 +400,40 @@ const publicCommentAttachments = (value: unknown) => {
 	return Array.isArray(attachments) ? attachments : [];
 };
 
+/** A personal Skill the model may load on demand in this Run: only its stable reference, source, name and description. */
+export type PersonalSkillCandidate = {
+	id: string;
+	name: string;
+	description: string;
+	source: "personal";
+};
+
+/** A personal Skill version loaded in this Run: the selected version, bound for every read of the package. */
+export type PersonalSkillSelection = {
+	id: string;
+	name: string;
+	source: "personal";
+	versionId: number;
+	version: number;
+};
+
+export type PersonalSkillLoad = {
+	skill: PersonalSkillSelection;
+	kind: "body" | "reference";
+	/** Package-relative path when reading a reference file. */
+	path?: string;
+	content: string;
+};
+
+/** The personal Skill access of one Run, rechecking the owner and version before every load. */
+export type PersonalSkillsRun = {
+	candidates: PersonalSkillCandidate[];
+	/** Personal Skills the User explicitly selected with /skill: in this Run's message, pinned to that version. */
+	explicit: { id: string; name: string }[];
+	/** Loads the selected Skill's body, or one reference at a package-relative path. */
+	load(request: { skillId: string; path?: string }): Promise<PersonalSkillLoad>;
+};
+
 /** One Run, as its handler sees it: what to reply to, and every way to save or show the reply. */
 export type RunHandle = {
 	conversationId: string;
@@ -461,6 +499,8 @@ export type RunHandle = {
 	scenario: ToolScenario;
 	/** Whether this Run may use the signed-in User's Personal Tools. */
 	personalTools: boolean;
+	/** The owner's personal Skills the model may load on demand; only in an allowed personal Run with a Sandbox Provider. */
+	personalSkills?: PersonalSkillsRun;
 	/** The usable platform items and constrained reads evaluated at Run start; omitted by in-memory test Runs. */
 	toolScope?: ToolScope;
 	/** The pending Question this Run published most recently, so the end Attention can point at it. */
@@ -1264,6 +1304,7 @@ type OpenRow = InputRow & {
 	origin: string | null;
 	subagentId: string | null;
 	backgroundCallId: string | null;
+	skillBinding: PersonalSkillBinding | null;
 };
 
 const recoveredQuestion = (
@@ -1531,6 +1572,192 @@ async function inputRecovery(
 	};
 }
 
+/** A personal Skill reference path that stays inside its package. */
+function safeSkillPath(path: string) {
+	return (
+		path.length > 0 &&
+		path.length <= 500 &&
+		!path.includes("\\") &&
+		!path.includes("\0") &&
+		!path.startsWith("/") &&
+		path
+			.split("/")
+			.every((part) => part !== "" && part !== "." && part !== "..")
+	);
+}
+
+/**
+ * The personal Skills an allowed personal Run may load on demand, and its reader. Every load rechecks the owner, the
+ * Skill's enabled state and current version in the database; the version chosen for a Skill is bound for every later
+ * read in this Run, so a version change never mixes one version's body with another's references. Nothing is written
+ * to the shared Sandbox.
+ */
+async function personalSkillsRun(
+	ownerId: string,
+	skillFiles: (versionId: number, path?: string) => Promise<SkillFile[]>,
+	explicitBindings: PersonalSkillBinding[] = [],
+): Promise<PersonalSkillsRun> {
+	const rows = await db
+		.select({
+			id: skill.id,
+			name: skill.name,
+			description: skillVersion.description,
+			versionId: skillVersion.id,
+			version: skillVersion.number,
+			disableModelInvocation: skillVersion.disableModelInvocation,
+			invocation: skill.invocation,
+		})
+		.from(skill)
+		.innerJoin(
+			skillVersion,
+			and(
+				eq(skill.currentVersionId, skillVersion.id),
+				eq(skillVersion.skillId, skill.id),
+			),
+		)
+		.where(and(eq(skill.ownerId, ownerId), eq(skill.enabled, true)))
+		.orderBy(skill.name);
+	const candidates: PersonalSkillCandidate[] = rows
+		.filter(
+			(row) => !row.disableModelInvocation && row.invocation === "automatic",
+		)
+		.map((row) => ({
+			id: row.id,
+			name: row.name,
+			description: row.description,
+			source: "personal",
+		}));
+	const candidateIds = new Set(candidates.map((candidate) => candidate.id));
+	const explicit = new Map(
+		explicitBindings.map((binding) => [binding.id, binding]),
+	);
+	// the version each Skill was first loaded at in this Run
+	const bound = new Map<string, { versionId: number; version: number }>();
+	return {
+		candidates,
+		explicit: [...explicit.values()].map(({ id, name }) => ({ id, name })),
+		async load({ skillId, path }) {
+			const explicitBinding = explicit.get(skillId);
+			if (!explicitBinding && !candidateIds.has(skillId))
+				throw new Error("This personal Skill is not available to load.");
+			const [current] = await db
+				.select({
+					id: skill.id,
+					name: skill.name,
+					versionId: skillVersion.id,
+					version: skillVersion.number,
+					disableModelInvocation: skillVersion.disableModelInvocation,
+					invocation: skill.invocation,
+				})
+				.from(skill)
+				.innerJoin(
+					skillVersion,
+					and(
+						eq(skill.currentVersionId, skillVersion.id),
+						eq(skillVersion.skillId, skill.id),
+					),
+				)
+				.where(
+					and(
+						eq(skill.id, skillId),
+						eq(skill.ownerId, ownerId),
+						eq(skill.enabled, true),
+					),
+				);
+			if (!current)
+				throw new Error(
+					explicitBinding
+						? "This personal Skill version is no longer available; select it again."
+						: "This personal Skill is not available to load.",
+				);
+			let versionId = current.versionId;
+			let version = current.version;
+			if (explicitBinding) {
+				const [chosen] = await db
+					.select({ id: skillVersion.id, number: skillVersion.number })
+					.from(skillVersion)
+					.where(
+						and(
+							eq(skillVersion.id, explicitBinding.versionId),
+							eq(skillVersion.skillId, skillId),
+						),
+					);
+				if (!chosen)
+					throw new Error(
+						"This personal Skill version is no longer available; select it again.",
+					);
+				versionId = chosen.id;
+				version = chosen.number;
+			} else {
+				if (
+					current.disableModelInvocation ||
+					current.invocation !== "automatic"
+				)
+					throw new Error("This personal Skill is not available to load.");
+				const existing = bound.get(skillId);
+				if (existing) {
+					const [same] = await db
+						.select({ id: skillVersion.id, number: skillVersion.number })
+						.from(skillVersion)
+						.where(
+							and(
+								eq(skillVersion.id, existing.versionId),
+								eq(skillVersion.skillId, skillId),
+							),
+						);
+					if (!same)
+						throw new Error(
+							"This personal Skill version is no longer available; select it again.",
+						);
+					versionId = same.id;
+					version = same.number;
+				}
+			}
+			let kind: "body" | "reference";
+			let content: string;
+			if (path === undefined) {
+				const [md] = await skillFiles(versionId, "SKILL.md");
+				if (!md) throw new Error("This personal Skill has no SKILL.md.");
+				kind = "body";
+				content = skillInstructions(new TextDecoder().decode(md.content));
+			} else {
+				if (!safeSkillPath(path))
+					throw new Error(
+						"A Skill reference path must stay inside the Skill package, relative to its root.",
+					);
+				const [file] = await skillFiles(versionId, path);
+				if (!file)
+					throw new Error(`The personal Skill has no reference at ${path}.`);
+				try {
+					const decoded = new TextDecoder("utf-8", { fatal: true }).decode(
+						file.content,
+					);
+					if (decoded.includes("\0")) throw new Error("binary");
+					content = decoded;
+				} catch {
+					throw new Error(
+						`The reference ${path} is binary and cannot be read as text.`,
+					);
+				}
+				kind = "reference";
+			}
+			bound.set(skillId, { versionId, version });
+			return {
+				skill: {
+					id: current.id,
+					name: current.name,
+					source: "personal" as const,
+					versionId,
+					version,
+				},
+				kind,
+				...(path === undefined ? {} : { path }),
+				content,
+			};
+		},
+	};
+}
+
 async function open(
 	{
 		store,
@@ -1583,6 +1810,7 @@ async function open(
 		origin: message.origin,
 		subagentId: message.subagentId,
 		backgroundCallId: message.backgroundCallId,
+		skillBinding: message.skillBinding,
 		createdAt: message.createdAt,
 	};
 	let rows: OpenRow[] = [];
@@ -1799,6 +2027,12 @@ async function open(
 	// the Worker receives only usable items and can read only the chosen Skill versions
 	const oauth = await oauthConnectionStates(cfg, mcp.connections, runUserId);
 	const toolScope = effectiveToolScope(cfg, turn.agent, { oauth });
+	const explicitBinding =
+		last.skillBinding?.source === "personal" ? [last.skillBinding] : [];
+	const personalSkills =
+		personalTools && cfg.sandboxProvider
+			? await personalSkillsRun(runUserId, skillFiles, explicitBinding)
+			: undefined;
 	const allowedSkillVersions = new Set(
 		toolScope.skills.map((skill) => skill.versionId),
 	);
@@ -1879,6 +2113,7 @@ async function open(
 		unattended,
 		scenario,
 		personalTools,
+		personalSkills,
 		toolScope,
 		turn,
 		get pendingQuestion() {

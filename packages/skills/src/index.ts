@@ -6,7 +6,13 @@ import { skill, skillFile, skillVersion } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
 import { and, desc, eq, isNotNull, isNull, max, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { SkillErrors, SkillFile } from "./shared.ts";
+import {
+	type SkillErrors,
+	type SkillFile,
+	type SkillInvocation,
+	skillInvocation,
+	skillInvocationState,
+} from "./shared.ts";
 import {
 	checkSkill,
 	parseSkillZip,
@@ -34,6 +40,10 @@ export const skillInstructions = (skillMd: string) =>
 export const skillEnabledInput = z.object({
 	name: z.string(),
 	enabled: z.boolean(),
+});
+export const skillInvocationInput = z.object({
+	name: z.string(),
+	invocation: skillInvocation,
 });
 export const skillCurrentInput = z.object({
 	name: z.string(),
@@ -460,13 +470,21 @@ export function createSkills(db: Db, store: ObjectStore) {
 			]);
 			return skills.map((s) => {
 				const own = versions.filter((v) => v.skillId === s.id);
+				const current = own.find((v) => v.id === s.currentVersionId);
+				const state = skillInvocationState(
+					s.invocation,
+					current?.disableModelInvocation ?? false,
+				);
 				return {
 					id: s.id,
 					name: s.name,
 					enabled: s.enabled,
 					currentVersionId: s.currentVersionId,
-					description:
-						own.find((v) => v.id === s.currentVersionId)?.description ?? "",
+					description: current?.description ?? "",
+					invocationPreference: s.invocation,
+					invocation: state.invocation,
+					invocationLocked: current?.disableModelInvocation ?? false,
+					invocationReason: state.reason,
 					versions: own.map(({ skillId: _, ...v }) => v),
 				};
 			});
@@ -603,6 +621,28 @@ export function createSkills(db: Db, store: ObjectStore) {
 					.update(skill)
 					.set({ enabled })
 					.where(eq(skill.id, found.id))
+					.returning({ id: skill.id });
+				if (!updated.length) throw new SkillNotFound("name");
+			});
+		},
+
+		/** Saves the owner's invocation preference for a personal Skill; the current version may still force manual. */
+		async setInvocation(
+			name: string,
+			invocation: SkillInvocation,
+			ownerId?: string,
+		) {
+			const scope = ownerId ?? null;
+			await write(async (tx) => {
+				const updated = await tx
+					.update(skill)
+					.set({ invocation })
+					.where(
+						and(
+							eq(skill.name, name),
+							scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
+						),
+					)
 					.returning({ id: skill.id });
 				if (!updated.length) throw new SkillNotFound("name");
 			});

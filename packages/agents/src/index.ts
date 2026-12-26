@@ -9,6 +9,10 @@ import {
 	type ThinkingLevel,
 } from "@orqestra/models";
 import type { SkillInfo } from "@orqestra/skills";
+import {
+	type SkillInvocation,
+	skillInvocationState,
+} from "@orqestra/skills/shared";
 import { availableBuiltinTools, type ToolServices } from "@orqestra/tools";
 import {
 	mcpToolRef,
@@ -362,6 +366,7 @@ export interface ToolPreviewSkillEntry {
 	description: string;
 	enabled?: boolean;
 	disableModelInvocation?: boolean;
+	invocationPreference?: SkillInvocation;
 }
 
 export interface ToolPreviewOptions extends ToolScopeOptions {
@@ -547,8 +552,10 @@ export function toolPreview(
 			name: entry.name,
 			description: entry.description,
 			source: "personal",
-			// Personal Skills are explicit-only in this release.
-			invocation: "manual",
+			invocation: skillInvocationState(
+				entry.invocationPreference,
+				entry.disableModelInvocation === true,
+			).invocation,
 		};
 		if (usable) personalSkills.push(item);
 		else

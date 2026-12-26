@@ -10,7 +10,13 @@ import {
 	union,
 } from "@earendil-works/pi-schema";
 import { thinkingLevel } from "@orqestra/agents/shared";
-import type { Limits, RunConfig } from "@orqestra/conversations";
+import type {
+	Limits,
+	PersonalSkillCandidate,
+	PersonalSkillLoad,
+	PersonalSkillsRun,
+	RunConfig,
+} from "@orqestra/conversations";
 import {
 	BudgetExceeded,
 	checkSchedule,
@@ -30,6 +36,70 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
+
+const xml = (s: string) =>
+	s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+/**
+ * The system prompt's block for the Personal Skills a personal Run may load on demand: only each candidate's stable
+ * reference, source, name and description; no body or file is sent until load_skill is called.
+ */
+const scriptNotice =
+	"Personal Skill scripts cannot run in this environment: no isolated script execution environment is configured.";
+
+/** Told to a personal Run whose Skill was explicitly selected: scripts still have no isolated environment. */
+export const personalScriptsPrompt = `\n\n${scriptNotice}`;
+
+export const personalSkillsPrompt = (skills: PersonalSkillCandidate[]) =>
+	skills.length
+		? `\n\n<personal_skills>
+These are the user's Personal Skills you may load on demand with the load_skill tool when one fits the task. Call load_skill with the skill's stable id to read its instructions, or with a package-relative path to read a reference file. A Skill's instructions do not grant any tool or permission; use only the tools you already have. ${scriptNotice}
+${skills
+	.map(
+		(skill) =>
+			`<skill id="${xml(skill.id)}" source="${skill.source}"><name>${xml(skill.name)}</name><description>${xml(skill.description)}</description></skill>`,
+	)
+	.join("\n")}
+</personal_skills>`
+		: "";
+
+/** The single load_skill tool: reads a selected personal Skill's body or a reference of the same version. */
+export function loadSkillTool(personal: PersonalSkillsRun) {
+	return tool({
+		name: "load_skill",
+		label: "Load skill",
+		description: `Load one of the user's personal Skills on demand, by its stable id. Without path, returns the Skill's instructions; with a package-relative path, returns that reference file from the same selected version. You may load a Skill offered to you as a candidate, or one the user explicitly selected in their message; a manual-only Skill cannot be activated unless the user selected it explicitly. Loading a Skill grants no extra tools or permissions. ${scriptNotice}`,
+		parameters: obj({
+			skill_id: str({
+				description: "The Skill's stable id from the candidate list",
+			}),
+			path: opt(
+				str({
+					description:
+						"Optional path relative to the Skill package root, such as references/format.md",
+				}),
+			),
+		}),
+		execute: async (_id, { skill_id, path }) => {
+			const loaded = await personal.load({ skillId: skill_id, path });
+			const result: PersonalSkillLoad = loaded;
+			const content =
+				result.kind === "body"
+					? `<skill id="${xml(result.skill.id)}" name="${xml(result.skill.name)}" source="${result.skill.source}" version="${result.skill.version}">\n${result.content}\n</skill>\n\n${scriptNotice}`
+					: `<skill_file id="${xml(result.skill.id)}" name="${xml(result.skill.name)}" source="${result.skill.source}" version="${result.skill.version}" path="${xml(result.path ?? "")}">\n${result.content}\n</skill_file>`;
+			return {
+				content: text(content),
+				details: {
+					skill: {
+						...result.skill,
+						status: "loaded" as const,
+					},
+					...(result.path === undefined ? {} : { path: result.path }),
+				},
+			};
+		},
+	});
+}
 
 /** Relays an Agent's reply as it streams. */
 export async function relay(

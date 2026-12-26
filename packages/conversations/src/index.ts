@@ -278,6 +278,10 @@ export {
 	type MemoryMessage,
 	NoSuchSubagent,
 	NoSuchTemplate,
+	type PersonalSkillCandidate,
+	type PersonalSkillLoad,
+	type PersonalSkillSelection,
+	type PersonalSkillsRun,
 	type RecoveredAction,
 	type RecoveredBackgroundCall,
 	type RecoveredDelivery,
@@ -650,8 +654,10 @@ async function personalSkillCatalog(tx: Db | Tx, ownerId: string) {
 			name: skill.name,
 			enabled: skill.enabled,
 			versionId: skillVersion.id,
+			version: skillVersion.number,
 			description: skillVersion.description,
 			disableModelInvocation: skillVersion.disableModelInvocation,
+			invocationPreference: skill.invocation,
 		})
 		.from(skill)
 		.innerJoin(
@@ -750,7 +756,7 @@ export function createConversations({
 		} = {},
 	) {
 		const invoked = invokedSkill(text);
-		if (!invoked) return text;
+		if (!invoked) return { text };
 		if (context.workspaceId && context.userId)
 			agent = await workspaceScopedAgent(
 				context.userId,
@@ -774,6 +780,7 @@ export function createConversations({
 							kind: "personal" as const,
 							id: s.id,
 							versionId: s.versionId,
+							version: s.version,
 						}))
 				: [];
 		const matches = [...platform, ...(personal ?? [])].filter((s) =>
@@ -799,11 +806,22 @@ export function createConversations({
 				"text",
 				"skill_unavailable",
 			);
-		return skillBlock(
-			name,
-			skillInstructions(new TextDecoder().decode(md.content)),
-			args,
-		);
+		const body = skillInstructions(new TextDecoder().decode(md.content));
+		if (chosen.kind === "personal")
+			return {
+				text: skillBlock(name, body, args, {
+					id: chosen.id,
+					source: "personal",
+				}),
+				binding: {
+					id: chosen.id,
+					name,
+					versionId: chosen.versionId,
+					version: chosen.version,
+					source: "personal" as const,
+				},
+			};
+		return { text: skillBlock(name, body, args) };
 	}
 
 	/** The Agent with its Skills narrowed to the subset its Workspace Agent Config allows, before `/skill:` expands them. */
@@ -2017,10 +2035,12 @@ export function createConversations({
 				? resolveThinking(fallback).default
 				: ("off" as const);
 		const content = primaryTurn
-			? await expandSkill(cfg, primaryTurn.agent, input.text, {
-					userId: actorId,
-					workspaceId,
-				})
+			? (
+					await expandSkill(cfg, primaryTurn.agent, input.text, {
+						userId: actorId,
+						workspaceId,
+					})
+				).text
 			: input.text;
 		const existingSharedId = await sharedCommentsId(db, workspaceId, issueId);
 		const attached = await sendAttachments(
@@ -4499,12 +4519,13 @@ export function createConversations({
 				});
 				if (scenario === "personal") personalUserId = userId;
 			}
-			const content = await expandSkill(cfg, turn.agent, input.text, {
+			const expanded = await expandSkill(cfg, turn.agent, input.text, {
 				userId,
 				workspaceId: existing?.workspaceId ?? undefined,
 				personalUserId,
 				skillId: input.skillId,
 			});
+			const content = expanded.text;
 			const attached = await sendAttachments(
 				{ store, orrery },
 				existing?.id,
@@ -4580,6 +4601,7 @@ export function createConversations({
 						...(attached ? { attachments: attached.attachments } : {}),
 						...(chips.length ? { references: chips } : {}),
 						...(references.length ? { _references: references } : {}),
+						...(expanded.binding ? { _skillBinding: expanded.binding } : {}),
 						timestamp: Date.now(),
 					},
 					model: modelRef(turn.model),

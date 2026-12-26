@@ -902,6 +902,14 @@ export const message = pgTable(
 		inputBatchKind: text("input_batch_kind").$type<"start" | "append">(),
 		// what Recall searches: a user or assistant message's text, without thinking or Tool calls; null for other messages
 		text: text("text").generatedAlwaysAs(sql`message_text(message)`),
+		// the personal Skill version a User explicitly selected with /skill: in this message; written by the server only
+		skillBinding: jsonb("skill_binding").$type<{
+			id: string;
+			name: string;
+			versionId: number;
+			version: number;
+			source: "personal";
+		} | null>(),
 		// for a published Agent comment: the execution Conversation and message it came from
 		sourceConversationId: uuid("source_conversation_id").references(
 			() => conversation.id,
@@ -2056,6 +2064,12 @@ export const skill = pgTable(
 			(): AnyPgColumn => skillVersion.id,
 		),
 		enabled: boolean("enabled").default(true).notNull(),
+		// the owner's preference for this personal Skill: automatic on-demand loading unless they choose manual-only;
+		// the current version's disable-model-invocation declaration still forces manual
+		invocation: text("invocation")
+			.$type<"automatic" | "manual">()
+			.default("automatic")
+			.notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at")
 			.defaultNow()

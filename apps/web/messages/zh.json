@@ -744,7 +744,7 @@
   "usage_user": "User",
   "usage_remove_filter": "移除筛选",
   "connections_page": "我的工具",
-  "connections_page_hint": "管理自己的技能，并连接使用你账号的 MCP Server。允许时，你的对话、Subagent 和定时任务会使用这些连接；个人技能只在你显式调用时使用。",
+  "connections_page_hint": "管理自己的技能，并连接使用你账号的 MCP Server。允许时，平台连接会在你的对话、Subagent 和定时任务中使用；个人技能仅在允许的个人对话中按需加载，或由你显式调用。",
   "connections_empty": "没有需要连接的服务",
   "connections_empty_hint": "可以连接的服务会列在这里。",
   "connection_connected": "已连接",
@@ -1175,11 +1175,16 @@
   "connections_skill_invocation_manual": "仅手动",
   "connections_return_to_conversation": "返回对话",
   "connections_return_to_new": "返回新对话",
-  "connections_skill_saved": "已保存。返回对话即可手动使用。",
+  "connections_skill_saved": "已保存。智能体下次运行可按需使用；仅手动项可在输入框通过 /skill:{name} 调用。",
   "personal_skill_delete_confirm": "删除这个个人技能及其所有版本？只影响你自己的工具。",
   "skill_ambiguous": "有多个名为 {name} 的技能，请选择来源后再发送。",
   "tool_preview_manage": "管理我的工具",
   "tool_preview_source_personal": "个人",
   "tool_preview_source_platform": "平台",
-  "connections_platform_skills_section": "平台技能"
+  "connections_platform_skills_section": "平台技能",
+  "connections_skill_auto_load": "允许按需加载",
+  "connections_skill_locked_by_version": "当前版本声明了 disable-model-invocation，只能手动使用；在输入框输入 /skill:{name} 调用。",
+  "skill_loaded": "已加载 {name} · v{version}",
+  "skill_load_failed": "加载失败",
+  "skill_load_tool": "加载技能"
 }

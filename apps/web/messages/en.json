@@ -744,7 +744,7 @@
   "usage_user": "User",
   "usage_remove_filter": "Remove filter",
   "connections_page": "My Tools",
-  "connections_page_hint": "Manage your own Skills and connect the MCP Servers that use your account. Your conversations, Subagents and scheduled tasks use these connections automatically when allowed; personal Skills are used only when you invoke them explicitly.",
+  "connections_page_hint": "Manage your own Skills and connect the MCP Servers that use your account. Platform connections are used in your conversations, Subagents and scheduled tasks when allowed; personal Skills load on demand only in allowed personal conversations, or when you invoke them explicitly.",
   "connections_empty": "Nothing to connect",
   "connections_empty_hint": "Services you can connect are listed here.",
   "connection_connected": "Connected",
@@ -1175,11 +1175,16 @@
   "connections_skill_invocation_manual": "Manual only",
   "connections_return_to_conversation": "Back to conversation",
   "connections_return_to_new": "Back to new conversation",
-  "connections_skill_saved": "Saved. Return to your conversation to use it manually.",
+  "connections_skill_saved": "Saved. The Agent can load it on demand from its next Run; manual-only Skills are invoked with /skill:{name}.",
   "personal_skill_delete_confirm": "Delete this personal Skill with all its versions? Only your own Tools are affected.",
   "skill_ambiguous": "More than one Skill is named {name}. Choose its source before sending.",
   "tool_preview_manage": "Manage my tools",
   "tool_preview_source_personal": "Personal",
   "tool_preview_source_platform": "Platform",
-  "connections_platform_skills_section": "Platform Skills"
+  "connections_platform_skills_section": "Platform Skills",
+  "connections_skill_auto_load": "Load on demand",
+  "connections_skill_locked_by_version": "This version declares disable-model-invocation, so it is manual only; invoke it with /skill:{name}.",
+  "skill_loaded": "Loaded {name} · v{version}",
+  "skill_load_failed": "Load failed",
+  "skill_load_tool": "Load skill"
 }

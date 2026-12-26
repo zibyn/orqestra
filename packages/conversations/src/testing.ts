@@ -77,6 +77,7 @@ export function memoryRun({
 	skillFiles = async () => [],
 	connections,
 	toolScope,
+	personalSkills,
 	scenario: givenScenario,
 }: {
 	transcript: Transcript;
@@ -123,6 +124,8 @@ export function memoryRun({
 	connections?: ConnectionStore;
 	/** The Run's evaluated Tool scope, as a real Run receives it; none by default. */
 	toolScope?: RunHandle["toolScope"];
+	/** The Run's personal Skill access, as a real Run receives it; none by default. */
+	personalSkills?: RunHandle["personalSkills"];
 	/** Overrides the scenario derived from the Run's context. */
 	scenario?: ToolScenario;
 }) {
@@ -170,6 +173,7 @@ export function memoryRun({
 		scenario,
 		personalTools:
 			scenario === "personal" && turn.agent?.toolPolicy?.personal === true,
+		personalSkills,
 		toolScope,
 		turn,
 		transcript,

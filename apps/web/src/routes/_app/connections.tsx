@@ -561,13 +561,42 @@ function ConnectionsPage() {
 												: m.connections_skill_status_disabled()}
 										</Badge>
 										<Badge variant="outline">
-											{m.connections_skill_invocation_manual()}
+											{s.invocation === "manual"
+												? m.connections_skill_invocation_manual()
+												: m.tool_preview_auto()}
 										</Badge>
 									</>
 								}
-								description={s.description}
+								description={
+									<>
+										<span>{s.description}</span>
+										{s.invocationLocked && (
+											<span className="mt-1 block text-muted-foreground text-xs">
+												{m.connections_skill_locked_by_version({
+													name: s.name,
+												})}
+											</span>
+										)}
+									</>
+								}
 								actions={
 									<>
+										<Switch
+											aria-label={m.connections_skill_auto_load()}
+											checked={s.invocation === "automatic"}
+											disabled={!!skillBusy || s.invocationLocked}
+											onCheckedChange={(allow) =>
+												actSkill(`skill-invocation-${s.name}`, () =>
+													ok(
+														personalSkillsApi()({
+															name: s.name,
+														}).invocation.put({
+															invocation: allow ? "automatic" : "manual",
+														}),
+													),
+												)
+											}
+										/>
 										<Switch
 											aria-label={m.skill_enabled()}
 											checked={s.enabled}

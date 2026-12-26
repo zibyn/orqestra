@@ -940,6 +940,26 @@ function ToolCallView({
 		);
 	// a call its MCP Server put in the background goes on past its result
 	const pending = !result || background?.status === "running";
+	const skillLoad =
+		call.name === "load_skill" && result && !result.isError
+			? (
+					result.details as
+						| { skill?: { name?: string; version?: number; status?: string } }
+						| undefined
+				)?.skill
+			: undefined;
+	const description = background
+		? backgroundCallLabels[background.status]()
+		: call.name === "load_skill"
+			? skillLoad
+				? m.skill_loaded({
+						name: skillLoad.name ?? "",
+						version: skillLoad.version ?? 0,
+					})
+				: result?.isError
+					? m.skill_load_failed()
+					: Object.values(call.arguments).map(String).join(" · ")
+			: Object.values(call.arguments).map(String).join(" · ");
 	const line = (
 		<TraceLine
 			status={
@@ -953,11 +973,11 @@ function ToolCallView({
 			<TraceIcon>
 				{pending ? <Spinner className="text-signal" /> : <WrenchIcon />}
 			</TraceIcon>
-			<TraceTitle>{call.name}</TraceTitle>
+			<TraceTitle>
+				{call.name === "load_skill" ? m.skill_load_tool() : call.name}
+			</TraceTitle>
 			<TraceDescription className="min-w-0 shrink truncate">
-				{background
-					? backgroundCallLabels[background.status]()
-					: Object.values(call.arguments).map(String).join(" · ")}
+				{description}
 			</TraceDescription>
 		</TraceLine>
 	);

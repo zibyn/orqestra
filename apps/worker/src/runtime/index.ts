@@ -43,6 +43,9 @@ import type { openToolbox } from "./toolbox.ts";
 import {
 	backgrounded,
 	draftTool,
+	loadSkillTool,
+	personalScriptsPrompt,
+	personalSkillsPrompt,
 	previousReportPrompt,
 	questionTool,
 	quietTool,
@@ -356,6 +359,15 @@ async function reply(
 	});
 	// no Sandbox or Sandbox Tools without a Sandbox Provider; no Skill list without an available Skill
 	const skills = toolScope.skills;
+	// personal Skills are never written into the shared Sandbox: they are offered as summaries and loaded on demand
+	const personal =
+		run.personalSkills &&
+		run.scenario === "personal" &&
+		run.personalTools &&
+		turn.agent.toolPolicy.personal &&
+		config.sandboxProvider
+			? run.personalSkills
+			: undefined;
 	// Orrery Secrets the Sandbox Tools wrote for this Run, deleted when it ends
 	const cleanups: (() => Promise<void>)[] = [];
 	const sandbox = config.sandboxProvider
@@ -467,6 +479,10 @@ async function reply(
 				systemPrompt:
 					turn.agent.instructions +
 					skillsPrompt(skills) +
+					personalSkillsPrompt(personal?.candidates ?? []) +
+					(personal?.explicit.length && !personal.candidates.length
+						? personalScriptsPrompt
+						: "") +
 					(memoryTools ? memoryInstructions(sub) : "") +
 					previousReportPrompt(run.previousReport) +
 					(run.workspace
@@ -483,6 +499,10 @@ async function reply(
 				tools: [
 					...toolbox.tools,
 					...sandbox,
+					...(personal &&
+					(personal.candidates.length || personal.explicit.length)
+						? [loadSkillTool(personal)]
+						: []),
 					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
 					...(brief ? [workspaceBriefTool(workspace)] : []),
 					...agentTools,
