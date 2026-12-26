@@ -3,7 +3,6 @@ import { useEffect } from "react";
 import { useCommandMenu } from "#/components/CommandMenu";
 import { IssueDetailView } from "#/components/IssueDetail";
 import { api, ok } from "#/lib/api";
-import { resolveWorkspaceTab } from "#/lib/workspace-tabs";
 import {
 	filterIssues,
 	groupIssues,
@@ -40,10 +39,8 @@ const workspaceRoute = getRouteApi("/_app/workspaces_/$workspaceId");
 
 function IssuePage() {
 	const { detail, comments } = Route.useLoaderData();
-	const { workspace, issues, panelIssues, members } =
-		workspaceRoute.useLoaderData();
+	const { workspace, issues, members } = workspaceRoute.useLoaderData();
 	const search = workspaceRoute.useSearch();
-	const panelMode = resolveWorkspaceTab(search) === "overview";
 	const { user } = app.useRouteContext();
 	const canWrite =
 		workspace.state === "active" && workspace.myRole !== "viewer";
@@ -65,29 +62,21 @@ function IssuePage() {
 		issueView.order,
 	);
 	// j/k and the previous/next controls walk the order the list shows
-	const issueOrder = panelMode
-		? (() => {
-				const ids = panelIssues.issues.map((issue) => issue.id);
-				return ids.includes(detail.issue.id) ? ids : [detail.issue.id, ...ids];
-			})()
-		: groupIssues(ordered, issueView.group, { members }).flatMap((group) =>
-				group.issues.map((issue) => issue.id),
-			);
-	const view = (
-		<IssueDetailView
-			key={detail.issue.id}
-			workspace={workspace}
-			detail={detail}
-			members={members}
-			comments={comments}
-			issueOrder={issueOrder}
-			currentUserId={user.id}
-			canWrite={canWrite}
-			embedded={panelMode}
-		/>
+	const issueOrder = groupIssues(ordered, issueView.group, { members }).flatMap(
+		(group) => group.issues.map((issue) => issue.id),
 	);
-	if (panelMode) return view;
 	return (
-		<div className="absolute inset-0 flex flex-col bg-background">{view}</div>
+		<div className="absolute inset-0 flex flex-col bg-background">
+			<IssueDetailView
+				key={detail.issue.id}
+				workspace={workspace}
+				detail={detail}
+				members={members}
+				comments={comments}
+				issueOrder={issueOrder}
+				currentUserId={user.id}
+				canWrite={canWrite}
+			/>
+		</div>
 	);
 }

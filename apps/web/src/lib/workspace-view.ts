@@ -1,6 +1,5 @@
 import type { IssueStatus } from "@orqestra/conversations/shared";
 import { m } from "#/paraglide/messages";
-import { cursorPageKey } from "./cursor-pages";
 import type { IssueListSummary, WorkspaceMember } from "./issues";
 import { issueStatuses, statusLabels } from "./issues";
 import { memberName } from "./threads";
@@ -235,101 +234,6 @@ export function builtInViewId(view: IssueView): BuiltInViewId | null {
 	return (
 		builtInViews.find((item) => issueViewKey(item.view) === key)?.id ?? null
 	);
-}
-
-/** The Workspace communication panel's Issue views, in navigation order. */
-export type WorkspacePanelView = "mine" | "all" | "closed";
-
-/** How many Issues one panel page loads; more come from the server cursor. */
-export const workspacePanelPageSize = 20;
-
-/**
- * The stable cursor-bucket key for one loaded panel page: the selected view and search plus the page's Issue
- * ids and next cursor, so a refresh that returns the same rows keeps the extra pages loaded under it.
- */
-export function workspacePanelCursorKey(
-	view: WorkspacePanelView,
-	q: string,
-	page: { issues: readonly { id: string }[]; next?: string },
-): string {
-	return cursorPageKey(
-		`${view}\n${q.trim()}`,
-		page.issues.map((issue) => issue.id),
-		page.next,
-	);
-}
-
-/** The panel views; "mine" is the default landing view. */
-export const workspacePanelViews: {
-	value: WorkspacePanelView;
-	label: () => string;
-}[] = [
-	{ value: "mine", label: m.workspace_panel_mine },
-	{ value: "all", label: m.workspace_panel_all },
-	{ value: "closed", label: m.workspace_panel_closed },
-];
-
-/** The panel state the `panel` and `panelQ` search params select. */
-export type WorkspacePanelSearch = {
-	panel?: WorkspacePanelView;
-	panelQ?: string;
-};
-
-/** Reads the panel view and search from the URL. */
-export function parseWorkspacePanel(
-	search: Record<string, unknown>,
-): WorkspacePanelSearch {
-	const panel = oneOf(search.panel, ["mine", "all", "closed"] as const);
-	const panelQ = textParam(search.panelQ);
-	return {
-		...(panel && panel !== "mine" ? { panel } : {}),
-		...(panelQ ? { panelQ } : {}),
-	};
-}
-
-/** The panel search params that differ from the defaults, so the URL stays clean. */
-export function workspacePanelSearch(
-	view: WorkspacePanelView,
-	q: string,
-): WorkspacePanelSearch {
-	const text = q.trim();
-	return {
-		...(view !== "mine" ? { panel: view } : {}),
-		...(text ? { panelQ: text } : {}),
-	};
-}
-
-/** The panel view a URL selects, defaulting to "mine". */
-export function resolveWorkspacePanel(
-	search: Pick<WorkspacePanelSearch, "panel">,
-): WorkspacePanelView {
-	return search.panel ?? "mine";
-}
-
-/** The server query behind one panel view: filters and search run before paging. */
-export type PanelIssueQuery = {
-	related?: "me";
-	status?: IssueStatus;
-	q?: string;
-	cursor?: string;
-	limit?: number;
-};
-
-/** Builds the Issue list query for the selected panel view, search text and page. */
-export function panelIssueQuery(
-	view: WorkspacePanelView,
-	q: string,
-	cursor?: string,
-	limit?: number,
-): PanelIssueQuery {
-	const text = q.trim();
-	return {
-		...(view === "mine" ? { related: "me" as const } : {}),
-		...(view === "closed" ? { status: "closed" as const } : {}),
-		...(text ? { q: text } : {}),
-		...(cursor ? { cursor } : {}),
-		...(limit !== undefined ? { limit } : {}),
-	};
 }
 
 /** The per-viewer facts person filtering needs: the current User and the Agents they sponsor. */
