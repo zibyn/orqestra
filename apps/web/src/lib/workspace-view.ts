@@ -1,5 +1,6 @@
 import type { IssueStatus } from "@orqestra/conversations/shared";
 import { m } from "#/paraglide/messages";
+import { cursorPageKey } from "./cursor-pages";
 import type { IssueListSummary, WorkspaceMember } from "./issues";
 import { issueStatuses, statusLabels } from "./issues";
 import { memberName } from "./threads";
@@ -241,6 +242,22 @@ export type WorkspacePanelView = "mine" | "all" | "closed";
 
 /** How many Issues one panel page loads; more come from the server cursor. */
 export const workspacePanelPageSize = 20;
+
+/**
+ * The stable cursor-bucket key for one loaded panel page: the selected view and search plus the page's Issue
+ * ids and next cursor, so a refresh that returns the same rows keeps the extra pages loaded under it.
+ */
+export function workspacePanelCursorKey(
+	view: WorkspacePanelView,
+	q: string,
+	page: { issues: readonly { id: string }[]; next?: string },
+): string {
+	return cursorPageKey(
+		`${view}\n${q.trim()}`,
+		page.issues.map((issue) => issue.id),
+		page.next,
+	);
+}
 
 /** The panel views; "mine" is the default landing view. */
 export const workspacePanelViews: {

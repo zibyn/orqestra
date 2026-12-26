@@ -18,6 +18,7 @@ import {
 	parseWorkspacePanel,
 	patchIssueView,
 	resolveWorkspacePanel,
+	workspacePanelCursorKey,
 	workspacePanelSearch,
 	workspacePanelViews,
 } from "./workspace-view";
@@ -460,5 +461,50 @@ describe("moveHighlight", () => {
 		expect(moveHighlight(ids, "c", 1)).toBe("c");
 		expect(moveHighlight(ids, "gone", 1)).toBe("a");
 		expect(moveHighlight([], null, 1)).toBeNull();
+	});
+});
+
+describe("workspacePanelCursorKey", () => {
+	it("keeps the same key when a loader refresh returns the same rows in a new object", () => {
+		const first = workspacePanelCursorKey("mine", "", {
+			issues: [{ id: "a" }, { id: "b" }],
+			next: "b",
+		});
+		const refreshed = workspacePanelCursorKey("mine", "  ", {
+			issues: [{ id: "a" }, { id: "b" }],
+			next: "b",
+		});
+		expect(refreshed).toBe(first);
+	});
+
+	it("changes the key when the view, search, rows or cursor change", () => {
+		const key = workspacePanelCursorKey("mine", "", {
+			issues: [{ id: "a" }],
+			next: "a",
+		});
+		expect(
+			workspacePanelCursorKey("all", "", {
+				issues: [{ id: "a" }],
+				next: "a",
+			}),
+		).not.toBe(key);
+		expect(
+			workspacePanelCursorKey("mine", "fix", {
+				issues: [{ id: "a" }],
+				next: "a",
+			}),
+		).not.toBe(key);
+		expect(
+			workspacePanelCursorKey("mine", "", {
+				issues: [{ id: "b" }],
+				next: "a",
+			}),
+		).not.toBe(key);
+		expect(
+			workspacePanelCursorKey("mine", "", {
+				issues: [{ id: "a" }],
+				next: "b",
+			}),
+		).not.toBe(key);
 	});
 });

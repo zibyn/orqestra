@@ -81,9 +81,10 @@ import {
 import {
 	canTriggerIssueWork,
 	type IssueDetail,
+	issueCommentAnchor,
 	issueErrorText,
 	issueHash,
-	issueHashTarget,
+	resolveIssueHash,
 	shouldStopOnTakeOver,
 	type WorkspaceMember,
 } from "#/lib/issues";
@@ -180,6 +181,8 @@ export function IssueDetailView({
 	const [citeText, setCiteText] = useState("");
 	const [citeSaving, setCiteSaving] = useState(false);
 	const [citeError, setCiteError] = useState("");
+	// comments fetched by exact id for deep links beyond the loaded newest page
+	const [anchorComments, setAnchorComments] = useState<Comment[]>([]);
 	const [takeOverError, setTakeOverError] = useState("");
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
@@ -593,23 +596,92 @@ export function IssueDetailView({
 	}, []);
 
 	// a Workbench, Inbox or old deep link opens at its exact Question, delivery or execution;
-	// #issue-question and a withdrawn/answered Question still enter the question area
+	// a comment beyond the newest page is fetched by id, a Deliverable's comment link lands on its delivery,
+	// and #issue-question / a withdrawn or answered Question still enters the question area
+	const lastHashRef = useRef("");
+	const focusedHashRef = useRef<string | null>(null);
+	const loadingCommentIdsRef = useRef(new Set<number>());
+	const failedCommentIdsRef = useRef(new Set<number>());
 	useEffect(() => {
-		const target = issueHashTarget(hash);
-		if (!target) return;
-		const element = document.getElementById(target.id);
-		if (element) {
-			element.scrollIntoView({ block: "start" });
-			element.focus({ preventScroll: true });
+		if (lastHashRef.current !== hash) {
+			lastHashRef.current = hash;
+			focusedHashRef.current = null;
+			failedCommentIdsRef.current.clear();
+		}
+		const action = resolveIssueHash({
+			hash,
+			hasElement: (id) => document.getElementById(id) !== null,
+			deliverables: comments.deliverables,
+		});
+		if (action.kind === "none") return;
+		if (focusedHashRef.current === hash && action.kind !== "load-comment")
+			return;
+		if (action.kind === "question") {
+			focusedHashRef.current = hash;
+			const section = document.getElementById("issue-discussion");
+			section?.scrollIntoView({ block: "start" });
+			section
+				?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
+				?.focus({ preventScroll: true });
 			return;
 		}
-		if (!target.questionFallback) return;
-		const section = document.getElementById("issue-discussion");
-		section?.scrollIntoView({ block: "start" });
-		section
-			?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
-			?.focus({ preventScroll: true });
-	}, [hash]);
+		if (action.kind === "focus") {
+			focusedHashRef.current = hash;
+			const element = document.getElementById(action.id);
+			element?.scrollIntoView({ block: "start" });
+			element?.focus({ preventScroll: true });
+			return;
+		}
+		if (
+			anchorComments.some((comment) => comment.id === action.commentId) ||
+			loadingCommentIdsRef.current.has(action.commentId) ||
+			failedCommentIdsRef.current.has(action.commentId)
+		)
+			return;
+		loadingCommentIdsRef.current.add(action.commentId);
+		void (async () => {
+			try {
+				const page = await ok(
+					api()
+						.api.workspaces({ id: workspace.id })
+						.issues({ issueId: issue.id })
+						.comments.get({ query: { commentId: action.commentId } }),
+				);
+				if (!mountedRef.current) return;
+				const fetched = page.comments[0];
+				if (!fetched) {
+					failedCommentIdsRef.current.add(action.commentId);
+					return;
+				}
+				if (fetched.deliverable) {
+					// the reader may have followed another hash while this read was in flight
+					if (lastHashRef.current !== hash) return;
+					// a Deliverable's public comment renders in the delivery list, not the comment feed
+					const element = document.getElementById(
+						issueCommentAnchor(fetched.id, true),
+					);
+					if (!element) {
+						failedCommentIdsRef.current.add(action.commentId);
+						return;
+					}
+					focusedHashRef.current = hash;
+					element.scrollIntoView({ block: "start" });
+					element.focus({ preventScroll: true });
+					return;
+				}
+				setAnchorComments((current) =>
+					current.some((comment) => comment.id === fetched.id)
+						? current
+						: [...current, fetched],
+				);
+			} catch {
+				if (mountedRef.current)
+					failedCommentIdsRef.current.add(action.commentId);
+			} finally {
+				loadingCommentIdsRef.current.delete(action.commentId);
+			}
+		})();
+	}, [hash, comments.deliverables, workspace.id, issue.id, anchorComments]);
 
 	// Esc closes the overlay; j/k and the arrows walk the current filtered order while focus is not in a field
 	useEffect(() => {
@@ -1093,7 +1165,7 @@ export function IssueDetailView({
 									issueId: issue.id,
 									text: citeText,
 								});
-								const commentHref = `/workspaces/${workspace.id}/issues/${issue.id}#issue-comment-${citeComment.id}`;
+								const commentHref = `/workspaces/${workspace.id}/issues/${issue.id}#${issueCommentAnchor(citeComment.id, Boolean(citeComment.deliverable))}`;
 								return (
 									<div className="flex flex-col gap-3">
 										<Field className="gap-1">
@@ -1421,6 +1493,7 @@ export function IssueDetailView({
 							workspaceId={workspace.id}
 							issueId={issue.id}
 							page={comments}
+							anchorComments={anchorComments}
 							activity={detail.activity}
 							members={members}
 							currentUserId={currentUserId}
