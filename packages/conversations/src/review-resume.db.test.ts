@@ -10,7 +10,7 @@ const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { eq, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
-const { noMcpServerDeletes } = await import("./testing.ts");
+const { commentToAgents, noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { pollBackgroundCall } = await import("./background-calls.ts");
 const { fakeMcpServer } = await import("@orqestra/mcp/testing");
@@ -150,7 +150,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			);
 			await run.finish(undefined, { question: true });
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "two-questions",
 			issueId: issue.id,
 			instruction: "Both ask a question",
@@ -373,7 +375,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			await run.finish();
 		});
 
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "recover-inputs",
 			issueId: issue.id,
 			instruction: "Start both",
@@ -689,7 +693,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 				await run.save(fauxAssistantMessage("Recovered after delivery"));
 				await run.finish();
 			});
-			const handed = await conversations.handoff("user", "ada", workspaceId, {
+			const handed = await commentToAgents(conversations, {
+				actorId: "ada",
+				workspaceId: workspaceId,
 				submissionId: "recover-facts",
 				issueId: issue.id,
 				instruction: "Start the work",
@@ -1016,7 +1022,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			);
 			await run.finish(undefined, { question: true });
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: `handoff-${issueTitle}`,
 			issueId: issue.id,
 			instruction: "Ask me",
@@ -1033,7 +1041,7 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 		return { issue, executionId, question };
 	}
 
-	it("refuses mismatched, stale, withdrawn and duplicate answers", async () => {
+	it("refuses mismatched, withdrawn and duplicate answers and queues a mention while waiting", async () => {
 		const workspaceId = await workspace();
 		const seen: string[] = [];
 		const answers = [{ text: "First answer", reply: "first reply" }];
@@ -1083,24 +1091,28 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			"pending",
 		);
 
-		// a new handoff that moves the execution on makes the old Question stale
-		await stopWorker?.();
-		stopWorker = undefined;
-		await conversations.handoff("user", "owner", workspaceId, {
+		// a mention while waiting is only queued: it wakes nothing and leaves the Question pending
+		const runsBeforeMove = seen.length;
+		await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "moving-on",
 			issueId: first.issue.id,
 			instruction: "moving on",
 			agentIds: ["plain"],
 		});
-		await expect(
-			conversations.answerIssueQuestion(
-				"owner",
-				workspaceId,
-				first.issue.id,
-				first.question.id,
-				{ text: "First answer" },
-			),
-		).rejects.toMatchObject({ code: "question_stale" });
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(seen.length).toBe(runsBeforeMove);
+		page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			first.issue.id,
+		);
+		expect(page.executions[0].awaitingReply).toBe(true);
+		expect(page.questions.find((q) => q.id === first.question.id)?.status).toBe(
+			"pending",
+		);
 		await conversations.stopIssueExecution(
 			"owner",
 			workspaceId,
@@ -1242,7 +1254,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			await run.save(delivery);
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "deliver-report",
 			issueId: issue.id,
 			instruction: "Prepare the report",
@@ -1435,7 +1449,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			await deliver("call-after-read");
 			await run.finish();
 		});
-		await conversations.handoff("user", "ada", workspaceId, {
+		await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "deliver-basis",
 			issueId: issue.id,
 			instruction: "Deliver both",
@@ -1500,7 +1516,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 				);
 			await run.finish();
 		});
-		await conversations.handoff("user", "ada", workspaceId, {
+		await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "review-basis",
 			issueId: issue.id,
 			instruction: "Deliver both",
@@ -1613,7 +1631,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			);
 			await run.finish(undefined, { question: true });
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "takeover-start",
 			issueId: issue.id,
 			instruction: "Start both",
@@ -1676,7 +1696,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 				bodyVersion: issue.bodyVersion,
 			},
 		);
-		const resumed = await conversations.handoff("user", "owner", workspaceId, {
+		const resumed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "takeover-resume",
 			issueId: issue.id,
 			instruction: "Resume after edit",
@@ -1737,7 +1759,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			await run.save(fauxAssistantMessage("Working on it"));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "busy-root",
 			issueId: issue.id,
 			instruction: "Do the work",
@@ -1797,7 +1821,9 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			);
 			await run.finish(undefined, { question: true });
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "keep-waiting",
 			issueId: issue.id,
 			instruction: "Both ask",

@@ -11,36 +11,13 @@ type CursorBucket<T> = {
 	error: string;
 };
 
-/**
- * A stable bucket key for a cursor-paged first page: its query identity plus the row ids and next cursor
- * it returned, so a loader refresh with the same rows keeps the extra pages loaded under it.
- */
-export function cursorPageKey(
-	queryKey: string,
-	ids: readonly (string | number)[],
-	next: string | undefined,
-): string {
-	return JSON.stringify([queryKey, next ?? null, ids]);
-}
-
-/** The extra pages kept under a base key; a different key drops them. */
-export function cursorBucketsForKey<TKey, TItem>(
-	state: {
-		key: TKey;
-		buckets: Record<string, CursorBucket<TItem> | undefined>;
-	} | null,
-	key: TKey,
-): Record<string, CursorBucket<TItem> | undefined> {
-	return state && state.key === key ? state.buckets : {};
-}
-
-/** Per-key cursor pages, dropped as soon as the loader's base key changes. */
-function useCursorBuckets<TKey, TItem>(baseKey: TKey) {
+/** Per-key cursor pages, dropped as soon as the loader's base data changes. */
+function useCursorBuckets<TBase, TItem>(base: TBase) {
 	const [extra, setExtra] = useState<{
-		key: TKey;
+		base: TBase;
 		buckets: Record<string, CursorBucket<TItem> | undefined>;
 	} | null>(null);
-	const buckets = cursorBucketsForKey(extra, baseKey);
+	const buckets = extra && extra.base === base ? extra.buckets : {};
 	const load = async (
 		key: string,
 		cursor: string,
@@ -48,10 +25,10 @@ function useCursorBuckets<TKey, TItem>(baseKey: TKey) {
 		errorText: string,
 	) => {
 		if (buckets[key]?.loading) return;
-		const startedOn = baseKey;
+		const startedOn = base;
 		const loaded = buckets[key]?.items ?? [];
 		setExtra({
-			key: baseKey,
+			base,
 			buckets: {
 				...buckets,
 				[key]: { items: loaded, next: cursor, loading: true, error: "" },
@@ -60,9 +37,9 @@ function useCursorBuckets<TKey, TItem>(baseKey: TKey) {
 		try {
 			const page = await fetchPage(cursor);
 			setExtra((current) =>
-				current?.key === startedOn
+				current?.base === startedOn
 					? {
-							key: startedOn,
+							base: startedOn,
 							buckets: {
 								...current.buckets,
 								[key]: {
@@ -80,9 +57,9 @@ function useCursorBuckets<TKey, TItem>(baseKey: TKey) {
 			);
 		} catch {
 			setExtra((current) =>
-				current?.key === startedOn
+				current?.base === startedOn
 					? {
-							key: startedOn,
+							base: startedOn,
 							buckets: {
 								...current.buckets,
 								[key]: {
@@ -100,28 +77,21 @@ function useCursorBuckets<TKey, TItem>(baseKey: TKey) {
 	return { buckets, load };
 }
 
-/**
- * One cursor-paged list under a loader result; a newer base result discards loaded extra pages. A stable
- * `baseKey` lets a refresh that keeps the same query and rows retain them instead of comparing object identity.
- */
+/** One cursor-paged list under a loader result; a newer base result discards loaded extra pages. */
 export function useCursorPages<TBase, TItem>({
 	base,
-	baseKey,
 	items,
 	next,
 	loadPage,
 	errorText,
 }: {
 	base: TBase;
-	baseKey?: string;
 	items: TItem[];
 	next?: string;
 	loadPage: (cursor: string) => Promise<CursorPageResult<TItem>>;
 	errorText: string;
 }) {
-	const { buckets, load } = useCursorBuckets<string | TBase, TItem>(
-		baseKey ?? base,
-	);
+	const { buckets, load } = useCursorBuckets<TBase, TItem>(base);
 	const bucket = buckets[""];
 	const nextCursor = bucket ? bucket.next : next;
 	const loadMore = () => {

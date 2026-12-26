@@ -121,7 +121,6 @@ export function IssueDetailView({
 	issueOrder,
 	currentUserId,
 	canWrite,
-	embedded = false,
 }: {
 	workspace: WorkspaceSummary;
 	detail: IssueDetail;
@@ -131,8 +130,6 @@ export function IssueDetailView({
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
-	/** Rendered inside the Workspace communication panel instead of as a full-page overlay. */
-	embedded?: boolean;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
@@ -992,10 +989,7 @@ export function IssueDetailView({
 			onScroll={(event) =>
 				saveReadingPosition(owner, event.currentTarget.scrollTop)
 			}
-			className={cn(
-				"mx-auto flex min-h-0 w-full flex-1 flex-col gap-6 overflow-y-auto px-4 py-4 md:px-6 md:py-5",
-				embedded ? "max-w-none" : "max-w-6xl",
-			)}
+			className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-6 overflow-y-auto px-4 py-4 md:px-6 md:py-5"
 		>
 			<article
 				ref={overlayRef}

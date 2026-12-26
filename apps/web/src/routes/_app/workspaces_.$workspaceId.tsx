@@ -5,7 +5,6 @@ import {
 	notFound,
 	Outlet,
 	useNavigate,
-	useParams,
 	useRouter,
 	useRouterState,
 } from "@tanstack/react-router";
@@ -16,6 +15,7 @@ import { IssueDisplayOptions } from "#/components/IssueDisplayOptions";
 import { IssueFilters } from "#/components/IssueFilters";
 import { IssueList } from "#/components/IssueList";
 import { LibraryFiles } from "#/components/LibraryFiles";
+import { loadWorkSections } from "#/components/MyWork";
 import { NewIssueDialog } from "#/components/NewIssueDialog";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
@@ -32,6 +32,7 @@ import {
 	settingsSections,
 	WorkspaceSettings,
 } from "#/components/WorkspaceSettings";
+import type { AgentMember, AgentStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import { clearWorkspaceSessions, dropOtherUserDrafts } from "#/lib/comments";
 import {
@@ -53,14 +54,8 @@ import {
 	issueViewSearch,
 	moveHighlight,
 	orderIssues,
-	panelIssueQuery,
 	parseIssueView,
-	parseWorkspacePanel,
 	patchIssueView,
-	resolveWorkspacePanel,
-	type WorkspacePanelView,
-	workspacePanelPageSize,
-	workspacePanelSearch,
 } from "#/lib/workspace-view";
 import { m } from "#/paraglide/messages";
 
@@ -80,17 +75,9 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 				: {}),
 			// keep only valid, non-default Issue view params so the URL and Back stay clean
 			...issueViewSearch(parseIssueView(search)),
-			...parseWorkspacePanel(search),
 		};
 	},
-	loaderDeps: ({ search }) => {
-		const panel = parseWorkspacePanel(search);
-		return {
-			panelView: resolveWorkspacePanel(panel),
-			panelQ: panel.panelQ ?? "",
-		};
-	},
-	loader: async ({ params, deps, context }) => {
+	loader: async ({ params, context }) => {
 		const workspaceApi = api().api.workspaces({ id: params.workspaceId });
 		const workspace = await workspaceApi.get();
 		// not a Member, or no such Workspace
@@ -118,32 +105,38 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 					}),
 			).then((agentConfigEntries) => Object.fromEntries(agentConfigEntries)),
 		);
+		// Agent status is presence only: a failed read leaves the Overview working, with every Agent idle
+		const agentMembersCall = ok(api().api.agents.members.get()).then(
+			(rows) => rows,
+			() => [] as AgentMember[],
+		);
 		void agentConfigsCall.catch(() => {});
-		const [members, issuePage, panelIssues, activity, agentConfigs] =
+		const [members, issuePage, activity, agentConfigs, agentMembers, work] =
 			await Promise.all([
 				membersCall,
 				ok(workspaceApi.issues.get({ query: { limit: 100 } })),
-				ok(
-					workspaceApi.issues.get({
-						query: panelIssueQuery(
-							deps.panelView,
-							deps.panelQ,
-							undefined,
-							workspacePanelPageSize,
-						),
-					}),
-				),
 				ok(workspaceApi.activity.get({ query: { limit: 100 } })),
 				agentConfigsCall,
+				agentMembersCall,
+				loadWorkSections({
+					workspaceId: params.workspaceId,
+					scope: "workspace",
+					limit: 10,
+				}),
 			]);
 		const issues: IssueListSummary[] = issuePage.issues;
+		const agentStatuses: Record<string, AgentStatus> = {};
+		for (const member of agentMembers)
+			if (member.workspaceId === params.workspaceId)
+				agentStatuses[member.agentId] = member.status;
 		return {
 			workspace: workspace.data,
 			members,
 			agentConfigs,
+			agentStatuses,
 			issues,
-			panelIssues,
 			activity: activity.events,
+			work,
 		};
 	},
 	component: WorkspaceView,
@@ -152,8 +145,15 @@ export const Route = createFileRoute("/_app/workspaces_/$workspaceId")({
 const app = getRouteApi("/_app");
 
 function WorkspaceView() {
-	const { workspace, members, agentConfigs, issues, panelIssues, activity } =
-		Route.useLoaderData();
+	const {
+		workspace,
+		members,
+		agentConfigs,
+		issues,
+		activity,
+		work,
+		agentStatuses,
+	} = Route.useLoaderData();
 	const { user } = app.useRouteContext();
 	const { agents } = app.useLoaderData();
 	const navigate = useNavigate();
@@ -162,10 +162,6 @@ function WorkspaceView() {
 	const search = Route.useSearch();
 	const { context, section } = search;
 	const tab = resolveWorkspaceTab(search);
-	const panel = parseWorkspacePanel(search);
-	const routeParams = useParams({ strict: false }) as { issueId?: string };
-	const selectedIssueId =
-		typeof routeParams.issueId === "string" ? routeParams.issueId : null;
 	const [newIssue, setNewIssue] = useState(false);
 	const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(
 		null,
@@ -218,31 +214,16 @@ function WorkspaceView() {
 		[setIssueView],
 	);
 
-	const updatePanel = useCallback(
-		(patch: { view?: WorkspacePanelView; q?: string }) => {
-			const current = parseWorkspacePanel(search);
-			const nextView = patch.view ?? resolveWorkspacePanel(current);
-			const nextQ = patch.q ?? current.panelQ ?? "";
-			void routeNavigate({
-				search: (prev) => ({
-					...prev,
-					panel: undefined,
-					panelQ: undefined,
-					...workspacePanelSearch(nextView, nextQ),
-				}),
-				replace: true,
-			});
-		},
-		[routeNavigate, search],
-	);
-	const selectPanelView = useCallback(
-		(view: WorkspacePanelView) => updatePanel({ view }),
-		[updatePanel],
-	);
-	const searchPanel = useCallback(
-		(q: string) => updatePanel({ q }),
-		[updatePanel],
-	);
+	// local drafts belong to one signed-in User and active Workspace; switching Users or losing access drops them
+	useEffect(() => {
+		dropOtherUserDrafts(user.id);
+		dropOtherUserEditorSessions(user.id);
+	}, [user.id]);
+	useEffect(() => {
+		if (workspace.state === "active" && workspace.myRole !== "viewer") return;
+		clearWorkspaceSessions(user.id, workspace.id);
+		clearIssueEditorWorkspace(user.id, workspace.id);
+	}, [user.id, workspace.id, workspace.state, workspace.myRole]);
 
 	const canWrite =
 		workspace.state === "active" && workspace.myRole !== "viewer";
@@ -307,17 +288,6 @@ function WorkspaceView() {
 		openCreateIssue,
 		activeHighlightedIssueId,
 	]);
-
-	// local drafts belong to one signed-in User and active Workspace; switching Users or losing access drops them
-	useEffect(() => {
-		dropOtherUserDrafts(user.id);
-		dropOtherUserEditorSessions(user.id);
-	}, [user.id]);
-	useEffect(() => {
-		if (workspace.state === "active" && workspace.myRole !== "viewer") return;
-		clearWorkspaceSessions(user.id, workspace.id);
-		clearIssueEditorWorkspace(user.id, workspace.id);
-	}, [user.id, workspace.id, workspace.state, workspace.myRole]);
 
 	// closing the overlay clears the highlight and returns focus to the row it was opened from
 	// biome-ignore lint/correctness/useExhaustiveDependencies: this follows the overlay opening and closing only
@@ -415,23 +385,10 @@ function WorkspaceView() {
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, [canWrite, newIssue, overlayOpen, openCreateIssue]);
 
-	const panelTab = tab === "overview";
 	return (
 		<div className="relative flex min-h-0 w-full flex-1 flex-col">
-			<div
-				className={
-					panelTab
-						? "flex min-h-0 w-full flex-1 flex-col overflow-hidden"
-						: "min-h-0 w-full flex-1 overflow-y-auto"
-				}
-			>
-				<div
-					className={
-						panelTab
-							? "mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-4 px-4 py-4 md:px-6 md:py-5"
-							: "mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-6 md:py-5"
-					}
-				>
+			<div className="min-h-0 w-full flex-1 overflow-y-auto">
+				<div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-6 md:py-5">
 					<header className="flex flex-wrap items-start justify-between gap-3">
 						<div className="flex min-w-0 flex-col gap-1">
 							<div className="flex flex-wrap items-center gap-2">
@@ -504,12 +461,7 @@ function WorkspaceView() {
 							members={members}
 						/>
 					) : (
-						<Tabs
-							value={tab}
-							className={
-								panelTab ? "flex min-h-0 flex-1 flex-col gap-4" : "gap-4"
-							}
-						>
+						<Tabs value={tab} className="gap-4">
 							<TabsList
 								variant="line"
 								aria-label={m.workspace_tabs()}
@@ -541,27 +493,13 @@ function WorkspaceView() {
 									</TabsTrigger>
 								))}
 							</TabsList>
-							<TabsContent
-								value="overview"
-								className={
-									panelTab ? "flex min-h-0 min-w-0 w-full flex-col" : "w-full"
-								}
-							>
-								{panelTab && (
-									<WorkspaceOverview
-										workspace={workspace}
-										members={members}
-										canWrite={canWrite}
-										panel={panel}
-										initialIssues={panelIssues}
-										issueId={selectedIssueId}
-										workspaceEmpty={issues.length === 0}
-										onSelectView={selectPanelView}
-										onSearch={searchPanel}
-									>
-										<Outlet />
-									</WorkspaceOverview>
-								)}
+							<TabsContent value="overview" className="w-full">
+								<WorkspaceOverview
+									workspace={workspace}
+									work={work}
+									members={members}
+									agentStatuses={agentStatuses}
+								/>
 							</TabsContent>
 
 							<TabsContent value="context" className="w-full">
@@ -698,7 +636,7 @@ function WorkspaceView() {
 					});
 				}}
 			/>
-			{!panelTab && <Outlet />}
+			<Outlet />
 		</div>
 	);
 }

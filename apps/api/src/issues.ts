@@ -47,7 +47,6 @@ const issueQuery = z.object({
 	status: issueStatus.optional(),
 	participantKind: actor.optional(),
 	participantId: z.string().min(1).optional(),
-	related: z.enum(["me"]).optional(),
 	q: z.string().optional(),
 	cursor: z.string().optional(),
 	limit,

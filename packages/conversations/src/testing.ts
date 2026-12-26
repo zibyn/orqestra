@@ -1,4 +1,8 @@
 import type { Message } from "@earendil-works/pi-ai";
+import type {
+	IssueCommentResult,
+	WorkspaceMemberKind,
+} from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
 import { memoryStore } from "@orqestra/db/store";
 import type { SandboxClient } from "@orqestra/integrations";
@@ -277,3 +281,59 @@ export const noMcpServerDeletes = {
 		forget: () => Promise.reject(new Error("this test forgets no Tool")),
 	},
 };
+
+/** One public Issue comment mentioning Agents, and each target's execution root; a test fixture for starting Issue Runs. */
+export async function commentToAgents(
+	conversations: {
+		sendIssueComment: (
+			actorKind: WorkspaceMemberKind,
+			actorId: string,
+			workspaceId: string,
+			issueId: string,
+			input: {
+				text: string;
+				mentions?: { actorKind: WorkspaceMemberKind; actorId: string }[];
+				attachments?: string[];
+				submissionId?: string;
+			},
+		) => Promise<IssueCommentResult>;
+	},
+	input: {
+		actorId: string;
+		workspaceId: string;
+		issueId: string;
+		submissionId?: string;
+		instruction: string;
+		agentIds: string[];
+		attachments?: string[];
+		mentions?: { actorKind: WorkspaceMemberKind; actorId: string }[];
+	},
+) {
+	const result = await conversations.sendIssueComment(
+		"user",
+		input.actorId,
+		input.workspaceId,
+		input.issueId,
+		{
+			text: input.instruction,
+			submissionId: input.submissionId,
+			mentions: [
+				...(input.mentions ?? []),
+				...input.agentIds.map((agentId) => ({
+					actorKind: "agent" as const,
+					actorId: agentId,
+				})),
+			],
+			attachments: input.attachments,
+		},
+	);
+	return {
+		issueId: input.issueId,
+		commentConversationId: result.conversationId,
+		commentId: result.id,
+		executions: result.targets.map((target) => ({
+			agentId: target.agentId,
+			conversationId: target.conversationId,
+		})),
+	};
+}

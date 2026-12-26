@@ -16,7 +16,7 @@ const { and, desc, eq, isNull, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS, summarizeUsage } = await import(
 	"./index.ts"
 );
-const { noMcpServerDeletes } = await import("./testing.ts");
+const { commentToAgents, noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
 const { testMemoryService } = await import("@orqestra/memory/testing");
@@ -127,7 +127,9 @@ async function sendWorkspace(actor: string, workspaceId: string, text: string) {
 	const issue = await createIssue("user", actor, workspaceId, {
 		title: crypto.randomUUID(),
 	});
-	const handed = await conversations.handoff("user", actor, workspaceId, {
+	const handed = await commentToAgents(conversations, {
+		actorId: actor,
+		workspaceId: workspaceId,
 		submissionId: crypto.randomUUID(),
 		issueId: issue.id,
 		instruction: text,
@@ -200,7 +202,9 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Use a Skill",
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "skill-issue",
 			issueId: issue.id,
 			instruction: "Start",
@@ -702,7 +706,9 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		const firstIssue = await createIssue("user", "owner", workspaceId, {
 			title: "First delete",
 		});
-		const firstHandoff = await purging.handoff("user", "owner", workspaceId, {
+		const firstHandoff = await commentToAgents(purging, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "delete-sandbox-first",
 			issueId: firstIssue.id,
 			instruction: "Work",
@@ -713,7 +719,9 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		const secondIssue = await createIssue("user", "owner", workspaceId, {
 			title: "Second",
 		});
-		const secondHandoff = await purging.handoff("user", "owner", workspaceId, {
+		const secondHandoff = await commentToAgents(purging, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "delete-sandbox-second",
 			issueId: secondIssue.id,
 			instruction: "Work",
@@ -857,7 +865,9 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Read the file",
 		});
-		const handed = await sandboxed.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(sandboxed, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "sandbox-issue",
 			issueId: issue.id,
 			instruction: "Read the file",
@@ -914,7 +924,9 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 		});
 		const issueOf = async (title: string) => {
 			const issue = await createIssue("user", "owner", workspaceId, { title });
-			const handed = await sandboxed.handoff("user", "owner", workspaceId, {
+			const handed = await commentToAgents(sandboxed, {
+				actorId: "owner",
+				workspaceId: workspaceId,
 				submissionId: crypto.randomUUID(),
 				issueId: issue.id,
 				instruction: "Attach files",
@@ -1058,7 +1070,9 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const purgeIssue = await createIssue("user", "owner", workspaceId, {
 			title: "Purge run",
 		});
-		const handed = await purging.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(purging, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "purge-run",
 			issueId: purgeIssue.id,
 			instruction: "hi",
@@ -1252,7 +1266,9 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Shared",
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "no-memory-issue",
 			issueId: issue.id,
 			instruction: "@plain go",
@@ -1454,7 +1470,9 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Reload config",
 		});
-		const first = await conversations.handoff("user", "owner", workspaceId, {
+		const first = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "reload-first",
 			issueId: issue.id,
 			instruction: "first",
@@ -1462,7 +1480,9 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		});
 		const id = first.executions[0].conversationId;
 		await waitFor(() => conversations.get("owner", id), idle(2));
-		await conversations.handoff("user", "owner", workspaceId, {
+		await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "reload-second",
 			issueId: issue.id,
 			instruction: "second",
@@ -1631,7 +1651,9 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: crypto.randomUUID(),
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "sponsor-run",
 			issueId: issue.id,
 			instruction: "hi",
@@ -1668,7 +1690,9 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: crypto.randomUUID(),
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "usage-sponsor",
 			issueId: issue.id,
 			instruction: "hi",
@@ -1706,7 +1730,9 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: crypto.randomUUID(),
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "retry-sponsor",
 			issueId: issue.id,
 			instruction: "hi",
@@ -1747,7 +1773,9 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: crypto.randomUUID(),
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId: workspaceId,
 			submissionId: "subagent-sponsor",
 			issueId: issue.id,
 			instruction: "hi",

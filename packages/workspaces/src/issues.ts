@@ -62,8 +62,6 @@ export type ListIssuesQuery = {
 	status?: IssueStatus;
 	participantKind?: WorkspaceMemberKind;
 	participantId?: string;
-	/** "me" narrows to Issues the Actor created, joined, sponsors an Agent on, or is notified about. */
-	related?: "me";
 	q?: string;
 	limit?: number;
 	cursor?: string;
@@ -81,21 +79,9 @@ export type IssueParticipantView = {
 	description: string | null;
 };
 
-/** Derived progress read from existing Questions, executions and deliverables; never manually maintained. */
-export type IssueProgress = {
-	draft: boolean;
-	waitingQuestions: number;
-	waitingAgents: number;
-	runningAgents: number;
-	failedAgents: number;
-	deliverables: number;
-	unreviewedDeliverables: number;
-};
-
 export type IssueSummary = WorkspaceIssue & {
 	participants: IssueParticipantView[];
 	linkCount: number;
-	progress: IssueProgress;
 };
 
 /** A Question an Issue's Agent is waiting to have answered, with its suggested answers. */
@@ -784,50 +770,6 @@ export async function listIssues(
 					and ip.actor_id = ${query.participantId}
 			)`
 			: undefined,
-		query.related === "me"
-			? (() => {
-					const joined = sql`(
-						(${issue.createdByKind} = ${actorKind} and ${issue.createdById} = ${actorId})
-						or exists (
-							select 1 from issue_participant ip
-							where ip.issue_id = ${issue.id}
-								and ip.actor_kind = ${actorKind} and ip.actor_id = ${actorId}
-						)
-					)`;
-					if (actorKind !== "user") return joined;
-					return sql`(${joined} or exists (
-							select 1 from workspace_member am
-							where am.workspace_id = ${issue.workspaceId}
-								and am.actor_kind = 'agent' and am.sponsor_user_id = ${actorId}
-								and (
-									exists (
-										select 1 from issue_participant ipa
-										where ipa.issue_id = ${issue.id}
-											and ipa.actor_kind = 'agent' and ipa.actor_id = am.actor_id
-									)
-									or exists (
-										select 1 from conversation ca
-										where ca.issue_id = ${issue.id} and ca.workspace_id = ${issue.workspaceId}
-											and ca.parent_id is null and ca.agent_id = am.actor_id
-											and ca.purpose = 'issue_execution' and ca.revoked_at is null
-									)
-								)
-						)
-						or exists (
-							select 1 from attention ax
-							where ax.user_id = ${actorId} and ax.workspace_id = ${issue.workspaceId}
-								and (
-									(ax.subject_kind = 'issue' and ax.subject_id = ${issue.id}::text)
-									or exists (
-										select 1 from conversation ac
-										where ac.id = ax.conversation_id and ac.issue_id = ${issue.id}
-											and ac.workspace_id = ${issue.workspaceId}
-									)
-								)
-						)
-						)`;
-				})()
-			: undefined,
 		query.q
 			? (() => {
 					const digits = /^#?(\d+)$/.exec(query.q?.trim() ?? "");
@@ -888,101 +830,11 @@ export async function listIssues(
 		for (const { issueId, count } of linkCounts)
 			linkCountByIssue.set(issueId, count);
 	}
-	const progressByIssue = new Map<string, IssueProgress>();
-	if (ids.length) {
-		for (const id of ids)
-			progressByIssue.set(id, {
-				draft: false,
-				waitingQuestions: 0,
-				waitingAgents: 0,
-				runningAgents: 0,
-				failedAgents: 0,
-				deliverables: 0,
-				unreviewedDeliverables: 0,
-			});
-		const waiting = await db
-			.select({
-				issueId: issueQuestion.issueId,
-				count: sql<number>`count(*)::int`,
-			})
-			.from(issueQuestion)
-			.where(
-				and(
-					eq(issueQuestion.workspaceId, workspaceId),
-					inArray(issueQuestion.issueId, ids),
-					eq(issueQuestion.status, "pending"),
-				),
-			)
-			.groupBy(issueQuestion.issueId);
-		for (const { issueId, count } of waiting) {
-			const progress = progressByIssue.get(issueId);
-			if (progress) progress.waitingQuestions = count;
-		}
-		const executions = await db
-			.select({
-				issueId: conversation.issueId,
-				status: conversation.status,
-				awaitingReply: conversation.awaitingReply,
-				stoppedAt: conversation.stoppedAt,
-			})
-			.from(conversation)
-			.where(
-				and(
-					eq(conversation.workspaceId, workspaceId),
-					inArray(conversation.issueId, ids),
-					eq(conversation.purpose, "issue_execution"),
-					isNull(conversation.parentId),
-					isNull(conversation.revokedAt),
-				),
-			);
-		const hasExecution = new Set<string>();
-		for (const row of executions) {
-			if (!row.issueId) continue;
-			hasExecution.add(row.issueId);
-			const progress = progressByIssue.get(row.issueId);
-			if (!progress || row.stoppedAt) continue;
-			if (row.status === "running") progress.runningAgents += 1;
-			if (row.status === "failed") progress.failedAgents += 1;
-			if (row.awaitingReply) progress.waitingAgents += 1;
-		}
-		const deliveries = await db
-			.select({
-				issueId: issueDeliverable.issueId,
-				reviewedAt: issueDeliverable.reviewedAt,
-			})
-			.from(issueDeliverable)
-			.where(
-				and(
-					eq(issueDeliverable.workspaceId, workspaceId),
-					inArray(issueDeliverable.issueId, ids),
-				),
-			);
-		for (const row of deliveries) {
-			const progress = progressByIssue.get(row.issueId);
-			if (!progress) continue;
-			progress.deliverables += 1;
-			if (!row.reviewedAt) progress.unreviewedDeliverables += 1;
-		}
-		for (const row of page) {
-			const progress = progressByIssue.get(row.id);
-			if (progress)
-				progress.draft = row.status === "open" && !hasExecution.has(row.id);
-		}
-	}
 	const issues: IssueSummary[] = page.map(
 		({ cursorAt: _cursorAt, ...row }) => ({
 			...row,
 			participants: participantsByIssue.get(row.id) ?? [],
 			linkCount: linkCountByIssue.get(row.id) ?? 0,
-			progress: progressByIssue.get(row.id) ?? {
-				draft: false,
-				waitingQuestions: 0,
-				waitingAgents: 0,
-				runningAgents: 0,
-				failedAgents: 0,
-				deliverables: 0,
-				unreviewedDeliverables: 0,
-			},
 		}),
 	);
 	return {
