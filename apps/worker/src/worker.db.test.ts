@@ -579,7 +579,7 @@ describe.skipIf(!url)(
 			const promptOf = (context: Context) =>
 				String((context.messages[0] as { content?: unknown }).content ?? "");
 
-			it("is told the Brief, the Issue's Conversation and its own place among the Members", async () => {
+			it("is told the Brief, the Issue locator and its own place among the Members, leaving the body to issue_read", async () => {
 				const { workspaceId, issueId, threadId } = await fixture();
 				const current = await workspaces.getIssue(
 					"user",
@@ -606,7 +606,7 @@ describe.skipIf(!url)(
 
 				expect(prompt).toContain("Goal: reproduce the result.");
 				expect(prompt).toContain("Write the intro");
-				expect(prompt).toContain("Cover the background.");
+				expect(prompt).not.toContain("Cover the background.");
 				expect(prompt).toContain("Status: open");
 				expect(prompt).not.toContain("Type:");
 				expect(prompt).not.toContain("Fields:");
@@ -615,14 +615,16 @@ describe.skipIf(!url)(
 				expect(prompt).toContain("Faux");
 				expect(prompt).toContain("editor");
 				expect(prompt).toContain("Ada");
-				expect(prompt).toContain("Recent messages");
+				expect(prompt).toContain("Current inputs");
 				expect(prompt).toContain("hi");
-				expect(prompt).toContain("Recent activity");
-				expect(prompt).toContain("issue_created");
+				expect(prompt).toContain("issue_read");
+				expect(prompt).toContain("issue_comments");
+				expect(prompt).not.toContain("Recent activity");
+				expect(prompt).not.toContain("issue_created");
 				expect(prompt).not.toContain("memory_instructions");
 			});
 
-			it("reads public comments with author, time and source, and publishes only its final reply", async () => {
+			it("reads public comments through issue_comments with author, time and source, and publishes only its final reply", async () => {
 				const { workspaceId, issueId, threadId } = await fixture();
 				await db.insert(user).values({
 					id: "grace",
@@ -646,9 +648,14 @@ describe.skipIf(!url)(
 					parent: [
 						(context) => {
 							prompt = promptOf(context);
-							return fauxAssistantMessage(
+							return fauxAssistantMessage([
+								fauxToolCall(
+									"issue_comments",
+									{ limit: 20 },
+									{ id: "comments" },
+								),
 								fauxToolCall("bash", { command: "echo secret-output" }),
-							);
+							]);
 						},
 						fauxAssistantMessage("Final public answer"),
 					],
@@ -667,9 +674,16 @@ describe.skipIf(!url)(
 					workspaceId,
 					issueId,
 				);
-				expect(prompt).toContain("<public-comments>");
-				expect(prompt).toContain("Grace");
-				expect(prompt).toContain("public note from Grace");
+				expect(prompt).not.toContain("<public-comments>");
+				expect(prompt).not.toContain("Grace");
+				expect(prompt).not.toContain("public note from Grace");
+				const comments = view?.messages.find(
+					(m) =>
+						m.message.role === "toolResult" &&
+						(m.message as ToolResultMessage).toolCallId === "comments",
+				);
+				expect(JSON.stringify(comments)).toContain("Grace");
+				expect(JSON.stringify(comments)).toContain("public note from Grace");
 				expect(
 					page.comments.find((c) => c.authorKind === "agent"),
 				).toMatchObject({
@@ -1598,7 +1612,7 @@ describe.skipIf(!url)(
 				).not.toContain("title");
 			});
 
-			it("shows another Agent the body of a public Question in its prompt", async () => {
+			it("lets another Agent read a public Question on demand instead of putting it in its prompt", async () => {
 				await sponsor();
 				const workspaceId = await workspaces.createWorkspace(userId, {
 					name: "Paper",
@@ -1616,6 +1630,7 @@ describe.skipIf(!url)(
 					{ title: "Ask then review" },
 				);
 				let prompt = "";
+				let toolText = "";
 				script({
 					parent: [
 						fauxAssistantMessage(
@@ -1625,6 +1640,20 @@ describe.skipIf(!url)(
 						),
 						(context) => {
 							prompt = promptOf(context);
+							return fauxAssistantMessage(
+								fauxToolCall("issue_comments", { limit: 20 }, { id: "read-q" }),
+							);
+						},
+						(context) => {
+							const result = context.messages.find(
+								(message) =>
+									message.role === "toolResult" &&
+									message.toolCallId === "read-q",
+							) as ToolResultMessage | undefined;
+							toolText =
+								result?.content
+									.map((part) => (part.type === "text" ? part.text : ""))
+									.join("") ?? "";
 							return fauxAssistantMessage("seen");
 						},
 					],
@@ -1662,8 +1691,9 @@ describe.skipIf(!url)(
 						),
 					(page) => page.comments.some((comment) => comment.text === "seen"),
 				);
-				expect(prompt).toContain("<public-comments>");
-				expect(prompt).toContain("Which pricing tier should we charge?");
+				expect(prompt).not.toContain("<public-comments>");
+				expect(prompt).not.toContain("Which pricing tier should we charge?");
+				expect(toolText).toContain("Which pricing tier should we charge?");
 			});
 		});
 

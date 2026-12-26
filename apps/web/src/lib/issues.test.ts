@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { m } from "#/paraglide/messages";
 import {
 	canTriggerIssueWork,
+	issueCommentAnchor,
 	issueHash,
 	issueHashTarget,
 	issueStatusChangeText,
+	resolveIssueHash,
 	shouldStopOnTakeOver,
 	statusValueLabel,
 } from "./issues";
@@ -15,6 +17,95 @@ describe("issueHash", () => {
 		expect(issueHash("question", "q2")).toBe("issue-question-q2");
 		expect(issueHash("delivery", 66)).toBe("issue-delivery-66");
 		expect(issueHash("execution", "conv-1")).toBe("issue-execution-conv-1");
+	});
+});
+
+describe("issueCommentAnchor", () => {
+	it("uses the delivery anchor for an explicit Deliverable's public comment", () => {
+		expect(issueCommentAnchor(66, false)).toBe("issue-comment-66");
+		expect(issueCommentAnchor(66, true)).toBe("issue-delivery-66");
+	});
+});
+
+describe("resolveIssueHash", () => {
+	const rendered =
+		(...ids: string[]) =>
+		(id: string) =>
+			ids.includes(id);
+
+	it("focuses an element already rendered on the page", () => {
+		expect(
+			resolveIssueHash({
+				hash: "issue-comment-7",
+				hasElement: rendered("issue-comment-7"),
+				deliverables: [],
+			}),
+		).toEqual({ kind: "focus", id: "issue-comment-7" });
+		expect(
+			resolveIssueHash({
+				hash: "issue-execution-conv-1",
+				hasElement: rendered("issue-execution-conv-1"),
+				deliverables: [],
+			}),
+		).toEqual({ kind: "focus", id: "issue-execution-conv-1" });
+	});
+
+	it("falls back to the question area for the question hash and its variants", () => {
+		expect(
+			resolveIssueHash({
+				hash: "issue-question",
+				hasElement: () => false,
+				deliverables: [],
+			}),
+		).toEqual({ kind: "question" });
+		expect(
+			resolveIssueHash({
+				hash: "issue-question-55",
+				hasElement: () => false,
+				deliverables: [],
+			}),
+		).toEqual({ kind: "question" });
+	});
+
+	it("loads a comment beyond the loaded page by its id", () => {
+		expect(
+			resolveIssueHash({
+				hash: "issue-comment-1",
+				hasElement: rendered("issue-comment-51", "issue-comment-150"),
+				deliverables: [],
+			}),
+		).toEqual({
+			kind: "load-comment",
+			commentId: 1,
+			anchorId: "issue-comment-1",
+		});
+	});
+
+	it("maps a Deliverable's comment link to the delivery anchor the page renders", () => {
+		expect(
+			resolveIssueHash({
+				hash: "issue-comment-66",
+				hasElement: rendered("issue-delivery-66"),
+				deliverables: [{ publicMessageId: 66 }],
+			}),
+		).toEqual({ kind: "focus", id: "issue-delivery-66" });
+	});
+
+	it("returns nothing for an empty hash or an unrendered non-comment target", () => {
+		expect(
+			resolveIssueHash({
+				hash: "",
+				hasElement: () => false,
+				deliverables: [],
+			}),
+		).toEqual({ kind: "none" });
+		expect(
+			resolveIssueHash({
+				hash: "issue-delivery-99",
+				hasElement: () => false,
+				deliverables: [],
+			}),
+		).toEqual({ kind: "none" });
 	});
 });
 

@@ -8,17 +8,21 @@ const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
-const { sql } = await import("drizzle-orm");
+const { eq, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
+const { pollBackgroundCall } = await import("./background-calls.ts");
+const { fakeMcpServer } = await import("@orqestra/mcp/testing");
 const {
 	addAgentMember,
 	addUserMember,
 	createIssue,
 	createWorkspace,
+	getIssue,
 	listAttention,
 	markAttentionRead,
+	updateIssue,
 } = await import("@orqestra/workspaces");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -39,9 +43,11 @@ const config = {
 	skills: {},
 	tools: {},
 	mcpServers: {},
+	allMcpServers: {},
 	limits: { ...DEFAULT_LIMITS },
 } as unknown as Snapshots;
 const storage = memoryStore();
+let mcpFetch: ReturnType<typeof fakeMcpServer>["fetch"] | undefined;
 const conversations = createConversations({
 	capabilities: {
 		...noMcpServerDeletes,
@@ -49,6 +55,10 @@ const conversations = createConversations({
 		skillFiles: async () => [],
 	},
 	store: storage.store,
+	fetch: (input, init) =>
+		mcpFetch
+			? mcpFetch(input as string | URL, init)
+			: Promise.reject(new Error("no fake MCP server is routed")),
 });
 
 const addUser = (id: string, email: string) =>
@@ -104,6 +114,7 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 	afterEach(async () => {
 		await stopWorker?.();
 		stopWorker = undefined;
+		mcpFetch = undefined;
 	});
 
 	it("gives each pending question its own Issue, Agent, Conversation and id and answers only the one asked", async () => {
@@ -233,6 +244,739 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 			otherQuestion.publicMessageId,
 		);
 	}, 20_000);
+
+	it("recovers a question answer and two results from different sources across a failed Run and Retry", async () => {
+		type ObservedInput = {
+			messageId: number;
+			position: number;
+			roundId: string;
+			batchId: string;
+			batchKind: string;
+			source: {
+				kind: string;
+				authority: string;
+				scope: Record<string, unknown>;
+				[key: string]: unknown;
+			};
+		};
+		type ObservedRun = {
+			inputs?: ObservedInput[];
+			inputBatches?: { id: string; kind: string; messageIds: number[] }[];
+			recovery?: {
+				roundId?: string | null;
+				question?: Record<string, unknown>;
+				subagents?: Record<string, unknown>[];
+				backgroundCalls?: Record<string, unknown>[];
+				gaps?: unknown[];
+			};
+		};
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Recover inputs",
+		});
+		const fake = fakeMcpServer({ era: "modern", tools: [] });
+		mcpFetch = fake.fetch;
+		fake.tasks.set("task-1", {
+			status: "completed",
+			result: { content: [{ type: "text", text: "background result" }] },
+		});
+		const servers = config as unknown as {
+			mcpServers: Record<string, unknown>;
+			allMcpServers: Record<string, unknown>;
+		};
+		const slow = {
+			name: "slow",
+			url: "https://slow.example.com/mcp",
+			headers: {},
+		};
+		servers.mcpServers.slow = slow;
+		servers.allMcpServers.slow = slow;
+		let releaseSub!: () => void;
+		const subGate = new Promise<void>((resolve) => {
+			releaseSub = resolve;
+		});
+		let subStarted!: () => void;
+		const subStartedP = new Promise<void>((resolve) => {
+			subStarted = resolve;
+		});
+		let plainAttempt = 0;
+		let observed: ObservedRun | undefined;
+		let recoveredMessages: { id: number; message: unknown }[] = [];
+		stopWorker = await conversations.serveRuns(async (run) => {
+			if (run.isSubagent) {
+				subStarted();
+				await subGate;
+				await run.save(fauxAssistantMessage("subagent result"));
+				await run.finish();
+				return;
+			}
+			if (run.agentMember?.id === "other") {
+				await run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: "ask-other",
+								name: "ask_user",
+								arguments: { question: "Other question?" },
+							},
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+				await run.finish(undefined, { question: true });
+				return;
+			}
+			plainAttempt++;
+			if (plainAttempt === 1) {
+				await run.backgroundCalls?.start({
+					serverId: "slow",
+					toolCallId: "bg-one",
+					toolName: "crunch",
+					reference: {
+						endpointId: "https://slow.example.com/mcp",
+						generation: "v2",
+						taskId: "task-1",
+						originalOperation: "tools/call",
+					} as never,
+				});
+				await run.subagents?.start("call-sub-one", [
+					{ brief: "check", title: "Check" },
+				]);
+				await run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: "ask-plain",
+								name: "ask_user",
+								arguments: {
+									question: "Which option?",
+									suggestions: ["A", "B"],
+								},
+							},
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+				await run.finish(undefined, { question: true });
+				return;
+			}
+			if (plainAttempt === 2)
+				throw new Error("model failed before its first reply");
+			observed = run as unknown as ObservedRun;
+			recoveredMessages = run.transcript.messages.map((m) => ({
+				id: m.id,
+				message: m.message,
+			}));
+			await run.save(fauxAssistantMessage("Recovered answer"));
+			await run.finish();
+		});
+
+		const handed = await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "recover-inputs",
+			issueId: issue.id,
+			instruction: "Start both",
+			agentIds: ["plain", "other"],
+		});
+		const a = handed.executions.find((e) => e.agentId === "plain")
+			?.conversationId as string;
+		const b = handed.executions.find((e) => e.agentId === "other")
+			?.conversationId as string;
+		const waiting = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(page) =>
+				page.executions.length === 2 &&
+				page.executions.every((e) => e.awaitingReply) &&
+				page.questions.filter((q) => q.status === "pending").length === 2,
+		);
+		await subStartedP;
+		const qA = waiting.questions.find((q) => q.agentId === "plain");
+		const qB = waiting.questions.find((q) => q.agentId === "other");
+		if (!qA || !qB) throw new Error("pending questions missing");
+
+		// two results from different sources arrive while A waits for its answer, in this order
+		const [call] = await db
+			.select({
+				id: schema.backgroundCall.id,
+				jobId: schema.backgroundCall.jobId,
+			})
+			.from(schema.backgroundCall)
+			.where(eq(schema.backgroundCall.conversationId, a));
+		if (!call) throw new Error("background call missing");
+		await pollBackgroundCall(async () => config, call.id, call.jobId, {
+			fetch: fake.fetch,
+		});
+		await waitFor(
+			() =>
+				db
+					.select({ id: schema.inbox.id })
+					.from(schema.inbox)
+					.where(eq(schema.inbox.conversationId, a)),
+			(rows) => rows.some((row) => row.id > 0),
+		);
+		releaseSub();
+		const subagentId = await waitFor(
+			() => conversations.get("owner", a),
+			(view) => view?.subagents[0]?.outcome === "completed",
+		).then((view) => view?.subagents[0]?.id as string);
+		await waitFor(
+			() =>
+				db
+					.select({ id: schema.inbox.id })
+					.from(schema.inbox)
+					.where(eq(schema.inbox.conversationId, a)),
+			(rows) => rows.length >= 2,
+		);
+
+		// the person answers only A's Question; the Run fails before its first model reply
+		const answer = await conversations.answerIssueQuestion(
+			"owner",
+			workspaceId,
+			issue.id,
+			qA.id,
+			{ text: "Human choice" },
+		);
+		await waitFor(
+			() => conversations.get("owner", a),
+			(view) => view?.status === "failed",
+		);
+		expect(plainAttempt).toBe(2);
+		expect(await conversations.retry("owner", a)).toBe(true);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(page) => page.comments.some((c) => c.text === "Recovered answer"),
+		);
+
+		expect(observed?.inputs).toBeDefined();
+		const inputs = observed?.inputs ?? [];
+		expect(inputs.map((input) => input.source.kind)).toEqual([
+			"background_call",
+			"subagent_result",
+			"question_answer",
+		]);
+		expect(inputs.map((input) => input.position)).toEqual([0, 1, 2]);
+		const ids = inputs.map((input) => input.messageId);
+		expect(new Set(ids).size).toBe(3);
+		expect([...ids].sort((left, right) => left - right)).toEqual(ids);
+		const scope = {
+			workspaceId,
+			issueId: issue.id,
+			conversationId: a,
+			agentId: "plain",
+		};
+		for (const input of inputs) expect(input.source.scope).toEqual(scope);
+		expect(inputs[0].source).toMatchObject({
+			kind: "background_call",
+			authority: "system",
+			backgroundCallId: call.id,
+			toolName: "crunch",
+			status: "completed",
+		});
+		expect(inputs[1].source).toMatchObject({
+			kind: "subagent_result",
+			authority: "system",
+			subagentConversationId: subagentId,
+			subagentNumber: 1,
+			outcome: "completed",
+		});
+		expect(inputs[2].source).toMatchObject({
+			kind: "question_answer",
+			authority: "human",
+			questionId: qA.id,
+			publicMessageId: answer.id,
+			publicReplyToId: qA.publicMessageId,
+			authorKind: "user",
+			authorId: "owner",
+		});
+		const roundId = inputs[0].roundId;
+		expect(inputs.every((input) => input.roundId === roundId)).toBe(true);
+		expect(new Set(inputs.map((input) => input.batchId)).size).toBe(1);
+		expect(inputs.every((input) => input.batchKind === "start")).toBe(true);
+		expect(observed?.inputBatches).toEqual([
+			{
+				id: inputs[0].batchId,
+				kind: "start",
+				messageIds: ids,
+			},
+		]);
+		expect(observed?.recovery).toMatchObject({
+			roundId,
+			question: {
+				id: qA.id,
+				question: "Which option?",
+				status: "answered",
+				publicMessageId: qA.publicMessageId,
+				answerCommentId: answer.id,
+			},
+		});
+		expect(observed?.recovery?.subagents).toEqual([
+			expect.objectContaining({
+				conversationId: subagentId,
+				number: 1,
+				outcome: "completed",
+				state: "finished",
+			}),
+		]);
+		expect(observed?.recovery?.backgroundCalls).toEqual([
+			expect.objectContaining({
+				id: call.id,
+				conversationId: a,
+				toolName: "crunch",
+				status: "completed",
+				state: "finished",
+			}),
+		]);
+		expect(observed?.recovery?.gaps).toEqual([]);
+
+		// the person's answer and both results are present once, in order; the source Question is in recovery, not replayed as history
+		const text = recoveredMessages.map((row) => JSON.stringify(row.message));
+		const where = (needle: string) =>
+			text.findIndex((value) => value.includes(needle));
+		expect(where("background result")).toBeGreaterThanOrEqual(0);
+		expect(where("subagent result")).toBeGreaterThan(
+			where("background result"),
+		);
+		expect(where("Human choice")).toBeGreaterThan(where("subagent result"));
+		for (const needle of [
+			"Human choice",
+			"background result",
+			"subagent result",
+		])
+			expect(text.filter((value) => value.includes(needle))).toHaveLength(1);
+		expect(
+			text.filter((value) => value.includes("Which option?")),
+		).toHaveLength(0);
+
+		// duplicate and mismatched answers are still refused; B's Question stays pending
+		await expect(
+			conversations.answerIssueQuestion("owner", workspaceId, issue.id, qA.id, {
+				text: "Human choice again",
+			}),
+		).rejects.toMatchObject({ code: "question_answered" });
+		await expect(
+			conversations.answerIssueQuestion("owner", workspaceId, issue.id, qB.id, {
+				text: "Wrong agent",
+				agentId: "plain",
+			}),
+		).rejects.toMatchObject({ code: "question_mismatch" });
+		const page = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			workspaceId,
+			issue.id,
+		);
+		expect(page.questions.find((q) => q.id === qB.id)?.status).toBe("pending");
+		expect(
+			page.executions.find((e) => e.agentId === "other")?.awaitingReply,
+		).toBe(true);
+		expect(page.comments.filter((c) => c.text === "Human choice")).toHaveLength(
+			1,
+		);
+		expect(b).toEqual(expect.any(String));
+	}, 25_000);
+
+	it("keeps known deliveries, unfinished work and unknown Tool results across Retry, without treating them as human authority", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Recover facts",
+		});
+		const fake = fakeMcpServer({ era: "modern", tools: [] });
+		mcpFetch = fake.fetch;
+		fake.tasks.set("task-running", {
+			status: "working",
+			pollIntervalMs: 60_000,
+		});
+		const servers = config as unknown as {
+			mcpServers: Record<string, unknown>;
+			allMcpServers: Record<string, unknown>;
+		};
+		const slow = {
+			name: "slow",
+			url: "https://slow.example.com/mcp",
+			headers: {},
+		};
+		servers.mcpServers.slow = slow;
+		servers.allMcpServers.slow = slow;
+		let releaseSub!: () => void;
+		const subGate = new Promise<void>((resolve) => {
+			releaseSub = resolve;
+		});
+		let subStarted!: () => void;
+		const subStartedP = new Promise<void>((resolve) => {
+			subStarted = resolve;
+		});
+		const tries: {
+			inputs: RunHandle["inputs"];
+			recovery: RunHandle["recovery"];
+		}[] = [];
+		let plainRuns = 0;
+		let ringsAt: Date | undefined;
+		let a = "";
+		try {
+			stopWorker = await conversations.serveRuns(async (run) => {
+				if (run.isSubagent) {
+					subStarted();
+					await subGate;
+					await run.save(fauxAssistantMessage("subagent checked"));
+					await run.finish();
+					return;
+				}
+				plainRuns++;
+				if (plainRuns === 1) {
+					await run.backgroundCalls?.start({
+						serverId: "slow",
+						toolCallId: "bg-running",
+						toolName: "crunch",
+						reference: {
+							endpointId: "https://slow.example.com/mcp",
+							generation: "v2",
+							taskId: "task-running",
+							originalOperation: "tools/call",
+						} as never,
+					});
+					await run.subagents?.start("call-running", [
+						{ brief: "long work", title: "Long" },
+					]);
+					ringsAt = await run.timer?.set(60, "follow up");
+					await run.save(fauxAssistantMessage("ready"));
+					await run.finish();
+					return;
+				}
+				if (plainRuns === 2) {
+					await run.save(
+						fauxAssistantMessage(
+							[
+								{
+									type: "toolCall",
+									id: "deliver-known",
+									name: "issue_deliver",
+									arguments: { text: "Known result" },
+								},
+							],
+							{ stopReason: "toolUse" },
+						),
+					);
+					await run.save(
+						fauxAssistantMessage(
+							[
+								{
+									type: "toolCall",
+									id: "write-unknown",
+									name: "mcp_write",
+									arguments: { record: "draft" },
+								},
+							],
+							{ stopReason: "toolUse" },
+						),
+					);
+					throw new Error("failed after side effects");
+				}
+				if (plainRuns === 3) throw new Error("failed again before replying");
+				tries.push({ inputs: run.inputs, recovery: run.recovery });
+				await run.save(fauxAssistantMessage("Recovered after delivery"));
+				await run.finish();
+			});
+			const handed = await conversations.handoff("user", "ada", workspaceId, {
+				submissionId: "recover-facts",
+				issueId: issue.id,
+				instruction: "Start the work",
+				agentIds: ["plain"],
+			});
+			a = handed.executions[0].conversationId;
+			await subStartedP;
+			await waitFor(
+				() =>
+					conversations.listIssueComments(
+						"user",
+						"viewer",
+						workspaceId,
+						issue.id,
+					),
+				(page) => page.comments.some((c) => c.text === "ready"),
+			);
+			if (!ringsAt) throw new Error("timer missing");
+			const [call] = await db
+				.select({ id: schema.backgroundCall.id })
+				.from(schema.backgroundCall)
+				.where(eq(schema.backgroundCall.conversationId, a));
+			if (!call) throw new Error("running background call missing");
+			const subagentId = await waitFor(
+				() => conversations.get("owner", a),
+				(view) => view?.subagents[0]?.id !== undefined,
+			).then((view) => view?.subagents[0]?.id as string);
+
+			const trigger = await conversations.sendIssueComment(
+				"user",
+				"owner",
+				workspaceId,
+				issue.id,
+				{
+					text: "Deliver it now",
+					mentions: [{ actorKind: "agent", actorId: "plain" }],
+				},
+			);
+			await waitFor(
+				() => conversations.get("owner", a),
+				(view) => view?.status === "failed" && plainRuns === 2,
+			);
+			await conversations.retry("owner", a);
+			await waitFor(
+				() => conversations.get("owner", a),
+				(view) => view?.status === "failed" && plainRuns === 3,
+			);
+			await conversations.retry("owner", a);
+			await waitFor(
+				() =>
+					conversations.listIssueComments(
+						"user",
+						"viewer",
+						workspaceId,
+						issue.id,
+					),
+				(page) =>
+					page.comments.some((c) => c.text === "Recovered after delivery"),
+			);
+			expect(tries).toHaveLength(1);
+			const { inputs, recovery } = tries[0];
+			expect(inputs).toHaveLength(1);
+			expect(inputs[0].source).toMatchObject({
+				kind: "human_comment",
+				authority: "human",
+				authorId: "owner",
+				publicMessageId: trigger.id,
+			});
+			expect(inputs.every((input) => input.source.authority === "human")).toBe(
+				true,
+			);
+			expect(recovery.roundId).toBe(inputs[0].roundId);
+			expect(recovery.subagents).toEqual([
+				expect.objectContaining({
+					conversationId: subagentId,
+					number: 1,
+					outcome: "running",
+					state: "unfinished",
+				}),
+			]);
+			expect(recovery.backgroundCalls).toEqual([
+				expect.objectContaining({
+					id: call.id,
+					conversationId: a,
+					mcpServerId: "slow",
+					toolName: "crunch",
+					status: "running",
+					state: "unfinished",
+				}),
+			]);
+			expect(recovery.timer).toEqual({
+				note: "follow up",
+				ringsAt,
+			});
+			const page = await conversations.listIssueComments(
+				"user",
+				"viewer",
+				workspaceId,
+				issue.id,
+			);
+			expect(page.deliverables).toHaveLength(1);
+			const delivery = page.deliverables[0];
+			expect(delivery).toMatchObject({
+				deliveryKey: "deliver-known",
+				text: "Known result",
+				reviewedAt: null,
+			});
+			expect(recovery.deliveries).toEqual([
+				expect.objectContaining({
+					id: delivery.id,
+					deliveryKey: "deliver-known",
+					publicMessageId: delivery.publicMessageId,
+				}),
+			]);
+			expect(
+				recovery.gaps.filter((gap) => gap.kind === "unknown_action"),
+			).toEqual([
+				expect.objectContaining({
+					kind: "unknown_action",
+					toolCallId: "write-unknown",
+					toolName: "mcp_write",
+				}),
+			]);
+			expect(
+				recovery.gaps.some(
+					(gap) =>
+						gap.kind === "unknown_action" && gap.toolCallId === "deliver-known",
+				),
+			).toBe(false);
+			expect(
+				page.comments.filter((comment) => comment.text === "Known result"),
+			).toHaveLength(1);
+		} finally {
+			releaseSub();
+			await stopWorker?.();
+			stopWorker = undefined;
+		}
+		await waitFor(
+			() => conversations.get("owner", a),
+			(view) => view?.subagents[0]?.outcome === "completed",
+		);
+	}, 30_000);
+
+	it("keeps recorded results of dropped ordinary and Subagent Tool calls across Retry", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Recorded write results",
+		});
+		const tries: {
+			recovery: RunHandle["recovery"];
+		}[] = [];
+		let runs = 0;
+		let subagentDone!: () => void;
+		const subagentDoneP = new Promise<void>((resolve) => {
+			subagentDone = resolve;
+		});
+		let a = "";
+		try {
+			stopWorker = await conversations.serveRuns(async (run) => {
+				if (run.isSubagent) {
+					await run.save(
+						fauxAssistantMessage(
+							[
+								{
+									type: "toolCall",
+									id: "sub-write",
+									name: "mcp_write",
+									arguments: { target: "outlook" },
+								},
+							],
+							{ stopReason: "toolUse" },
+						),
+					);
+					await run.save({
+						role: "toolResult",
+						toolCallId: "sub-write",
+						toolName: "mcp_write",
+						content: [{ type: "text", text: "subagent recorded write 7" }],
+						isError: false,
+						timestamp: Date.now(),
+					});
+					await run.save(fauxAssistantMessage("Subagent finished the write"));
+					await run.finish();
+					subagentDone();
+					return;
+				}
+				runs++;
+				if (runs === 1) {
+					await run.save(
+						fauxAssistantMessage(
+							[
+								{
+									type: "toolCall",
+									id: "root-write",
+									name: "mcp_write",
+									arguments: { target: "crm" },
+								},
+							],
+							{ stopReason: "toolUse" },
+						),
+					);
+					await run.save({
+						role: "toolResult",
+						toolCallId: "root-write",
+						toolName: "mcp_write",
+						content: [{ type: "text", text: "root recorded write 42" }],
+						isError: false,
+						timestamp: Date.now(),
+					});
+					await run.subagents?.start("call-sub", [
+						{ brief: "do an external write", title: "Write" },
+					]);
+					await subagentDoneP;
+					throw new Error("failed after recorded writes");
+				}
+				tries.push({ recovery: run.recovery });
+				await run.save(fauxAssistantMessage("Recovered with recorded results"));
+				await run.finish();
+			});
+			const started = await conversations.sendIssueComment(
+				"user",
+				"owner",
+				workspaceId,
+				issue.id,
+				{
+					submissionId: "recorded-retry",
+					text: "Do the writes",
+					mentions: [{ actorKind: "agent", actorId: "plain" }],
+				},
+			);
+			a = started.targets[0].conversationId;
+			await waitFor(
+				() => conversations.get("owner", a),
+				(view) => view?.status === "failed" && runs === 1,
+			);
+			await conversations.retry("owner", a);
+			await waitFor(
+				() =>
+					conversations.listIssueComments(
+						"user",
+						"viewer",
+						workspaceId,
+						issue.id,
+					),
+				(page) =>
+					page.comments.some(
+						(c) => c.text === "Recovered with recorded results",
+					),
+			);
+			expect(tries).toHaveLength(1);
+			const { recovery } = tries[0];
+			expect(recovery.recordedActions).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						toolCallId: "root-write",
+						toolName: "mcp_write",
+						messageId: expect.any(Number),
+						isError: false,
+						result: expect.stringContaining("root recorded write 42"),
+					}),
+					expect.objectContaining({
+						toolCallId: "sub-write",
+						toolName: "mcp_write",
+						messageId: expect.any(Number),
+						isError: false,
+						result: expect.stringContaining("subagent recorded write 7"),
+					}),
+				]),
+			);
+			expect(recovery.recordedActions).toHaveLength(2);
+			expect(
+				recovery.gaps.some(
+					(gap) =>
+						gap.kind === "unknown_action" &&
+						(gap.toolCallId === "root-write" || gap.toolCallId === "sub-write"),
+				),
+			).toBe(false);
+		} finally {
+			subagentDone();
+			await stopWorker?.();
+			stopWorker = undefined;
+		}
+		await waitFor(
+			() => conversations.get("owner", a),
+			(view) => view?.status === "idle",
+		);
+	}, 30_000);
 
 	async function askOne(
 		workspaceId: string,
@@ -647,6 +1391,176 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 				.items,
 		).toEqual([]);
 		expect(runs).toBe(1);
+	}, 20_000);
+
+	it("keeps a delivery's basis from the Issue bodyVersion actually read, not the latest body", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Evidence basis",
+		});
+		const initial = (await getIssue("user", "owner", workspaceId, issue.id))
+			.issue.bodyVersion;
+		let changed = initial;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			const deliver = (key: string) =>
+				run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: key,
+								name: "issue_deliver",
+								arguments: { text: `Report ${key}` },
+							},
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+			await deliver("call-unread");
+			await run.save({
+				role: "toolResult",
+				toolCallId: "call-read",
+				toolName: "issue_read",
+				content: [{ type: "text", text: "read" }],
+				details: { issueId: issue.id, bodyVersion: initial },
+				isError: false,
+				timestamp: Date.now(),
+			});
+			changed = (
+				await updateIssue("user", "owner", workspaceId, issue.id, {
+					body: "Changed requirement",
+					bodyVersion: initial,
+				})
+			).bodyVersion;
+			await deliver("call-after-read");
+			await run.finish();
+		});
+		await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "deliver-basis",
+			issueId: issue.id,
+			instruction: "Deliver both",
+			agentIds: ["plain"],
+		});
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(value) => value.deliverables.length === 2,
+		);
+		const byKey = new Map(
+			page.deliverables.map((delivery) => [delivery.deliveryKey, delivery]),
+		);
+		expect(byKey.get("call-unread")).toMatchObject({
+			basisBodyVersion: null,
+			reviewedBodyVersion: null,
+		});
+		expect(byKey.get("call-after-read")).toMatchObject({
+			basisBodyVersion: initial,
+			reviewedBodyVersion: null,
+		});
+		expect(changed).not.toBe(initial);
+		const opened = await conversations.readIssueDeliverable(
+			"user",
+			"viewer",
+			workspaceId,
+			issue.id,
+			byKey.get("call-after-read")?.id as string,
+		);
+		expect(opened).toMatchObject({
+			basisBodyVersion: initial,
+			reviewedBodyVersion: null,
+		});
+	}, 20_000);
+
+	it("records the bodyVersion a reviewer saw and keeps an unobserved review version unknown", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Review basis",
+		});
+		const initial = (await getIssue("user", "owner", workspaceId, issue.id))
+			.issue.bodyVersion;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			for (const key of ["review-known", "review-unknown"])
+				await run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: key,
+								name: "issue_deliver",
+								arguments: { text: `Report ${key}` },
+							},
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+			await run.finish();
+		});
+		await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "review-basis",
+			issueId: issue.id,
+			instruction: "Deliver both",
+			agentIds: ["plain"],
+		});
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(value) => value.deliverables.length === 2,
+		);
+		const byKey = new Map(
+			page.deliverables.map((delivery) => [delivery.deliveryKey, delivery]),
+		);
+		// the reviewer saw the body before this change; recording the latest version would be a backfill
+		await updateIssue("user", "owner", workspaceId, issue.id, {
+			body: "New requirement after the delivery",
+			bodyVersion: initial,
+		});
+		const known = await conversations.reviewIssueDeliverable(
+			"owner",
+			workspaceId,
+			issue.id,
+			byKey.get("review-known")?.id as string,
+			{ bodyVersion: initial },
+		);
+		expect(known).toMatchObject({
+			reviewedBodyVersion: initial,
+			reviewedById: "owner",
+			reviewedAt: expect.any(Date),
+		});
+		const unknown = await conversations.reviewIssueDeliverable(
+			"owner",
+			workspaceId,
+			issue.id,
+			byKey.get("review-unknown")?.id as string,
+		);
+		expect(unknown).toMatchObject({
+			reviewedBodyVersion: null,
+			reviewedById: "owner",
+		});
+		const after = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			workspaceId,
+			issue.id,
+		);
+		const afterByKey = new Map(
+			after.deliverables.map((delivery) => [delivery.deliveryKey, delivery]),
+		);
+		expect(afterByKey.get("review-known")).toMatchObject({
+			reviewedBodyVersion: initial,
+		});
+		expect(afterByKey.get("review-unknown")).toMatchObject({
+			reviewedBodyVersion: null,
+		});
 	}, 20_000);
 
 	it("takes over one execution, preserves the other's delivery, withdraws its Question, and resumes after a human instruction", async () => {

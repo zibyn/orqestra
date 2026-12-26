@@ -65,6 +65,36 @@ export function publicMessageText(message: Message): string {
 	return text.trim() ? `${text}\n${question}` : question;
 }
 
+/** One user-selected conclusion as a quoted Markdown block that keeps its author and original comment link. */
+export function formatCommentCitation({
+	text,
+	authorName,
+	commentId,
+	workspaceId,
+	issueId,
+}: {
+	text: string;
+	authorName: string;
+	commentId: number;
+	workspaceId: string;
+	issueId: string;
+}): string {
+	const quoted = text
+		.trim()
+		.split(/\r?\n/)
+		.map((line) => (line.trim() ? `> ${line}` : ">"))
+		.join("\n");
+	const author = authorName.replace(/\s+/g, " ").trim() || "Unknown author";
+	const link = `/workspaces/${workspaceId}/issues/${issueId}#issue-comment-${commentId}`;
+	return `${quoted}\n>\n> — ${author} · [comment #${commentId}](${link})`;
+}
+
+/** Appends one citation block to an Issue body, keeping the existing text and a blank line between them. */
+export function appendCitationToBody(body: string, citation: string): string {
+	const current = body.trimEnd();
+	return current ? `${current}\n\n${citation}` : citation;
+}
+
 /** Limits shared by `issue_deliver`, its saved publication, and Handoff links. */
 export const DELIVERY_LIMITS = {
 	text: 20_000,

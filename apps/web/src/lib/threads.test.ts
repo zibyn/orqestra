@@ -60,4 +60,46 @@ describe("parseMentions", () => {
 			{ actorKind: "agent", actorId: "extra" },
 		]);
 	});
+
+	it("ignores email addresses and renamed or unresolved names, and drops a deleted mention", () => {
+		expect(parseMentions("mail me at x@plain.com", members)).toEqual([]);
+		expect(parseMentions("mail @plain.com please", members)).toEqual([]);
+		expect(parseMentions("@Plainer is not Plain", members)).toEqual([]);
+		expect(parseMentions("@Ghost can never resolve", members)).toEqual([]);
+		const renamed = members.map((member) =>
+			member.actorId === "plain" && member.actorKind === "agent"
+				? { ...member, name: "Plain Renamed" }
+				: member,
+		);
+		expect(parseMentions("@Plain is the old name", renamed)).toEqual([]);
+		expect(parseMentions("@Plain Renamed now", renamed)).toEqual([
+			{ actorKind: "agent", actorId: "plain" },
+		]);
+		expect(parseMentions("I removed the mention from this", members)).toEqual(
+			[],
+		);
+		expect(parseMentions("I removed @ from this", members)).toEqual([]);
+	});
+
+	it("does not guess between Members sharing one display name and uses the chosen unique handle", () => {
+		const duplicate = [
+			...members,
+			{
+				actorKind: "agent" as const,
+				actorId: "same-b",
+				role: "editor" as const,
+				sponsorUserId: "ada",
+				name: "Plain",
+				email: null,
+				description: null,
+			},
+		];
+		expect(parseMentions("@Plain please look", duplicate)).toEqual([]);
+		expect(parseMentions("@Plain#plain please look", duplicate)).toEqual([
+			{ actorKind: "agent", actorId: "plain" },
+		]);
+		expect(parseMentions("@Plain#same-b please look", duplicate)).toEqual([
+			{ actorKind: "agent", actorId: "same-b" },
+		]);
+	});
 });

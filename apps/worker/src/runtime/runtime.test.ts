@@ -2788,6 +2788,7 @@ describe("runAgent in a Workspace", () => {
 		const issueOps: IssueCollaboration = {
 			listIssueComments: unused,
 			readIssueAttachment: unused,
+			readIssueDeliverable: unused,
 			listIssueAgentRecipients: unused,
 			sendIssueAgentMessage: unused,
 			deleteIssueWithWork: unused,

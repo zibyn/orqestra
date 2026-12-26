@@ -108,3 +108,133 @@ export function issueSavePlan(
 	if (!Object.keys(patch).length) return { kind: "noop" };
 	return { kind: "save", patch };
 }
+
+export type IssueEditorSaveState = "idle" | "saving" | "saved" | "failed";
+export type IssueEditorErrorTarget = "" | "title" | "body" | "properties";
+
+/** One Issue editor's unsaved working copy, saved baseline and conflict state for this page session. */
+export type IssueEditorSession = {
+	draft: IssueDraft;
+	saved: IssueDraft;
+	bodyVersion: number;
+	saveState: IssueEditorSaveState;
+	saveError: string;
+	saveErrorTarget: IssueEditorErrorTarget;
+	conflict: boolean;
+	latestDetail: IssueDetail | null;
+};
+
+export type IssueEditorOwner = {
+	userId: string;
+	workspaceId: string;
+	issueId: string;
+};
+
+const issueEditorSessions = new Map<
+	string,
+	{ owner: IssueEditorOwner; session: IssueEditorSession }
+>();
+const editorListeners = new Set<() => void>();
+let editorVersion = 0;
+
+function emitEditorChange() {
+	editorVersion += 1;
+	for (const listener of editorListeners) listener();
+}
+
+/** Subscribes to editor session changes, so a remounted Issue adopts a late save result. */
+export function subscribeIssueEditorSessions(listener: () => void): () => void {
+	editorListeners.add(listener);
+	return () => {
+		editorListeners.delete(listener);
+	};
+}
+
+/** The current editor store version, compared by a component against its own last write. */
+export function issueEditorSessionsVersion(): number {
+	return editorVersion;
+}
+
+const editorKey = (owner: IssueEditorOwner) =>
+	JSON.stringify([owner.userId, owner.workspaceId, owner.issueId]);
+
+/** The editor session an Issue opens with: its saved fields as the draft, nothing pending. */
+export function initialIssueEditorSession(
+	detail: IssueDetail,
+): IssueEditorSession {
+	const draft = editorDraft(detail);
+	return {
+		draft: { ...draft },
+		saved: { ...draft },
+		bodyVersion: detail.issue.bodyVersion,
+		saveState: "idle",
+		saveError: "",
+		saveErrorTarget: "",
+		conflict: false,
+		latestDetail: null,
+	};
+}
+
+/** The saved editor session for one Issue, or undefined when it has no local changes or conflict. */
+export function readIssueEditorSession(
+	owner: IssueEditorOwner,
+): IssueEditorSession | undefined {
+	const stored = issueEditorSessions.get(editorKey(owner));
+	if (!stored) return undefined;
+	const { session } = stored;
+	return {
+		...session,
+		draft: { ...session.draft },
+		saved: { ...session.saved },
+		latestDetail: session.latestDetail,
+	};
+}
+
+/** Persists one Issue's editor session; another User's or Issue's session is never touched. */
+export function saveIssueEditorSession(
+	owner: IssueEditorOwner,
+	session: IssueEditorSession,
+): void {
+	issueEditorSessions.set(editorKey(owner), {
+		owner,
+		session: {
+			...session,
+			draft: { ...session.draft },
+			saved: { ...session.saved },
+		},
+	});
+	emitEditorChange();
+}
+
+/** Drops one deleted or no-longer-readable Issue's editor session. */
+export function clearIssueEditorSession(owner: IssueEditorOwner): void {
+	if (issueEditorSessions.delete(editorKey(owner))) emitEditorChange();
+}
+
+/** Drops a User's editor sessions in one Workspace after losing access to it. */
+export function clearIssueEditorWorkspace(
+	userId: string,
+	workspaceId: string,
+): void {
+	let changed = false;
+	for (const [key, entry] of issueEditorSessions)
+		if (
+			entry.owner.userId === userId &&
+			entry.owner.workspaceId === workspaceId
+		) {
+			issueEditorSessions.delete(key);
+			changed = true;
+		}
+	if (changed) emitEditorChange();
+}
+
+/** Drops every cached editor session belonging to another User after the signed-in User changes. */
+export function dropOtherUserEditorSessions(userId: string): void {
+	let changed = false;
+	for (const [key, entry] of issueEditorSessions)
+		if (entry.owner.userId !== userId) {
+			issueEditorSessions.delete(key);
+			changed = true;
+		}
+	if (changed) emitEditorChange();
+}

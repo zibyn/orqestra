@@ -603,6 +603,48 @@
       "when": 1797923561069,
       "tag": "0085_issue_shares",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1798261704598,
+      "tag": "0086_outstanding_the_fury",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1798262456894,
+      "tag": "0087_issue_execution_inputs",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798264449445,
+      "tag": "0088_issue_deliverable_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1798265469216,
+      "tag": "0089_young_gressill",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1798270566518,
+      "tag": "0090_chunky_prowler",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1798270718454,
+      "tag": "0091_sour_juggernaut",
+      "breakpoints": true
     }
   ]
 }

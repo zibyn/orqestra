@@ -67,9 +67,9 @@ export function issueStatusChangeText(payload: unknown): string | null {
 	});
 }
 
-/** The Issue page element id of a Question, delivery or execution, shared by links and the feed. */
+/** The Issue page element id of a Question, delivery, execution or comment, shared by links and the feed. */
 export const issueHash = (
-	kind: "question" | "execution" | "delivery",
+	kind: "question" | "execution" | "delivery" | "comment",
 	id: string | number,
 ) => `issue-${kind}-${id}`;
 
@@ -84,6 +84,58 @@ export function issueHashTarget(hash: string): {
 		questionFallback:
 			hash === "issue-question" || hash.startsWith("issue-question-"),
 	};
+}
+
+/** What an Issue page hash asks the page to do once its rendered elements and Deliverables are known. */
+export type IssueHashAction =
+	| { kind: "focus"; id: string }
+	| { kind: "question" }
+	| { kind: "load-comment"; commentId: number; anchorId: string }
+	| { kind: "none" };
+
+/**
+ * Resolves an Issue page hash against the rendered elements and the Issue's Deliverables: focus an element
+ * already on the page, follow a Deliverable's comment link to its delivery anchor, load a comment beyond the
+ * first page by id, or enter the question area.
+ */
+export function resolveIssueHash({
+	hash,
+	hasElement,
+	deliverables,
+}: {
+	hash: string;
+	hasElement: (id: string) => boolean;
+	deliverables: readonly { publicMessageId: number | null }[];
+}): IssueHashAction {
+	const target = issueHashTarget(hash);
+	if (!target) return { kind: "none" };
+	if (hasElement(target.id)) return { kind: "focus", id: target.id };
+	const commentId = /^issue-comment-([1-9]\d*)$/.exec(hash)?.at(1);
+	if (commentId !== undefined) {
+		const numericId = Number(commentId);
+		if (Number.isSafeInteger(numericId)) {
+			const deliveryAnchor = issueCommentAnchor(numericId, true);
+			if (
+				deliverables.some((item) => item.publicMessageId === numericId) &&
+				hasElement(deliveryAnchor)
+			)
+				return { kind: "focus", id: deliveryAnchor };
+			return {
+				kind: "load-comment",
+				commentId: numericId,
+				anchorId: issueCommentAnchor(numericId, false),
+			};
+		}
+	}
+	return target.questionFallback ? { kind: "question" } : { kind: "none" };
+}
+
+/** The rendered anchor of a comment: its delivery anchor when it is an explicit Deliverable. */
+export function issueCommentAnchor(
+	commentId: number,
+	isDeliverable: boolean,
+): string {
+	return issueHash(isDeliverable ? "delivery" : "comment", commentId);
 }
 
 /** Whether the Issue allows starting or handing off work: a Writer on an open Issue only. */

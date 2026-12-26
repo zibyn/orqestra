@@ -307,12 +307,34 @@ async function insertNotification(
 	wake: boolean,
 ) {
 	const last = await lastModel(tx, row.conversationId);
+	const [target] = await tx
+		.select({
+			workspaceId: conversation.workspaceId,
+			issueId: conversation.issueId,
+			agentId: conversation.agentId,
+		})
+		.from(conversation)
+		.where(eq(conversation.id, row.conversationId));
 	await tx.insert(inbox).values({
 		conversationId: row.conversationId,
 		message: notificationMessage(notification),
 		model: last?.model ?? "",
 		thinkingLevel: last?.thinkingLevel ?? "off",
 		backgroundCallId: notification.id,
+		inputSource: {
+			kind: "background_call",
+			authority: "system",
+			scope: {
+				workspaceId: target?.workspaceId ?? null,
+				issueId: target?.issueId ?? null,
+				conversationId: row.conversationId,
+				agentId: target?.agentId ?? null,
+			},
+			backgroundCallId: notification.id,
+			mcpServerId: row.mcpServerId,
+			toolName: row.toolName,
+			status: notification.status,
+		},
 		trace: linkTo(row.trace),
 		wake,
 	});

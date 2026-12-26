@@ -47,6 +47,7 @@ const issueQuery = z.object({
 	status: issueStatus.optional(),
 	participantKind: actor.optional(),
 	participantId: z.string().min(1).optional(),
+	related: z.enum(["me"]).optional(),
 	q: z.string().optional(),
 	cursor: z.string().optional(),
 	limit,
@@ -70,10 +71,6 @@ const issuePatch = handoffIssueInput
 const linkInput = handoffLinkInput;
 
 const shareBody = shareInputSchema;
-const invitationBody = z.object({
-	submissionId: z.string().trim().min(1).max(200),
-	agentId: z.string().trim().min(1).max(200),
-});
 
 /**
  * The Issue detail after Conversations settles lapsed execution authority explicitly: each invalid root's Run,
@@ -183,6 +180,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{
 				params: issueParams,
 				query: z.object({
+					commentId: z.coerce.number().int().positive().optional(),
 					cursor: z.string().optional(),
 					limit: z.coerce.number().int().positive().max(100).optional(),
 				}),
@@ -205,6 +203,27 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 					replyToId: z.number().int().positive().optional(),
 					mentions: z.array(participant).max(100).optional(),
 					attachments: z.array(z.string()).max(20).optional(),
+					submissionId: z.string().trim().min(1).max(200).optional(),
+				}),
+			},
+		)
+		.post(
+			"/workspaces/:id/issues/:issueId/citations",
+			async ({ user, params, body }) => {
+				await conversations.citeIssueComment(
+					user.id,
+					params.id,
+					params.issueId,
+					body,
+				);
+				return issueDetail(conversations, user.id, params.id, params.issueId);
+			},
+			{
+				params: issueParams,
+				body: z.object({
+					commentId: z.number().int().positive(),
+					text: z.string().trim().min(1).max(20_000),
+					bodyVersion: z.number().int().min(0),
 				}),
 			},
 		)
@@ -230,14 +249,20 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		)
 		.post(
 			"/workspaces/:id/issues/:issueId/deliverables/:deliverableId/review",
-			({ user, params }) =>
+			({ user, params, body }) =>
 				conversations.reviewIssueDeliverable(
 					user.id,
 					params.id,
 					params.issueId,
 					params.deliverableId,
+					{ bodyVersion: body?.bodyVersion },
 				),
-			{ params: issueParams.extend({ deliverableId: z.uuid() }) },
+			{
+				params: issueParams.extend({ deliverableId: z.uuid() }),
+				body: z
+					.object({ bodyVersion: z.number().int().min(0).optional() })
+					.optional(),
+			},
 		)
 		.post(
 			"/workspaces/:id/issues/:issueId/stop",
@@ -261,17 +286,6 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				),
 			}),
 			{ params: issueParams.extend({ conversationId: z.uuid() }) },
-		)
-		.post(
-			"/workspaces/:id/issues/:issueId/invitations",
-			({ user, params, body }) =>
-				conversations.inviteIssueAgent(
-					user.id,
-					params.id,
-					params.issueId,
-					body,
-				),
-			{ params: issueParams, body: invitationBody },
 		)
 		.post(
 			"/workspaces/:id/shares",

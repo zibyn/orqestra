@@ -10,9 +10,10 @@ import {
 	ChevronDownIcon,
 	ChevronUpIcon,
 	LinkIcon,
+	PanelRightIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	AgentQuestionCard,
 	DeliverableList,
@@ -32,30 +33,58 @@ import {
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog";
 import { Button } from "#/components/ui/button";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "#/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import {
+	Sheet,
+	SheetContent,
+	SheetHeader,
+	SheetTitle,
+} from "#/components/ui/sheet";
+import { Spinner } from "#/components/ui/spinner";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
 	type CommentPage,
+	clearIssueSessions,
 	commentActivity,
+	commentAuthor,
+	commentCitation,
 	questionAnswer,
+	readReadingPosition,
+	saveReadingPosition,
 } from "#/lib/comments";
 import { firstErrorCode } from "#/lib/form-errors";
 import {
+	clearIssueEditorSession,
 	editorDraft,
 	type IssueDraft,
+	type IssueEditorSession,
 	type IssuePatch,
+	initialIssueEditorSession,
+	issueEditorSessionsVersion,
 	issueSavePlan,
+	readIssueEditorSession,
 	reconcilePatchBaseline,
+	saveIssueEditorSession,
+	subscribeIssueEditorSessions,
 } from "#/lib/issue-editor";
 import {
 	canTriggerIssueWork,
 	type IssueDetail,
+	issueCommentAnchor,
 	issueErrorText,
 	issueHash,
-	issueHashTarget,
+	resolveIssueHash,
 	shouldStopOnTakeOver,
 	type WorkspaceMember,
 } from "#/lib/issues";
@@ -92,6 +121,7 @@ export function IssueDetailView({
 	issueOrder,
 	currentUserId,
 	canWrite,
+	embedded = false,
 }: {
 	workspace: WorkspaceSummary;
 	detail: IssueDetail;
@@ -101,6 +131,8 @@ export function IssueDetailView({
 	issueOrder: string[];
 	currentUserId: string;
 	canWrite: boolean;
+	/** Rendered inside the Workspace communication panel instead of as a full-page overlay. */
+	embedded?: boolean;
 }) {
 	const router = useRouter();
 	const navigate = useNavigate();
@@ -108,33 +140,133 @@ export function IssueDetailView({
 	const issue = detail.issue;
 	const canTrigger = canTriggerIssueWork(issue, canWrite);
 	const overlayRef = useRef<HTMLElement | null>(null);
+	const scrollRef = useRef<HTMLDivElement | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const [error, setError] = useState("");
 	const [copied, setCopied] = useState(false);
-
-	const [draft, setDraftState] = useState<IssueDraft>(() =>
-		editorDraft(detail),
+	const [stateOpen, setStateOpen] = useState(true);
+	const [narrowStateOpen, setNarrowStateOpen] = useState(false);
+	const owner = useMemo(
+		() => ({
+			userId: currentUserId,
+			workspaceId: workspace.id,
+			issueId: issue.id,
+		}),
+		[currentUserId, workspace.id, issue.id],
 	);
-	const [saveState, setSaveState] = useState<SaveState>("idle");
-	const [saveError, setSaveError] = useState("");
-	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>("");
-	const [bodyConflict, setBodyConflict] = useState(false);
-	const [latestDetail, setLatestDetail] = useState<IssueDetail | null>(null);
+	const initialEditorRef = useRef<IssueEditorSession | null>(null);
+	if (!initialEditorRef.current)
+		initialEditorRef.current =
+			readIssueEditorSession(owner) ?? initialIssueEditorSession(detail);
+	const initialEditor = initialEditorRef.current;
+	const [draft, setDraftState] = useState<IssueDraft>(
+		() => initialEditor.draft,
+	);
+	const [saveState, setSaveState] = useState<SaveState>(
+		() => initialEditor.saveState,
+	);
+	const [saveError, setSaveError] = useState(initialEditor.saveError);
+	const [saveErrorTarget, setSaveErrorTarget] = useState<ErrorTarget>(
+		initialEditor.saveErrorTarget,
+	);
+	const [bodyConflict, setBodyConflict] = useState(initialEditor.conflict);
+	const [latestDetail, setLatestDetail] = useState<IssueDetail | null>(
+		initialEditor.latestDetail,
+	);
 	const [latestLoading, setLatestLoading] = useState(false);
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
+	const [citeComment, setCiteComment] = useState<Comment | null>(null);
+	const [citeText, setCiteText] = useState("");
+	const [citeSaving, setCiteSaving] = useState(false);
+	const [citeError, setCiteError] = useState("");
+	// comments fetched by exact id for deep links beyond the loaded newest page
+	const [anchorComments, setAnchorComments] = useState<Comment[]>([]);
 	const [takeOverError, setTakeOverError] = useState("");
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
-	const draftRef = useRef(draft);
-	const savedRef = useRef(draft);
-	const bodyVersionRef = useRef(detail.issue.bodyVersion);
-	const conflictRef = useRef(false);
-	const savingRef = useRef(false);
+	const draftRef = useRef(initialEditor.draft);
+	const savedRef = useRef(initialEditor.saved);
+	const bodyVersionRef = useRef(initialEditor.bodyVersion);
+	const conflictRef = useRef(initialEditor.conflict);
+	const savingRef = useRef(initialEditor.saveState === "saving");
 	const queuedRef = useRef(false);
 	const timerRef = useRef<number | undefined>(undefined);
 	const saveRef = useRef<() => Promise<void>>(async () => {});
+	const mountedRef = useRef(true);
+	const writingEditorRef = useRef(false);
+	const writtenEditorVersionRef = useRef(issueEditorSessionsVersion());
+	const writeEditorSession = useCallback(
+		(session: IssueEditorSession) => {
+			writingEditorRef.current = true;
+			saveIssueEditorSession(owner, session);
+			writtenEditorVersionRef.current = issueEditorSessionsVersion();
+			writingEditorRef.current = false;
+		},
+		[owner],
+	);
+	const applyStoredEditor = useCallback((session: IssueEditorSession) => {
+		draftRef.current = session.draft;
+		savedRef.current = session.saved;
+		bodyVersionRef.current = session.bodyVersion;
+		conflictRef.current = session.conflict;
+		savingRef.current = session.saveState === "saving";
+		setDraftState(session.draft);
+		setSaveState(session.saveState);
+		setSaveError(session.saveError);
+		setSaveErrorTarget(session.saveErrorTarget);
+		setBodyConflict(session.conflict);
+		setLatestDetail(session.latestDetail);
+	}, []);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+	useEffect(() => {
+		writeEditorSession({
+			draft,
+			saved: savedRef.current,
+			bodyVersion: bodyVersionRef.current,
+			saveState,
+			saveError,
+			saveErrorTarget,
+			conflict: bodyConflict,
+			latestDetail,
+		});
+	}, [
+		draft,
+		saveState,
+		saveError,
+		saveErrorTarget,
+		bodyConflict,
+		latestDetail,
+		writeEditorSession,
+	]);
+	useEffect(() => {
+		return subscribeIssueEditorSessions(() => {
+			if (writingEditorRef.current) return;
+			const version = issueEditorSessionsVersion();
+			if (version === writtenEditorVersionRef.current) return;
+			const stored = readIssueEditorSession(owner);
+			if (!stored) return;
+			writtenEditorVersionRef.current = version;
+			if (savingRef.current && stored.saveState === "saving") return;
+			applyStoredEditor(stored);
+		});
+	}, [owner, applyStoredEditor]);
+	useEffect(() => {
+		const element = scrollRef.current;
+		if (!element || hash) return;
+		const top = readReadingPosition(owner);
+		if (top <= 0) return;
+		const frame = requestAnimationFrame(() => {
+			if (scrollRef.current) scrollRef.current.scrollTop = top;
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [owner, hash]);
 
 	// Each recorded pending Question appears in the question area; legacy Questions still answer through their Agent
 	const recordedQuestions = comments.questions;
@@ -162,20 +294,6 @@ export function IssueDetailView({
 		setDraftState(next);
 	}, []);
 
-	// a failed PATCH puts the properties it optimistically changed back to the saved values, unless
-	// the user changed that property again while the request was in flight (then the newer value stays
-	// queued and is sent next)
-	const revertProperties = useCallback(
-		(patch: IssuePatch, baseline: IssueDraft) => {
-			const current = draftRef.current;
-			const revert: Partial<IssueDraft> = {};
-			if (patch.status !== undefined && current.status === patch.status)
-				revert.status = baseline.status;
-			if (Object.keys(revert).length) updateDraft({ ...current, ...revert });
-		},
-		[updateDraft],
-	);
-
 	const save = useCallback(async () => {
 		if (!canWrite || conflictRef.current) return;
 		if (savingRef.current) {
@@ -193,16 +311,41 @@ export function IssueDetailView({
 		);
 		if (plan.kind === "noop") return;
 		if (plan.kind === "invalid") {
-			setSaveState("failed");
-			setSaveError(m.issue_title_required());
-			setSaveErrorTarget("title");
+			const message = m.issue_title_required();
+			writeEditorSession({
+				draft: draftRef.current,
+				saved: savedRef.current,
+				bodyVersion: bodyVersionRef.current,
+				saveState: "failed",
+				saveError: message,
+				saveErrorTarget: "title",
+				conflict: false,
+				latestDetail,
+			});
+			if (mountedRef.current) {
+				setSaveState("failed");
+				setSaveError(message);
+				setSaveErrorTarget("title");
+			}
 			return;
 		}
 		const snapshot = draftRef.current;
 		savingRef.current = true;
-		setSaveState("saving");
-		setSaveError("");
-		setSaveErrorTarget("");
+		writeEditorSession({
+			draft: draftRef.current,
+			saved: savedRef.current,
+			bodyVersion: bodyVersionRef.current,
+			saveState: "saving",
+			saveError: "",
+			saveErrorTarget: "",
+			conflict: false,
+			latestDetail,
+		});
+		if (mountedRef.current) {
+			setSaveState("saving");
+			setSaveError("");
+			setSaveErrorTarget("");
+		}
 		try {
 			const result = await ok(
 				api()
@@ -210,38 +353,89 @@ export function IssueDetailView({
 					.issues({ issueId: issue.id })
 					.patch(plan.patch),
 			);
+			const latest = readIssueEditorSession(owner);
+			const previous = latest
+				? { saved: latest.saved, bodyVersion: latest.bodyVersion }
+				: { saved: savedRef.current, bodyVersion: bodyVersionRef.current };
+			const current = latest ? latest.draft : draftRef.current;
 			const next = reconcilePatchBaseline({
-				previous: {
-					saved: savedRef.current,
-					bodyVersion: bodyVersionRef.current,
-				},
+				previous,
 				snapshot,
-				current: draftRef.current,
+				current,
 				returned: {
 					body: result.issue.body,
 					bodyVersion: result.issue.bodyVersion,
 				},
 			});
-			savedRef.current = next.baseline.saved;
-			bodyVersionRef.current = next.baseline.bodyVersion;
-			if (next.draft !== draftRef.current) updateDraft(next.draft);
+			const session: IssueEditorSession = {
+				draft: next.draft,
+				saved: next.baseline.saved,
+				bodyVersion: next.baseline.bodyVersion,
+				saveState: "saved",
+				saveError: "",
+				saveErrorTarget: "",
+				conflict: false,
+				latestDetail: null,
+			};
+			savedRef.current = session.saved;
+			bodyVersionRef.current = session.bodyVersion;
 			conflictRef.current = false;
-			setBodyConflict(false);
-			setLatestDetail(null);
-			setSaveState("saved");
+			writeEditorSession(session);
+			if (mountedRef.current) {
+				draftRef.current = session.draft;
+				setDraftState(session.draft);
+				setBodyConflict(false);
+				setLatestDetail(null);
+				setSaveState("saved");
+				setSaveError("");
+				setSaveErrorTarget("");
+			}
 			await router.invalidate();
 		} catch (e) {
 			const conflict = firstErrorCode(e) === "body_conflict";
-			setSaveState("failed");
-			setSaveError(issueErrorText(e));
-			setSaveErrorTarget(conflict ? "body" : errorTarget(plan.patch));
+			const message = issueErrorText(e);
+			const latest = readIssueEditorSession(owner);
+			const current = latest ? latest.draft : draftRef.current;
+			const base = latest ? latest.saved : savedRef.current;
+			const baseVersion = latest ? latest.bodyVersion : bodyVersionRef.current;
+			const revert: Partial<IssueDraft> = {};
+			if (
+				plan.patch.status !== undefined &&
+				current.status === plan.patch.status
+			)
+				revert.status = base.status;
+			const reverted = Object.keys(revert).length
+				? { ...current, ...revert }
+				: current;
+			const target = conflict ? "body" : errorTarget(plan.patch);
+			const session: IssueEditorSession = {
+				draft: reverted,
+				saved: base,
+				bodyVersion: baseVersion,
+				saveState: "failed",
+				saveError: message,
+				saveErrorTarget: target,
+				conflict,
+				latestDetail: null,
+			};
 			if (conflict) {
 				conflictRef.current = true;
-				setBodyConflict(true);
-				setLatestDetail(null);
 				queuedRef.current = false;
 			}
-			revertProperties(plan.patch, savedRef.current);
+			writeEditorSession(session);
+			if (mountedRef.current) {
+				draftRef.current = reverted;
+				savedRef.current = base;
+				bodyVersionRef.current = baseVersion;
+				setDraftState(reverted);
+				setSaveState("failed");
+				setSaveError(message);
+				setSaveErrorTarget(target);
+				if (conflict) {
+					setBodyConflict(true);
+					setLatestDetail(null);
+				}
+			}
 		} finally {
 			savingRef.current = false;
 			if (queuedRef.current) {
@@ -249,7 +443,15 @@ export function IssueDetailView({
 				void saveRef.current();
 			}
 		}
-	}, [canWrite, issue.id, workspace.id, revertProperties, router, updateDraft]);
+	}, [
+		canWrite,
+		issue.id,
+		workspace.id,
+		owner,
+		writeEditorSession,
+		router,
+		latestDetail,
+	]);
 
 	useEffect(() => {
 		saveRef.current = save;
@@ -292,11 +494,21 @@ export function IssueDetailView({
 		savedRef.current = next;
 		draftRef.current = next;
 		bodyVersionRef.current = detail.issue.bodyVersion;
-		setDraftState(next);
 		conflictRef.current = false;
+		writeEditorSession({
+			draft: next,
+			saved: next,
+			bodyVersion: detail.issue.bodyVersion,
+			saveState: "idle",
+			saveError: "",
+			saveErrorTarget: "",
+			conflict: false,
+			latestDetail: null,
+		});
+		setDraftState(next);
 		setBodyConflict(false);
 		setLatestDetail(null);
-	}, [detail]);
+	}, [detail, writeEditorSession]);
 
 	async function loadLatestBody() {
 		if (latestLoading) return;
@@ -322,8 +534,18 @@ export function IssueDetailView({
 		savedRef.current = next;
 		draftRef.current = next;
 		bodyVersionRef.current = latestDetail.issue.bodyVersion;
-		setDraftState(next);
 		conflictRef.current = false;
+		writeEditorSession({
+			draft: next,
+			saved: next,
+			bodyVersion: latestDetail.issue.bodyVersion,
+			saveState: "idle",
+			saveError: "",
+			saveErrorTarget: "",
+			conflict: false,
+			latestDetail: null,
+		});
+		setDraftState(next);
 		setBodyConflict(false);
 		setLatestDetail(null);
 		setSaveState("idle");
@@ -374,23 +596,92 @@ export function IssueDetailView({
 	}, []);
 
 	// a Workbench, Inbox or old deep link opens at its exact Question, delivery or execution;
-	// #issue-question and a withdrawn/answered Question still enter the question area
+	// a comment beyond the newest page is fetched by id, a Deliverable's comment link lands on its delivery,
+	// and #issue-question / a withdrawn or answered Question still enters the question area
+	const lastHashRef = useRef("");
+	const focusedHashRef = useRef<string | null>(null);
+	const loadingCommentIdsRef = useRef(new Set<number>());
+	const failedCommentIdsRef = useRef(new Set<number>());
 	useEffect(() => {
-		const target = issueHashTarget(hash);
-		if (!target) return;
-		const element = document.getElementById(target.id);
-		if (element) {
-			element.scrollIntoView({ block: "start" });
-			element.focus({ preventScroll: true });
+		if (lastHashRef.current !== hash) {
+			lastHashRef.current = hash;
+			focusedHashRef.current = null;
+			failedCommentIdsRef.current.clear();
+		}
+		const action = resolveIssueHash({
+			hash,
+			hasElement: (id) => document.getElementById(id) !== null,
+			deliverables: comments.deliverables,
+		});
+		if (action.kind === "none") return;
+		if (focusedHashRef.current === hash && action.kind !== "load-comment")
+			return;
+		if (action.kind === "question") {
+			focusedHashRef.current = hash;
+			const section = document.getElementById("issue-discussion");
+			section?.scrollIntoView({ block: "start" });
+			section
+				?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
+				?.focus({ preventScroll: true });
 			return;
 		}
-		if (!target.questionFallback) return;
-		const section = document.getElementById("issue-discussion");
-		section?.scrollIntoView({ block: "start" });
-		section
-			?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
-			?.focus({ preventScroll: true });
-	}, [hash]);
+		if (action.kind === "focus") {
+			focusedHashRef.current = hash;
+			const element = document.getElementById(action.id);
+			element?.scrollIntoView({ block: "start" });
+			element?.focus({ preventScroll: true });
+			return;
+		}
+		if (
+			anchorComments.some((comment) => comment.id === action.commentId) ||
+			loadingCommentIdsRef.current.has(action.commentId) ||
+			failedCommentIdsRef.current.has(action.commentId)
+		)
+			return;
+		loadingCommentIdsRef.current.add(action.commentId);
+		void (async () => {
+			try {
+				const page = await ok(
+					api()
+						.api.workspaces({ id: workspace.id })
+						.issues({ issueId: issue.id })
+						.comments.get({ query: { commentId: action.commentId } }),
+				);
+				if (!mountedRef.current) return;
+				const fetched = page.comments[0];
+				if (!fetched) {
+					failedCommentIdsRef.current.add(action.commentId);
+					return;
+				}
+				if (fetched.deliverable) {
+					// the reader may have followed another hash while this read was in flight
+					if (lastHashRef.current !== hash) return;
+					// a Deliverable's public comment renders in the delivery list, not the comment feed
+					const element = document.getElementById(
+						issueCommentAnchor(fetched.id, true),
+					);
+					if (!element) {
+						failedCommentIdsRef.current.add(action.commentId);
+						return;
+					}
+					focusedHashRef.current = hash;
+					element.scrollIntoView({ block: "start" });
+					element.focus({ preventScroll: true });
+					return;
+				}
+				setAnchorComments((current) =>
+					current.some((comment) => comment.id === fetched.id)
+						? current
+						: [...current, fetched],
+				);
+			} catch {
+				if (mountedRef.current)
+					failedCommentIdsRef.current.add(action.commentId);
+			} finally {
+				loadingCommentIdsRef.current.delete(action.commentId);
+			}
+		})();
+	}, [hash, comments.deliverables, workspace.id, issue.id, anchorComments]);
 
 	// Esc closes the overlay; j/k and the arrows walk the current filtered order while focus is not in a field
 	useEffect(() => {
@@ -458,6 +749,8 @@ export function IssueDetailView({
 					.issues({ issueId: issue.id })
 					.delete(),
 			);
+			clearIssueSessions(owner);
+			clearIssueEditorSession(owner);
 			await router.invalidate();
 			await navigate({
 				to: "/workspaces/$workspaceId",
@@ -512,6 +805,104 @@ export function IssueDetailView({
 			setAnswerError(issueErrorText(e));
 		} finally {
 			setAnswering(null);
+		}
+	}
+
+	/** Opens the short write-back path for one comment's selected conclusion. */
+	function openCitation(comment: Comment) {
+		if (!canWrite) return;
+		setCiteText(comment.text.trim());
+		setCiteError("");
+		setCiteComment(comment);
+	}
+
+	/**
+	 * Writes the edited conclusion into the saved Issue body with its author and comment link, using the read
+	 * bodyVersion baseline. The comment answer, if any, already happened separately; this never re-answers or wakes.
+	 */
+	async function saveCitation() {
+		if (!citeComment || !canWrite || citeSaving) return;
+		const text = citeText.trim();
+		if (!text) {
+			setCiteError(m.issue_cite_required());
+			return;
+		}
+		setCiteSaving(true);
+		setCiteError("");
+		try {
+			// settle any pending body draft save so the citation appends to the same saved baseline
+			const clear = () =>
+				issueSavePlan(
+					savedRef.current,
+					draftRef.current,
+					bodyVersionRef.current,
+				).kind === "noop";
+			if (!clear()) await saveRef.current();
+			for (let i = 0; i < 80 && (savingRef.current || queuedRef.current); i++)
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			if (conflictRef.current || !clear()) {
+				setCiteError(m.issue_cite_unsaved());
+				return;
+			}
+			const result = await ok(
+				api()
+					.api.workspaces({ id: workspace.id })
+					.issues({ issueId: issue.id })
+					.citations.post({
+						commentId: citeComment.id,
+						text,
+						bodyVersion: bodyVersionRef.current,
+					}),
+			);
+			const next = editorDraft(result);
+			savedRef.current = next;
+			draftRef.current = next;
+			bodyVersionRef.current = result.issue.bodyVersion;
+			conflictRef.current = false;
+			writeEditorSession({
+				draft: next,
+				saved: next,
+				bodyVersion: result.issue.bodyVersion,
+				saveState: "saved",
+				saveError: "",
+				saveErrorTarget: "",
+				conflict: false,
+				latestDetail: null,
+			});
+			updateDraft(next);
+			setBodyConflict(false);
+			setLatestDetail(null);
+			setSaveState("saved");
+			setSaveError("");
+			setSaveErrorTarget("");
+			setCiteComment(null);
+			setCiteText("");
+			setCiteError("");
+			await router.invalidate();
+		} catch (e) {
+			const conflict = firstErrorCode(e) === "body_conflict";
+			const message = issueErrorText(e);
+			if (conflict) {
+				conflictRef.current = true;
+				writeEditorSession({
+					draft: draftRef.current,
+					saved: savedRef.current,
+					bodyVersion: bodyVersionRef.current,
+					saveState: "failed",
+					saveError: message,
+					saveErrorTarget: "body",
+					conflict: true,
+					latestDetail: null,
+				});
+				setBodyConflict(true);
+				setLatestDetail(null);
+				setSaveState("failed");
+				setSaveError(message);
+				setSaveErrorTarget("body");
+			}
+			setCiteError(message);
+		} finally {
+			setCiteSaving(false);
 		}
 	}
 
@@ -586,8 +977,26 @@ export function IssueDetailView({
 		}
 	}
 
+	const agentMembers = members.filter((member) => member.actorKind === "agent");
+	const ownerMember =
+		members.find(
+			(member) => member.actorKind === "user" && member.role === "owner",
+		) ?? null;
+	const ownerName = ownerMember
+		? memberName(members, "user", ownerMember.actorId)
+		: m.workspace_panel_owner_unknown();
+
 	return (
-		<div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-6 overflow-y-auto px-4 py-4 md:px-6 md:py-5">
+		<div
+			ref={scrollRef}
+			onScroll={(event) =>
+				saveReadingPosition(owner, event.currentTarget.scrollTop)
+			}
+			className={cn(
+				"mx-auto flex min-h-0 w-full flex-1 flex-col gap-6 overflow-y-auto px-4 py-4 md:px-6 md:py-5",
+				embedded ? "max-w-none" : "max-w-6xl",
+			)}
+		>
 			<article
 				ref={overlayRef}
 				role="document"
@@ -669,6 +1078,24 @@ export function IssueDetailView({
 								)}
 								{copied ? m.issue_copy_link_done() : m.issue_copy_link()}
 							</Button>
+							<Button
+								variant="outline"
+								size="sm"
+								className="lg:hidden"
+								onClick={() => setNarrowStateOpen(true)}
+							>
+								{m.workspace_panel_narrow_state()}
+							</Button>
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-pressed={stateOpen}
+								className="hidden lg:inline-flex"
+								onClick={() => setStateOpen((open) => !open)}
+							>
+								<PanelRightIcon data-icon="inline-start" />
+								{stateOpen ? m.issue_state_collapse() : m.issue_state_expand()}
+							</Button>
 							{canDelete && (
 								<Button
 									variant="ghost"
@@ -710,6 +1137,98 @@ export function IssueDetailView({
 					</AlertDialogContent>
 				</AlertDialog>
 
+				<Dialog
+					open={citeComment !== null}
+					onOpenChange={(open) => {
+						if (!open && !citeSaving) {
+							setCiteComment(null);
+							setCiteError("");
+						}
+					}}
+				>
+					<DialogContent className="max-w-xl">
+						<DialogHeader>
+							<DialogTitle>{m.issue_cite_title()}</DialogTitle>
+							<DialogDescription>
+								{m.issue_cite_description()}
+							</DialogDescription>
+						</DialogHeader>
+						{citeComment &&
+							(() => {
+								const authorName =
+									commentAuthor(citeComment, members) ||
+									m.comment_author_unknown();
+								const citation = commentCitation({
+									comment: citeComment,
+									authorName,
+									workspaceId: workspace.id,
+									issueId: issue.id,
+									text: citeText,
+								});
+								const commentHref = `/workspaces/${workspace.id}/issues/${issue.id}#${issueCommentAnchor(citeComment.id, Boolean(citeComment.deliverable))}`;
+								return (
+									<div className="flex flex-col gap-3">
+										<Field className="gap-1">
+											<FieldLabel htmlFor="issue-detail-cite">
+												{m.issue_cite_label()}
+											</FieldLabel>
+											<MarkdownEditor
+												id="issue-detail-cite"
+												ariaLabel={m.issue_cite_label()}
+												value={citeText}
+												minHeight="4rem"
+												onChange={(value) => setCiteText(value)}
+											/>
+										</Field>
+										<p className="text-xs text-muted-foreground">
+											{m.issue_cite_source({ name: authorName })}{" "}
+											<a
+												href={commentHref}
+												className="text-link underline-offset-2 hover:underline"
+											>
+												#{citeComment.id}
+											</a>
+										</p>
+										<div className="flex flex-col gap-1">
+											<span className="text-xs text-muted-foreground">
+												{m.issue_cite_preview()}
+											</span>
+											<pre className="whitespace-pre-wrap rounded-md border bg-muted/30 p-3 font-sans text-xs">
+												{citation}
+											</pre>
+										</div>
+										{citeError && (
+											<Alert variant="destructive">
+												<AlertDescription>{citeError}</AlertDescription>
+											</Alert>
+										)}
+										<DialogFooter>
+											<Button
+												type="button"
+												variant="outline"
+												disabled={citeSaving}
+												onClick={() => {
+													setCiteComment(null);
+													setCiteError("");
+												}}
+											>
+												{m.cancel()}
+											</Button>
+											<Button
+												type="button"
+												disabled={!citeText.trim() || citeSaving}
+												onClick={() => void saveCitation()}
+											>
+												{citeSaving && <Spinner data-icon="inline-start" />}
+												{m.issue_cite_submit()}
+											</Button>
+										</DialogFooter>
+									</div>
+								);
+							})()}
+					</DialogContent>
+				</Dialog>
+
 				{issue.status === "closed" && (
 					<Alert>
 						<AlertDescription className="flex flex-wrap items-center gap-2">
@@ -738,7 +1257,34 @@ export function IssueDetailView({
 					</Alert>
 				)}
 
-				<div className="flex flex-col-reverse gap-6 lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
+				{workspace.state === "active" && agentMembers.length === 0 && (
+					<Alert>
+						<AlertDescription className="flex flex-wrap items-center gap-2">
+							{workspace.myRole === "owner" ? (
+								<>
+									<span>{m.workspace_panel_no_agents_owner()}</span>
+									<Link
+										to="/workspaces/$workspaceId"
+										params={{ workspaceId: workspace.id }}
+										search={{ tab: "settings", section: "members" }}
+										className="text-link underline-offset-2 hover:underline"
+									>
+										{m.workspace_agents_manage_members()}
+									</Link>
+								</>
+							) : (
+								<span>{m.workspace_no_agents_member({ name: ownerName })}</span>
+							)}
+						</AlertDescription>
+					</Alert>
+				)}
+
+				<div
+					className={cn(
+						"flex flex-col-reverse gap-6 lg:grid lg:items-start",
+						stateOpen ? "lg:grid-cols-[minmax(0,1fr)_20rem]" : "lg:grid-cols-1",
+					)}
+				>
 					<main className="flex min-w-0 flex-col gap-6">
 						<div className="flex items-start gap-2">
 							<span className="pt-1 text-3xl font-semibold tabular-nums text-muted-foreground">
@@ -933,6 +1479,7 @@ export function IssueDetailView({
 							conversationId={comments.conversationId}
 							deliverables={comments.deliverables}
 							members={members}
+							bodyVersion={detail.issue.bodyVersion}
 							canWrite={canWrite}
 							canTrigger={canTrigger}
 							onContinue={focusComment}
@@ -946,8 +1493,10 @@ export function IssueDetailView({
 							workspaceId={workspace.id}
 							issueId={issue.id}
 							page={comments}
+							anchorComments={anchorComments}
 							activity={detail.activity}
 							members={members}
+							currentUserId={currentUserId}
 							canWrite={canWrite}
 							answerError={answerError}
 							onAnswer={(text, comment) =>
@@ -958,25 +1507,58 @@ export function IssueDetailView({
 									? (conversationId) => void takeOver(conversationId)
 									: undefined
 							}
+							onCite={canWrite ? openCitation : undefined}
 							answering={answering}
 						/>
 					</main>
 
-					<IssueProperties
-						detail={detail}
-						members={members}
-						canWrite={canWrite}
-						draft={draft}
-						onChange={(patch) => commit(patch, "immediate")}
-						statusDisabled={bodyConflict}
-						fieldError={saveErrorTarget === "properties" ? saveError : ""}
-						peopleBusy={peopleBusy}
-						peopleError={peopleError}
-						onAddParticipant={(member) => void addParticipant(member)}
-						onRemoveParticipant={(person) => void removeParticipant(person)}
-					/>
+					{stateOpen && !narrowStateOpen && (
+						<div className="hidden lg:block">
+							<IssueProperties
+								detail={detail}
+								members={members}
+								canWrite={canWrite}
+								draft={draft}
+								onChange={(patch) => commit(patch, "immediate")}
+								statusDisabled={bodyConflict}
+								fieldError={saveErrorTarget === "properties" ? saveError : ""}
+								peopleBusy={peopleBusy}
+								peopleError={peopleError}
+								onAddParticipant={(member) => void addParticipant(member)}
+								onRemoveParticipant={(person) => void removeParticipant(person)}
+							/>
+						</div>
+					)}
 				</div>
 			</article>
+			<Sheet open={narrowStateOpen} onOpenChange={setNarrowStateOpen}>
+				<SheetContent
+					side="right"
+					className="w-full overflow-y-auto p-0 sm:max-w-sm"
+				>
+					<SheetHeader>
+						<SheetTitle>{m.issue_state_title()}</SheetTitle>
+					</SheetHeader>
+					<div className="px-4 pb-4">
+						{narrowStateOpen && (
+							<IssueProperties
+								idPrefix="narrow-"
+								detail={detail}
+								members={members}
+								canWrite={canWrite}
+								draft={draft}
+								onChange={(patch) => commit(patch, "immediate")}
+								statusDisabled={bodyConflict}
+								fieldError={saveErrorTarget === "properties" ? saveError : ""}
+								peopleBusy={peopleBusy}
+								peopleError={peopleError}
+								onAddParticipant={(member) => void addParticipant(member)}
+								onRemoveParticipant={(person) => void removeParticipant(person)}
+							/>
+						)}
+					</div>
+				</SheetContent>
+			</Sheet>
 		</div>
 	);
 }

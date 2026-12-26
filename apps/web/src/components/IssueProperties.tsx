@@ -1,9 +1,9 @@
 import type { IssueStatus } from "@orqestra/conversations/shared";
-import { useRouter } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { BotIcon, PlusIcon, XIcon } from "lucide-react";
-import { useRef, useState } from "react";
 import { AgentStatusBadge } from "#/components/AgentStatusBadge";
 import { Links } from "#/components/Links";
+import { MarkdownPreview } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
@@ -32,14 +32,13 @@ import {
 	SelectValue,
 } from "#/components/ui/select";
 import { Separator } from "#/components/ui/separator";
-import { Spinner } from "#/components/ui/spinner";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import { agentStatus } from "#/lib/agents";
-import { api, ok } from "#/lib/api";
+import { deliverableEvidenceState } from "#/lib/comments";
 import type { IssueDraft } from "#/lib/issue-editor";
 import {
 	type IssueDetail,
-	issueErrorText,
+	issueHash,
 	issueStatuses,
 	statusLabels,
 	type WorkspaceMember,
@@ -94,6 +93,7 @@ export function IssueProperties({
 	peopleError,
 	onAddParticipant,
 	onRemoveParticipant,
+	idPrefix = "",
 }: {
 	detail: IssueDetail;
 	members: WorkspaceMember[];
@@ -106,15 +106,12 @@ export function IssueProperties({
 	peopleError: string;
 	onAddParticipant: (member: WorkspaceMember) => void;
 	onRemoveParticipant: (person: Person) => void;
+	/** Keeps element ids unique when the same rail is also shown in a narrow-screen sheet. */
+	idPrefix?: string;
 }) {
-	const router = useRouter();
 	const locale = getLocale();
 	const timeZone = useTimeZone();
 	const issue = detail.issue;
-	const [inviting, setInviting] = useState<string | null>(null);
-	const [inviteMessage, setInviteMessage] = useState("");
-	const [inviteError, setInviteError] = useState("");
-	const inviteSubmission = useRef<{ agentId: string; id: string } | null>(null);
 	const persons = people(detail, members);
 	const personKeys = new Set(persons.map((person) => person.key));
 	const addable = members.filter(
@@ -148,44 +145,24 @@ export function IssueProperties({
 		};
 	});
 	const createdBy = memberName(members, issue.createdByKind, issue.createdById);
-	async function inviteAgent(member: WorkspaceMember) {
-		if (inviting !== null) return;
-		const submissionId =
-			inviteSubmission.current?.agentId === member.actorId
-				? inviteSubmission.current.id
-				: crypto.randomUUID();
-		inviteSubmission.current = { agentId: member.actorId, id: submissionId };
-		setInviting(member.actorId);
-		setInviteMessage("");
-		setInviteError("");
-		try {
-			const receipt = await ok(
-				api()
-					.api.workspaces({ id: issue.workspaceId })
-					.issues({ issueId: issue.id })
-					.invitations.post({ submissionId, agentId: member.actorId }),
-			);
-			inviteSubmission.current = null;
-			const name = memberName(members, "agent", member.actorId);
-			setInviteMessage(
-				receipt.started
-					? m.issue_invite_started({ name })
-					: m.issue_invite_existing({ name }),
-			);
-			await router.invalidate();
-		} catch (e) {
-			setInviteError(issueErrorText(e));
-		} finally {
-			setInviting(null);
-		}
-	}
+	const pendingQuestions = detail.questions.filter(
+		(question) => question.status === "pending",
+	);
+	const options = [
+		...new Set(
+			pendingQuestions.flatMap((question) => question.suggestions ?? []),
+		),
+	];
 	return (
 		<aside
-			aria-labelledby="issue-properties-heading"
+			aria-labelledby={`${idPrefix}issue-properties-heading`}
 			className="flex flex-col gap-4 rounded-xl border bg-muted/20 p-4"
 		>
-			<h2 id="issue-properties-heading" className="text-sm font-semibold">
-				{m.issue_properties()}
+			<h2
+				id={`${idPrefix}issue-properties-heading`}
+				className="text-sm font-semibold"
+			>
+				{m.issue_state_title()}
 			</h2>
 			<FieldGroup className="gap-2 text-sm">
 				<Field orientation="horizontal" className="gap-2">
@@ -277,6 +254,153 @@ export function IssueProperties({
 					<AlertDescription>{fieldError}</AlertDescription>
 				</Alert>
 			)}
+			<Separator />
+			<section
+				aria-labelledby={`${idPrefix}issue-state-decided`}
+				className="flex flex-col gap-2"
+			>
+				<h3
+					id={`${idPrefix}issue-state-decided`}
+					className="text-sm font-medium"
+				>
+					{m.issue_state_decided()}
+				</h3>
+				{issue.body.trim() ? (
+					<div className="max-h-72 overflow-y-auto rounded-md border bg-background/60 p-2 text-sm">
+						<MarkdownPreview value={issue.body} />
+					</div>
+				) : (
+					<p className="text-xs text-muted-foreground">
+						{m.issue_state_decided_empty()}
+					</p>
+				)}
+			</section>
+			<Separator />
+			<section
+				aria-labelledby={`${idPrefix}issue-state-questions`}
+				className="flex flex-col gap-2"
+			>
+				<h3
+					id={`${idPrefix}issue-state-questions`}
+					className="text-sm font-medium"
+				>
+					{m.issue_state_questions()}
+				</h3>
+				{pendingQuestions.length ? (
+					<ul className="flex flex-col gap-2">
+						{pendingQuestions.map((question) => (
+							<li key={question.id} className="flex flex-col gap-1 text-sm">
+								<a
+									href={`#${issueHash(
+										"question",
+										question.publicMessageId ?? question.id,
+									)}`}
+									className="line-clamp-2 rounded-md border bg-background/60 p-2 hover:bg-accent"
+								>
+									{question.question}
+								</a>
+								<span className="text-xs text-muted-foreground">
+									{m.issue_state_question_asked_by({
+										name: memberName(members, "agent", question.agentId),
+									})}
+								</span>
+							</li>
+						))}
+					</ul>
+				) : (
+					<p className="text-xs text-muted-foreground">
+						{m.issue_state_questions_empty()}
+					</p>
+				)}
+			</section>
+			<Separator />
+			<section
+				aria-labelledby={`${idPrefix}issue-state-options`}
+				className="flex flex-col gap-2"
+			>
+				<h3
+					id={`${idPrefix}issue-state-options`}
+					className="text-sm font-medium"
+				>
+					{m.issue_state_options()}
+				</h3>
+				{options.length ? (
+					<ul className="flex flex-wrap gap-1.5">
+						{options.map((option) => (
+							<Badge key={option} variant="outline">
+								{option}
+							</Badge>
+						))}
+					</ul>
+				) : (
+					<p className="text-xs text-muted-foreground">
+						{m.issue_state_options_empty()}
+					</p>
+				)}
+				<p className="text-xs text-muted-foreground">
+					{m.issue_state_options_hint()}
+				</p>
+			</section>
+			<Separator />
+			<section
+				aria-labelledby={`${idPrefix}issue-state-results`}
+				className="flex flex-col gap-2"
+			>
+				<h3
+					id={`${idPrefix}issue-state-results`}
+					className="text-sm font-medium"
+				>
+					{m.issue_state_results()}
+				</h3>
+				{detail.deliverables.length ? (
+					<ul className="flex flex-col gap-2">
+						{detail.deliverables.map((deliverable) => {
+							const evidence = deliverableEvidenceState(
+								deliverable,
+								detail.issue.bodyVersion,
+							);
+							return (
+								<li key={deliverable.id}>
+									<a
+										href={`#${issueHash(
+											"delivery",
+											deliverable.publicMessageId ?? deliverable.id,
+										)}`}
+										className="flex flex-col gap-1 rounded-md border bg-background/60 p-2 text-sm hover:bg-accent"
+									>
+										<span className="flex flex-wrap items-center gap-1">
+											<span className="font-medium">
+												{memberName(members, "agent", deliverable.agentId)}
+											</span>
+											<Badge variant="outline">
+												{evidence.basis === "unknown"
+													? m.deliverable_basis_unknown()
+													: evidence.basis === "older"
+														? m.deliverable_basis_older({
+																version: deliverable.basisBodyVersion ?? 0,
+																current: detail.issue.bodyVersion,
+															})
+														: m.deliverable_basis_current({
+																version:
+																	deliverable.basisBodyVersion ??
+																	detail.issue.bodyVersion,
+															})}
+											</Badge>
+										</span>
+										<span className="text-xs text-muted-foreground">
+											{threadTime(deliverable.createdAt, locale, timeZone)}
+										</span>
+									</a>
+								</li>
+							);
+						})}
+					</ul>
+				) : (
+					<p className="text-xs text-muted-foreground">
+						{m.issue_state_results_empty()}
+					</p>
+				)}
+			</section>
 			<Separator />
 			<FieldSet className="flex flex-col gap-2">
 				<FieldLegend
@@ -388,70 +512,6 @@ export function IssueProperties({
 						))}
 					</ul>
 				)}
-				{canWrite &&
-					detail.issue.status === "open" &&
-					agentMembers.length > 0 && (
-						<div className="flex flex-col gap-1.5">
-							<DropdownMenu>
-								<DropdownMenuTrigger
-									render={
-										<Button
-											type="button"
-											variant="outline"
-											size="sm"
-											className="w-fit"
-											disabled={inviting !== null}
-										/>
-									}
-								>
-									{inviting !== null ? (
-										<Spinner data-icon="inline-start" />
-									) : (
-										<BotIcon data-icon="inline-start" />
-									)}
-									{m.issue_invite_action()}
-								</DropdownMenuTrigger>
-								<DropdownMenuContent align="start">
-									<DropdownMenuGroup>
-										<DropdownMenuLabel>
-											{m.issue_invite_action()}
-										</DropdownMenuLabel>
-										{agentMembers.map((member) => (
-											<DropdownMenuItem
-												key={member.actorId}
-												disabled={inviting !== null}
-												onClick={() => void inviteAgent(member)}
-											>
-												<BotIcon />
-												{memberName(members, "agent", member.actorId)}
-												{member.sponsorUserId && (
-													<span className="text-xs text-muted-foreground">
-														{" "}
-														·{" "}
-														{memberName(members, "user", member.sponsorUserId)}
-													</span>
-												)}
-											</DropdownMenuItem>
-										))}
-									</DropdownMenuGroup>
-								</DropdownMenuContent>
-							</DropdownMenu>
-							{inviteMessage && (
-								<p
-									role="status"
-									aria-live="polite"
-									className="text-xs text-muted-foreground"
-								>
-									{inviteMessage}
-								</p>
-							)}
-							{inviteError && (
-								<Alert variant="destructive">
-									<AlertDescription>{inviteError}</AlertDescription>
-								</Alert>
-							)}
-						</div>
-					)}
 			</FieldSet>
 			<Links
 				workspaceId={issue.workspaceId}
@@ -459,6 +519,66 @@ export function IssueProperties({
 				links={detail.links}
 				canWrite={canWrite}
 			/>
+			<section
+				aria-labelledby={`${idPrefix}issue-state-materials`}
+				className="flex flex-col gap-2"
+			>
+				<h3
+					id={`${idPrefix}issue-state-materials`}
+					className="text-sm font-medium"
+				>
+					{m.issue_state_materials()}
+				</h3>
+				<div className="flex flex-wrap gap-2">
+					<Button
+						variant="outline"
+						size="sm"
+						nativeButton={false}
+						render={
+							<Link
+								to="/workspaces/$workspaceId"
+								params={{ workspaceId: issue.workspaceId }}
+								search={{ tab: "context", context: "brief" }}
+							/>
+						}
+					>
+						{m.issue_state_workspace_brief()}
+					</Button>
+					<Button
+						variant="outline"
+						size="sm"
+						nativeButton={false}
+						render={
+							<Link
+								to="/workspaces/$workspaceId"
+								params={{ workspaceId: issue.workspaceId }}
+								search={{ tab: "context", context: "files" }}
+							/>
+						}
+					>
+						{m.workspace_tab_context_files()}
+					</Button>
+					<Button
+						variant="outline"
+						size="sm"
+						nativeButton={false}
+						render={
+							<Link
+								to="/workspaces/$workspaceId"
+								params={{ workspaceId: issue.workspaceId }}
+								search={{ tab: "workspace" }}
+							/>
+						}
+					>
+						{m.issue_state_workspace_files()}
+					</Button>
+				</div>
+				{detail.links.length === 0 && (
+					<p className="text-xs text-muted-foreground">
+						{m.issue_state_materials_empty()}
+					</p>
+				)}
+			</section>
 			<Separator />
 			<div className="flex flex-col gap-1 text-xs text-muted-foreground">
 				<p>{m.issue_created_by({ name: createdBy })}</p>

@@ -156,7 +156,8 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			() =>
 				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
 			(page) =>
-				page.comments.filter((c) => c.authorKind === "agent").length === 2,
+				page.comments.filter((c) => c.authorKind === "agent").length === 2 &&
+				page.executions.every((e) => e.status === "idle"),
 		);
 		expect(seen.map((s) => s.agentId).sort()).toEqual(["other", "plain"]);
 		expect(new Set(seen.map((s) => s.id))).toEqual(

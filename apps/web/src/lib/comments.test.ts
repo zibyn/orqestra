@@ -1,13 +1,27 @@
 import { describe, expect, it } from "vitest";
 import {
 	type Comment,
+	clearIssueSessions,
+	clearWorkspaceSessions,
 	commentActivity,
+	commentCitation,
+	commentSubmissionKey,
+	completeCommentSubmission,
+	deliverableEvidenceState,
+	dropOtherUserDrafts,
+	ensureCommentSubmission,
 	groupComments,
 	hasStoppableExecutions,
 	mentionTargets,
 	questionAnswer,
 	questionStates,
+	readCommentDraft,
+	readReadingPosition,
 	replyTarget,
+	respondingAgents,
+	saveCommentDraft,
+	saveReadingPosition,
+	setCommentError,
 } from "./comments";
 
 /** A comment with only what the grouping reads. */
@@ -150,6 +164,133 @@ describe("mentionTargets", () => {
 			{ actorKind: "user", actorId: "ada" },
 			{ actorKind: "agent", actorId: "plain" },
 		]);
+		expect(respondingAgents("hi @Ada and @Plain", members)).toEqual([
+			{
+				member: members[1],
+				name: "Plain",
+				sponsor: "Ada",
+			},
+		]);
+		expect(respondingAgents("code `@Plain`", members)).toEqual([]);
+	});
+});
+
+describe("per-issue comment drafts", () => {
+	const file = (name: string) =>
+		({ name, size: 3, lastModified: 1 }) as unknown as File;
+	const owner = (userId: string, workspaceId: string, issueId: string) => ({
+		userId,
+		workspaceId,
+		issueId,
+	});
+	const ada24 = owner("ada", "ws-1", "ws-1:24");
+	const ada23 = owner("ada", "ws-1", "ws-1:23");
+	const adaOther = owner("ada", "ws-2", "ws-2:1");
+	const bob24 = owner("bob", "ws-1", "ws-1:24");
+
+	it("keeps text, reply target, attachment selection and reading position per user, workspace and issue", () => {
+		const csv = file("export.csv");
+		saveCommentDraft(ada24, {
+			text: "check 8 rows",
+			replyToId: 7,
+			files: [csv],
+		});
+		saveCommentDraft(ada23, { text: "stop the export" });
+		saveReadingPosition(ada24, 320);
+		expect(readCommentDraft(ada24)).toMatchObject({
+			text: "check 8 rows",
+			replyToId: 7,
+			files: [csv],
+		});
+		expect(readCommentDraft(ada23)).toMatchObject({
+			text: "stop the export",
+			files: [],
+		});
+		expect(readCommentDraft(bob24)).toBeUndefined();
+		expect(readReadingPosition(ada24)).toBe(320);
+		expect(readReadingPosition(ada23)).toBe(0);
+
+		// switching issues never carries the attachment to the other Issue
+		saveCommentDraft(ada23, { text: "now without files", replyToId: 9 });
+		expect(readCommentDraft(ada23)).toMatchObject({
+			text: "now without files",
+			replyToId: 9,
+			files: [],
+		});
+		expect(readCommentDraft(ada24)?.files).toEqual([csv]);
+
+		clearIssueSessions(ada24);
+		expect(readCommentDraft(ada24)).toBeUndefined();
+		expect(readReadingPosition(ada24)).toBe(0);
+		expect(readCommentDraft(ada23)?.text).toBe("now without files");
+	});
+
+	it("drops drafts on user change, Workspace revocation and deletion", () => {
+		saveCommentDraft(ada24, { text: "ada 1" });
+		saveCommentDraft(adaOther, { text: "ada 2" });
+		saveCommentDraft(bob24, { text: "bob 1" });
+		saveReadingPosition(ada24, 100);
+		saveReadingPosition(bob24, 200);
+
+		dropOtherUserDrafts("bob");
+		expect(readCommentDraft(ada24)).toBeUndefined();
+		expect(readCommentDraft(adaOther)).toBeUndefined();
+		expect(readReadingPosition(ada24)).toBe(0);
+		expect(readCommentDraft(bob24)?.text).toBe("bob 1");
+		expect(readReadingPosition(bob24)).toBe(200);
+
+		saveCommentDraft(ada24, { text: "ada 1 again" });
+		saveCommentDraft(adaOther, { text: "ada 2 again" });
+		clearWorkspaceSessions("ada", "ws-1");
+		expect(readCommentDraft(ada24)).toBeUndefined();
+		expect(readCommentDraft(adaOther)?.text).toBe("ada 2 again");
+		expect(readCommentDraft(bob24)?.text).toBe("bob 1");
+	});
+
+	it("keeps one submission id per draft for retry, and ignores late errors or completions from an older request", () => {
+		saveCommentDraft(ada24, { text: "first", replyToId: 2 });
+		const firstKey = commentSubmissionKey({ text: "first", replyToId: 2 });
+		const first = ensureCommentSubmission(ada24);
+		expect(first?.key).toBe(firstKey);
+		expect(ensureCommentSubmission(ada24)?.id).toBe(first?.id);
+		setCommentError(ada24, firstKey, "network failed");
+		expect(readCommentDraft(ada24)?.error).toBe("network failed");
+
+		// the reader edits before switching: the old request's error must not follow the new draft
+		saveCommentDraft(ada24, { text: "edited", replyToId: 2 });
+		setCommentError(ada24, firstKey, "old failure");
+		expect(readCommentDraft(ada24)?.error).toBeUndefined();
+		const editedKey = commentSubmissionKey({ text: "edited", replyToId: 2 });
+		expect(editedKey).not.toBe(firstKey);
+		const second = ensureCommentSubmission(ada24);
+		expect(second?.key).toBe(editedKey);
+		expect(second?.id).not.toBe(first?.id);
+		// a late response for the old submission leaves the edited draft alone
+		expect(completeCommentSubmission(ada24, firstKey)).toBe(false);
+		expect(readCommentDraft(ada24)?.text).toBe("edited");
+
+		// switching to #23 and completing #24 must only clear #24
+		saveCommentDraft(ada23, {
+			text: "keep me",
+			replyToId: 3,
+			files: [file("a.csv")],
+		});
+		expect(completeCommentSubmission(ada24, editedKey)).toBe(true);
+		expect(readCommentDraft(ada24)).toBeUndefined();
+		expect(readCommentDraft(ada23)).toMatchObject({
+			text: "keep me",
+			replyToId: 3,
+		});
+	});
+
+	it("gives a fresh submission id when the same text is sent again intentionally", () => {
+		saveCommentDraft(ada24, { text: "again" });
+		const first = ensureCommentSubmission(ada24);
+		const key = first?.key ?? "";
+		expect(completeCommentSubmission(ada24, key)).toBe(true);
+		saveCommentDraft(ada24, { text: "again" });
+		const second = ensureCommentSubmission(ada24);
+		expect(second?.id).not.toBe(first?.id);
 	});
 });
 
@@ -261,5 +402,55 @@ describe("multi-executor question targeting", () => {
 		const states = questionStates([a, b], [], questions);
 		expect(states.get(1)).toBe("waiting");
 		expect(states.get(2)).toBe("answered");
+	});
+});
+
+describe("commentCitation", () => {
+	it("uses the edited conclusion while keeping the author and original comment link", () => {
+		expect(
+			commentCitation({
+				comment: comment(7),
+				authorName: "Ada",
+				workspaceId: "w1",
+				issueId: "i1",
+				text: "Decision: only fix future exports",
+			}),
+		).toBe(
+			"> Decision: only fix future exports\n>\n> — Ada · [comment #7](/workspaces/w1/issues/i1#issue-comment-7)",
+		);
+	});
+});
+
+describe("deliverableEvidenceState", () => {
+	const reviewed = new Date();
+	it("marks missing or old evidence as unknown or older rather than current", () => {
+		expect(
+			deliverableEvidenceState(
+				{ basisBodyVersion: null, reviewedBodyVersion: null, reviewedAt: null },
+				3,
+			),
+		).toEqual({ basis: "unknown", review: "none" });
+		expect(
+			deliverableEvidenceState(
+				{ basisBodyVersion: 3, reviewedBodyVersion: 3, reviewedAt: reviewed },
+				3,
+			),
+		).toEqual({ basis: "current", review: "current" });
+		expect(
+			deliverableEvidenceState(
+				{ basisBodyVersion: 1, reviewedBodyVersion: 1, reviewedAt: reviewed },
+				3,
+			),
+		).toEqual({ basis: "older", review: "older" });
+		expect(
+			deliverableEvidenceState(
+				{
+					basisBodyVersion: 3,
+					reviewedBodyVersion: null,
+					reviewedAt: reviewed,
+				},
+				3,
+			),
+		).toEqual({ basis: "current", review: "unknown" });
 	});
 });

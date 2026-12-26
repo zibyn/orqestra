@@ -160,6 +160,18 @@ export async function ring(conversationId: string, ringsAt: number) {
 			model: row.model,
 			thinkingLevel: row.thinkingLevel,
 			origin: "timer",
+			inputSource: {
+				kind: "timer",
+				authority: "system",
+				scope: {
+					workspaceId: conv?.workspaceId ?? null,
+					issueId: conv?.issueId ?? null,
+					conversationId,
+					agentId: conv?.agentId ?? null,
+				},
+				note: row.note,
+				ringsAt: row.ringsAt.toISOString(),
+			},
 		});
 		return true;
 	});

@@ -194,18 +194,17 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				title: "Two questions",
 			})
 		).body.issue.id as string;
-		for (const agentId of ["faux", "other"]) {
-			const invited = await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues/${issueId}/invitations`,
-				{
-					submissionId: `api-two-questions-${agentId}`,
-					agentId,
-				},
-			);
-			expect(invited.status).toBe(200);
-		}
 		const commentsUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
+		const started = await call("POST", commentsUrl, {
+			submissionId: "api-two-questions",
+			text: "@faux @other ask your questions",
+			mentions: [
+				{ actorKind: "agent", actorId: "faux" },
+				{ actorKind: "agent", actorId: "other" },
+			],
+		});
+		expect(started.status).toBe(200);
+		expect(started.body.targets).toHaveLength(2);
 		const waiting = await waitFor(
 			async () => (await call("GET", commentsUrl)).body,
 			(body) =>
@@ -396,16 +395,14 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				title: "Deliver",
 			})
 		).body.issue.id as string;
-		const invited = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/invitations`,
-			{
-				submissionId: "api-deliver",
-				agentId: "faux",
-			},
-		);
-		expect(invited.status).toBe(200);
 		const commentsUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
+		const started = await call("POST", commentsUrl, {
+			submissionId: "api-deliver",
+			text: "@faux deliver the pricing report",
+			mentions: [{ actorKind: "agent", actorId: "faux" }],
+		});
+		expect(started.status).toBe(200);
+		const executionId = started.body.targets[0].conversationId as string;
 		const page = await waitFor(
 			async () => (await call("GET", commentsUrl)).body,
 			(body) => body.deliverables?.length === 1,
@@ -422,6 +419,8 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				}),
 			],
 			attachments: [expect.objectContaining({ name: "report.txt" })],
+			basisBodyVersion: null,
+			reviewedBodyVersion: null,
 			reviewedAt: null,
 		});
 
@@ -434,9 +433,7 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 		expect((await app(cara)("GET", fileUrl(page.conversationId))).status).toBe(
 			404,
 		);
-		expect(
-			(await app(bob)("GET", fileUrl(invited.body.conversationId))).status,
-		).toBe(404);
+		expect((await app(bob)("GET", fileUrl(executionId))).status).toBe(404);
 
 		// delivery Attention reaches the Sponsor/starter, with the public message as target
 		const inbox = await call("GET", "/api/inbox?reason=delivery");
@@ -448,7 +445,7 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				subjectId: String(delivery.publicMessageId),
 				messageId: delivery.publicMessageId,
 				issueId,
-				conversationId: invited.body.conversationId,
+				conversationId: executionId,
 				actorKind: "agent",
 				actorId: "faux",
 				readAt: null,
@@ -464,18 +461,33 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 			(await call("GET", commentsUrl)).body.deliverables[0].reviewedAt,
 		).toBeNull();
 
+		// the reviewer saw this body version before the requirement changed; the later version is not backfilled
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const seen = (await call("GET", detailUrl)).body.issue
+			.bodyVersion as number;
+		expect(
+			(
+				await call("PATCH", detailUrl, {
+					body: "New requirement after delivery",
+					bodyVersion: seen,
+				})
+			).status,
+		).toBe(200);
 		// a Viewer cannot review it; a Writer can, and the Issue's Status and Attention's read state stay put
 		const reviewUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/deliverables/${delivery.id}/review`;
 		expect((await app(bob)("POST", reviewUrl)).status).toBe(403);
-		const reviewed = await call("POST", reviewUrl);
+		const reviewed = await call("POST", reviewUrl, { bodyVersion: seen });
 		expect(reviewed.status).toBe(200);
 		expect(reviewed.body).toMatchObject({
 			id: delivery.id,
 			reviewedById: "ada",
 			reviewedAt: expect.any(String),
+			reviewedBodyVersion: seen,
 		});
 		const after = (await call("GET", commentsUrl)).body;
 		expect(after.deliverables[0].reviewedAt).toBeTruthy();
+		expect(after.deliverables[0].reviewedBodyVersion).toBe(seen);
+		expect(after.deliverables[0].basisBodyVersion).toBeNull();
 		expect(
 			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
 				.body.issue.status,

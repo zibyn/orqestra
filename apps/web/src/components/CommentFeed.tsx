@@ -7,11 +7,12 @@ import {
 	FileIcon,
 	LinkIcon,
 	PlusIcon,
+	QuoteIcon,
 	ReplyIcon,
 	WrenchIcon,
 	XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MessageResponse } from "#/components/ai-elements/message";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -62,15 +63,27 @@ import { agentStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
+	type CommentDraftState,
 	type CommentPage,
 	commentActivity,
 	commentAuthor,
+	commentDraftsVersion,
+	commentSubmissionKey,
+	completeCommentSubmission,
+	type DraftOwner,
+	deliverableEvidenceState,
+	ensureCommentSubmission,
 	groupComments,
 	hasStoppableExecutions,
 	type IssueDeliverable,
 	mentionTargets,
 	questionStates,
+	readCommentDraft,
 	replyTarget,
+	respondingAgents,
+	saveCommentDraft,
+	setCommentError,
+	subscribeCommentDrafts,
 } from "#/lib/comments";
 import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
 import {
@@ -81,7 +94,12 @@ import {
 } from "#/lib/issues";
 import { activityKindLabel } from "#/lib/labels";
 import { errorText } from "#/lib/save-errors";
-import { memberName, threadTime, type WorkspaceMember } from "#/lib/threads";
+import {
+	memberMentionHandle,
+	memberName,
+	threadTime,
+	type WorkspaceMember,
+} from "#/lib/threads";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
@@ -224,6 +242,7 @@ function CommentItem({
 	answering,
 	canWrite,
 	onAnswer,
+	onCite,
 }: {
 	comment: Comment;
 	members: WorkspaceMember[];
@@ -236,6 +255,7 @@ function CommentItem({
 	answering: string | null;
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
+	onCite?: (comment: Comment) => void;
 }) {
 	const timeZone = useTimeZone();
 	const name = commentAuthor(comment, members);
@@ -244,7 +264,16 @@ function CommentItem({
 	const activity = agent ? commentActivity(comment) : undefined;
 	const replyText = agent ? messageText(comment.message as PiMessage) : "";
 	const mentionNames = comment.mentions
-		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
+		.map((mention) => {
+			const member = members.find(
+				(candidate) =>
+					candidate.actorKind === mention.actorKind &&
+					candidate.actorId === mention.actorId,
+			);
+			return member
+				? memberMentionHandle(members, member)
+				: memberName(members, mention.actorKind, mention.actorId);
+		})
 		.filter(Boolean);
 	const directed = comment.agentMessage ?? null;
 	const directedFrom = directed
@@ -373,17 +402,31 @@ function CommentItem({
 					attachments={comment.attachments}
 					conversationId={conversationId}
 				/>
-				<MessageFooter className="px-0">
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						className="w-fit"
-						onClick={() => onReply(replyTarget(comment))}
-					>
-						<ReplyIcon data-icon="inline-start" />
-						{m.comment_reply()}
-					</Button>
+				<MessageFooter className="flex-wrap gap-1 px-0">
+					{canWrite && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							className="w-fit"
+							onClick={() => onReply(replyTarget(comment))}
+						>
+							<ReplyIcon data-icon="inline-start" />
+							{m.comment_reply()}
+						</Button>
+					)}
+					{canWrite && onCite && comment.text.trim() && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							className="w-fit"
+							onClick={() => onCite(comment)}
+						>
+							<QuoteIcon data-icon="inline-start" />
+							{m.comment_cite()}
+						</Button>
+					)}
 				</MessageFooter>
 			</MessageContent>
 		</Message>
@@ -398,22 +441,29 @@ export function IssueTimeline({
 	workspaceId,
 	issueId,
 	page,
+	anchorComments,
 	activity,
 	members,
+	currentUserId,
 	canWrite,
 	onAnswer,
 	onTakeOverExecution,
+	onCite,
 	answering = null,
 	answerError,
 }: {
 	workspaceId: string;
 	issueId: string;
 	page: CommentPage;
+	/** Comments fetched by exact id for a deep link beyond the loaded newest page. */
+	anchorComments?: Comment[];
 	activity: IssueEvent[];
 	members: WorkspaceMember[];
+	currentUserId: string;
 	canWrite: boolean;
 	onAnswer: (text: string, comment: Comment) => void;
 	onTakeOverExecution?: (conversationId: string) => void;
+	onCite?: (comment: Comment) => void;
 	answering?: string | null;
 	answerError?: string;
 }) {
@@ -424,7 +474,27 @@ export function IssueTimeline({
 	const [next, setNext] = useState(page.next);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [moreError, setMoreError] = useState("");
-	const [replyToId, setReplyToId] = useState<number | undefined>(undefined);
+	const draftOwner = useMemo<DraftOwner>(
+		() => ({ userId: currentUserId, workspaceId, issueId }),
+		[currentUserId, workspaceId, issueId],
+	);
+	const [replyToId, setReplyToIdState] = useState<number | undefined>(
+		() => readCommentDraft(draftOwner)?.replyToId,
+	);
+	const setReplyToId = (id: number | undefined) => {
+		const stored = readCommentDraft(draftOwner);
+		saveCommentDraft(draftOwner, {
+			text: stored?.text ?? "",
+			replyToId: id,
+			files: stored?.files ?? [],
+		});
+		setReplyToIdState(id);
+	};
+	useEffect(() => {
+		return subscribeCommentDrafts(() => {
+			setReplyToIdState(readCommentDraft(draftOwner)?.replyToId);
+		});
+	}, [draftOwner]);
 	const [stopping, setStopping] = useState<string | null>(null);
 	const [stopError, setStopError] = useState("");
 	const pageRef = useRef(page);
@@ -432,7 +502,14 @@ export function IssueTimeline({
 	const hasQuestionPanel = questions.some(
 		(question) => question.status === "pending",
 	);
-	const feedComments = comments.filter((comment) => !comment.deliverable);
+	const allComments = useMemo(
+		() =>
+			anchorComments?.length
+				? mergeCommentPages(comments, anchorComments)
+				: comments,
+		[comments, anchorComments],
+	);
+	const feedComments = allComments.filter((comment) => !comment.deliverable);
 	const threads = groupComments(feedComments);
 	const threadById = new Map(
 		threads.map((thread) => [thread.comment.id, thread]),
@@ -441,8 +518,8 @@ export function IssueTimeline({
 		threads.map((thread) => thread.comment),
 		activity,
 	);
-	const states = questionStates(comments, page.executions, questions);
-	const questionComments = comments.filter(
+	const states = questionStates(allComments, page.executions, questions);
+	const questionComments = allComments.filter(
 		(comment) => commentActivity(comment).question,
 	);
 	const anchorQuestionId =
@@ -620,46 +697,60 @@ export function IssueTimeline({
 							key={`comment-${item.comment.id}`}
 							className="flex flex-col gap-4"
 						>
-							<CommentItem
-								comment={item.comment}
-								members={members}
-								locale={locale}
-								conversationId={page.conversationId}
-								onReply={setReplyToId}
-								questionStatus={states.get(item.comment.id) ?? null}
-								isAnchorQuestion={
-									!hasQuestionPanel && item.comment.id === anchorQuestionId
-								}
-								hideQuestionCard={
-									hasQuestionPanel &&
-									questions.some(
-										(question) =>
-											question.status === "pending" &&
-											question.publicMessageId === item.comment.id,
-									)
-								}
-								answering={answering}
-								canWrite={canWrite}
-								onAnswer={(text) => onAnswer(text, item.comment)}
-							/>
+							<div
+								id={issueHash("comment", item.comment.id)}
+								tabIndex={-1}
+								className="scroll-mt-24 rounded-md outline-none"
+							>
+								<CommentItem
+									comment={item.comment}
+									members={members}
+									locale={locale}
+									conversationId={page.conversationId}
+									onReply={setReplyToId}
+									questionStatus={states.get(item.comment.id) ?? null}
+									isAnchorQuestion={
+										!hasQuestionPanel && item.comment.id === anchorQuestionId
+									}
+									hideQuestionCard={
+										hasQuestionPanel &&
+										questions.some(
+											(question) =>
+												question.status === "pending" &&
+												question.publicMessageId === item.comment.id,
+										)
+									}
+									answering={answering}
+									canWrite={canWrite}
+									onAnswer={(text) => onAnswer(text, item.comment)}
+									onCite={onCite}
+								/>
+							</div>
 							{threadById.get(item.comment.id)?.replies.length ? (
 								<div className="ml-6 flex flex-col gap-4 border-l pl-4">
 									{threadById.get(item.comment.id)?.replies.map((reply) => (
-										<CommentItem
+										<div
 											key={reply.id}
-											comment={reply}
-											members={members}
-											locale={locale}
-											conversationId={page.conversationId}
-											onReply={setReplyToId}
-											questionStatus={states.get(reply.id) ?? null}
-											isAnchorQuestion={
-												!hasQuestionPanel && reply.id === anchorQuestionId
-											}
-											answering={answering}
-											canWrite={canWrite}
-											onAnswer={(text) => onAnswer(text, reply)}
-										/>
+											id={issueHash("comment", reply.id)}
+											tabIndex={-1}
+											className="scroll-mt-24 rounded-md outline-none"
+										>
+											<CommentItem
+												comment={reply}
+												members={members}
+												locale={locale}
+												conversationId={page.conversationId}
+												onReply={setReplyToId}
+												questionStatus={states.get(reply.id) ?? null}
+												isAnchorQuestion={
+													!hasQuestionPanel && reply.id === anchorQuestionId
+												}
+												answering={answering}
+												canWrite={canWrite}
+												onAnswer={(text) => onAnswer(text, reply)}
+												onCite={onCite}
+											/>
+										</div>
 									))}
 								</div>
 							) : null}
@@ -696,7 +787,7 @@ export function IssueTimeline({
 							disabled={stopping !== null}
 							onClick={() => onTakeOverExecution(execution.conversationId)}
 						>
-							{m.comment_take_over()}
+							{m.comment_take_over({ name })}
 						</Button>
 					) : null;
 				const anchor = {
@@ -765,8 +856,9 @@ export function IssueTimeline({
 				<CommentComposer
 					workspaceId={workspaceId}
 					issueId={issueId}
+					owner={draftOwner}
 					page={page}
-					comments={comments}
+					comments={allComments}
 					members={members}
 					replyToId={replyToId}
 					onCancelReply={() => setReplyToId(undefined)}
@@ -788,6 +880,7 @@ export function DeliverableList({
 	conversationId,
 	deliverables,
 	members,
+	bodyVersion,
 	canWrite,
 	canTrigger,
 	onContinue,
@@ -798,6 +891,8 @@ export function DeliverableList({
 	conversationId: string | null;
 	deliverables: IssueDeliverable[];
 	members: WorkspaceMember[];
+	/** The Issue's current bodyVersion, to show whether a delivery's basis or review still matches. */
+	bodyVersion: number;
 	canWrite: boolean;
 	/** Whether the Issue is open for continuing or taking over its deliverables. */
 	canTrigger: boolean;
@@ -820,7 +915,7 @@ export function DeliverableList({
 					.api.workspaces({ id: workspaceId })
 					.issues({ issueId })
 					.deliverables({ deliverableId: id })
-					.review.post(),
+					.review.post({ bodyVersion }),
 			);
 			await router.invalidate();
 		} catch (e) {
@@ -849,6 +944,7 @@ export function DeliverableList({
 					const reviewer = deliverable.reviewedById
 						? memberName(members, "user", deliverable.reviewedById)
 						: "";
+					const evidence = deliverableEvidenceState(deliverable, bodyVersion);
 					return (
 						<article
 							key={deliverable.id}
@@ -865,20 +961,47 @@ export function DeliverableList({
 								<span className="text-xs text-muted-foreground">
 									{m.deliverable_from({ name: deliverer })}
 								</span>
+								<Badge variant="outline">
+									{evidence.basis === "unknown"
+										? m.deliverable_basis_unknown()
+										: evidence.basis === "older"
+											? m.deliverable_basis_older({
+													version: deliverable.basisBodyVersion ?? 0,
+													current: bodyVersion,
+												})
+											: m.deliverable_basis_current({
+													version: deliverable.basisBodyVersion ?? bodyVersion,
+												})}
+								</Badge>
 								{deliverable.reviewedAt && (
-									<Badge variant="outline">
-										<CheckIcon />
-										{reviewer
-											? m.deliverable_reviewed_by({ name: reviewer })
-											: m.deliverable_reviewed()}
-									</Badge>
+									<>
+										<Badge variant="outline">
+											<CheckIcon />
+											{reviewer
+												? m.deliverable_reviewed_by({ name: reviewer })
+												: m.deliverable_reviewed()}
+										</Badge>
+										{evidence.review === "unknown" && (
+											<Badge variant="outline">
+												{m.deliverable_review_unknown()}
+											</Badge>
+										)}
+										{evidence.review === "older" && (
+											<Badge variant="outline">
+												{m.deliverable_review_older({
+													version: deliverable.reviewedBodyVersion ?? 0,
+													current: bodyVersion,
+												})}
+											</Badge>
+										)}
+									</>
 								)}
 								<time className="ml-auto text-xs text-muted-foreground">
 									{threadTime(deliverable.createdAt, locale, timeZone)}
 								</time>
 							</header>
 							<p className="text-xs text-muted-foreground">
-								{m.deliverable_source({ id: deliverable.conversationId })}
+								{m.deliverable_source({ name: deliverer })}
 							</p>
 							{deliverable.text && (
 								<MessageResponse>{deliverable.text}</MessageResponse>
@@ -937,7 +1060,7 @@ export function DeliverableList({
 												size="sm"
 												onClick={() => onTakeOver(deliverable)}
 											>
-												{m.deliverable_take_over()}
+												{m.deliverable_take_over({ name: deliverer })}
 											</Button>
 										</>
 									)}
@@ -955,6 +1078,7 @@ export function DeliverableList({
 export function CommentComposer({
 	workspaceId,
 	issueId,
+	owner,
 	page,
 	comments,
 	members,
@@ -964,6 +1088,7 @@ export function CommentComposer({
 }: {
 	workspaceId: string;
 	issueId: string;
+	owner: DraftOwner;
 	page: CommentPage;
 	comments: Comment[];
 	members: WorkspaceMember[];
@@ -975,26 +1100,62 @@ export function CommentComposer({
 	const picker = useRef<HTMLInputElement>(null);
 	const textarea = useRef<HTMLTextAreaElement>(null);
 	const mentionList = useRef<HTMLDivElement>(null);
-	const [text, setText] = useState("");
-	const [files, setFiles] = useState<File[]>([]);
+	const initial = useRef<CommentDraftState | undefined>(
+		readCommentDraft(owner),
+	);
+	const [text, setText] = useState(initial.current?.text ?? "");
+	const [files, setFiles] = useState<File[]>(initial.current?.files ?? []);
 	const [mention, setMention] = useState<{
 		start: number;
 		end: number;
 		query: string;
 	} | null>(null);
 	const [sending, setSending] = useState(false);
-	const [error, setError] = useState("");
+	const [error, setError] = useState(initial.current?.error ?? "");
+	const [receipt, setReceipt] = useState("");
+	const writtenVersion = useRef(commentDraftsVersion());
+	const writing = useRef(false);
 	const replyTo = comments.find((comment) => comment.id === replyToId);
 	const replyName = replyTo ? commentAuthor(replyTo, members) : "";
-	const invitedAgentIds = new Set(
-		page.executions.map((execution) => execution.agentId),
+	const responding = respondingAgents(text, members);
+
+	const persistDraft = useCallback(
+		(next: { text?: string; replyToId?: number; files?: File[] }) => {
+			writing.current = true;
+			saveCommentDraft(owner, {
+				text: next.text ?? text,
+				replyToId: "replyToId" in next ? next.replyToId : replyToId,
+				files: next.files ?? files,
+			});
+			writtenVersion.current = commentDraftsVersion();
+			writing.current = false;
+		},
+		[owner, text, replyToId, files],
 	);
-	const uninvitedMentions = mentionTargets(text, members)
-		.filter(
-			(mention) =>
-				mention.actorKind === "agent" && !invitedAgentIds.has(mention.actorId),
-		)
-		.map((mention) => memberName(members, "agent", mention.actorId));
+
+	// every edit is kept in this page session for this User, Workspace and Issue only
+	useEffect(() => {
+		persistDraft({});
+	}, [persistDraft]);
+
+	useEffect(() => {
+		return subscribeCommentDrafts(() => {
+			if (writing.current) return;
+			const version = commentDraftsVersion();
+			if (version === writtenVersion.current) return;
+			writtenVersion.current = version;
+			const stored = readCommentDraft(owner);
+			if (!stored) {
+				setText("");
+				setFiles([]);
+				setError("");
+				return;
+			}
+			setText(stored.text);
+			setFiles(stored.files);
+			setError(stored.error ?? "");
+		});
+	}, [owner]);
 	const matches = mention
 		? members.filter((member) =>
 				memberName(members, member.actorKind, member.actorId)
@@ -1005,7 +1166,7 @@ export function CommentComposer({
 
 	function chooseMention(member: WorkspaceMember) {
 		if (!mention) return;
-		const name = memberName(members, member.actorKind, member.actorId);
+		const name = memberMentionHandle(members, member);
 		const caret = mention.start + name.length + 2;
 		setText(
 			`${text.slice(0, mention.start)}@${name} ${text.slice(mention.end)}`,
@@ -1021,13 +1182,17 @@ export function CommentComposer({
 		if (!text.trim() || sending) return;
 		setSending(true);
 		setError("");
+		setReceipt("");
+		const key = commentSubmissionKey({ text, replyToId, files });
+		persistDraft({});
+		const submission = ensureCommentSubmission(owner);
 		try {
 			const mentions = mentionTargets(text, members);
 			const attachments =
 				files.length && page.conversationId
 					? await uploadFiles(page.conversationId, files)
 					: [];
-			await ok(
+			const result = await ok(
 				api()
 					.api.workspaces({ id: workspaceId })
 					.issues({ issueId })
@@ -1036,26 +1201,52 @@ export function CommentComposer({
 						replyToId,
 						mentions,
 						attachments,
+						submissionId: submission?.id,
 					}),
 			);
-			setText("");
-			setFiles([]);
-			setMention(null);
-			onSent();
+			writing.current = true;
+			const cleared = completeCommentSubmission(owner, key);
+			writtenVersion.current = commentDraftsVersion();
+			writing.current = false;
+			setError("");
+			if (cleared) {
+				setText("");
+				setFiles([]);
+				setMention(null);
+				onSent();
+			}
+			const names = (result.targets ?? [])
+				.map((target) => memberName(members, "agent", target.agentId))
+				.filter(Boolean);
+			if (names.length)
+				setReceipt(m.comment_delivery_sent({ names: names.join("、") }));
 			await router.invalidate();
 		} catch (e) {
-			setError(
+			const message =
 				e instanceof Error && e.name === "UploadError"
 					? errorText(e)
-					: issueErrorText(e),
-			);
+					: issueErrorText(e);
+			setError(message);
+			writing.current = true;
+			setCommentError(owner, key, message);
+			writtenVersion.current = commentDraftsVersion();
+			writing.current = false;
 		} finally {
 			setSending(false);
 		}
 	}
 
 	const mentionNames = mentionTargets(text, members)
-		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
+		.map((mention) => {
+			const member = members.find(
+				(candidate) =>
+					candidate.actorKind === mention.actorKind &&
+					candidate.actorId === mention.actorId,
+			);
+			return member
+				? memberMentionHandle(members, member)
+				: memberName(members, mention.actorKind, mention.actorId);
+		})
 		.filter(Boolean);
 
 	return (
@@ -1159,16 +1350,16 @@ export function CommentComposer({
 														>
 															{member.actorKind === "agent" && <BotIcon />}
 															<span>
-																{memberName(
-																	members,
-																	member.actorKind,
-																	member.actorId,
-																)}
+																{memberMentionHandle(members, member)}
 															</span>
 															{member.actorKind === "agent" &&
-																!invitedAgentIds.has(member.actorId) && (
+																member.sponsorUserId && (
 																	<span className="ml-auto text-xs text-muted-foreground">
-																		{m.comment_mention_invite_first_badge()}
+																		{memberName(
+																			members,
+																			"user",
+																			member.sponsorUserId,
+																		)}
 																	</span>
 																)}
 														</CommandItem>
@@ -1180,14 +1371,38 @@ export function CommentComposer({
 								</PopoverContent>
 							</Popover>
 						)}
-						{uninvitedMentions.length > 0 && (
-							<Alert>
-								<AlertDescription>
-									{m.comment_mention_invite_first({
-										names: uninvitedMentions.join("、"),
-									})}
-								</AlertDescription>
-							</Alert>
+						{responding.length > 0 && (
+							<div
+								role="status"
+								aria-live="polite"
+								className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+							>
+								<span>{m.comment_responding_agents()}</span>
+								{responding.map(({ member, name, sponsor }) => (
+									<Badge
+										key={`${member.actorKind}:${member.actorId}`}
+										variant="outline"
+										className="gap-1"
+									>
+										<BotIcon />
+										<span>{name}</span>
+										{sponsor && (
+											<span className="font-normal text-muted-foreground">
+												{m.issue_agent_sponsor({ name: sponsor })}
+											</span>
+										)}
+									</Badge>
+								))}
+							</div>
+						)}
+						{receipt && (
+							<div
+								role="status"
+								aria-live="polite"
+								className="text-xs text-muted-foreground"
+							>
+								{receipt}
+							</div>
 						)}
 						{files.length > 0 && (
 							<AttachmentGroup>

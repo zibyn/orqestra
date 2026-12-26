@@ -1,6 +1,7 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
+	appendCitationToBody,
 	parseDeliveryContent,
 	parseDeliveryLink,
 	parseDeliverySubmission,
@@ -48,6 +49,18 @@ describe("publicMessageText", () => {
 		],
 	])("handles %s", (_name, message, expected) => {
 		expect(publicMessageText(message)).toBe(expected);
+	});
+});
+
+describe("appendCitationToBody", () => {
+	it("appends the chosen conclusion to the existing body with a blank line", () => {
+		expect(appendCitationToBody("Existing text\n", "> Decision")).toBe(
+			"Existing text\n\n> Decision",
+		);
+	});
+
+	it("writes only the citation into an empty body", () => {
+		expect(appendCitationToBody("   ", "> Decision")).toBe("> Decision");
 	});
 });
 
