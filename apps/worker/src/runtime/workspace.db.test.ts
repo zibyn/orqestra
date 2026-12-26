@@ -1893,6 +1893,191 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect((await readView()).issue.body).toBe("Fresh body");
 	});
 
+	it("reports the actual read and write bodyVersion on tool results and surfaces delivery evidence versions", async () => {
+		const context = await workspace();
+		const tools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "editor",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const read = tools.find((tool) => tool.name === "issue_read");
+		const update = tools.find((tool) => tool.name === "issue_update");
+		const open = tools.find((tool) => tool.name === "issue_deliverable");
+		if (!read || !update || !open)
+			throw new Error("The Issue Tools are missing");
+		const readResult = await read.execute("call", {} as never);
+		const readDetails = readResult.details as
+			| { issueId: string; bodyVersion: number }
+			| undefined;
+		expect(readDetails).toEqual({
+			issueId: context.issue.id,
+			bodyVersion: expect.any(Number),
+		});
+		const before = readDetails?.bodyVersion as number;
+		const updated = await update.execute("call", {
+			body: "Confirmed: fix future exports only.",
+			bodyVersion: before,
+		} as never);
+		expect(updated.details).toEqual({
+			issueId: context.issue.id,
+			bodyVersion: before + 1,
+		});
+		const sharedId = await conversations.ensureIssueConversation(
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+		);
+		const addDelivery = async (
+			key: string,
+			basis?: number,
+			reviewed?: number,
+		) => {
+			const [publicMessage] = await db
+				.insert(schema.message)
+				.values({
+					conversationId: sharedId,
+					authorKind: "agent",
+					authorId: "other",
+					message: {
+						role: "assistant",
+						content: [{ type: "text", text: `Delivery ${key}` }],
+						stopReason: "stop",
+						timestamp: Date.now(),
+					},
+					model: "faux/faux-1",
+					thinkingLevel: "off",
+				})
+				.returning();
+			const [row] = await db
+				.insert(schema.issueDeliverable)
+				.values({
+					workspaceId: context.workspaceId,
+					issueId: context.issue.id,
+					agentId: "other",
+					conversationId: context.thread.id,
+					publicMessageId: publicMessage.id,
+					deliveryKey: key,
+					links: [],
+					basisBodyVersion: basis ?? null,
+					reviewedBodyVersion: reviewed ?? null,
+				})
+				.returning();
+			return row;
+		};
+		const known = await addDelivery("known-basis", 4, 2);
+		const legacy = await addDelivery("legacy-unknown");
+		const opened = async (deliverableId: string) => {
+			const result = await open.execute("call", { deliverableId } as never);
+			return JSON.parse((result.content as { text: string }[])[0].text) as {
+				basisBodyVersion: number | null;
+				reviewedBodyVersion: number | null;
+			};
+		};
+		expect(await opened(known.id)).toMatchObject({
+			basisBodyVersion: 4,
+			reviewedBodyVersion: 2,
+		});
+		expect(await opened(legacy.id)).toMatchObject({
+			basisBodyVersion: null,
+			reviewedBodyVersion: null,
+		});
+	});
+
+	it("finds related Issues by number or title inside this Workspace only, with paging and no new execution", async () => {
+		const context = await workspace();
+		const second = await createIssue("user", "owner", context.workspaceId, {
+			title: "Export seat count",
+			body: "SECOND-BODY",
+		});
+		const third = await createIssue("user", "owner", context.workspaceId, {
+			title: "Export history",
+			body: "THIRD-BODY",
+		});
+		const otherWorkspace = await createWorkspace("owner", {
+			name: "Elsewhere",
+		});
+		const hidden = await createIssue("user", "owner", otherWorkspace, {
+			title: "Export secret",
+		});
+		const tools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "editor",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const list = tools.find((tool) => tool.name === "issue_list");
+		if (!list) throw new Error("The issue_list Tool is missing");
+		const run = async (args: Record<string, unknown>) => {
+			const result = await list.execute("call", args as never);
+			return JSON.parse((result.content as { text: string }[])[0].text) as {
+				issues: { id: string; number: number; title: string; status: string }[];
+				next?: string;
+			};
+		};
+		const byNumber = await run({ q: `#${third.number}` });
+		expect(byNumber.issues.map((item) => item.id)).toEqual([third.id]);
+		expect(byNumber.issues[0]).toMatchObject({
+			number: third.number,
+			title: "Export history",
+			status: "open",
+		});
+		const page1 = await run({ q: "Export", limit: 1 });
+		expect(page1.issues).toHaveLength(1);
+		expect(page1.next).toBeTruthy();
+		const page2 = await run({ q: "Export", limit: 1, cursor: page1.next });
+		expect(page2.issues).toHaveLength(1);
+		expect(
+			new Set([...page1.issues, ...page2.issues].map((i) => i.id)),
+		).toEqual(new Set([second.id, third.id]));
+		expect(JSON.stringify([page1, page2])).not.toContain(hidden.id);
+		expect(JSON.stringify([page1, page2])).not.toContain("THIRD-BODY");
+		const conversationsBefore = await db
+			.select({ id: schema.conversation.id })
+			.from(schema.conversation);
+		const viewerTools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "viewer",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const viewerList = viewerTools.find((tool) => tool.name === "issue_list");
+		if (!viewerList)
+			throw new Error("The issue_list Tool is missing for a Viewer");
+		await viewerList.execute("call", { q: "#1" } as never);
+		const intruder = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "intruder",
+				role: "editor",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const intruderList = intruder.find((tool) => tool.name === "issue_list");
+		if (!intruderList)
+			throw new Error("The issue_list Tool is missing for an intruder");
+		await expect(
+			intruderList.execute("call", { q: "Export" } as never),
+		).rejects.toThrow();
+		expect(
+			await db.select({ id: schema.conversation.id }).from(schema.conversation),
+		).toEqual(conversationsBefore);
+	});
+
 	it("starts a fresh Issue Run from only its current inputs, with no old execution history, compaction, body or recent comments", async () => {
 		for (const withCompaction of [false, true]) {
 			await db.execute(
@@ -2840,6 +3025,193 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(text).not.toContain("<issue ");
 		// the workspace fixture is untouched by this personal check
 		expect(context.issue.id).toBeDefined();
+	}, 20_000);
+
+	it("lets a new Run find the written decision, its source reply and material while keeping old suggestions in discussion", async () => {
+		const context = await workspace();
+		const sharedId = await conversations.ensureIssueConversation(
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+		);
+		await conversations.upload(
+			"owner",
+			sharedId,
+			"rules.md",
+			stream("RULE: only fix future exports; do not recalculate history."),
+		);
+		const suggestionA = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{ text: "SUGGESTION-A: recalculate every historical export now." },
+		);
+		const suggestionB = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{ text: "SUGGESTION-B: exclude trial seats before export." },
+		);
+		const originalReply = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{
+				text: "Original answer: keep historical exports as they are.",
+				replyToId: suggestionB.id,
+				attachments: ["rules.md"],
+			},
+		);
+		const before = await getIssue(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+		);
+		const cite = (
+			conversations as unknown as {
+				citeIssueComment: (
+					userId: string,
+					workspaceId: string,
+					issueId: string,
+					input: { commentId: number; text: string; bodyVersion: number },
+				) => Promise<unknown>;
+			}
+		).citeIssueComment;
+		await cite("owner", context.workspaceId, context.issue.id, {
+			commentId: originalReply.id,
+			text: "Decision: only fix future exports, do not recalculate history.",
+			bodyVersion: before.issue.bodyVersion,
+		});
+		for (let i = 1; i <= 25; i++)
+			await conversations.sendIssueComment(
+				"user",
+				i % 2 ? "ada" : "owner",
+				context.workspaceId,
+				context.issue.id,
+				{ text: `later-${String(i).padStart(2, "0")}` },
+			);
+		const requests: Context[] = [];
+		const toolResult = (request: Context | undefined, id: string) =>
+			(request?.messages ?? []).find(
+				(message): message is ToolResultMessage =>
+					message.role === "toolResult" && message.toolCallId === id,
+			);
+		const resultText = (result: ToolResultMessage | undefined) =>
+			result?.content
+				.map((part) => (part.type === "text" ? part.text : ""))
+				.join("") ?? "";
+		faux.setResponses([
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage([
+					fauxToolCall("issue_read", {}, { id: "read" }),
+					fauxToolCall(
+						"issue_comments",
+						{ commentId: originalReply.id },
+						{ id: "original" },
+					),
+					fauxToolCall(
+						"issue_attachment",
+						{ name: "rules.md" },
+						{ id: "rules" },
+					),
+				]);
+			},
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage([
+					fauxToolCall(
+						"issue_comments",
+						{ commentId: suggestionA.id },
+						{ id: "old" },
+					),
+				]);
+			},
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage(
+					`${resultText(toolResult(context, "read"))}\n${resultText(toolResult(context, "original"))}\n${resultText(toolResult(context, "rules"))}\n${resultText(toolResult(context, "old"))}`,
+				);
+			},
+		]);
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{
+				text: "B, please take over",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(value) =>
+				value.comments.some(
+					(comment) =>
+						comment.authorKind === "agent" &&
+						comment.text.includes("Decision: only fix future exports"),
+				),
+		);
+		expect(requests.length).toBeGreaterThanOrEqual(3);
+		const evidenceRequest = requests[1];
+		const read = JSON.parse(resultText(toolResult(evidenceRequest, "read")));
+		expect(read.issue.body).toContain(
+			"Decision: only fix future exports, do not recalculate history.",
+		);
+		expect(read.issue.body).toContain(
+			`[comment #${originalReply.id}](/workspaces/${context.workspaceId}/issues/${context.issue.id}#issue-comment-${originalReply.id})`,
+		);
+		expect(read.issue.body).toContain("owner");
+		expect(read.issue.body).not.toContain("SUGGESTION-A");
+		expect(read.issue.bodyVersion).toBeGreaterThan(before.issue.bodyVersion);
+		expect(resultText(toolResult(evidenceRequest, "rules"))).toContain(
+			"RULE: only fix future exports; do not recalculate history.",
+		);
+		const original = JSON.parse(
+			resultText(toolResult(evidenceRequest, "original")),
+		);
+		expect(original.comments).toHaveLength(1);
+		expect(original.comments[0]).toMatchObject({
+			id: originalReply.id,
+			authorKind: "user",
+			authorId: "owner",
+			text: expect.stringContaining(
+				"Original answer: keep historical exports as they are.",
+			),
+			replyToId: suggestionB.id,
+		});
+		expect(
+			resultText(toolResult(requests[2], "old")).includes("SUGGESTION-A"),
+		).toBe(true);
+		// the old suggestion stays in discussion but never enters the current record
+		expect(read.issue.body).not.toContain("SUGGESTION-B");
+		expect(
+			page.comments.filter((comment) =>
+				comment.text.includes("Decision: only fix future exports"),
+			),
+		).toHaveLength(1);
+		expect(page.deliverables).toHaveLength(0);
 	}, 20_000);
 
 	it("records assigned Attention for User Participants added by the Issue Tools", async () => {

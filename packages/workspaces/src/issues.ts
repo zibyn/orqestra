@@ -560,6 +560,8 @@ export async function issueDeliverablesOf(
 			publicMessageId: issueDeliverable.publicMessageId,
 			deliveryKey: issueDeliverable.deliveryKey,
 			links: issueDeliverable.links,
+			basisBodyVersion: issueDeliverable.basisBodyVersion,
+			reviewedBodyVersion: issueDeliverable.reviewedBodyVersion,
 			reviewedAt: issueDeliverable.reviewedAt,
 			reviewedById: issueDeliverable.reviewedById,
 			createdAt: issueDeliverable.createdAt,

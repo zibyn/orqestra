@@ -210,6 +210,26 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			},
 		)
 		.post(
+			"/workspaces/:id/issues/:issueId/citations",
+			async ({ user, params, body }) => {
+				await conversations.citeIssueComment(
+					user.id,
+					params.id,
+					params.issueId,
+					body,
+				);
+				return issueDetail(conversations, user.id, params.id, params.issueId);
+			},
+			{
+				params: issueParams,
+				body: z.object({
+					commentId: z.number().int().positive(),
+					text: z.string().trim().min(1).max(20_000),
+					bodyVersion: z.number().int().min(0),
+				}),
+			},
+		)
+		.post(
 			"/workspaces/:id/issues/:issueId/questions/:questionId/answer",
 			({ user, params, body }) =>
 				conversations.answerIssueQuestion(
@@ -231,14 +251,20 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 		)
 		.post(
 			"/workspaces/:id/issues/:issueId/deliverables/:deliverableId/review",
-			({ user, params }) =>
+			({ user, params, body }) =>
 				conversations.reviewIssueDeliverable(
 					user.id,
 					params.id,
 					params.issueId,
 					params.deliverableId,
+					{ bodyVersion: body?.bodyVersion },
 				),
-			{ params: issueParams.extend({ deliverableId: z.uuid() }) },
+			{
+				params: issueParams.extend({ deliverableId: z.uuid() }),
+				body: z
+					.object({ bodyVersion: z.number().int().min(0).optional() })
+					.optional(),
+			},
 		)
 		.post(
 			"/workspaces/:id/issues/:issueId/stop",

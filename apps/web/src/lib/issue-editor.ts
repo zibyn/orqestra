@@ -1,6 +1,9 @@
 /** The editor's working copy of an Issue and the partial PATCH its draft produces. */
 
-import type { IssueStatus } from "@orqestra/conversations/shared";
+import {
+	appendCitationToBody,
+	type IssueStatus,
+} from "@orqestra/conversations/shared";
 import type { IssueDetail } from "./issues";
 
 /** The editor's working copy: the Issue's title, body and fixed Status. */
@@ -108,3 +111,6 @@ export function issueSavePlan(
 	if (!Object.keys(patch).length) return { kind: "noop" };
 	return { kind: "save", patch };
 }
+
+/** Appends one chosen conclusion's citation block to the editor's body, keeping existing text. */
+export const appendBodyCitation = appendCitationToBody;

@@ -67,9 +67,9 @@ export function issueStatusChangeText(payload: unknown): string | null {
 	});
 }
 
-/** The Issue page element id of a Question, delivery or execution, shared by links and the feed. */
+/** The Issue page element id of a Question, delivery, execution or comment, shared by links and the feed. */
 export const issueHash = (
-	kind: "question" | "execution" | "delivery",
+	kind: "question" | "execution" | "delivery" | "comment",
 	id: string | number,
 ) => `issue-${kind}-${id}`;
 

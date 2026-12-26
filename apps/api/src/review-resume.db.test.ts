@@ -422,6 +422,8 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				}),
 			],
 			attachments: [expect.objectContaining({ name: "report.txt" })],
+			basisBodyVersion: null,
+			reviewedBodyVersion: null,
 			reviewedAt: null,
 		});
 
@@ -464,18 +466,33 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 			(await call("GET", commentsUrl)).body.deliverables[0].reviewedAt,
 		).toBeNull();
 
+		// the reviewer saw this body version before the requirement changed; the later version is not backfilled
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/${issueId}`;
+		const seen = (await call("GET", detailUrl)).body.issue
+			.bodyVersion as number;
+		expect(
+			(
+				await call("PATCH", detailUrl, {
+					body: "New requirement after delivery",
+					bodyVersion: seen,
+				})
+			).status,
+		).toBe(200);
 		// a Viewer cannot review it; a Writer can, and the Issue's Status and Attention's read state stay put
 		const reviewUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/deliverables/${delivery.id}/review`;
 		expect((await app(bob)("POST", reviewUrl)).status).toBe(403);
-		const reviewed = await call("POST", reviewUrl);
+		const reviewed = await call("POST", reviewUrl, { bodyVersion: seen });
 		expect(reviewed.status).toBe(200);
 		expect(reviewed.body).toMatchObject({
 			id: delivery.id,
 			reviewedById: "ada",
 			reviewedAt: expect.any(String),
+			reviewedBodyVersion: seen,
 		});
 		const after = (await call("GET", commentsUrl)).body;
 		expect(after.deliverables[0].reviewedAt).toBeTruthy();
+		expect(after.deliverables[0].reviewedBodyVersion).toBe(seen);
+		expect(after.deliverables[0].basisBodyVersion).toBeNull();
 		expect(
 			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
 				.body.issue.status,

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
 	type Comment,
 	commentActivity,
+	commentCitation,
+	deliverableEvidenceState,
 	groupComments,
 	hasStoppableExecutions,
 	mentionTargets,
@@ -261,5 +263,55 @@ describe("multi-executor question targeting", () => {
 		const states = questionStates([a, b], [], questions);
 		expect(states.get(1)).toBe("waiting");
 		expect(states.get(2)).toBe("answered");
+	});
+});
+
+describe("commentCitation", () => {
+	it("uses the edited conclusion while keeping the author and original comment link", () => {
+		expect(
+			commentCitation({
+				comment: comment(7),
+				authorName: "Ada",
+				workspaceId: "w1",
+				issueId: "i1",
+				text: "Decision: only fix future exports",
+			}),
+		).toBe(
+			"> Decision: only fix future exports\n>\n> — Ada · [comment #7](/workspaces/w1/issues/i1#issue-comment-7)",
+		);
+	});
+});
+
+describe("deliverableEvidenceState", () => {
+	const reviewed = new Date();
+	it("marks missing or old evidence as unknown or older rather than current", () => {
+		expect(
+			deliverableEvidenceState(
+				{ basisBodyVersion: null, reviewedBodyVersion: null, reviewedAt: null },
+				3,
+			),
+		).toEqual({ basis: "unknown", review: "none" });
+		expect(
+			deliverableEvidenceState(
+				{ basisBodyVersion: 3, reviewedBodyVersion: 3, reviewedAt: reviewed },
+				3,
+			),
+		).toEqual({ basis: "current", review: "current" });
+		expect(
+			deliverableEvidenceState(
+				{ basisBodyVersion: 1, reviewedBodyVersion: 1, reviewedAt: reviewed },
+				3,
+			),
+		).toEqual({ basis: "older", review: "older" });
+		expect(
+			deliverableEvidenceState(
+				{
+					basisBodyVersion: 3,
+					reviewedBodyVersion: null,
+					reviewedAt: reviewed,
+				},
+				3,
+			),
+		).toEqual({ basis: "current", review: "unknown" });
 	});
 });

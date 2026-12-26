@@ -8,6 +8,7 @@ import {
 } from "@orqestra/agents";
 import { db, type Tx } from "@orqestra/db";
 import {
+	agent,
 	attachment,
 	backgroundCall,
 	compaction,
@@ -33,6 +34,7 @@ import {
 	messageMention,
 	subagent,
 	timer,
+	user,
 	workspace,
 	workspaceEvent,
 	workspaceMember,
@@ -88,6 +90,7 @@ import {
 	requireMember,
 	requireOpenIssue,
 	requireWriter,
+	updateIssue,
 	WorkspaceError,
 	type WorkspaceMemberKind,
 	workspaceAccessChannel,
@@ -169,7 +172,9 @@ import {
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
+	appendCitationToBody,
 	deliverableOf,
+	formatCommentCitation,
 	messageAsksQuestion,
 	messageText,
 	parseDeliveryLink,
@@ -1306,6 +1311,8 @@ export function createConversations({
 				publicMessageId: issueDeliverable.publicMessageId,
 				deliveryKey: issueDeliverable.deliveryKey,
 				links: issueDeliverable.links,
+				basisBodyVersion: issueDeliverable.basisBodyVersion,
+				reviewedBodyVersion: issueDeliverable.reviewedBodyVersion,
 				reviewedAt: issueDeliverable.reviewedAt,
 				reviewedById: issueDeliverable.reviewedById,
 				createdAt: issueDeliverable.createdAt,
@@ -1561,6 +1568,106 @@ export function createConversations({
 					? String(page[page.length - 1].id)
 					: undefined,
 		};
+	}
+
+	/**
+	 * Writes one person-selected conclusion from a public comment into the Issue's existing body as a quoted block
+	 * with its author and original comment link. Uses the bodyVersion read baseline; creates no work or message.
+	 */
+	async function citeIssueComment(
+		userId: string,
+		workspaceId: string,
+		issueId: string,
+		input: { commentId: number; text: string; bodyVersion: number },
+	) {
+		await requireWriter("user", userId, workspaceId);
+		const text = input.text?.trim() ?? "";
+		if (!text)
+			throw new ConversationError(
+				"Select the conclusion to write into the Issue",
+				"text",
+				"required",
+			);
+		if (text.length > 20_000)
+			throw new ConversationError(
+				"The conclusion is too long",
+				"text",
+				"too_long",
+			);
+		if (
+			!Number.isInteger(input.commentId) ||
+			input.commentId <= 0 ||
+			!Number.isInteger(input.bodyVersion) ||
+			input.bodyVersion < 0
+		)
+			throw new ConversationError(
+				"This comment is not available on this Issue",
+				"commentId",
+				"not_found",
+			);
+		const sharedId = await sharedCommentsId(db, workspaceId, issueId);
+		if (!sharedId)
+			throw new ConversationError(
+				"This comment is not available on this Issue",
+				"commentId",
+				"not_found",
+			);
+		const [comment] = await db
+			.select({
+				authorKind: message.authorKind,
+				authorId: message.authorId,
+			})
+			.from(message)
+			.where(
+				and(
+					eq(message.id, input.commentId),
+					eq(message.conversationId, sharedId),
+					isNotNull(message.authorKind),
+				),
+			)
+			.limit(1);
+		if (!comment?.authorKind || !comment.authorId)
+			throw new ConversationError(
+				"This comment is not available on this Issue",
+				"commentId",
+				"not_found",
+			);
+		let authorName = comment.authorId;
+		if (comment.authorKind === "user") {
+			const [row] = await db
+				.select({ name: user.name })
+				.from(user)
+				.where(eq(user.id, comment.authorId))
+				.limit(1);
+			if (row?.name) authorName = row.name;
+		} else {
+			const [row] = await db
+				.select({
+					name: sql<string | null>`${agent.definition}->>'name'`,
+				})
+				.from(agent)
+				.where(eq(agent.id, comment.authorId))
+				.limit(1);
+			if (row?.name) authorName = row.name;
+		}
+		const [current] = await db
+			.select({ body: issue.body })
+			.from(issue)
+			.where(and(eq(issue.id, issueId), eq(issue.workspaceId, workspaceId)))
+			.limit(1);
+		if (!current)
+			throw new WorkspaceError("Issue not found", "issueId", "not_found");
+		const citation = formatCommentCitation({
+			text,
+			authorName,
+			commentId: input.commentId,
+			workspaceId,
+			issueId,
+		});
+		return updateIssue("user", userId, workspaceId, issueId, {
+			body: appendCitationToBody(current.body, citation),
+			bodyVersion: input.bodyVersion,
+		});
 	}
 
 	/**
@@ -2154,8 +2261,18 @@ export function createConversations({
 		workspaceId: string,
 		issueId: string,
 		deliverableId: string,
+		options: { bodyVersion?: number } = {},
 	) {
 		await requireWriter("user", userId, workspaceId);
+		if (
+			options.bodyVersion !== undefined &&
+			(!Number.isInteger(options.bodyVersion) || options.bodyVersion < 0)
+		)
+			throw new ConversationError(
+				"The bodyVersion must be a non-negative integer",
+				"bodyVersion",
+				"invalid",
+			);
 		return db.transaction(async (tx) => {
 			const [found] = await tx
 				.select({ id: issueDeliverable.id })
@@ -2179,12 +2296,14 @@ export function createConversations({
 				.set({
 					reviewedAt: sql`coalesce(${issueDeliverable.reviewedAt}, now())`,
 					reviewedById: userId,
+					reviewedBodyVersion: sql`coalesce(${issueDeliverable.reviewedBodyVersion}, ${options.bodyVersion ?? null})`,
 				})
 				.where(eq(issueDeliverable.id, deliverableId))
 				.returning({
 					id: issueDeliverable.id,
 					reviewedAt: issueDeliverable.reviewedAt,
 					reviewedById: issueDeliverable.reviewedById,
+					reviewedBodyVersion: issueDeliverable.reviewedBodyVersion,
 				});
 			return saved;
 		});
@@ -4565,6 +4684,7 @@ export function createConversations({
 		readIssueAttachment,
 		readIssueDeliverable,
 		sendIssueComment,
+		citeIssueComment,
 		answerIssueQuestion,
 		reviewIssueDeliverable,
 		inviteIssueAgent,

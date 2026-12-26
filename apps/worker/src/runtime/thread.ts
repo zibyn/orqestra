@@ -87,7 +87,7 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 			return `- User: ${text}`;
 		});
 	const instructions = issue
-		? "\n\nThe Issue's current body, version, Participants, Links, Activity, Questions and Deliverables are not included here. Read them on demand before relying on them: use issue_read for the latest body and bodyVersion, Participants and bounded Links, Activity, Questions and Deliverables; use issue_comments with `commentId` to read one exact public comment (such as a trigger or its reply target) and with `next`/`cursor` to page older public comments; use issue_attachment to open an Attachment named on a public comment, and issue_deliverable to open a Deliverable by id. Before changing the body, read issue_read for its latest bodyVersion; a stale bodyVersion is refused so the newer body is never overwritten. Old execution runs, tool results, compaction summaries and assumed context are not current evidence: verify what you rely on with these Tools, and say what is unknown or ask when evidence is missing or conflicts."
+		? "\n\nThe Issue's current body, version, Participants, Links, Activity, Questions and Deliverables are not included here. Read them on demand before relying on them: use issue_read for the latest body and bodyVersion, Participants and bounded Links, Activity, Questions and Deliverables; use issue_list to find a related Issue in this Workspace by #number or title before opening it with issue_read; use issue_comments with `commentId` to read one exact public comment (such as a trigger or its reply target) and with `next`/`cursor` to page older public comments; use issue_attachment to open an Attachment named on a public comment, and issue_deliverable to open a Deliverable by id with its basis and reviewed bodyVersion (null means unknown). Before changing the body, read issue_read for its latest bodyVersion; a stale bodyVersion is refused so the newer body is never overwritten. Organize confirmed decisions with sources, attempts and verified results through issue_update without replacing sourced decisions with summaries; raise disagreement, extra permissions or scope changes in a comment or question. Old execution runs, tool results, compaction summaries and assumed context are not current evidence: verify what you rely on with these Tools, and say what is unknown or ask when evidence is missing or conflicts."
 		: "";
 	const recovery = run.recovery;
 	const facts: string[] = [];
@@ -128,12 +128,24 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 		facts.push(
 			`- Timer rings at ${recovery.timer.ringsAt.toISOString()}: ${inside(recovery.timer.note).replaceAll("\n", " ")}`,
 		);
-	for (const delivery of recovery.deliveries)
+	for (const delivery of recovery.deliveries) {
+		const basis =
+			delivery.basisBodyVersion === null
+				? "basis bodyVersion unknown"
+				: `basis bodyVersion ${delivery.basisBodyVersion}`;
+		const reviewed = delivery.reviewedAt
+			? `, reviewed${
+					delivery.reviewedBodyVersion === null
+						? " (bodyVersion unknown)"
+						: ` at bodyVersion ${delivery.reviewedBodyVersion}`
+				}`
+			: "";
 		facts.push(
 			`- Deliverable already submitted (key ${inside(delivery.deliveryKey)}, id ${delivery.id}, public comment #${
 				delivery.publicMessageId ?? "none"
-			}${delivery.reviewedAt ? ", reviewed" : ""})`,
+			}, ${basis}${reviewed})`,
 		);
+	}
 	for (const gap of recovery.gaps) {
 		if (gap.kind === "legacy_input")
 			facts.push(

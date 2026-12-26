@@ -2841,6 +2841,110 @@ describe.skipIf(!url)("Issues through the api", () => {
 		expect(saved.body.issue.bodyVersion).not.toBe(baseline);
 	});
 
+	it("writes a selected comment conclusion into the Issue body with author, link and bodyVersion, without starting work", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		const detailUrl = `/api/workspaces/${workspaceId}/issues/`;
+		const issue = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Export",
+			})
+		).body.issue as { id: string; bodyVersion: number };
+		const issueUrl = `${detailUrl}${issue.id}`;
+		const commentsUrl = `${issueUrl}/comments`;
+		const old = await call("POST", commentsUrl, {
+			text: "Old suggestion: recalculate everything",
+		});
+		const source = await call("POST", commentsUrl, {
+			text: "Answer: only fix future exports",
+			replyToId: old.body.id,
+		});
+		const citeUrl = `${issueUrl}/citations`;
+		expect(
+			(
+				await app(bob)("POST", citeUrl, {
+					commentId: source.body.id,
+					text: "Decision",
+					bodyVersion: issue.bodyVersion,
+				})
+			).status,
+		).toBe(403);
+		expect(
+			await call("POST", citeUrl, {
+				commentId: source.body.id,
+				text: "Decision",
+				bodyVersion: issue.bodyVersion + 1,
+			}),
+		).toMatchObject({
+			status: 409,
+			body: { errors: { bodyVersion: { code: "body_conflict" } } },
+		});
+		const otherIssue = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Other",
+			})
+		).body.issue as { id: string };
+		const otherComment = await call(
+			"POST",
+			`${detailUrl}${otherIssue.id}/comments`,
+			{ text: "Not this Issue" },
+		);
+		expect(
+			(
+				await call("POST", citeUrl, {
+					commentId: otherComment.body.id,
+					text: "Decision",
+					bodyVersion: issue.bodyVersion,
+				})
+			).status,
+		).toBe(404);
+		const cited = await call("POST", citeUrl, {
+			commentId: source.body.id,
+			text: "Decision: only fix future exports",
+			bodyVersion: issue.bodyVersion,
+		});
+		expect(cited.status).toBe(200);
+		expect(cited.body.issue.body).toContain(
+			"> Decision: only fix future exports",
+		);
+		expect(cited.body.issue.body).toContain(
+			`— Ada · [comment #${source.body.id}](/workspaces/${workspaceId}/issues/${issue.id}#issue-comment-${source.body.id})`,
+		);
+		expect(cited.body.issue.bodyVersion).toBeGreaterThan(issue.bodyVersion);
+		expect(cited.body.issue.body).not.toContain("Old suggestion");
+		// retrying the organizing step with the old baseline is refused and writes no duplicate
+		const retry = await call("POST", citeUrl, {
+			commentId: source.body.id,
+			text: "Decision: only fix future exports",
+			bodyVersion: issue.bodyVersion,
+		});
+		expect(retry.status).toBe(409);
+		expect((await call("GET", issueUrl)).body.issue.body).toBe(
+			cited.body.issue.body,
+		);
+		// citing writes no execution or extra public comment
+		const rows = await db
+			.select({
+				purpose: conversation.purpose,
+				issueId: conversation.issueId,
+			})
+			.from(conversation);
+		expect(
+			rows.filter(
+				(row) => row.issueId === issue.id && row.purpose === "issue_execution",
+			),
+		).toEqual([]);
+		const comments = await call("GET", commentsUrl);
+		expect(comments.body.comments).toHaveLength(2);
+	});
+
 	it("has no Issue relation endpoints", async () => {
 		await addUser(ada);
 		const call = app(ada);

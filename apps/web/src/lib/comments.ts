@@ -1,5 +1,6 @@
 /** The shapes and pure logic of an Issue's comment feed: the api's comments page, reply nesting and run status. */
 
+import { formatCommentCitation } from "@orqestra/conversations/shared";
 import type { api } from "#/lib/api";
 import type { IssueExecutionSummary } from "#/lib/issues";
 import {
@@ -205,3 +206,53 @@ export const commentAuthor = (comment: Comment, members: WorkspaceMember[]) =>
 	comment.authorKind
 		? memberName(members, comment.authorKind, comment.authorId)
 		: memberName(members, "user", comment.authorId);
+
+/** The block a person will write into the Issue body for one selected conclusion, with its author and link. */
+export function commentCitation({
+	comment,
+	authorName,
+	workspaceId,
+	issueId,
+	text,
+}: {
+	comment: Pick<Comment, "id">;
+	authorName: string;
+	workspaceId: string;
+	issueId: string;
+	text: string;
+}): string {
+	return formatCommentCitation({
+		text,
+		authorName,
+		commentId: comment.id,
+		workspaceId,
+		issueId,
+	});
+}
+
+/** Whether a delivery's basis and review refer to the current bodyVersion, an older one, or are unknown. */
+export function deliverableEvidenceState(
+	deliverable: Pick<
+		IssueDeliverable,
+		"basisBodyVersion" | "reviewedBodyVersion" | "reviewedAt"
+	>,
+	currentBodyVersion: number,
+): {
+	basis: "unknown" | "current" | "older";
+	review: "none" | "unknown" | "current" | "older";
+} {
+	const basis =
+		deliverable.basisBodyVersion === null
+			? "unknown"
+			: deliverable.basisBodyVersion === currentBodyVersion
+				? "current"
+				: "older";
+	const review = !deliverable.reviewedAt
+		? "none"
+		: deliverable.reviewedBodyVersion === null
+			? "unknown"
+			: deliverable.reviewedBodyVersion === currentBodyVersion
+				? "current"
+				: "older";
+	return { basis, review };
+}

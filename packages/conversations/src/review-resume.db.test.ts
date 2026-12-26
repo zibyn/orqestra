@@ -19,8 +19,10 @@ const {
 	addUserMember,
 	createIssue,
 	createWorkspace,
+	getIssue,
 	listAttention,
 	markAttentionRead,
+	updateIssue,
 } = await import("@orqestra/workspaces");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -1244,6 +1246,176 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 				.items,
 		).toEqual([]);
 		expect(runs).toBe(1);
+	}, 20_000);
+
+	it("keeps a delivery's basis from the Issue bodyVersion actually read, not the latest body", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Evidence basis",
+		});
+		const initial = (await getIssue("user", "owner", workspaceId, issue.id))
+			.issue.bodyVersion;
+		let changed = initial;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			const deliver = (key: string) =>
+				run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: key,
+								name: "issue_deliver",
+								arguments: { text: `Report ${key}` },
+							},
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+			await deliver("call-unread");
+			await run.save({
+				role: "toolResult",
+				toolCallId: "call-read",
+				toolName: "issue_read",
+				content: [{ type: "text", text: "read" }],
+				details: { issueId: issue.id, bodyVersion: initial },
+				isError: false,
+				timestamp: Date.now(),
+			});
+			changed = (
+				await updateIssue("user", "owner", workspaceId, issue.id, {
+					body: "Changed requirement",
+					bodyVersion: initial,
+				})
+			).bodyVersion;
+			await deliver("call-after-read");
+			await run.finish();
+		});
+		await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "deliver-basis",
+			issueId: issue.id,
+			instruction: "Deliver both",
+			agentIds: ["plain"],
+		});
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(value) => value.deliverables.length === 2,
+		);
+		const byKey = new Map(
+			page.deliverables.map((delivery) => [delivery.deliveryKey, delivery]),
+		);
+		expect(byKey.get("call-unread")).toMatchObject({
+			basisBodyVersion: null,
+			reviewedBodyVersion: null,
+		});
+		expect(byKey.get("call-after-read")).toMatchObject({
+			basisBodyVersion: initial,
+			reviewedBodyVersion: null,
+		});
+		expect(changed).not.toBe(initial);
+		const opened = await conversations.readIssueDeliverable(
+			"user",
+			"viewer",
+			workspaceId,
+			issue.id,
+			byKey.get("call-after-read")?.id as string,
+		);
+		expect(opened).toMatchObject({
+			basisBodyVersion: initial,
+			reviewedBodyVersion: null,
+		});
+	}, 20_000);
+
+	it("records the bodyVersion a reviewer saw and keeps an unobserved review version unknown", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Review basis",
+		});
+		const initial = (await getIssue("user", "owner", workspaceId, issue.id))
+			.issue.bodyVersion;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			for (const key of ["review-known", "review-unknown"])
+				await run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: key,
+								name: "issue_deliver",
+								arguments: { text: `Report ${key}` },
+							},
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+			await run.finish();
+		});
+		await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "review-basis",
+			issueId: issue.id,
+			instruction: "Deliver both",
+			agentIds: ["plain"],
+		});
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(value) => value.deliverables.length === 2,
+		);
+		const byKey = new Map(
+			page.deliverables.map((delivery) => [delivery.deliveryKey, delivery]),
+		);
+		// the reviewer saw the body before this change; recording the latest version would be a backfill
+		await updateIssue("user", "owner", workspaceId, issue.id, {
+			body: "New requirement after the delivery",
+			bodyVersion: initial,
+		});
+		const known = await conversations.reviewIssueDeliverable(
+			"owner",
+			workspaceId,
+			issue.id,
+			byKey.get("review-known")?.id as string,
+			{ bodyVersion: initial },
+		);
+		expect(known).toMatchObject({
+			reviewedBodyVersion: initial,
+			reviewedById: "owner",
+			reviewedAt: expect.any(Date),
+		});
+		const unknown = await conversations.reviewIssueDeliverable(
+			"owner",
+			workspaceId,
+			issue.id,
+			byKey.get("review-unknown")?.id as string,
+		);
+		expect(unknown).toMatchObject({
+			reviewedBodyVersion: null,
+			reviewedById: "owner",
+		});
+		const after = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			workspaceId,
+			issue.id,
+		);
+		const afterByKey = new Map(
+			after.deliverables.map((delivery) => [delivery.deliveryKey, delivery]),
+		);
+		expect(afterByKey.get("review-known")).toMatchObject({
+			reviewedBodyVersion: initial,
+		});
+		expect(afterByKey.get("review-unknown")).toMatchObject({
+			reviewedBodyVersion: null,
+		});
 	}, 20_000);
 
 	it("takes over one execution, preserves the other's delivery, withdraws its Question, and resumes after a human instruction", async () => {

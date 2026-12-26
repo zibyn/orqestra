@@ -7,6 +7,7 @@ import {
 	FileIcon,
 	LinkIcon,
 	PlusIcon,
+	QuoteIcon,
 	ReplyIcon,
 	WrenchIcon,
 	XIcon,
@@ -65,6 +66,7 @@ import {
 	type CommentPage,
 	commentActivity,
 	commentAuthor,
+	deliverableEvidenceState,
 	groupComments,
 	hasStoppableExecutions,
 	type IssueDeliverable,
@@ -224,6 +226,7 @@ function CommentItem({
 	answering,
 	canWrite,
 	onAnswer,
+	onCite,
 }: {
 	comment: Comment;
 	members: WorkspaceMember[];
@@ -236,6 +239,7 @@ function CommentItem({
 	answering: string | null;
 	canWrite: boolean;
 	onAnswer: (text: string) => void;
+	onCite?: (comment: Comment) => void;
 }) {
 	const timeZone = useTimeZone();
 	const name = commentAuthor(comment, members);
@@ -373,7 +377,7 @@ function CommentItem({
 					attachments={comment.attachments}
 					conversationId={conversationId}
 				/>
-				<MessageFooter className="px-0">
+				<MessageFooter className="flex-wrap gap-1 px-0">
 					<Button
 						type="button"
 						variant="ghost"
@@ -384,6 +388,18 @@ function CommentItem({
 						<ReplyIcon data-icon="inline-start" />
 						{m.comment_reply()}
 					</Button>
+					{canWrite && onCite && comment.text.trim() && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							className="w-fit"
+							onClick={() => onCite(comment)}
+						>
+							<QuoteIcon data-icon="inline-start" />
+							{m.comment_cite()}
+						</Button>
+					)}
 				</MessageFooter>
 			</MessageContent>
 		</Message>
@@ -403,6 +419,7 @@ export function IssueTimeline({
 	canWrite,
 	onAnswer,
 	onTakeOverExecution,
+	onCite,
 	answering = null,
 	answerError,
 }: {
@@ -414,6 +431,7 @@ export function IssueTimeline({
 	canWrite: boolean;
 	onAnswer: (text: string, comment: Comment) => void;
 	onTakeOverExecution?: (conversationId: string) => void;
+	onCite?: (comment: Comment) => void;
 	answering?: string | null;
 	answerError?: string;
 }) {
@@ -620,46 +638,60 @@ export function IssueTimeline({
 							key={`comment-${item.comment.id}`}
 							className="flex flex-col gap-4"
 						>
-							<CommentItem
-								comment={item.comment}
-								members={members}
-								locale={locale}
-								conversationId={page.conversationId}
-								onReply={setReplyToId}
-								questionStatus={states.get(item.comment.id) ?? null}
-								isAnchorQuestion={
-									!hasQuestionPanel && item.comment.id === anchorQuestionId
-								}
-								hideQuestionCard={
-									hasQuestionPanel &&
-									questions.some(
-										(question) =>
-											question.status === "pending" &&
-											question.publicMessageId === item.comment.id,
-									)
-								}
-								answering={answering}
-								canWrite={canWrite}
-								onAnswer={(text) => onAnswer(text, item.comment)}
-							/>
+							<div
+								id={issueHash("comment", item.comment.id)}
+								tabIndex={-1}
+								className="scroll-mt-24 rounded-md outline-none"
+							>
+								<CommentItem
+									comment={item.comment}
+									members={members}
+									locale={locale}
+									conversationId={page.conversationId}
+									onReply={setReplyToId}
+									questionStatus={states.get(item.comment.id) ?? null}
+									isAnchorQuestion={
+										!hasQuestionPanel && item.comment.id === anchorQuestionId
+									}
+									hideQuestionCard={
+										hasQuestionPanel &&
+										questions.some(
+											(question) =>
+												question.status === "pending" &&
+												question.publicMessageId === item.comment.id,
+										)
+									}
+									answering={answering}
+									canWrite={canWrite}
+									onAnswer={(text) => onAnswer(text, item.comment)}
+									onCite={onCite}
+								/>
+							</div>
 							{threadById.get(item.comment.id)?.replies.length ? (
 								<div className="ml-6 flex flex-col gap-4 border-l pl-4">
 									{threadById.get(item.comment.id)?.replies.map((reply) => (
-										<CommentItem
+										<div
 											key={reply.id}
-											comment={reply}
-											members={members}
-											locale={locale}
-											conversationId={page.conversationId}
-											onReply={setReplyToId}
-											questionStatus={states.get(reply.id) ?? null}
-											isAnchorQuestion={
-												!hasQuestionPanel && reply.id === anchorQuestionId
-											}
-											answering={answering}
-											canWrite={canWrite}
-											onAnswer={(text) => onAnswer(text, reply)}
-										/>
+											id={issueHash("comment", reply.id)}
+											tabIndex={-1}
+											className="scroll-mt-24 rounded-md outline-none"
+										>
+											<CommentItem
+												comment={reply}
+												members={members}
+												locale={locale}
+												conversationId={page.conversationId}
+												onReply={setReplyToId}
+												questionStatus={states.get(reply.id) ?? null}
+												isAnchorQuestion={
+													!hasQuestionPanel && reply.id === anchorQuestionId
+												}
+												answering={answering}
+												canWrite={canWrite}
+												onAnswer={(text) => onAnswer(text, reply)}
+												onCite={onCite}
+											/>
+										</div>
 									))}
 								</div>
 							) : null}
@@ -788,6 +820,7 @@ export function DeliverableList({
 	conversationId,
 	deliverables,
 	members,
+	bodyVersion,
 	canWrite,
 	canTrigger,
 	onContinue,
@@ -798,6 +831,8 @@ export function DeliverableList({
 	conversationId: string | null;
 	deliverables: IssueDeliverable[];
 	members: WorkspaceMember[];
+	/** The Issue's current bodyVersion, to show whether a delivery's basis or review still matches. */
+	bodyVersion: number;
 	canWrite: boolean;
 	/** Whether the Issue is open for continuing or taking over its deliverables. */
 	canTrigger: boolean;
@@ -820,7 +855,7 @@ export function DeliverableList({
 					.api.workspaces({ id: workspaceId })
 					.issues({ issueId })
 					.deliverables({ deliverableId: id })
-					.review.post(),
+					.review.post({ bodyVersion }),
 			);
 			await router.invalidate();
 		} catch (e) {
@@ -849,6 +884,7 @@ export function DeliverableList({
 					const reviewer = deliverable.reviewedById
 						? memberName(members, "user", deliverable.reviewedById)
 						: "";
+					const evidence = deliverableEvidenceState(deliverable, bodyVersion);
 					return (
 						<article
 							key={deliverable.id}
@@ -865,13 +901,40 @@ export function DeliverableList({
 								<span className="text-xs text-muted-foreground">
 									{m.deliverable_from({ name: deliverer })}
 								</span>
+								<Badge variant="outline">
+									{evidence.basis === "unknown"
+										? m.deliverable_basis_unknown()
+										: evidence.basis === "older"
+											? m.deliverable_basis_older({
+													version: deliverable.basisBodyVersion ?? 0,
+													current: bodyVersion,
+												})
+											: m.deliverable_basis_current({
+													version: deliverable.basisBodyVersion ?? bodyVersion,
+												})}
+								</Badge>
 								{deliverable.reviewedAt && (
-									<Badge variant="outline">
-										<CheckIcon />
-										{reviewer
-											? m.deliverable_reviewed_by({ name: reviewer })
-											: m.deliverable_reviewed()}
-									</Badge>
+									<>
+										<Badge variant="outline">
+											<CheckIcon />
+											{reviewer
+												? m.deliverable_reviewed_by({ name: reviewer })
+												: m.deliverable_reviewed()}
+										</Badge>
+										{evidence.review === "unknown" && (
+											<Badge variant="outline">
+												{m.deliverable_review_unknown()}
+											</Badge>
+										)}
+										{evidence.review === "older" && (
+											<Badge variant="outline">
+												{m.deliverable_review_older({
+													version: deliverable.reviewedBodyVersion ?? 0,
+													current: bodyVersion,
+												})}
+											</Badge>
+										)}
+									</>
 								)}
 								<time className="ml-auto text-xs text-muted-foreground">
 									{threadTime(deliverable.createdAt, locale, timeZone)}

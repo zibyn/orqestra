@@ -1082,6 +1082,10 @@ export const issueDeliverable = pgTable(
 			.$type<{ id: string; url: string; title: string }[]>()
 			.default([])
 			.notNull(),
+		// the Issue bodyVersion an Agent actually read or wrote before delivering; null when unknown (old data)
+		basisBodyVersion: integer("basis_body_version"),
+		// the Issue bodyVersion a person saw when marking the delivery reviewed; null when unknown
+		reviewedBodyVersion: integer("reviewed_body_version"),
 		reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
 		reviewedById: text("reviewed_by_id"),
 		createdAt: timestamp("created_at", { withTimezone: true })

@@ -32,14 +32,25 @@ import {
 	AlertDialogTitle,
 } from "#/components/ui/alert-dialog";
 import { Button } from "#/components/ui/button";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "#/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader } from "#/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
+import { Spinner } from "#/components/ui/spinner";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
 	type CommentPage,
 	commentActivity,
+	commentAuthor,
+	commentCitation,
 	questionAnswer,
 } from "#/lib/comments";
 import { firstErrorCode } from "#/lib/form-errors";
@@ -124,6 +135,10 @@ export function IssueDetailView({
 	const [latestLoading, setLatestLoading] = useState(false);
 	const [answering, setAnswering] = useState<string | null>(null);
 	const [answerError, setAnswerError] = useState("");
+	const [citeComment, setCiteComment] = useState<Comment | null>(null);
+	const [citeText, setCiteText] = useState("");
+	const [citeSaving, setCiteSaving] = useState(false);
+	const [citeError, setCiteError] = useState("");
 	const [takeOverError, setTakeOverError] = useState("");
 	const [peopleBusy, setPeopleBusy] = useState(false);
 	const [peopleError, setPeopleError] = useState("");
@@ -515,6 +530,83 @@ export function IssueDetailView({
 		}
 	}
 
+	/** Opens the short write-back path for one comment's selected conclusion. */
+	function openCitation(comment: Comment) {
+		if (!canWrite) return;
+		setCiteText(comment.text.trim());
+		setCiteError("");
+		setCiteComment(comment);
+	}
+
+	/**
+	 * Writes the edited conclusion into the saved Issue body with its author and comment link, using the read
+	 * bodyVersion baseline. The comment answer, if any, already happened separately; this never re-answers or wakes.
+	 */
+	async function saveCitation() {
+		if (!citeComment || !canWrite || citeSaving) return;
+		const text = citeText.trim();
+		if (!text) {
+			setCiteError(m.issue_cite_required());
+			return;
+		}
+		setCiteSaving(true);
+		setCiteError("");
+		try {
+			// settle any pending body draft save so the citation appends to the same saved baseline
+			const clear = () =>
+				issueSavePlan(
+					savedRef.current,
+					draftRef.current,
+					bodyVersionRef.current,
+				).kind === "noop";
+			if (!clear()) await saveRef.current();
+			for (let i = 0; i < 80 && (savingRef.current || queuedRef.current); i++)
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			if (conflictRef.current || !clear()) {
+				setCiteError(m.issue_cite_unsaved());
+				return;
+			}
+			const result = await ok(
+				api()
+					.api.workspaces({ id: workspace.id })
+					.issues({ issueId: issue.id })
+					.citations.post({
+						commentId: citeComment.id,
+						text,
+						bodyVersion: bodyVersionRef.current,
+					}),
+			);
+			const next = editorDraft(result);
+			savedRef.current = next;
+			draftRef.current = next;
+			bodyVersionRef.current = result.issue.bodyVersion;
+			updateDraft(next);
+			conflictRef.current = false;
+			setBodyConflict(false);
+			setLatestDetail(null);
+			setSaveState("saved");
+			setSaveError("");
+			setSaveErrorTarget("");
+			setCiteComment(null);
+			setCiteText("");
+			setCiteError("");
+			await router.invalidate();
+		} catch (e) {
+			const conflict = firstErrorCode(e) === "body_conflict";
+			if (conflict) {
+				conflictRef.current = true;
+				setBodyConflict(true);
+				setLatestDetail(null);
+				setSaveState("failed");
+				setSaveError(issueErrorText(e));
+				setSaveErrorTarget("body");
+			}
+			setCiteError(issueErrorText(e));
+		} finally {
+			setCiteSaving(false);
+		}
+	}
+
 	/** Brings the Issue's comment composer into view so continuing goes through comments or an existing @. */
 	function focusComment() {
 		const composer = document.getElementById("issue-comment-composer");
@@ -709,6 +801,98 @@ export function IssueDetailView({
 						</AlertDialogFooter>
 					</AlertDialogContent>
 				</AlertDialog>
+
+				<Dialog
+					open={citeComment !== null}
+					onOpenChange={(open) => {
+						if (!open && !citeSaving) {
+							setCiteComment(null);
+							setCiteError("");
+						}
+					}}
+				>
+					<DialogContent className="max-w-xl">
+						<DialogHeader>
+							<DialogTitle>{m.issue_cite_title()}</DialogTitle>
+							<DialogDescription>
+								{m.issue_cite_description()}
+							</DialogDescription>
+						</DialogHeader>
+						{citeComment &&
+							(() => {
+								const authorName =
+									commentAuthor(citeComment, members) ||
+									m.comment_author_unknown();
+								const citation = commentCitation({
+									comment: citeComment,
+									authorName,
+									workspaceId: workspace.id,
+									issueId: issue.id,
+									text: citeText,
+								});
+								const commentHref = `/workspaces/${workspace.id}/issues/${issue.id}#issue-comment-${citeComment.id}`;
+								return (
+									<div className="flex flex-col gap-3">
+										<Field className="gap-1">
+											<FieldLabel htmlFor="issue-detail-cite">
+												{m.issue_cite_label()}
+											</FieldLabel>
+											<MarkdownEditor
+												id="issue-detail-cite"
+												ariaLabel={m.issue_cite_label()}
+												value={citeText}
+												minHeight="4rem"
+												onChange={(value) => setCiteText(value)}
+											/>
+										</Field>
+										<p className="text-xs text-muted-foreground">
+											{m.issue_cite_source({ name: authorName })}{" "}
+											<a
+												href={commentHref}
+												className="text-link underline-offset-2 hover:underline"
+											>
+												#{citeComment.id}
+											</a>
+										</p>
+										<div className="flex flex-col gap-1">
+											<span className="text-xs text-muted-foreground">
+												{m.issue_cite_preview()}
+											</span>
+											<pre className="whitespace-pre-wrap rounded-md border bg-muted/30 p-3 font-sans text-xs">
+												{citation}
+											</pre>
+										</div>
+										{citeError && (
+											<Alert variant="destructive">
+												<AlertDescription>{citeError}</AlertDescription>
+											</Alert>
+										)}
+										<DialogFooter>
+											<Button
+												type="button"
+												variant="outline"
+												disabled={citeSaving}
+												onClick={() => {
+													setCiteComment(null);
+													setCiteError("");
+												}}
+											>
+												{m.cancel()}
+											</Button>
+											<Button
+												type="button"
+												disabled={!citeText.trim() || citeSaving}
+												onClick={() => void saveCitation()}
+											>
+												{citeSaving && <Spinner data-icon="inline-start" />}
+												{m.issue_cite_submit()}
+											</Button>
+										</DialogFooter>
+									</div>
+								);
+							})()}
+					</DialogContent>
+				</Dialog>
 
 				{issue.status === "closed" && (
 					<Alert>
@@ -933,6 +1117,7 @@ export function IssueDetailView({
 							conversationId={comments.conversationId}
 							deliverables={comments.deliverables}
 							members={members}
+							bodyVersion={detail.issue.bodyVersion}
 							canWrite={canWrite}
 							canTrigger={canTrigger}
 							onContinue={focusComment}
@@ -958,6 +1143,7 @@ export function IssueDetailView({
 									? (conversationId) => void takeOver(conversationId)
 									: undefined
 							}
+							onCite={canWrite ? openCitation : undefined}
 							answering={answering}
 						/>
 					</main>

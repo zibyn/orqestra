@@ -243,6 +243,8 @@ export type RecoveredDelivery = {
 	publicMessageId: number | null;
 	sourceMessageId: number | null;
 	links: { id: string; url: string; title: string }[];
+	basisBodyVersion: number | null;
+	reviewedBodyVersion: number | null;
 	reviewedAt: Date | null;
 	reviewedById: string | null;
 	createdAt: Date;
@@ -1041,6 +1043,36 @@ async function publishAssistantToComments(
 					)
 					.returning({ id: link.id, url: link.url, title: link.title })
 			: [];
+		// the bodyVersion evidence comes only from an Issue read or write Tool result already in this execution
+		const evidenceRows = await tx
+			.select({ message: message.message })
+			.from(message)
+			.where(
+				and(
+					eq(message.conversationId, conv.id),
+					lt(message.id, executionMessageId),
+					sql`${message.message}->>'role' = 'toolResult'`,
+					sql`${message.message}->>'isError' = 'false'`,
+					sql`${message.message}->>'toolName' in ('issue_read', 'issue_update')`,
+					sql`${message.message}->'details'->>'issueId' = ${conv.issueId}`,
+				),
+			)
+			.orderBy(desc(message.id))
+			.limit(20);
+		let basisBodyVersion: number | null = null;
+		for (const row of evidenceRows) {
+			const details = (row.message as { details?: unknown } | null)?.details as
+				| { bodyVersion?: unknown }
+				| undefined;
+			if (
+				typeof details?.bodyVersion === "number" &&
+				Number.isInteger(details.bodyVersion) &&
+				details.bodyVersion >= 0
+			) {
+				basisBodyVersion = details.bodyVersion;
+				break;
+			}
+		}
 		await tx.insert(issueDeliverable).values({
 			id: deliveryId,
 			workspaceId: conv.workspaceId,
@@ -1051,6 +1083,7 @@ async function publishAssistantToComments(
 			publicMessageId: published.id,
 			deliveryKey: assistant.delivery.deliveryKey,
 			links: insertedLinks,
+			basisBodyVersion,
 		});
 		return {
 			kind: "delivery",
@@ -1308,6 +1341,8 @@ async function inputRecovery(
 			publicMessageId: issueDeliverable.publicMessageId,
 			sourceMessageId: issueDeliverable.sourceMessageId,
 			links: issueDeliverable.links,
+			basisBodyVersion: issueDeliverable.basisBodyVersion,
+			reviewedBodyVersion: issueDeliverable.reviewedBodyVersion,
 			reviewedAt: issueDeliverable.reviewedAt,
 			reviewedById: issueDeliverable.reviewedById,
 			createdAt: issueDeliverable.createdAt,

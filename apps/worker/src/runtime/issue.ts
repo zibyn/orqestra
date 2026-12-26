@@ -17,6 +17,7 @@ import {
 	addParticipant,
 	createIssue,
 	getIssue,
+	listIssues,
 	listMembers,
 	removeLink,
 	removeParticipant,
@@ -137,6 +138,58 @@ export function issueTools(
 							...(deliverables.next
 								? { deliverablesNext: deliverables.next }
 								: {}),
+						},
+						null,
+						2,
+					),
+				),
+				details: {
+					issueId: view.issue.id,
+					bodyVersion: view.issue.bodyVersion,
+				},
+			};
+		},
+	});
+	const list = tool({
+		name: "issue_list",
+		label: "Find related Issues",
+		description:
+			"Find Issues in this Workspace by an exact #number or a title or body phrase, bounded to one page. Results are summaries (id, number, title, status, updatedAt) with a `next` cursor when more match; pass it back with the same `q` for the next page. Only this Workspace is searched with your Agent Member permissions; open an Issue with issue_read to read its body and records. Listing starts no work.",
+		parameters: obj({
+			q: opt(
+				str({
+					description: "An Issue number such as #24, or a title/body phrase",
+				}),
+			),
+			cursor: opt(
+				str({ description: "The `next` cursor from the previous page" }),
+			),
+			limit: opt(
+				int({
+					minimum: 1,
+					maximum: 100,
+					description: "Issues per page, 20 by default",
+				}),
+			),
+		}),
+		execute: async (_id, { q, cursor, limit }) => {
+			const page = await listIssues("agent", agentId, workspaceId, {
+				q,
+				cursor,
+				limit: limit ?? 20,
+			});
+			return {
+				content: text(
+					JSON.stringify(
+						{
+							issues: page.issues.map((item) => ({
+								id: item.id,
+								number: item.number,
+								title: item.title,
+								status: item.status,
+								updatedAt: item.updatedAt,
+							})),
+							next: page.next,
 						},
 						null,
 						2,
@@ -268,7 +321,7 @@ export function issueTools(
 		name: "issue_deliverable",
 		label: "Open a public Deliverable",
 		description:
-			"Open one public Deliverable of this Issue by its id (from `issue_read` or `issue_comments`): its delivered text, links, Attachments and review state. Only Deliverables of this Issue in this Workspace are readable.",
+			"Open one public Deliverable of this Issue by its id (from `issue_read` or `issue_comments`): its delivered text, links, Attachments, `basisBodyVersion` (the Issue body version actually read or written before delivery, or null when unknown, including old data), `reviewedBodyVersion` (the version a reviewer saw, or null when unknown) and review state. Compare against the current bodyVersion from `issue_read`; do not treat a review of an old body version as verification of the current one. Only Deliverables of this Issue in this Workspace are readable.",
 		parameters: obj({
 			issueId: opt(
 				str({
@@ -293,7 +346,7 @@ export function issueTools(
 			};
 		},
 	});
-	if (readOnly(role)) return [read, comments, attachment, deliverable];
+	if (readOnly(role)) return [read, list, comments, attachment, deliverable];
 
 	const create = tool({
 		name: "issue_create",
@@ -325,7 +378,7 @@ export function issueTools(
 		name: "issue_update",
 		label: "Update an Issue",
 		description:
-			"Change an Issue's Title or Body. When changing the body, pass the bodyVersion from the latest issue_read. If the body changed since that read, the update is refused; call issue_read to read the latest body and its bodyVersion, or suggest the change in a comment instead of blindly retrying. Only a person can open or close an Issue; this Tool never changes whether it is open or closed.",
+			"Change an Issue's Title or Body. Use the body to organize confirmed decisions with their sources (public comment ids, Attachments, commits or pinned versions), what was actually attempted or changed, and what was verified to which point; keep suggestions, open trade-offs and unverified claims labelled as such. Do not replace a sourced decision with an unsourced summary. When there is disagreement, a wider permission, or a change to already agreed scope, raise it in a comment or ask the people instead of silently rewriting the body. When changing the body, pass the bodyVersion from the latest issue_read. If the body changed since that read, the update is refused; call issue_read to read the latest body and its bodyVersion, or suggest the change in a comment instead of blindly retrying. Only a person can open or close an Issue; this Tool never changes whether it is open or closed.",
 		parameters: obj({
 			title: opt(str({ minLength: 1, maxLength: 200 })),
 			body: opt(str({ maxLength: 20_000 })),
@@ -358,9 +411,12 @@ export function issueTools(
 			});
 			return {
 				content: text(
-					`Updated the Issue "${saved.title}" (${saved.id}); it is ${saved.status}.`,
+					`Updated the Issue "${saved.title}" (${saved.id}); it is ${saved.status}, bodyVersion ${saved.bodyVersion}.`,
 				),
-				details: undefined,
+				details: {
+					issueId: saved.id,
+					bodyVersion: saved.bodyVersion,
+				},
 			};
 		},
 	});
@@ -543,6 +599,7 @@ export function issueTools(
 	});
 	return [
 		read,
+		list,
 		comments,
 		attachment,
 		deliverable,
