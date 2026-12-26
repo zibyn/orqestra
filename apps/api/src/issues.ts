@@ -183,6 +183,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 			{
 				params: issueParams,
 				query: z.object({
+					commentId: z.coerce.number().int().positive().optional(),
 					cursor: z.string().optional(),
 					limit: z.coerce.number().int().positive().max(100).optional(),
 				}),

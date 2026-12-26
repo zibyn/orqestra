@@ -1133,6 +1133,100 @@ describe.skipIf(!url)("Issues through the api", () => {
 		});
 	}, 15_000);
 
+	it("reads one exact public comment by id through the API and keeps its reply relation and scope", async () => {
+		await addUser(ada);
+		await addUser(bob);
+		await addUser(cara);
+		const call = app(ada);
+		const { workspaceId } = await workspace(call);
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "user",
+			email: "bob@x.io",
+			role: "viewer",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Exact API reads",
+			})
+		).body.issue.id as string;
+		const comments = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
+		const root = await call("POST", comments, { text: "same text" });
+		const sameText = await call("POST", comments, { text: "same text" });
+		const reply = await call("POST", comments, {
+			text: "reply text",
+			replyToId: root.body.id,
+		});
+		const otherIssueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Other Issue",
+			})
+		).body.issue.id as string;
+		const other = await call(
+			"POST",
+			`/api/workspaces/${workspaceId}/issues/${otherIssueId}/comments`,
+			{ text: "elsewhere" },
+		);
+		expect(root.status).toBe(200);
+		expect(sameText.status).toBe(200);
+		expect(reply.status).toBe(200);
+
+		// a Viewer reads one exact comment with its reply target
+		const exact = await app(bob)(
+			"GET",
+			`${comments}?commentId=${reply.body.id}`,
+		);
+		expect(exact.status).toBe(200);
+		expect(exact.body.comments).toHaveLength(1);
+		expect(exact.body.comments[0]).toMatchObject({
+			id: reply.body.id,
+			authorKind: "user",
+			authorId: "ada",
+			text: "reply text",
+			replyToId: root.body.id,
+		});
+		expect(exact.body.next).toBeUndefined();
+		const exactSameText = await app(bob)(
+			"GET",
+			`${comments}?commentId=${root.body.id}`,
+		);
+		expect(
+			exactSameText.body.comments.map((c: { id: number }) => c.id),
+		).toEqual([root.body.id]);
+
+		// mixing id and cursor is a clear validation error
+		expect(
+			await call(
+				"GET",
+				`${comments}?commentId=${reply.body.id}&cursor=${reply.body.id}`,
+			),
+		).toEqual({
+			status: 422,
+			body: { errors: { cursor: { code: "invalid" } } },
+		});
+		// another Issue's comment, an unknown id and a non-Member are unavailable
+		for (const [requester, id] of [
+			[call, other.body.id],
+			[call, other.body.id + 10_000],
+			[app(cara), reply.body.id],
+		] as const)
+			expect(
+				(await requester("GET", `${comments}?commentId=${id}`)).status,
+			).toBe(404);
+		// ordinary viewing and comments created no execution
+		expect(
+			(await call("GET", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.body.executions,
+		).toEqual([]);
+		// after the Issue (and its shared comments) is deleted the original is unavailable
+		expect(
+			(await call("DELETE", `/api/workspaces/${workspaceId}/issues/${issueId}`))
+				.status,
+		).toBe(200);
+		expect(
+			(await call("GET", `${comments}?commentId=${reply.body.id}`)).status,
+		).toBe(404);
+	}, 15_000);
+
 	it("invites an Agent once on an existing Issue without a public instruction comment", async () => {
 		await addUser(ada);
 		const call = app(ada);

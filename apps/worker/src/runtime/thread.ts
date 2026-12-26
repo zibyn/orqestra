@@ -49,7 +49,19 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 			const speaker =
 				row.message.role === "assistant" ? agentMember.name : "User";
 			const text = messageText(row.message as Message);
-			return `- ${speaker}: ${inside(text).replaceAll("\n", " ")}`;
+			const origin = row.issueCommentOrigin;
+			const source = origin
+				? ` (public comment #${origin.publicMessageId}${
+						origin.publicReplyToId !== null
+							? `, reply to #${origin.publicReplyToId}`
+							: ""
+					}${origin.questionId ? `, answers question ${origin.questionId}` : ""}, by ${nameOf(
+						members,
+						origin.authorKind,
+						origin.authorId,
+					)})`
+				: "";
+			return `- ${speaker}${source}: ${inside(text).replaceAll("\n", " ")}`;
 		});
 	// the Issue's public discussion, with each comment's author, time and execution source
 	const publicComments = (run.issue?.comments ?? []).map((comment) => {
@@ -112,7 +124,7 @@ You are working in your own execution conversation for this Issue. Your replies 
 			: ""
 	}${
 		issue
-			? "\n\nThe latest public comments are shown above, not all history or files. Use issue_comments to page older public comments, issue_deliverable to open a Deliverable listed by issue_read, and issue_attachment to open an Attachment named on a public comment. Before changing the body, read issue_read for its latest bodyVersion; a stale bodyVersion is refused so the newer body is never overwritten."
+			? "\n\nThe latest public comments are shown above, not all history or files. Use issue_comments with `commentId` to read one exact public comment (such as a trigger or its reply target) and with `next`/`cursor` to page older public comments; use issue_read for the current body, version and Deliverables, issue_deliverable to open a Deliverable by id, and issue_attachment to open an Attachment named on a public comment. Before changing the body, read issue_read for its latest bodyVersion; a stale bodyVersion is refused so the newer body is never overwritten."
 			: ""
 	}${messages.length ? `\n\nRecent messages:\n${messages.join("\n")}` : ""}
 </conversation>

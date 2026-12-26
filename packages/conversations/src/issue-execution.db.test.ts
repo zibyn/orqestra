@@ -1,5 +1,6 @@
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
+import type { IssueCommentOrigin } from "@orqestra/db/schema";
 import { Client as PgClient } from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RunHandle, Snapshots } from "./index.ts";
@@ -283,7 +284,11 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Pick a tier",
 		});
-		const seen: { replyToId: number | null; text: string }[] = [];
+		const seen: {
+			replyToId: number | null;
+			text: string;
+			origin?: IssueCommentOrigin | null;
+		}[] = [];
 		stopWorker = await conversations.serveRuns(async (run) => {
 			const last = run.transcript.messages.at(-1);
 			seen.push({
@@ -298,6 +303,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 							: "content"
 						: "",
 				),
+				origin: last?.issueCommentOrigin,
 			});
 			if (seen.length === 1) {
 				await run.save(
@@ -349,6 +355,10 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const question = waiting.comments.find((c) => c.authorKind === "agent");
 		expect(question?.sourceConversationId).toBe(assigned.conversationId);
 		expect(JSON.stringify(question?.message)).toContain("Which tier?");
+		const questionRecordId = waiting.questions.find(
+			(q) => q.publicMessageId === question?.id,
+		)?.id;
+		expect(questionRecordId).toBeTruthy();
 		const executionQuestion = (
 			await conversations.get("owner", assigned.conversationId)
 		)?.messages.find(
@@ -395,9 +405,21 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		expect(answerRow).toEqual([
 			{ id: expect.any(Number), replyToId: executionQuestion?.id },
 		]);
+		const answer = answered.comments.find((c) => c.text === "Starter");
 		expect(answered.comments.filter((c) => c.text === "Starter")).toHaveLength(
 			1,
 		);
+		expect(seen[1].origin).toMatchObject({
+			workspaceId,
+			issueId: issue.id,
+			authorKind: "user",
+			authorId: "owner",
+			publicMessageId: answer?.id,
+			publicReplyToId: question?.id,
+			questionId: questionRecordId,
+		});
+		// the public reply target is the Question comment, not the execution message it came from
+		expect(seen[1].origin?.publicReplyToId).not.toBe(executionQuestion?.id);
 		expect(answered.executions.every((e) => !e.awaitingReply)).toBe(true);
 
 		// the old shared comment root cannot run or retry
@@ -420,6 +442,106 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			{ text: "just a note" },
 		);
 		expect(seen).toHaveLength(2);
+	}, 15_000);
+
+	it("records one public origin for each Agent woken by a multi-Agent mention without mixing execution ids", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Both Agents",
+		});
+		const seen = new Map<string, IssueCommentOrigin | null | undefined>();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			const last = run.transcript.messages.at(-1);
+			seen.set(run.conversationId, last?.issueCommentOrigin);
+			await run.save(fauxAssistantMessage("done"));
+			await run.finish();
+		});
+		const invitedA = await conversations.inviteIssueAgent(
+			"owner",
+			workspaceId,
+			issue.id,
+			{ submissionId: "origin-invite-a", agentId: "plain" },
+		);
+		const invitedB = await conversations.inviteIssueAgent(
+			"owner",
+			workspaceId,
+			issue.id,
+			{ submissionId: "origin-invite-b", agentId: "other" },
+		);
+		const replies = () =>
+			conversations.listIssueComments("user", "owner", workspaceId, issue.id);
+		await waitFor(
+			replies,
+			(page) =>
+				page.comments.filter(
+					(comment) =>
+						comment.authorKind === "agent" && comment.text === "done",
+				).length === 2,
+		);
+		seen.clear();
+		const parent = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issue.id,
+			{ text: "Original constraint" },
+		);
+		const trigger = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issue.id,
+			{
+				text: "Check both",
+				replyToId: parent.id,
+				mentions: [
+					{ actorKind: "agent", actorId: "plain" },
+					{ actorKind: "agent", actorId: "other" },
+				],
+			},
+		);
+		const page = await waitFor(
+			replies,
+			(value) =>
+				value.comments.filter(
+					(comment) =>
+						comment.authorKind === "agent" && comment.text === "done",
+				).length === 4,
+		);
+		expect(seen.size).toBe(2);
+		const expected = {
+			workspaceId,
+			issueId: issue.id,
+			authorKind: "user",
+			authorId: "ada",
+			publicMessageId: trigger.id,
+			publicReplyToId: parent.id,
+		};
+		for (const conversationId of [
+			invitedA.conversationId,
+			invitedB.conversationId,
+		]) {
+			expect(seen.get(conversationId)).toEqual(expected);
+			const execution = await conversations.get("owner", conversationId);
+			const input = execution?.messages.find(
+				(message) =>
+					message.message.role === "user" &&
+					message.message.content === "Check both",
+			);
+			expect(input?.id).toBeDefined();
+			expect(input?.id).not.toBe(trigger.id);
+		}
+		expect(
+			page.comments.filter((comment) => comment.text === "Check both"),
+		).toHaveLength(1);
+		expect(
+			page.comments.filter(
+				(comment) =>
+					comment.authorKind === "agent" &&
+					comment.text === "done" &&
+					comment.sourceConversationId,
+			),
+		).toHaveLength(4);
 	}, 15_000);
 
 	it("withdraws the old public Question on Retry and publishes the new one once without another execution root", async () => {

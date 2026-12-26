@@ -15,6 +15,7 @@ import {
 	type InputOrigin,
 	type IntegrationKind,
 	ISSUE_STATUSES,
+	type IssueCommentOrigin,
 	type IssueInvitationReceipt,
 	inbox,
 	integrationSession,
@@ -1266,6 +1267,70 @@ export function createConversations({
 	}
 
 	/**
+	 * Opens one public Deliverable of an Issue exactly by id: its delivered text, Attachments, links and review state.
+	 * Only a Deliverable of this Issue in this Workspace whose public comment is readable is returned.
+	 */
+	async function readIssueDeliverable(
+		actorKind: WorkspaceMemberKind,
+		actorId: string,
+		workspaceId: string,
+		issueId: string,
+		deliverableId: string,
+	): Promise<IssueCommentDeliverableSummary> {
+		await requireMember(actorKind, actorId, workspaceId);
+		const unavailable = () =>
+			new ConversationError(
+				"This Deliverable is not available on this Issue",
+				"deliverableId",
+				"not_found",
+			);
+		const sharedId = await sharedCommentsId(db, workspaceId, issueId);
+		if (!sharedId) throw unavailable();
+		const [row] = await db
+			.select({
+				id: issueDeliverable.id,
+				issueId: issueDeliverable.issueId,
+				agentId: issueDeliverable.agentId,
+				conversationId: issueDeliverable.conversationId,
+				sourceMessageId: issueDeliverable.sourceMessageId,
+				publicMessageId: issueDeliverable.publicMessageId,
+				deliveryKey: issueDeliverable.deliveryKey,
+				links: issueDeliverable.links,
+				reviewedAt: issueDeliverable.reviewedAt,
+				reviewedById: issueDeliverable.reviewedById,
+				createdAt: issueDeliverable.createdAt,
+			})
+			.from(issueDeliverable)
+			.where(
+				and(
+					eq(issueDeliverable.id, deliverableId),
+					eq(issueDeliverable.workspaceId, workspaceId),
+					eq(issueDeliverable.issueId, issueId),
+				),
+			)
+			.limit(1);
+		if (!row || row.publicMessageId === null) throw unavailable();
+		const [publicMessage] = await db
+			.select({ message: message.message })
+			.from(message)
+			.where(
+				and(
+					eq(message.id, row.publicMessageId),
+					eq(message.conversationId, sharedId),
+					isNotNull(message.authorKind),
+				),
+			)
+			.limit(1);
+		if (!publicMessage) throw unavailable();
+		const value = publicMessage.message as Message;
+		return {
+			...row,
+			text: messageText(value),
+			attachments: commentAttachments(value),
+		};
+	}
+
+	/**
 	 * The Issue's shared comment root, created lazily and never user-facing. Locking the Issue's row serializes
 	 * concurrent first comments while the unique index keeps the one shared root.
 	 */
@@ -1298,9 +1363,30 @@ export function createConversations({
 		actorId: string,
 		workspaceId: string,
 		issueId: string,
-		query: { cursor?: string; limit?: number } = {},
+		query: {
+			cursor?: string;
+			limit?: number;
+			commentId?: number;
+			/** Omit each Deliverable's public text and Attachments; open them by id instead. */
+			boundedDeliverables?: boolean;
+		} = {},
 	) {
 		await requireMember(actorKind, actorId, workspaceId);
+		if (query.commentId !== undefined && query.cursor !== undefined)
+			throw new ConversationError(
+				"Pass either commentId or cursor, not both",
+				"cursor",
+				"invalid",
+			);
+		if (
+			query.commentId !== undefined &&
+			(!Number.isInteger(query.commentId) || query.commentId <= 0)
+		)
+			throw new ConversationError(
+				"This comment is not available on this Issue",
+				"commentId",
+				"not_found",
+			);
 		const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
 		const active = await revokeInvalidExecutions(workspaceId, issueId);
 		const cfg = await config();
@@ -1326,8 +1412,14 @@ export function createConversations({
 						: publicMessageById.get(row.publicMessageId);
 				return {
 					...row,
-					text: publicMessage ? messageText(publicMessage as Message) : "",
-					attachments: publicMessage ? commentAttachments(publicMessage) : [],
+					text:
+						!query.boundedDeliverables && publicMessage
+							? messageText(publicMessage as Message)
+							: "",
+					attachments:
+						!query.boundedDeliverables && publicMessage
+							? commentAttachments(publicMessage)
+							: [],
 				};
 			},
 		);
@@ -1353,7 +1445,13 @@ export function createConversations({
 				}),
 		);
 		const convId = await sharedCommentsId(db, workspaceId, issueId);
-		if (!convId)
+		if (!convId) {
+			if (query.commentId !== undefined)
+				throw new ConversationError(
+					"This comment is not available on this Issue",
+					"commentId",
+					"not_found",
+				);
 			return {
 				conversationId: null,
 				executions,
@@ -1362,6 +1460,7 @@ export function createConversations({
 				comments: [],
 				next: undefined,
 			};
+		}
 		const cursor = query.cursor ? Number(query.cursor) : undefined;
 		const rows = await db
 			.select({
@@ -1379,14 +1478,22 @@ export function createConversations({
 				and(
 					eq(message.conversationId, convId),
 					isNotNull(message.authorKind),
-					cursor !== undefined && Number.isInteger(cursor)
-						? lt(message.id, cursor)
-						: undefined,
+					query.commentId !== undefined
+						? eq(message.id, query.commentId)
+						: cursor !== undefined && Number.isInteger(cursor)
+							? lt(message.id, cursor)
+							: undefined,
 				),
 			)
 			.orderBy(desc(message.id))
-			.limit(limit + 1);
-		const page = rows.slice(0, limit);
+			.limit(query.commentId !== undefined ? 1 : limit + 1);
+		if (query.commentId !== undefined && !rows.length)
+			throw new ConversationError(
+				"This comment is not available on this Issue",
+				"commentId",
+				"not_found",
+			);
+		const page = query.commentId !== undefined ? rows : rows.slice(0, limit);
 		const mentions = page.length
 			? await db
 					.select()
@@ -1439,7 +1546,10 @@ export function createConversations({
 					createdAt: row.createdAt,
 				};
 			}),
-			next: rows.length > limit ? String(page[page.length - 1].id) : undefined,
+			next:
+				query.commentId === undefined && rows.length > limit
+					? String(page[page.length - 1].id)
+					: undefined,
 		};
 	}
 
@@ -1901,6 +2011,15 @@ export function createConversations({
 						})),
 					)
 					.onConflictDoNothing();
+			const origin: IssueCommentOrigin = {
+				workspaceId,
+				issueId,
+				authorKind: "user",
+				authorId: actorId,
+				publicMessageId: row.id,
+				publicReplyToId: effectiveReplyToId ?? null,
+				...(questionTarget ? { questionId: questionTarget.id } : {}),
+			};
 			for (const target of targets.values()) {
 				if (!target.waiting)
 					await tx
@@ -1931,6 +2050,7 @@ export function createConversations({
 					},
 					model: modelRef(target.turn.model),
 					thinkingLevel: target.turn.thinking,
+					issueCommentOrigin: origin,
 					wake: !target.waiting,
 				});
 			}
@@ -2751,6 +2871,14 @@ export function createConversations({
 						thinkingLevel: firstTurn.thinking,
 					})
 					.returning({ id: message.id });
+				const origin: IssueCommentOrigin = {
+					workspaceId,
+					issueId,
+					authorKind: actorKind,
+					authorId: actorId,
+					publicMessageId: instructionRow.id,
+					publicReplyToId: null,
+				};
 				if (attachmentRows.length)
 					await tx.insert(attachment).values(
 						attachmentRows.map((row) => ({
@@ -2882,6 +3010,7 @@ export function createConversations({
 						},
 						model: modelRef(turn.model),
 						thinkingLevel: turn.thinking,
+						issueCommentOrigin: origin,
 						wake: true,
 					});
 					executions.push({ agentId, conversationId });
@@ -4332,6 +4461,7 @@ export function createConversations({
 		ensureIssueConversation,
 		listIssueComments,
 		readIssueAttachment,
+		readIssueDeliverable,
 		sendIssueComment,
 		answerIssueQuestion,
 		reviewIssueDeliverable,

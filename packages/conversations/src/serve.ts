@@ -7,6 +7,7 @@ import {
 	conversation,
 	firing,
 	type IntegrationKind,
+	type IssueCommentOrigin,
 	inbox,
 	integrationSession,
 	issueDeliverable,
@@ -169,6 +170,8 @@ export type TranscriptMessage = {
 	id: number;
 	message: Message | MemoryMessage;
 	createdAt: Date;
+	/** The public Issue comment input this message delivered, when one woke the Run. */
+	issueCommentOrigin?: IssueCommentOrigin | null;
 };
 /** A Conversation's messages up to the Run's first inputs, and its latest compaction. */
 export type Transcript = {
@@ -1055,6 +1058,7 @@ async function open(
 			message: message.message,
 			model: message.model,
 			thinkingLevel: message.thinkingLevel,
+			issueCommentOrigin: message.issueCommentOrigin,
 			createdAt: message.createdAt,
 		})
 		.from(message)
@@ -1284,6 +1288,7 @@ async function open(
 				id: r.id,
 				message: r.message as Message | MemoryMessage,
 				createdAt: r.createdAt,
+				issueCommentOrigin: r.issueCommentOrigin,
 			})),
 			compaction: previous && {
 				summary: previous.summary,

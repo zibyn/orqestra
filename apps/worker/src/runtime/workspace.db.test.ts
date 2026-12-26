@@ -1,18 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { Context, ToolResultMessage } from "@earendil-works/pi-ai";
 
 // Needs a migrated, throwaway Postgres: TEST_DATABASE_URL is wiped before every test
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
-const { eq, sql } = await import("drizzle-orm");
+const { and, eq, sql } = await import("drizzle-orm");
 const {
 	addAgentMember,
+	addLink,
 	addUserMember,
 	createIssue,
 	createWorkspace,
 	getIssue,
 	listAttention,
+	removeMember,
 	updateIssue,
 } = await import("@orqestra/workspaces");
 const { createConversations, DEFAULT_LIMITS } = await import(
@@ -35,6 +38,9 @@ const issueOps: IssueCollaboration = {
 		throw new Error("unused");
 	},
 	readIssueAttachment: async () => {
+		throw new Error("unused");
+	},
+	readIssueDeliverable: async () => {
 		throw new Error("unused");
 	},
 	listIssueAgentRecipients: async () => {
@@ -76,6 +82,7 @@ const config = {
 	skills: {},
 	defaultAgent: plain,
 	limits: { ...DEFAULT_LIMITS },
+	streamSimple: models.streamSimple.bind(models),
 };
 const { store } = memoryStore();
 const conversations = createConversations({
@@ -300,6 +307,166 @@ describeDb("Workspace Runs (Postgres)", () => {
 		);
 	});
 
+	it("gives two identical @ replies distinct public trigger ids that retrieve their own parents", async () => {
+		const context = await workspace();
+		const parentTextA = "Scheme A: keep 120 seats from the seat table";
+		const parentTextB = "Scheme B: reconcile the 128-row CSV export";
+		const parentA = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{ text: parentTextA },
+		);
+		const parentB = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{ text: parentTextB },
+		);
+		const triggerA = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{
+				text: "请检查",
+				replyToId: parentA.id,
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		const triggerB = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{
+				text: "请检查",
+				replyToId: parentB.id,
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		for (let i = 1; i <= 25; i++)
+			await conversations.sendIssueComment(
+				"user",
+				i % 2 ? "ada" : "owner",
+				context.workspaceId,
+				context.issue.id,
+				{ text: `filler-${String(i).padStart(2, "0")}` },
+			);
+		const requests: Context[] = [];
+		const toolResult = (request: Context | undefined, id: string) =>
+			(request?.messages ?? []).find(
+				(message): message is ToolResultMessage =>
+					message.role === "toolResult" && message.toolCallId === id,
+			);
+		const resultText = (result: ToolResultMessage | undefined) =>
+			result?.content
+				.map((part) => (part.type === "text" ? part.text : ""))
+				.join("") ?? "";
+		const parentOfTrigger = (request: Context | undefined, id: string) => {
+			const result = toolResult(request, id);
+			if (!result || result.isError) return undefined;
+			try {
+				const page = JSON.parse(resultText(result)) as {
+					comments?: { replyToId?: number | null }[];
+				};
+				return page.comments?.[0]?.replyToId ?? undefined;
+			} catch {
+				return undefined;
+			}
+		};
+		faux.setResponses([
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage([
+					fauxToolCall(
+						"issue_comments",
+						{ commentId: triggerA.id },
+						{ id: "trigger-a" },
+					),
+					fauxToolCall(
+						"issue_comments",
+						{ commentId: triggerB.id },
+						{ id: "trigger-b" },
+					),
+				]);
+			},
+			(context) => {
+				requests.push(context);
+				const parents = [
+					parentOfTrigger(context, "trigger-a"),
+					parentOfTrigger(context, "trigger-b"),
+				];
+				if (parents.every((id): id is number => typeof id === "number"))
+					return fauxAssistantMessage(
+						parents.map((commentId, i) =>
+							fauxToolCall(
+								"issue_comments",
+								{ commentId },
+								{ id: `parent-${i}` },
+							),
+						),
+					);
+				return fauxAssistantMessage("missing sources");
+			},
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("checked");
+			},
+		]);
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		for (let i = 0; i < 200; i++) {
+			const [row] = await db
+				.select({ status: schema.conversation.status })
+				.from(schema.conversation)
+				.where(eq(schema.conversation.id, context.thread.id));
+			if (row?.status !== "running" && requests.length > 0) break;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		expect(requests.length).toBeGreaterThanOrEqual(2);
+		const prompt = JSON.stringify(requests[0].messages[0]);
+		expect(prompt).toContain(`public comment #${triggerA.id}`);
+		expect(prompt).toContain(`public comment #${triggerB.id}`);
+		expect(prompt).toContain(`reply to #${parentA.id}`);
+		expect(prompt).toContain(`reply to #${parentB.id}`);
+		const final = requests.at(-1);
+		for (const [callId, expectedId, expectedText, expectedAuthor] of [
+			["parent-0", parentA.id, parentTextA, "ada"],
+			["parent-1", parentB.id, parentTextB, "owner"],
+		] as const) {
+			const result = toolResult(final, callId);
+			expect(result?.isError).toBe(false);
+			const page = JSON.parse(resultText(result)) as {
+				comments: {
+					id: number;
+					text: string;
+					authorKind: string;
+					authorId: string;
+					replyToId: number | null;
+				}[];
+			};
+			expect(page.comments).toHaveLength(1);
+			expect(page.comments[0]).toMatchObject({
+				id: expectedId,
+				text: expectedText,
+				authorKind: "user",
+				authorId: expectedAuthor,
+				replyToId: null,
+			});
+		}
+	}, 20_000);
+
 	it("exposes no open/closed Status parameter on Agent tool schemas and no legacy Types or Fields", async () => {
 		const context = await workspace();
 		const tools = issueTools(
@@ -473,6 +640,131 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(JSON.stringify([firstPage, secondPage])).not.toContain(
 			"private-tool-output",
 		);
+	});
+
+	it("reads one exact comment by id in issue_comments and rejects mixed, missing or private ids", async () => {
+		const context = await workspace();
+		const root = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{ text: "same text" },
+		);
+		const sameText = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{ text: "same text" },
+		);
+		const reply = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{ text: "reply text", replyToId: root.id },
+		);
+		const otherIssue = await createIssue("user", "owner", context.workspaceId, {
+			title: "Other",
+		});
+		const otherComment = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			otherIssue.id,
+			{ text: "elsewhere" },
+		);
+		const [privateMessage] = await db
+			.insert(schema.message)
+			.values({
+				conversationId: context.thread.id,
+				message: {
+					role: "toolResult",
+					toolCallId: "private-call",
+					toolName: "read",
+					content: [{ type: "text", text: "private execution output" }],
+					isError: false,
+					timestamp: Date.now(),
+				},
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning({ id: schema.message.id });
+		const tools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "editor",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const list = tools.find((tool) => tool.name === "issue_comments");
+		if (!list) throw new Error("The issue_comments Tool is missing");
+		const page = async (args: Record<string, unknown>) =>
+			JSON.parse(
+				(
+					(await list.execute("call", args as never)).content as {
+						text: string;
+					}[]
+				)[0].text,
+			) as {
+				comments: {
+					id: number;
+					text: string;
+					replyToId: number | null;
+				}[];
+				next?: string;
+			};
+		const exact = await page({ commentId: reply.id });
+		expect(exact.comments).toHaveLength(1);
+		expect(exact.comments[0]).toMatchObject({
+			id: reply.id,
+			text: "reply text",
+			replyToId: root.id,
+		});
+		expect(exact.next).toBeUndefined();
+		expect((await page({ commentId: root.id })).comments[0]).toMatchObject({
+			id: root.id,
+			text: "same text",
+			replyToId: null,
+		});
+		const first = await page({ limit: 2 });
+		expect(first.comments.map((comment) => comment.id)).toEqual([
+			reply.id,
+			sameText.id,
+		]);
+		expect(first.next).toBe(String(sameText.id));
+		expect(
+			(await page({ cursor: first.next, limit: 2 })).comments.map(
+				(comment) => comment.id,
+			),
+		).toEqual([root.id]);
+
+		await expect(
+			list.execute("call", {
+				commentId: reply.id,
+				cursor: first.next,
+			} as never),
+		).rejects.toThrow(/commentId or cursor/);
+		for (const id of [otherComment.id, privateMessage.id, reply.id + 10_000]) {
+			await expect(
+				list.execute("call", { commentId: id } as never),
+				String(id),
+			).rejects.toThrow(/not available/);
+		}
+		// a deleted original is unavailable even while a same-text comment remains
+		await db.delete(schema.message).where(eq(schema.message.id, root.id));
+		await expect(
+			list.execute("call", { commentId: root.id } as never),
+		).rejects.toThrow(/not available/);
+		const remaining = await page({ commentId: sameText.id });
+		expect(remaining.comments[0]).toMatchObject({
+			id: sameText.id,
+			text: "same text",
+		});
 	});
 
 	it("opens public Issue Attachments by name and refuses execution-private or pending ones", async () => {
@@ -711,6 +1003,227 @@ describeDb("Workspace Runs (Postgres)", () => {
 		).rejects.toThrow();
 	});
 
+	it("bounds Issue comment pages without all Deliverable texts and opens any Deliverable by id", async () => {
+		const context = await workspace();
+		const sharedId = await conversations.ensureIssueConversation(
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+		);
+		const addDeliverable = async (text: string, key: string) => {
+			const [publicMessage] = await db
+				.insert(schema.message)
+				.values({
+					conversationId: sharedId,
+					authorKind: "agent",
+					authorId: "other",
+					message: {
+						role: "assistant",
+						content: [{ type: "text", text }],
+						stopReason: "stop",
+						timestamp: Date.now(),
+					},
+					model: "faux/faux-1",
+					thinkingLevel: "off",
+				})
+				.returning();
+			const [deliverable] = await db
+				.insert(schema.issueDeliverable)
+				.values({
+					workspaceId: context.workspaceId,
+					issueId: context.issue.id,
+					agentId: "other",
+					conversationId: context.thread.id,
+					publicMessageId: publicMessage.id,
+					deliveryKey: key,
+					links: [{ id: key, url: `https://example.test/${key}`, title: key }],
+				})
+				.returning();
+			return { deliverable, publicMessage };
+		};
+		const first = await addDeliverable("OLD DELIVERABLE BODY", "first");
+		const second = await addDeliverable("NEW DELIVERABLE BODY", "second");
+		for (let i = 1; i <= 25; i++)
+			await conversations.sendIssueComment(
+				"user",
+				i % 2 ? "ada" : "owner",
+				context.workspaceId,
+				context.issue.id,
+				{ text: `filler-${String(i).padStart(2, "0")}` },
+			);
+		const tools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "editor",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const list = tools.find((tool) => tool.name === "issue_comments");
+		const open = tools.find((tool) => tool.name === "issue_deliverable");
+		if (!list || !open) throw new Error("The read Tools are missing");
+		const page = JSON.parse(
+			(
+				(await list.execute("call", { limit: 20 } as never)).content as {
+					text: string;
+				}[]
+			)[0].text,
+		) as {
+			comments: { text: string }[];
+			deliverables: unknown[];
+			deliverablesTotal: number;
+			next?: string;
+		};
+		expect(page.comments).toHaveLength(20);
+		expect(page.next).toBeTruthy();
+		expect(page.deliverablesTotal).toBe(2);
+		expect(page.deliverables).toEqual([]);
+		const serialized = JSON.stringify(page);
+		expect(serialized).not.toContain("OLD DELIVERABLE BODY");
+		expect(serialized).not.toContain("NEW DELIVERABLE BODY");
+
+		for (const [id, text, key] of [
+			[first.deliverable.id, "OLD DELIVERABLE BODY", "first"],
+			[second.deliverable.id, "NEW DELIVERABLE BODY", "second"],
+		] as const) {
+			const opened = JSON.parse(
+				(
+					(await open.execute("call", { deliverableId: id } as never))
+						.content as {
+						text: string;
+					}[]
+				)[0].text,
+			);
+			expect(opened).toMatchObject({
+				id,
+				text,
+				deliveryKey: key,
+				links: [{ id: key, url: `https://example.test/${key}`, title: key }],
+			});
+		}
+		await expect(
+			open.execute("call", {
+				deliverableId: "00000000-0000-0000-0000-000000000000",
+			} as never),
+		).rejects.toThrow();
+	});
+
+	it("returns a bounded Issue overview with next pages for long lists and no full Deliverable text", async () => {
+		const context = await workspace();
+		for (let i = 1; i <= 25; i++)
+			await addLink("user", "owner", context.workspaceId, {
+				subjectKind: "issue",
+				subjectId: context.issue.id,
+				url: `https://example.test/link-${i}`,
+				title: `Link ${i}`,
+			});
+		await db.insert(schema.workspaceEvent).values(
+			Array.from({ length: 25 }, () => ({
+				workspaceId: context.workspaceId,
+				actorKind: "user" as const,
+				actorId: "owner",
+				kind: "issue_participant_added" as const,
+				subjectKind: "issue" as const,
+				subjectId: context.issue.id,
+				payload: {},
+			})),
+		);
+		for (let i = 1; i <= 25; i++)
+			await db.insert(schema.issueQuestion).values({
+				workspaceId: context.workspaceId,
+				issueId: context.issue.id,
+				agentId: "other",
+				conversationId: context.thread.id,
+				question: `question-${String(i).padStart(2, "0")}`,
+				suggestions: [],
+				status: "withdrawn",
+				withdrawnAt: new Date(),
+			});
+		for (let i = 1; i <= 25; i++)
+			await db.insert(schema.issueDeliverable).values({
+				workspaceId: context.workspaceId,
+				issueId: context.issue.id,
+				agentId: "other",
+				conversationId: context.thread.id,
+				deliveryKey: `delivery-${String(i).padStart(2, "0")}`,
+				links: [],
+			});
+		const tools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "editor",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			context.issue.id,
+		);
+		const read = tools.find((tool) => tool.name === "issue_read");
+		if (!read) throw new Error("The issue_read Tool is missing");
+		const readPage = async (args: Record<string, unknown> = {}) =>
+			JSON.parse(
+				(
+					(await read.execute("call", args as never)).content as {
+						text: string;
+					}[]
+				)[0].text,
+			) as {
+				issue: { id: string; body: string; bodyVersion: number };
+				links: { id: string }[];
+				linksTotal: number;
+				linksNext?: string;
+				activity: { id: number }[];
+				activityTotal: number;
+				activityNext?: string;
+				questions: { id: string }[];
+				questionsTotal: number;
+				questionsNext?: string;
+				deliverables: Record<string, unknown>[];
+				deliverablesTotal: number;
+				deliverablesNext?: string;
+			};
+		const page = await readPage();
+		expect(page.issue).toMatchObject({
+			id: context.issue.id,
+			body: "",
+			bodyVersion: 0,
+		});
+		expect(page.links).toHaveLength(20);
+		expect(page.linksTotal).toBe(25);
+		expect(page.linksNext).toBeTruthy();
+		expect(page.activity).toHaveLength(20);
+		expect(page.activityTotal).toBeGreaterThan(20);
+		expect(page.activityNext).toBeTruthy();
+		expect(page.questions).toHaveLength(20);
+		expect(page.questionsTotal).toBe(25);
+		expect(page.questionsNext).toBeTruthy();
+		expect(page.deliverables).toHaveLength(20);
+		expect(page.deliverablesTotal).toBe(25);
+		expect(page.deliverablesNext).toBeTruthy();
+		expect(JSON.stringify(page.deliverables)).not.toContain('"text"');
+
+		const moreDeliverables = await readPage({
+			deliverablesOffset: Number(page.deliverablesNext),
+		});
+		expect(moreDeliverables.deliverables).toHaveLength(5);
+		expect(moreDeliverables.deliverablesNext).toBeUndefined();
+		const olderActivity = await readPage({
+			activityOffset: Number(page.activityNext),
+		});
+		expect(olderActivity.activity.length).toBeGreaterThan(0);
+		expect(olderActivity.activityNext).toBeUndefined();
+		const olderLinks = await readPage({ linksOffset: Number(page.linksNext) });
+		expect(olderLinks.links).toHaveLength(5);
+		expect(olderLinks.linksNext).toBeUndefined();
+		const olderQuestions = await readPage({
+			questionsOffset: Number(page.questionsNext),
+		});
+		expect(olderQuestions.questions).toHaveLength(5);
+		expect(olderQuestions.questionsNext).toBeUndefined();
+	});
+
 	it("shows an invited later Agent the current Issue body, the latest 20 public comments and on-demand read paths", async () => {
 		const context = await workspace();
 		await updateIssue("user", "owner", context.workspaceId, context.issue.id, {
@@ -945,6 +1458,157 @@ describeDb("Workspace Runs (Postgres)", () => {
 		await expect(
 			open.execute("call", { name: "../private.txt" } as never),
 		).rejects.toThrow();
+	});
+
+	it("validates the Agent Member on every read while a Viewer reads and creates no execution", async () => {
+		const context = await workspace();
+		await addUser("reader");
+		await addUserMember("owner", context.workspaceId, {
+			email: "reader@x.io",
+			role: "viewer",
+		});
+		const fresh = await createIssue("user", "owner", context.workspaceId, {
+			title: "Fresh",
+		});
+		const sharedId = await conversations.ensureIssueConversation(
+			"owner",
+			context.workspaceId,
+			fresh.id,
+		);
+		await conversations.upload(
+			"owner",
+			sharedId,
+			"report.txt",
+			stream("viewer-visible"),
+		);
+		await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			fresh.id,
+			{ text: "with report", attachments: ["report.txt"] },
+		);
+		const [publicMessage] = await db
+			.insert(schema.message)
+			.values({
+				conversationId: sharedId,
+				authorKind: "agent",
+				authorId: "other",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "delivered result" }],
+					attachments: [
+						{
+							name: "report.txt",
+							path: `/workspace/uploads/${sharedId}/report.txt`,
+						},
+					],
+					stopReason: "stop",
+					timestamp: Date.now(),
+				},
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning();
+		const [deliverable] = await db
+			.insert(schema.issueDeliverable)
+			.values({
+				workspaceId: context.workspaceId,
+				issueId: fresh.id,
+				agentId: "other",
+				conversationId: context.thread.id,
+				publicMessageId: publicMessage.id,
+				deliveryKey: "viewer-delivery",
+				links: [],
+			})
+			.returning();
+
+		// the real Viewer Member reads comments, Attachments and Deliverables
+		const comments = await conversations.listIssueComments(
+			"user",
+			"reader",
+			context.workspaceId,
+			fresh.id,
+		);
+		expect(
+			comments.comments.some((comment) => comment.text.includes("with report")),
+		).toBe(true);
+		expect(
+			await conversations.readIssueAttachment(
+				"user",
+				"reader",
+				context.workspaceId,
+				fresh.id,
+				"report.txt",
+			),
+		).toMatchObject({ name: "report.txt", text: "viewer-visible" });
+		expect(
+			await conversations.readIssueDeliverable(
+				"user",
+				"reader",
+				context.workspaceId,
+				fresh.id,
+				deliverable.id,
+			),
+		).toMatchObject({ id: deliverable.id, text: "delivered result" });
+		const viewerTools = issueTools(
+			{
+				workspaceId: context.workspaceId,
+				agentId: "plain",
+				role: "viewer",
+				conversationId: context.thread.id,
+			},
+			conversations,
+			fresh.id,
+		);
+		for (const [name, args] of [
+			["issue_read", {}],
+			["issue_comments", {}],
+			["issue_attachment", { name: "report.txt" }],
+			["issue_deliverable", { deliverableId: deliverable.id }],
+		] as const) {
+			const tool = viewerTools.find((candidate) => candidate.name === name);
+			if (!tool) throw new Error(`The ${name} Tool is missing`);
+			await tool.execute("call", args as never);
+		}
+		// reading and commenting created no Issue execution
+		expect(
+			await db
+				.select({ id: schema.conversation.id })
+				.from(schema.conversation)
+				.where(
+					and(
+						eq(schema.conversation.issueId, fresh.id),
+						eq(schema.conversation.purpose, "issue_execution"),
+					),
+				),
+		).toEqual([]);
+
+		// removing the Agent Member revokes every read; the Viewer still reads
+		await removeMember("owner", context.workspaceId, {
+			actorKind: "agent",
+			actorId: "plain",
+		});
+		for (const [name, args] of [
+			["issue_read", {}],
+			["issue_comments", {}],
+			["issue_attachment", { name: "report.txt" }],
+			["issue_deliverable", { deliverableId: deliverable.id }],
+		] as const) {
+			const tool = viewerTools.find((candidate) => candidate.name === name);
+			if (!tool) throw new Error(`The ${name} Tool is missing`);
+			await expect(tool.execute("call", args as never), name).rejects.toThrow();
+		}
+		expect(
+			(
+				await conversations.listIssueComments(
+					"user",
+					"reader",
+					context.workspaceId,
+					fresh.id,
+				)
+			).comments.some((comment) => comment.text.includes("with report")),
+		).toBe(true);
 	});
 
 	it("lets an Agent save a body only from the Issue read baseline and guides it to re-read on conflict", async () => {

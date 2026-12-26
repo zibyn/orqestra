@@ -1290,6 +1290,7 @@ export async function drain(
 						subagentId: input.subagentId,
 						backgroundCallId: input.backgroundCallId,
 						origin: input.origin,
+						issueCommentOrigin: input.issueCommentOrigin,
 						authorKind: author?.actorKind ?? null,
 						authorId: author?.actorId ?? null,
 						replyToId: author?.replyToId ?? null,

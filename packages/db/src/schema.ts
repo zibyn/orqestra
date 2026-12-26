@@ -59,6 +59,21 @@ export type WorkspaceRole = "owner" | "editor" | "viewer";
 /** Who a Workspace Member is: a User, or an Agent the Workspace added. */
 export type WorkspaceMemberKind = "user" | "agent";
 
+/**
+ * The public source of an Issue execution input: the public comment and author that triggered it, the public comment it
+ * replies to when it is a reply, and the Question it answers when it is one. Written with the Inbox row and kept on the
+ * message it becomes; never the execution's own message ids.
+ */
+export type IssueCommentOrigin = {
+	workspaceId: string;
+	issueId: string;
+	authorKind: WorkspaceMemberKind;
+	authorId: string;
+	publicMessageId: number;
+	publicReplyToId: number | null;
+	questionId?: string;
+};
+
 /** Workspaces a User may own until an Admin saves another value. */
 export const DEFAULT_MAX_WORKSPACES_PER_USER = 20;
 
@@ -676,6 +691,10 @@ export const message = pgTable(
 		backgroundCallId: uuid("background_call_id"),
 		// as in `inbox`
 		origin: text("origin").$type<InputOrigin>(),
+		// the public Issue comment input this message delivered, when one woke the Run
+		issueCommentOrigin: jsonb(
+			"issue_comment_origin",
+		).$type<IssueCommentOrigin>(),
 		// what Recall searches: a user or assistant message's text, without thinking or Tool calls; null for other messages
 		text: text("text").generatedAlwaysAs(sql`message_text(message)`),
 		// for a published Agent comment: the execution Conversation and message it came from
@@ -1301,6 +1320,10 @@ export const inbox = pgTable(
 		),
 		// set: sent on the User's behalf by a Scheduled Task or from their Linear Agent Session, or delivered by a Timer
 		origin: text("origin").$type<InputOrigin>(),
+		// set: targeted by a public Issue comment, kept on the message it becomes
+		issueCommentOrigin: jsonb(
+			"issue_comment_origin",
+		).$type<IssueCommentOrigin>(),
 		// false: delivered by the next Run, but does not start one
 		wake: boolean("wake").notNull(),
 		// the W3C trace context of the Tool call that set it going: the Run it wakes goes under `parent` (a Subagent's brief) or links to `link`
