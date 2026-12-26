@@ -11,7 +11,7 @@ const schema = await import("@orqestra/db/schema");
 const { and, eq, sql } = await import("drizzle-orm");
 const timers = await import("./timers.ts");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
-const { noMcpServerDeletes } = await import("./testing.ts");
+const { commentToAgents, noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const {
 	addAgentMember,
@@ -132,7 +132,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "ask-b",
 			issueId: issue.id,
 			instruction: "Check the pricing",
@@ -221,7 +223,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "ask-reply",
 			issueId: issue.id,
 			instruction: "Work together",
@@ -330,7 +334,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "peer-sources",
 			issueId: issue.id,
 			instruction: "Work together",
@@ -449,7 +455,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const only = await conversations.handoff("user", "owner", workspaceId, {
+		const only = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "only-plain",
 			issueId: issue.id,
 			instruction: "Start",
@@ -471,7 +479,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 				.where(eq(schema.conversation.agentId, "other")),
 		).toEqual([]);
 
-		const both = await conversations.handoff("user", "owner", workspaceId, {
+		const both = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "enable-both",
 			issueId: issue.id,
 			instruction: "Both work",
@@ -497,7 +507,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Recipients",
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "recipients-a",
 			issueId: issue.id,
 			instruction: "Work",
@@ -522,7 +534,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 		const issue2 = await createIssue("user", "owner", workspaceId, {
 			title: "Elsewhere",
 		});
-		await conversations.handoff("user", "owner", workspaceId, {
+		await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "recipients-b",
 			issueId: issue2.id,
 			instruction: "Elsewhere",
@@ -581,7 +595,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 		const issue3 = await createIssue("user", "owner", otherWs, {
 			title: "Permissions",
 		});
-		const perms = await conversations.handoff("user", "owner", otherWs, {
+		const perms = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: otherWs,
 			submissionId: "perms",
 			issueId: issue3.id,
 			instruction: "Work",
@@ -616,7 +632,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			agentId: "other",
 			role: "editor",
 		});
-		const both = await conversations.handoff("user", "owner", workspaceId, {
+		const both = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "offline",
 			issueId: issue4.id,
 			instruction: "Work",
@@ -693,7 +711,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "budget",
 			issueId: issue.id,
 			instruction: "Talk",
@@ -786,7 +806,7 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 		const deliveries = await db
 			.select({ deliveries: schema.issueHandoff.agentDeliveries })
 			.from(schema.issueHandoff)
-			.where(eq(schema.issueHandoff.submissionId, "budget"));
+			.where(eq(schema.issueHandoff.instructionMessageId, handed.commentId));
 		expect(deliveries[0].deliveries).toBe(8);
 
 		// replaying a delivered key returns the same record and spends nothing
@@ -939,7 +959,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 				next = await run.finish();
 			}
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "waiting",
 			issueId: issue.id,
 			instruction: "Work",
@@ -1119,7 +1141,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			aAborted();
 			await run.finish().catch(() => {});
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "stop-one",
 			issueId: issue.id,
 			instruction: "Run both",
@@ -1178,7 +1202,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "stop-all",
 			issueId: issue.id,
 			instruction: "Work",
@@ -1310,7 +1336,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "sponsor",
 			issueId: issue.id,
 			instruction: "Work",
@@ -1371,7 +1399,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId: workspaceId,
 			submissionId: "blocked-budget",
 			issueId: issue.id,
 			instruction: "Talk",
@@ -1432,7 +1462,7 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 		const [handoffRow] = await db
 			.select({ deliveries: schema.issueHandoff.agentDeliveries })
 			.from(schema.issueHandoff)
-			.where(eq(schema.issueHandoff.submissionId, "blocked-budget"));
+			.where(eq(schema.issueHandoff.instructionMessageId, handed.commentId));
 		expect(handoffRow.deliveries).toBe(8);
 
 		const page = await conversations.listIssueComments(
