@@ -536,6 +536,10 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			},
 		});
 
+		await waitFor(
+			() => conversations.get("owner", conversationId),
+			(view) => !!view && view.status !== "running",
+		);
 		if (!ringsAt) throw new Error("timer was not set");
 		await timers.ring(conversationId, ringsAt.getTime());
 		await waitFor(

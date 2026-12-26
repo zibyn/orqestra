@@ -17,6 +17,8 @@ const {
 	listAttention,
 	removeMember,
 	updateIssue,
+	updateWorkspace,
+	updateWorkspaceAgentConfig,
 } = await import("@orqestra/workspaces");
 const { createConversations, DEFAULT_LIMITS } = await import(
 	"@orqestra/conversations"
@@ -1352,7 +1354,7 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(olderQuestions.questionsNext).toBeUndefined();
 	});
 
-	it("shows an invited later Agent the current Issue body, the latest 20 public comments and on-demand read paths", async () => {
+	it("starts an invited later Agent without preloading the body or comments, and lets it read the current Issue, old decision and attachment on demand", async () => {
 		const context = await workspace();
 		await updateIssue("user", "owner", context.workspaceId, context.issue.id, {
 			body: "Old goal",
@@ -1365,8 +1367,9 @@ describeDb("Workspace Runs (Postgres)", () => {
 			context.workspaceId,
 			context.issue.id,
 		);
-		for (let i = 1; i <= 25; i++)
-			await conversations.sendIssueComment(
+		let decisionCommentId = 0;
+		for (let i = 1; i <= 25; i++) {
+			const sent = await conversations.sendIssueComment(
 				"user",
 				"owner",
 				context.workspaceId,
@@ -1378,11 +1381,13 @@ describeDb("Workspace Runs (Postgres)", () => {
 							: `note-${String(i).padStart(2, "0")}`,
 				},
 			);
+			if (i === 1) decisionCommentId = sent.id;
+		}
 		await conversations.upload(
 			"owner",
 			sharedId,
 			"report.txt",
-			stream("A report body"),
+			stream("REPORT-SAMPLE-42"),
 		);
 		await conversations.sendIssueComment(
 			"user",
@@ -1451,11 +1456,67 @@ describeDb("Workspace Runs (Postgres)", () => {
 
 		let prompt = "";
 		let seenComments = 0;
+		let step = 0;
+		let seenDecisionId: number | undefined;
+		const requests: Context[] = [];
+		const toolResult = (request: Context, id: string) =>
+			request.messages.find(
+				(message): message is ToolResultMessage =>
+					message.role === "toolResult" && message.toolCallId === id,
+			);
+		const resultText = (result: ToolResultMessage | undefined) =>
+			result?.content
+				.map((part) => (part.type === "text" ? part.text : ""))
+				.join("") ?? "";
+		const route = (request: Context) => {
+			requests.push(request);
+			step++;
+			if (step === 1)
+				return fauxAssistantMessage([
+					fauxToolCall("issue_read", {}, { id: "read" }),
+					fauxToolCall("issue_comments", { limit: 20 }, { id: "page1" }),
+				]);
+			if (step === 2) {
+				const page1 = JSON.parse(resultText(toolResult(request, "page1")));
+				const attached = page1.comments.find(
+					(comment: { attachments?: { name: string }[] }) =>
+						comment.attachments?.some((file) => file.name === "report.txt"),
+				);
+				const name = attached?.attachments?.[0]?.name;
+				if (!name || !page1.next) return fauxAssistantMessage("missing");
+				return fauxAssistantMessage([
+					fauxToolCall("issue_attachment", { name }, { id: "attach" }),
+					fauxToolCall(
+						"issue_comments",
+						{ cursor: page1.next, limit: 20 },
+						{ id: "page2" },
+					),
+				]);
+			}
+			const read = JSON.parse(resultText(toolResult(request, "read")));
+			const page2 = JSON.parse(resultText(toolResult(request, "page2")));
+			const decision = page2.comments.find(
+				(comment: { text: string }) =>
+					comment.text === "decision-01: use paired t-test",
+			);
+			seenDecisionId = decision?.id;
+			const attachment = resultText(toolResult(request, "attach"));
+			return fauxAssistantMessage(
+				`Checked bodyVersion ${read.issue.bodyVersion} and decision ${decision?.text}: ${attachment}`,
+			);
+		};
+		faux.setResponses(Array.from({ length: 6 }, () => route));
 		stopWorker = await conversations.serveRuns(async (run) => {
 			prompt = await workspaceThreadPrompt(run);
 			seenComments = run.issue?.comments?.length ?? 0;
-			await run.save(fauxAssistantMessage("ok"));
-			await run.finish();
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
 		});
 		await conversations.inviteIssueAgent(
 			"owner",
@@ -1466,23 +1527,60 @@ describeDb("Workspace Runs (Postgres)", () => {
 				agentId: "plain",
 			},
 		);
-		await waitFor(
-			() => prompt,
-			(value) => value.includes("Current constraints"),
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(value) =>
+				value.comments.some(
+					(comment) =>
+						comment.authorKind === "agent" &&
+						comment.text.includes("Checked bodyVersion"),
+				),
 		);
-		expect(seenComments).toBe(20);
-		expect(prompt).toContain(
+		expect(seenComments).toBe(0);
+		expect(prompt).toContain(context.issue.title);
+		expect(prompt).toContain(context.issue.id);
+		expect(prompt).not.toContain("Old goal");
+		expect(prompt).not.toContain(
 			"Current constraints: paired t-test with at least 20 samples.",
 		);
-		expect(prompt).not.toContain("Old goal");
-		expect(prompt).toContain("note-25");
+		expect(prompt).not.toContain("note-25");
 		expect(prompt).not.toContain("decision-01: use paired t-test");
-		expect(prompt).toContain("report.txt");
-		expect(prompt).toContain("agent-report.pdf");
+		expect(prompt).not.toContain("report.txt");
+		expect(prompt).not.toContain("agent-report.pdf");
+		expect(prompt).not.toContain("REPORT-SAMPLE-42");
+		expect(prompt).not.toContain("A delivered summary");
 		expect(prompt).toContain("issue_comments");
 		expect(prompt).toContain("issue_attachment");
 		expect(prompt).toContain("issue_deliverable");
 		expect(prompt).not.toContain("execution-secret-log");
+		expect(JSON.stringify(requests[0])).not.toContain("execution-secret-log");
+		expect(resultText(toolResult(requests[1], "read"))).toContain(
+			"Current constraints: paired t-test with at least 20 samples.",
+		);
+		expect(resultText(toolResult(requests[2], "attach"))).toContain(
+			"REPORT-SAMPLE-42",
+		);
+		expect(JSON.stringify(requests[2])).not.toContain("execution-secret-log");
+		const reply = page.comments.find(
+			(comment) =>
+				comment.authorKind === "agent" &&
+				comment.text.includes("Checked bodyVersion"),
+		);
+		expect(reply?.text).toContain("REPORT-SAMPLE-42");
+		expect(reply?.text).toContain("decision-01");
+		expect(seenDecisionId).toBe(decisionCommentId);
+		expect(
+			page.comments.filter((comment) =>
+				comment.text.includes("Checked bodyVersion"),
+			),
+		).toHaveLength(1);
+		expect(page.deliverables).toHaveLength(0);
 	});
 
 	it("offers the read paths to a Viewer and refuses non-Members, other Issues and incognito Attachments", async () => {
@@ -1794,6 +1892,955 @@ describeDb("Workspace Runs (Postgres)", () => {
 		} as never);
 		expect((await readView()).issue.body).toBe("Fresh body");
 	});
+
+	it("starts a fresh Issue Run from only its current inputs, with no old execution history, compaction, body or recent comments", async () => {
+		for (const withCompaction of [false, true]) {
+			await db.execute(
+				sql`truncate workspace, conversation, usage, limits, "user" cascade`,
+			);
+			const context = await workspace();
+			const oldDecision = await conversations.sendIssueComment(
+				"user",
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+				{ text: "OLD-DECISION-MARKER: use the paired test" },
+			);
+			const initial = await getIssue(
+				"user",
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+			);
+			await updateIssue(
+				"user",
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+				{
+					body: "OLD-BODY-MARKER: old constraints",
+					bodyVersion: initial.issue.bodyVersion,
+				},
+			);
+
+			let aNew: Context | undefined;
+			let bNew: Context | undefined;
+			const route = (request: Context) => {
+				const text = JSON.stringify(request);
+				const system = String(
+					(request.messages[0] as { content?: unknown } | undefined)?.content ??
+						"",
+				);
+				if (system.includes('name="Other"')) {
+					bNew ??= request;
+					return fauxAssistantMessage("new-b-reply");
+				}
+				if (text.includes("NEW-REQUEST-A")) {
+					aNew ??= request;
+					return fauxAssistantMessage("new-a-reply");
+				}
+				if (text.includes("OLD-TASK-MARKER")) {
+					const read = request.messages.some(
+						(message) =>
+							message.role === "toolResult" &&
+							message.toolCallId === "old-read",
+					);
+					return read
+						? fauxAssistantMessage("OLD-EXECUTION-REPLY-MARKER")
+						: fauxAssistantMessage(
+								fauxToolCall("issue_read", {}, { id: "old-read" }),
+							);
+				}
+				return fauxAssistantMessage("unrouted");
+			};
+			faux.setResponses(Array.from({ length: 20 }, () => route));
+			const loaded: {
+				a?: { messages: unknown[]; compaction: unknown };
+				b?: { messages: unknown[]; compaction: unknown };
+			} = {};
+			stopWorker = await conversations.serveRuns(async (run) => {
+				const transcriptText = JSON.stringify(run.transcript.messages);
+				if (
+					run.agentMember?.name === "Plain" &&
+					transcriptText.includes("NEW-REQUEST-A")
+				)
+					loaded.a = {
+						messages: run.transcript.messages.map((row) => ({
+							id: row.id,
+							message: row.message,
+						})),
+						compaction: run.transcript.compaction,
+					};
+				if (
+					run.agentMember?.name === "Other" &&
+					transcriptText.includes("invited you to participate")
+				)
+					loaded.b = {
+						messages: run.transcript.messages.map((row) => ({
+							id: row.id,
+							message: row.message,
+						})),
+						compaction: run.transcript.compaction,
+					};
+				await runAgent(run, {
+					config: config as never,
+					openToolbox: (async () => ({
+						tools: [],
+						close: async () => {},
+					})) as never,
+					issueOps: conversations,
+				});
+			});
+
+			const handed = await conversations.handoff(
+				"user",
+				"owner",
+				context.workspaceId,
+				{
+					submissionId: `old-task-${withCompaction}`,
+					issueId: context.issue.id,
+					instruction: "OLD-TASK-MARKER: start old work",
+					agentIds: ["plain"],
+				},
+			);
+			const a = handed.executions[0].conversationId;
+			await waitFor(
+				() =>
+					conversations.listIssueComments(
+						"user",
+						"owner",
+						context.workspaceId,
+						context.issue.id,
+					),
+				(page) =>
+					page.comments.some((c) => c.text === "OLD-EXECUTION-REPLY-MARKER"),
+			);
+			for (let i = 1; i <= 25; i++)
+				await conversations.sendIssueComment(
+					"user",
+					"owner",
+					context.workspaceId,
+					context.issue.id,
+					{ text: `filler-${String(i).padStart(2, "0")}` },
+				);
+			await conversations.sendIssueComment(
+				"user",
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+				{ text: "RECENT-COMMENT-MARKER: latest note" },
+			);
+			const current = await getIssue(
+				"user",
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+			);
+			await updateIssue(
+				"user",
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+				{
+					body: "CURRENT-BODY-MARKER: current constraints",
+					bodyVersion: current.issue.bodyVersion,
+				},
+			);
+			const [firstOldMessage] = await db
+				.select({ id: schema.message.id })
+				.from(schema.message)
+				.where(eq(schema.message.conversationId, a))
+				.orderBy(schema.message.id)
+				.limit(1);
+			if (!firstOldMessage) throw new Error("old execution has no messages");
+			if (withCompaction)
+				await db.insert(schema.compaction).values({
+					conversationId: a,
+					summary: "OLD-COMPACTION-SUMMARY-MARKER",
+					firstKeptMessageId: firstOldMessage.id,
+					tokensBefore: 500,
+				});
+
+			const triggerA = await conversations.sendIssueComment(
+				"user",
+				"ada",
+				context.workspaceId,
+				context.issue.id,
+				{
+					text: "NEW-REQUEST-A: check the current decision",
+					replyToId: oldDecision.id,
+					mentions: [{ actorKind: "agent", actorId: "plain" }],
+				},
+			);
+			const invitedB = await conversations.inviteIssueAgent(
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+				{ submissionId: `invite-b-${withCompaction}`, agentId: "other" },
+			);
+			await waitFor(
+				() => ({ a: aNew, b: bNew }),
+				(value) => !!value.a && !!value.b,
+			);
+			for (const id of [context.thread.id, invitedB.conversationId])
+				await waitFor(
+					() => conversations.get("owner", id),
+					(view) => !!view && view.status !== "running",
+				);
+
+			const oldMarkers = [
+				"OLD-TASK-MARKER",
+				"OLD-BODY-MARKER",
+				"OLD-EXECUTION-REPLY-MARKER",
+				"OLD-DECISION-MARKER",
+				"OLD-COMPACTION-SUMMARY-MARKER",
+				"RECENT-COMMENT-MARKER",
+				"CURRENT-BODY-MARKER",
+				"filler-25",
+			];
+			const check = (request: Context | undefined, extra: string[] = []) => {
+				if (!request) throw new Error("request missing");
+				const system = JSON.stringify(request.messages[0]);
+				const rest = JSON.stringify(request.messages.slice(1));
+				for (const marker of [...oldMarkers, ...extra]) {
+					expect(system).not.toContain(marker);
+					expect(rest).not.toContain(marker);
+				}
+				expect(system).toContain(context.issue.id);
+				expect(system).toContain(context.issue.title);
+				expect(system).toContain("issue_read");
+				expect(system).toContain("issue_comments");
+			};
+			check(aNew);
+			check(bNew, ["NEW-REQUEST-A"]);
+			const systemA = JSON.stringify(aNew?.messages[0]);
+			expect(systemA).toContain("NEW-REQUEST-A");
+			expect(systemA).toContain(`public comment #${triggerA.id}`);
+			expect(systemA).toContain(`reply to #${oldDecision.id}`);
+			const systemB = JSON.stringify(bNew?.messages[0]);
+			expect(systemB).toContain("invited you to participate");
+			expect(loaded.a?.messages).toHaveLength(1);
+			expect(JSON.stringify(loaded.a?.messages)).toContain("NEW-REQUEST-A");
+			expect(JSON.stringify(loaded.a?.messages)).not.toContain(
+				"OLD-EXECUTION-REPLY-MARKER",
+			);
+			expect(loaded.a?.compaction).toBeUndefined();
+			expect(loaded.b?.messages).toHaveLength(1);
+			expect(JSON.stringify(loaded.b?.messages)).toContain(
+				"invited you to participate",
+			);
+			expect(loaded.b?.compaction).toBeUndefined();
+			// old execution history and audit stay readable through the existing legitimate entry
+			const oldExecution = await conversations.get("owner", a);
+			expect(JSON.stringify(oldExecution?.messages)).toContain(
+				"OLD-EXECUTION-REPLY-MARKER",
+			);
+			expect(JSON.stringify(oldExecution?.messages)).toContain(
+				"OLD-BODY-MARKER",
+			);
+			const history = await conversations.listIssueComments(
+				"user",
+				"viewer",
+				context.workspaceId,
+				context.issue.id,
+				{ limit: 100 },
+			);
+			expect(history.comments.map((comment) => comment.text)).toEqual(
+				expect.arrayContaining([
+					"OLD-DECISION-MARKER: use the paired test",
+					"OLD-EXECUTION-REPLY-MARKER",
+				]),
+			);
+			if (withCompaction) {
+				const saved = await db
+					.select({ summary: schema.compaction.summary })
+					.from(schema.compaction)
+					.where(eq(schema.compaction.conversationId, a));
+				expect(saved.map((row) => row.summary)).toContain(
+					"OLD-COMPACTION-SUMMARY-MARKER",
+				);
+			}
+			await stopWorker?.();
+			stopWorker = undefined;
+		}
+	}, 30_000);
+
+	it("gives a fresh Question-answer Run its source Question as recovery context without replaying the asking Run", async () => {
+		const context = await workspace();
+		let step = 0;
+		let second: Context | undefined;
+		const route = (request: Context) => {
+			step++;
+			if (step === 1)
+				return fauxAssistantMessage(
+					fauxToolCall(
+						"ask_user",
+						{
+							question: "SOURCE-QUESTION-MARKER: which tier?",
+							suggestions: ["A", "B"],
+						},
+						{ id: "ask-source" },
+					),
+				);
+			second ??= request;
+			return fauxAssistantMessage("answered");
+		};
+		faux.setResponses(Array.from({ length: 6 }, () => route));
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		const handed = await conversations.handoff(
+			"user",
+			"owner",
+			context.workspaceId,
+			{
+				submissionId: "ask-source-question",
+				issueId: context.issue.id,
+				instruction: "ASK-ROUND-MARKER: start and ask",
+				agentIds: ["plain"],
+			},
+		);
+		const waiting = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(page) =>
+				page.executions.some((execution) => execution.awaitingReply) &&
+				page.questions.some((question) => question.status === "pending"),
+		);
+		const question = waiting.questions.find((q) => q.status === "pending");
+		if (!question) throw new Error("question missing");
+		await conversations.answerIssueQuestion(
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			question.id,
+			{ text: "ANSWER-INPUT-MARKER: B" },
+		);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(page) => page.comments.some((comment) => comment.text === "answered"),
+		);
+		await waitFor(
+			() => conversations.get("owner", handed.executions[0].conversationId),
+			(view) => !!view && view.status !== "running",
+		);
+		if (!second) throw new Error("second request missing");
+		const system = JSON.stringify(second.messages[0]);
+		const rest = JSON.stringify(second.messages.slice(1));
+		expect(system).toContain("<recovery>");
+		expect(system).toContain("SOURCE-QUESTION-MARKER: which tier?");
+		expect(system).toContain("ANSWER-INPUT-MARKER: B");
+		expect(rest).toContain("ANSWER-INPUT-MARKER: B");
+		expect(rest).not.toContain("SOURCE-QUESTION-MARKER");
+		expect(rest).not.toContain("ASK-ROUND-MARKER");
+		expect(system).not.toContain("ASK-ROUND-MARKER");
+	}, 20_000);
+
+	it("keeps identity, Workspace conventions, workdir, tools and ordered inputs in one Issue Run, drops an old invitation, and keeps tool results, queued and last-step inputs continuous", async () => {
+		const context = await workspace();
+		await updateWorkspace("owner", context.workspaceId, {
+			brief: "SHARED-BRIEF-MARKER",
+		});
+		await updateWorkspaceAgentConfig("owner", context.workspaceId, "plain", {
+			guidance: "GUIDANCE-MARKER",
+		});
+		const parent = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{ text: "PARENT-COMMENT-MARKER" },
+		);
+		// prepare the first run as an invitation, the way a newly participating Agent starts
+		await db
+			.delete(schema.conversation)
+			.where(eq(schema.conversation.id, context.thread.id));
+		let oldInvite: Context | undefined;
+		let first: Context | undefined;
+		let second: Context | undefined;
+		let third: Context | undefined;
+		const route = async (request: Context) => {
+			const text = JSON.stringify(request);
+			if (!first && text.includes("invited you to participate")) {
+				oldInvite ??= request;
+				return fauxAssistantMessage("OLD-INVITATION-REPLY");
+			}
+			const hasResult = request.messages.some(
+				(message) => message.role === "toolResult",
+			);
+			if (text.includes("INPUT-ONE start") && !hasResult) {
+				first ??= request;
+				await conversations.sendIssueComment(
+					"user",
+					"ada",
+					context.workspaceId,
+					context.issue.id,
+					{
+						text: "INPUT-TWO queued",
+						mentions: [{ actorKind: "agent", actorId: "plain" }],
+					},
+				);
+				return fauxAssistantMessage(
+					fauxToolCall("issue_read", {}, { id: "read" }),
+				);
+			}
+			if (
+				text.includes("INPUT-ONE start") &&
+				text.includes("INPUT-TWO queued") &&
+				!text.includes("INPUT-THREE last-step")
+			) {
+				second ??= request;
+				await conversations.sendIssueComment(
+					"user",
+					"owner",
+					context.workspaceId,
+					context.issue.id,
+					{
+						text: "INPUT-THREE last-step",
+						mentions: [{ actorKind: "agent", actorId: "plain" }],
+					},
+				);
+				return fauxAssistantMessage("SECOND-STEP-REPLY");
+			}
+			if (text.includes("INPUT-THREE last-step")) {
+				third ??= request;
+				return fauxAssistantMessage("THIRD-STEP-REPLY");
+			}
+			return fauxAssistantMessage("other");
+		};
+		faux.setResponses(Array.from({ length: 10 }, () => route));
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		const invited = await conversations.inviteIssueAgent(
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{ submissionId: "invite-continuity", agentId: "plain" },
+		);
+		await waitFor(() => oldInvite, Boolean);
+		await waitFor(
+			() => conversations.get("owner", invited.conversationId),
+			(view) => !!view && view.status !== "running",
+		);
+		const trigger = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{
+				text: "INPUT-ONE start",
+				replyToId: parent.id,
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		await waitFor(
+			() => ({ second, third }),
+			(value) => !!value.second && !!value.third,
+		);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(page) => page.comments.some((c) => c.text === "THIRD-STEP-REPLY"),
+		);
+		if (!first) throw new Error("first request missing");
+		const firstSystem = JSON.stringify(first.messages[0]);
+		const firstSystemText = String(
+			(first.messages[0] as { content?: unknown }).content ?? "",
+		);
+		const firstRest = JSON.stringify(first.messages.slice(1));
+		expect(firstSystemText).toContain("SHARED-BRIEF-MARKER");
+		expect(firstSystemText).toContain("GUIDANCE-MARKER");
+		expect(firstSystemText).toContain(
+			`/workspace/issues/${context.issue.number}/agents/${invited.conversationId}`,
+		);
+		expect(firstSystemText).toContain(
+			'<agent name="Plain" role="editor" sponsor="owner">',
+		);
+		expect(firstSystem).toContain('"name":"issue_read"');
+		expect(firstSystem).toContain('"name":"issue_comments"');
+		expect(firstSystem).toContain('"name":"issue_deliverable"');
+		expect(firstSystem).toContain('"name":"issue_deliver"');
+		expect(firstSystem).not.toContain('"name":"memory_');
+		expect(firstSystem).not.toContain('"name":"recall"');
+		expect(firstSystemText).not.toContain("memory_instructions");
+		expect(firstSystemText).toContain("INPUT-ONE start");
+		expect(firstSystemText).toContain(`public comment #${trigger.id}`);
+		expect(firstSystemText).toContain(`reply to #${parent.id}`);
+		for (const text of [firstSystemText, firstRest]) {
+			expect(text).not.toContain("invited you to participate");
+			expect(text).not.toContain("OLD-INVITATION-REPLY");
+			expect(text).not.toContain("PARENT-COMMENT-MARKER");
+		}
+
+		const secondText = JSON.stringify(second?.messages);
+		expect(secondText).toContain("INPUT-ONE start");
+		expect(secondText).toContain("INPUT-TWO queued");
+		expect(secondText).toContain('"role":"toolResult"');
+		expect(secondText.indexOf("INPUT-ONE start")).toBeLessThan(
+			secondText.indexOf("INPUT-TWO queued"),
+		);
+		expect(secondText).not.toContain("invited you to participate");
+
+		const thirdText = JSON.stringify(third?.messages);
+		for (const needed of [
+			"INPUT-ONE start",
+			"INPUT-TWO queued",
+			"SECOND-STEP-REPLY",
+			"INPUT-THREE last-step",
+			'"role":"toolResult"',
+		])
+			expect(thirdText).toContain(needed);
+		expect(thirdText.indexOf("SECOND-STEP-REPLY")).toBeLessThan(
+			thirdText.indexOf("INPUT-THREE last-step"),
+		);
+		expect(thirdText).not.toContain("invited you to participate");
+		expect(thirdText).not.toContain("OLD-INVITATION-REPLY");
+	}, 30_000);
+
+	it("looks up the current body, parent comment, older decision and attachment using the trigger's real IDs, then answers with the tool sample", async () => {
+		const context = await workspace();
+		const sharedId = await conversations.ensureIssueConversation(
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+		);
+		await conversations.upload(
+			"owner",
+			sharedId,
+			"decision.txt",
+			stream("DECISION-SAMPLE-123"),
+		);
+		const oldDecision = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{ text: "OLD-DECISION-TEXT", attachments: ["decision.txt"] },
+		);
+		for (let i = 1; i <= 25; i++)
+			await conversations.sendIssueComment(
+				"user",
+				"owner",
+				context.workspaceId,
+				context.issue.id,
+				{ text: `filler-${String(i).padStart(2, "0")}` },
+			);
+		const parent = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{ text: "PARENT-CONTEXT-MARKER: current scope" },
+		);
+		await updateIssue("user", "owner", context.workspaceId, context.issue.id, {
+			body: "LATEST-BODY-MARKER: use 120 seats",
+			bodyVersion: (
+				await getIssue("user", "owner", context.workspaceId, context.issue.id)
+			).issue.bodyVersion,
+		});
+		const latestVersion = (
+			await getIssue("user", "owner", context.workspaceId, context.issue.id)
+		).issue.bodyVersion;
+		const trigger = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{
+				text: "CHECK-CURRENT-MARKER: verify the decision",
+				replyToId: parent.id,
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+
+		let step = 0;
+		let seenTriggerId: number | undefined;
+		let seenParentId: number | undefined;
+		let seenDecisionId: number | undefined;
+		let seenAttachment: string | undefined;
+		const requests: Context[] = [];
+		const toolResult = (request: Context, id: string) =>
+			request.messages.find(
+				(message): message is ToolResultMessage =>
+					message.role === "toolResult" && message.toolCallId === id,
+			);
+		const resultText = (result: ToolResultMessage | undefined) =>
+			result?.content
+				.map((part) => (part.type === "text" ? part.text : ""))
+				.join("") ?? "";
+		const parse = (request: Context, id: string) =>
+			JSON.parse(resultText(toolResult(request, id)) || "{}");
+		let firstSystem = "";
+		const route = (request: Context) => {
+			requests.push(request);
+			step++;
+			if (step === 1) {
+				firstSystem = String(
+					(request.messages[0] as { content?: unknown }).content ?? "",
+				);
+				const ids = firstSystem.match(/public comment #(\d+), reply to #(\d+)/);
+				if (!ids) return fauxAssistantMessage("missing trigger ids");
+				seenTriggerId = Number(ids[1]);
+				seenParentId = Number(ids[2]);
+				return fauxAssistantMessage([
+					fauxToolCall("issue_read", {}, { id: "read" }),
+					fauxToolCall(
+						"issue_comments",
+						{ commentId: seenTriggerId },
+						{ id: "trigger" },
+					),
+				]);
+			}
+			if (step === 2) {
+				const triggerPage = parse(request, "trigger");
+				const replyToId = triggerPage.comments?.[0]?.replyToId;
+				return fauxAssistantMessage([
+					fauxToolCall(
+						"issue_comments",
+						{ commentId: replyToId },
+						{ id: "parent" },
+					),
+					fauxToolCall("issue_comments", { limit: 20 }, { id: "page1" }),
+				]);
+			}
+			if (step === 3) {
+				const page1 = parse(request, "page1");
+				return fauxAssistantMessage(
+					fauxToolCall(
+						"issue_comments",
+						{ cursor: page1.next, limit: 20 },
+						{ id: "page2" },
+					),
+				);
+			}
+			if (step === 4) {
+				const page2 = parse(request, "page2");
+				const decision = page2.comments.find(
+					(comment: { id: number }) => comment.id === oldDecision.id,
+				);
+				seenDecisionId = decision?.id;
+				seenAttachment = decision?.attachments?.[0]?.name;
+				if (!seenAttachment) return fauxAssistantMessage("missing attachment");
+				return fauxAssistantMessage(
+					fauxToolCall(
+						"issue_attachment",
+						{ name: seenAttachment },
+						{ id: "decision-file" },
+					),
+				);
+			}
+			const read = parse(request, "read");
+			const parentPage = parse(request, "parent");
+			const file = resultText(toolResult(request, "decision-file"));
+			const parentText = parentPage.comments?.[0]?.text ?? "";
+			return fauxAssistantMessage(
+				`Verified bodyVersion ${read.issue?.bodyVersion}; ${parentText}; ${file}`,
+			);
+		};
+		faux.setResponses(Array.from({ length: 8 }, () => route));
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(value) =>
+				value.comments.some(
+					(comment) =>
+						comment.authorKind === "agent" &&
+						comment.text.includes("DECISION-SAMPLE-123"),
+				),
+		);
+		expect(seenTriggerId).toBe(trigger.id);
+		expect(seenParentId).toBe(parent.id);
+		expect(seenDecisionId).toBe(oldDecision.id);
+		expect(seenAttachment).toBe("decision.txt");
+		expect(JSON.stringify(requests[0])).not.toContain("LATEST-BODY-MARKER");
+		expect(JSON.stringify(requests[0])).not.toContain("OLD-DECISION-TEXT");
+		expect(JSON.stringify(requests[0])).not.toContain("DECISION-SAMPLE-123");
+		expect(JSON.stringify(requests[0])).not.toContain("PARENT-CONTEXT-MARKER");
+		expect(resultText(toolResult(requests[1], "read"))).toContain(
+			"LATEST-BODY-MARKER",
+		);
+		const triggerPage = parse(requests[1], "trigger");
+		expect(triggerPage.comments[0]).toMatchObject({
+			id: trigger.id,
+			replyToId: parent.id,
+		});
+		expect(resultText(toolResult(requests[2], "parent"))).toContain(
+			"PARENT-CONTEXT-MARKER",
+		);
+		const page2 = parse(requests[3], "page2");
+		expect(
+			page2.comments.map((comment: { id: number }) => comment.id),
+		).toContain(oldDecision.id);
+		expect(resultText(toolResult(requests[4], "decision-file"))).toContain(
+			"DECISION-SAMPLE-123",
+		);
+		const answers = page.comments.filter(
+			(comment) =>
+				comment.authorKind === "agent" &&
+				comment.text.includes("DECISION-SAMPLE-123"),
+		);
+		expect(answers).toHaveLength(1);
+		expect(answers[0]?.text).toContain(`bodyVersion ${latestVersion}`);
+		expect(answers[0]?.text).toContain("PARENT-CONTEXT-MARKER");
+		expect(page.deliverables).toHaveLength(0);
+	}, 20_000);
+
+	it("keeps the same Agent's two Issues apart while each participates in its own Run", async () => {
+		const context = await workspace();
+		const otherIssue = await createIssue("user", "owner", context.workspaceId, {
+			title: "Other Work",
+		});
+		let issueA: Context | undefined;
+		let issueB: Context | undefined;
+		const route = (request: Context) => {
+			const text = JSON.stringify(request);
+			if (text.includes("ISSUE-A-ONLY")) {
+				issueA ??= request;
+				return fauxAssistantMessage("REPLY-A");
+			}
+			if (text.includes("ISSUE-B-ONLY")) {
+				issueB ??= request;
+				return fauxAssistantMessage("REPLY-B");
+			}
+			return fauxAssistantMessage("other");
+		};
+		faux.setResponses(Array.from({ length: 8 }, () => route));
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		await Promise.all([
+			conversations.handoff("user", "ada", context.workspaceId, {
+				submissionId: "two-issues-a",
+				issueId: context.issue.id,
+				instruction: "ISSUE-A-ONLY instruction",
+				agentIds: ["plain"],
+			}),
+			conversations.handoff("user", "owner", context.workspaceId, {
+				submissionId: "two-issues-b",
+				issueId: otherIssue.id,
+				instruction: "ISSUE-B-ONLY instruction",
+				agentIds: ["plain"],
+			}),
+		]);
+		await waitFor(
+			() => ({ issueA, issueB }),
+			(value) => !!value.issueA && !!value.issueB,
+		);
+		const aText = JSON.stringify(issueA);
+		const bText = JSON.stringify(issueB);
+		const aSystem = String(
+			(issueA?.messages[0] as { content?: unknown } | undefined)?.content ?? "",
+		);
+		const bSystem = String(
+			(issueB?.messages[0] as { content?: unknown } | undefined)?.content ?? "",
+		);
+		expect(aSystem).toContain(`id="${context.issue.id}"`);
+		expect(aSystem).toContain('title="Work"');
+		expect(aText).toContain("ISSUE-A-ONLY instruction");
+		expect(aText).not.toContain(otherIssue.id);
+		expect(aSystem).not.toContain('title="Other Work"');
+		expect(aText).not.toContain("ISSUE-B-ONLY");
+		expect(bSystem).toContain(`id="${otherIssue.id}"`);
+		expect(bSystem).toContain('title="Other Work"');
+		expect(bText).toContain("ISSUE-B-ONLY instruction");
+		expect(bText).not.toContain(context.issue.id);
+		expect(bSystem).not.toContain('title="Work"');
+		expect(bText).not.toContain("ISSUE-A-ONLY");
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					otherIssue.id,
+				),
+			(page) => page.comments.some((comment) => comment.text === "REPLY-B"),
+		);
+	});
+
+	it("publishes an ordinary reply once and creates a Deliverable only for an explicit issue_deliver", async () => {
+		const context = await workspace();
+		let step = 0;
+		const route = () => {
+			step++;
+			if (step === 1)
+				return fauxAssistantMessage(
+					fauxToolCall(
+						"issue_deliver",
+						{ text: "EXPLICIT-DELIVERY-MARKER" },
+						{ id: "deliver-once" },
+					),
+				);
+			return fauxAssistantMessage("", { stopReason: "stop" });
+		};
+		faux.setResponses(Array.from({ length: 6 }, () => route));
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{
+				text: "DELIVER-REQUEST",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(value) => value.deliverables.length === 1,
+		);
+		expect(page.deliverables).toHaveLength(1);
+		expect(page.deliverables[0]).toMatchObject({
+			text: "EXPLICIT-DELIVERY-MARKER",
+			deliveryKey: "deliver-once",
+		});
+		expect(
+			page.comments.filter((comment) =>
+				comment.text.includes("EXPLICIT-DELIVERY-MARKER"),
+			),
+		).toHaveLength(1);
+	});
+
+	it("keeps personal Conversations replaying their history and compaction while Issue Runs do not", async () => {
+		const context = await workspace();
+		let second: Context | undefined;
+		const route = (request: Context) => {
+			const text = JSON.stringify(request);
+			if (text.includes("SECOND-PERSONAL")) {
+				second ??= request;
+				return fauxAssistantMessage("SECOND-PERSONAL-REPLY");
+			}
+			return fauxAssistantMessage("OLD-PERSONAL-REPLY");
+		};
+		faux.setResponses(Array.from({ length: 8 }, () => route));
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		const id = await conversations.send("owner", {
+			agentId: "plain",
+			text: "FIRST-PERSONAL",
+		});
+		await waitFor(
+			() =>
+				conversations
+					.get("owner", id)
+					.then((view) =>
+						view?.messages.some((message) =>
+							JSON.stringify(message.message).includes("OLD-PERSONAL-REPLY"),
+						),
+					),
+			Boolean,
+		);
+		await waitFor(
+			() => conversations.get("owner", id),
+			(view) => view?.status !== "running",
+		);
+		const [firstMessage] = await db
+			.select({ id: schema.message.id })
+			.from(schema.message)
+			.where(eq(schema.message.conversationId, id))
+			.orderBy(schema.message.id)
+			.limit(1);
+		if (!firstMessage) throw new Error("personal conversation has no messages");
+		await db.insert(schema.compaction).values({
+			conversationId: id,
+			summary: "PERSONAL-COMPACTION-MARKER",
+			firstKeptMessageId: firstMessage.id,
+			tokensBefore: 100,
+		});
+		await conversations.send("owner", {
+			conversationId: id,
+			text: "SECOND-PERSONAL",
+		});
+		await waitFor(() => second, Boolean);
+		await waitFor(
+			() => conversations.get("owner", id),
+			(view) => view?.status !== "running",
+		);
+		const text = JSON.stringify(second);
+		expect(text).toContain("FIRST-PERSONAL");
+		expect(text).toContain("OLD-PERSONAL-REPLY");
+		expect(text).toContain("PERSONAL-COMPACTION-MARKER");
+		expect(text).toContain("SECOND-PERSONAL");
+		expect(text).not.toContain("<issue ");
+		// the workspace fixture is untouched by this personal check
+		expect(context.issue.id).toBeDefined();
+	}, 20_000);
 
 	it("records assigned Attention for User Participants added by the Issue Tools", async () => {
 		const context = await workspace();

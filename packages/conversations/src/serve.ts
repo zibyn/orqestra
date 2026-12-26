@@ -1126,6 +1126,11 @@ type InputRow = {
 	inputBatchId: string | null;
 	inputBatchKind: "start" | "append" | null;
 };
+type OpenRow = InputRow & {
+	model: string;
+	thinkingLevel: string;
+	issueCommentOrigin: IssueCommentOrigin | null;
+};
 
 const recoveredQuestion = (
 	row: typeof issueQuestion.$inferSelect,
@@ -1389,6 +1394,9 @@ async function open(
 ): Promise<RunHandle | undefined> {
 	const conversationId = conv.id;
 	const sub = conv.parentId ? conversationId : undefined;
+	// a top-level Issue execution starts every new Run from its current round's inputs, not its old execution history
+	const issueRoot =
+		conv.purpose === "issue_execution" && conv.parentId === null;
 	// a shared Workspace Conversation acts as the User whose latest message started the Run; a personal one as its owner
 	const actorId = conv.actorId ?? conv.userId;
 	// the trace context of the inputs about to wake it; one arriving in between just goes unlinked
@@ -1400,22 +1408,61 @@ async function open(
 	).flatMap((r) => (r.trace ? [r.trace] : []));
 	// nothing to reload: the inputs showed already, from the inbox
 	if (!(await drain(conversationId, false, jobId ?? ""))) return undefined;
-	const rows = await db
-		.select({
-			id: message.id,
-			message: message.message,
-			model: message.model,
-			thinkingLevel: message.thinkingLevel,
-			issueCommentOrigin: message.issueCommentOrigin,
-			inputSource: message.inputSource,
-			inputRoundId: message.inputRoundId,
-			inputBatchId: message.inputBatchId,
-			inputBatchKind: message.inputBatchKind,
-			createdAt: message.createdAt,
-		})
-		.from(message)
-		.where(eq(message.conversationId, conversationId))
-		.orderBy(asc(message.id));
+	const rowColumns = {
+		id: message.id,
+		message: sql<Message | MemoryMessage>`${message.message}`,
+		model: message.model,
+		thinkingLevel: message.thinkingLevel,
+		issueCommentOrigin: message.issueCommentOrigin,
+		inputSource: message.inputSource,
+		inputRoundId: message.inputRoundId,
+		inputBatchId: message.inputBatchId,
+		inputBatchKind: message.inputBatchKind,
+		createdAt: message.createdAt,
+	};
+	let rows: OpenRow[] = [];
+	if (issueRoot) {
+		let roundId = conv.inputRoundId;
+		if (!roundId) {
+			const [round] = await db
+				.select({ inputRoundId: conversation.inputRoundId })
+				.from(conversation)
+				.where(eq(conversation.id, conversationId));
+			roundId = round?.inputRoundId ?? null;
+		}
+		rows = roundId
+			? await db
+					.select(rowColumns)
+					.from(message)
+					.where(
+						and(
+							eq(message.conversationId, conversationId),
+							eq(message.inputRoundId, roundId),
+							isNotNull(message.inputSource),
+						),
+					)
+					.orderBy(asc(message.id))
+			: [];
+		if (!rows.length) {
+			// old execution history before inputs recorded sources: only the pending request, never the whole history
+			rows = await db
+				.select(rowColumns)
+				.from(message)
+				.where(
+					and(
+						eq(message.conversationId, conversationId),
+						sql`${message.message}->>'role' = 'user'`,
+					),
+				)
+				.orderBy(desc(message.id))
+				.limit(1);
+		}
+	} else
+		rows = await db
+			.select(rowColumns)
+			.from(message)
+			.where(eq(message.conversationId, conversationId))
+			.orderBy(asc(message.id));
 	const last = rows.at(-1);
 	if ((last?.message as Message | undefined)?.role !== "user" || !last)
 		throw new Error("Nothing to reply to");
@@ -1434,10 +1481,12 @@ async function open(
 				},
 			}
 		: picked;
-	const previous = await db.query.compaction.findFirst({
-		where: eq(compaction.conversationId, conversationId),
-		orderBy: desc(compaction.id),
-	});
+	const previous = issueRoot
+		? undefined
+		: await db.query.compaction.findFirst({
+				where: eq(compaction.conversationId, conversationId),
+				orderBy: desc(compaction.id),
+			});
 	const session = await db.query.integrationSession.findFirst({
 		where: eq(integrationSession.conversationId, conv.rootId),
 		columns: { kind: true, sessionId: true, shared: true },
@@ -1485,14 +1534,14 @@ async function open(
 	const issueView =
 		isThread && rootThread?.issueId
 			? await getIssue(
-					"user",
-					sponsorId,
+					rootThread.agentId ? "agent" : "user",
+					rootThread.agentId ?? sponsorId,
 					workspaceId as string,
 					rootThread.issueId,
 				)
 			: undefined;
 	let issueComments: PublicIssueComment[] | undefined;
-	if (isThread && rootThread?.issueId && workspaceId) {
+	if (!issueRoot && isThread && rootThread?.issueId && workspaceId) {
 		const sharedId = await sharedCommentsId(
 			db,
 			workspaceId,

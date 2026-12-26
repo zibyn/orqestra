@@ -539,7 +539,7 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 		]);
 		expect(observed?.recovery?.gaps).toEqual([]);
 
-		// the source Question, the person's answer and both results are present once, in order
+		// the person's answer and both results are present once, in order; the source Question is in recovery, not replayed as history
 		const text = recoveredMessages.map((row) => JSON.stringify(row.message));
 		const where = (needle: string) =>
 			text.findIndex((value) => value.includes(needle));
@@ -549,12 +549,14 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 		);
 		expect(where("Human choice")).toBeGreaterThan(where("subagent result"));
 		for (const needle of [
-			"Which option?",
 			"Human choice",
 			"background result",
 			"subagent result",
 		])
 			expect(text.filter((value) => value.includes(needle))).toHaveLength(1);
+		expect(
+			text.filter((value) => value.includes("Which option?")),
+		).toHaveLength(0);
 
 		// duplicate and mismatched answers are still refused; B's Question stays pending
 		await expect(
