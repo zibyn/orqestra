@@ -34,24 +34,6 @@ export const handoffLinkInput = z.object({
 	title: z.string().max(200).optional(),
 });
 
-/** A handoff submission handled in-process by the legacy handoff test seam. */
-export type HandoffInput = {
-	submissionId: string;
-	issueId?: string;
-	issue?: z.infer<typeof handoffIssueInput>;
-	instruction: string;
-	agentIds: string[];
-	mentions?: z.infer<typeof handoffParticipant>[];
-	fileIds?: string[];
-	snippets?: {
-		conversationId: string;
-		messageId: number;
-		text: string;
-	}[];
-	sandboxPaths?: string[];
-	links?: z.infer<typeof handoffLinkInput>[];
-};
-
 /** One selected passage of a personal Conversation message. */
 export const shareSnippetInput = z.object({
 	conversationId: z.uuid(),
