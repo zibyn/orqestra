@@ -701,6 +701,13 @@
       "when": 1798307805222,
       "tag": "0099_nervous_the_executioner",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1798309305563,
+      "tag": "0100_closed_goliath",
+      "breakpoints": true
     }
   ]
 }

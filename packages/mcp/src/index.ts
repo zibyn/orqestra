@@ -142,6 +142,27 @@ export async function openMcpTools(
 }
 
 export {
+	claimPersonalMcpApproval,
+	closeConversationApprovals,
+	closeOpenPersonalMcpApprovalsForServer,
+	closePersonalMcpApproval,
+	createPersonalMcpApproval,
+	expirePersonalMcpApprovals,
+	findPersonalMcpApproval,
+	finishPersonalMcpApproval,
+	listPersonalMcpApprovals,
+	MAX_PERSONAL_MCP_APPROVAL_ARGUMENTS_BYTES,
+	normalizePersonalMcpApprovalArguments,
+	openPersonalMcpApprovalsForServer,
+	PERSONAL_MCP_APPROVAL_POLL_MS,
+	PERSONAL_MCP_APPROVAL_TTL_MS,
+	type PersonalMcpApprovalRow,
+	type PersonalMcpApprovalView,
+	personalMcpApprovalView,
+	personalMcpArgumentsDigest,
+	startPersonalMcpApprovalDispatch,
+} from "./approvals.ts";
+export {
 	clearConnections,
 	connectedUsers,
 	connectionStore,

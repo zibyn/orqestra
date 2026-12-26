@@ -2716,7 +2716,10 @@ describe.skipIf(!url)(
 								message.role === "toolResult" &&
 								message.toolName.startsWith("pm_"),
 						) ?? [];
-				const runWith = async (beforeCall: () => Promise<void>) => {
+				const runWith = async (
+					beforeCall: () => Promise<void>,
+					afterSend?: (id: string) => Promise<void>,
+				) => {
 					script({
 						parent: [
 							async (context) => {
@@ -2736,6 +2739,7 @@ describe.skipIf(!url)(
 						agentId: "personal",
 						text: "check items",
 					});
+					if (afterSend) await afterSend(id);
 					return (await resultsOf(id))[0];
 				};
 
@@ -2806,7 +2810,7 @@ describe.skipIf(!url)(
 					"search_items",
 				]);
 
-				// parameters outside the trusted policy are rejected before sending
+				// parameters outside the trusted automatic constraints request one confirmation and are not sent first
 				process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
 					services: [
 						{
@@ -2827,12 +2831,39 @@ describe.skipIf(!url)(
 						},
 					],
 				});
-				const rejectedParams = await runWith(async () => {});
+				const rejectedParams = await runWith(
+					async () => {},
+					async (id) => {
+						const view = await waitFor(
+							() => conversations.get(userId, id),
+							(v) =>
+								v?.personalMcpApprovals.some((a) => a.status === "pending") ??
+								false,
+						);
+						const approval = view?.personalMcpApprovals.find(
+							(a) => a.status === "pending",
+						);
+						expect(approval).toMatchObject({
+							operation: "search_items",
+							arguments: { query: "weekly" },
+						});
+						expect(
+							changed.requests.filter((r) => r.method === "tools/call"),
+						).toHaveLength(0);
+						const denied = await conversations.decidePersonalMcpApproval(
+							userId,
+							id,
+							approval?.id ?? "",
+							"denied",
+						);
+						expect(denied).toBeDefined();
+					},
+				);
 				expect(rejectedParams?.isError).toBe(true);
 				expect(rejectedParams?.details).toMatchObject({
 					personalMcp: {
 						status: "rejected",
-						reason: "parameters_not_allowed",
+						reason: "denied",
 					},
 				});
 				expect(

@@ -1279,5 +1279,17 @@
   "connections_mcp_selected_none": "No operations selected",
   "connections_mcp_auto_off": "Auto-call off",
   "connections_mcp_disconnect_confirm": "Disconnect your account from {name}? Local access is removed immediately.",
-  "connections_revoke_failed": "Disconnected locally, but the service did not confirm revoking access. Disconnect it in the service too if needed."
+  "connections_revoke_failed": "Disconnected locally, but the service did not confirm revoking access. Disconnect it in the service too if needed.",
+  "personal_mcp_approval_title": "Confirm a Personal MCP call",
+  "personal_mcp_approval_server": "Service",
+  "personal_mcp_approval_operation": "Operation",
+  "personal_mcp_approval_target": "Target",
+  "personal_mcp_approval_arguments": "Parameters",
+  "personal_mcp_approval_expires": "Valid until {time}",
+  "personal_mcp_approval_allow_once": "Allow this once",
+  "personal_mcp_approval_deny": "Deny",
+  "personal_mcp_approval_unshowable": "These parameters cannot be shown fully, so this call cannot be approved.",
+  "personal_mcp_approval_unknown": "Result unknown. Check the service's state before sending it again.",
+  "personal_mcp_approval_invalid": "This request is no longer valid.",
+  "personal_mcp_approval_failed": "Could not submit the decision."
 }

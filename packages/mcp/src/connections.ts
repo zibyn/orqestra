@@ -11,6 +11,7 @@ import {
 } from "@orqestra/db/schema";
 import { decryptSecret, encryptSecret } from "@orqestra/db/secret";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { closeOpenPersonalMcpApprovalsForServer } from "./approvals.ts";
 import type { FixedAuthorization, McpServer } from "./index.ts";
 import {
 	type ConnectionStore,
@@ -354,6 +355,11 @@ export async function deletePersonalConnection(
 						eq(mcpPendingAuthorization.mcpServerId, serverId),
 					),
 				);
+			await closeOpenPersonalMcpApprovalsForServer(tx, {
+				ownerId: userId,
+				serverId,
+				reason: "needs_reconnect",
+			});
 			return rows;
 		}),
 	]);

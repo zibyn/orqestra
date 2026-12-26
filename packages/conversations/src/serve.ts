@@ -37,7 +37,9 @@ import {
 	type AddressResolver,
 	type BackgroundCallStart,
 	type ConnectionStore,
+	closeConversationApprovals,
 	connectionStatus,
+	expirePersonalMcpApprovals,
 	type McpAccess,
 	type PersonalMcpPolicy,
 	type PersonalMcpRun,
@@ -711,6 +713,8 @@ export type RunDeps = {
 	personalMcpOptions?: {
 		lookup?: AddressResolver;
 		timeoutMs?: number;
+		approvalTimeoutMs?: number;
+		approvalPollMs?: number;
 		policy?: PersonalMcpPolicy;
 	};
 	/** Deletes a Workspace already marked `deleting`: its Conversations, Files, objects, Sandbox and rows, keeping Usage. */
@@ -2207,6 +2211,12 @@ async function open(
 	});
 	const personalTools =
 		scenario === "personal" && turn.agent.toolPolicy?.personal === true;
+	// no Tool call of an earlier attempt of this Run survives; anything it left open closes before the model sees it
+	const abandoned = await closeConversationApprovals(db, {
+		conversationId,
+		reason: "run_invalid",
+	});
+	if (abandoned.length) await saved();
 	const personalMcp =
 		personalTools && personalMcpServers
 			? await personalMcpServers.run(
@@ -2215,8 +2225,15 @@ async function open(
 						fetch: mcp.fetch,
 						lookup: personalMcpOptions?.lookup,
 						timeoutMs: personalMcpOptions?.timeoutMs,
+						approvalTimeoutMs: personalMcpOptions?.approvalTimeoutMs,
+						approvalPollMs: personalMcpOptions?.approvalPollMs,
 					},
 					personalMcpOptions?.policy,
+					{
+						conversationId,
+						runId: jobId ?? "",
+						announce: saved,
+					},
 				)
 			: undefined;
 	// the Worker receives only usable items and can read only the chosen Skill versions
@@ -2896,9 +2913,19 @@ export async function serveRuns(
 			),
 		3600_000,
 	);
+	// pending approvals whose Owner never answered close on expiry even if no Tool call is waiting on them
+	const approvals = setInterval(
+		() =>
+			expirePersonalMcpApprovals(db).catch((error) =>
+				console.error("could not sweep expired personal MCP approvals", error),
+			),
+		30_000,
+	);
+	approvals.unref?.();
 
 	return async () => {
 		clearInterval(sweep);
+		clearInterval(approvals);
 		await Promise.all(workers.map((w) => w.close()));
 		listener.release(true); // destroy rather than return a LISTENing connection to the pool
 		untell();

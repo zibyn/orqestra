@@ -24,6 +24,7 @@ import {
 	workspace,
 	workspaceMember,
 } from "@orqestra/db/schema";
+import { closeConversationApprovals } from "@orqestra/mcp";
 import {
 	recordMentionAttention,
 	recordReplyAttention,
@@ -1178,6 +1179,13 @@ export async function endRun(
 	if (!ended) return undefined;
 	const { paused } = ended;
 	if (paused?.paused) await unschedule(paused.taskId);
+	if (status === "failed" || byUser) {
+		const approvals = await closeConversationApprovals(db, {
+			conversationId,
+			reason: status === "failed" ? "run_invalid" : "stopped",
+		});
+		if (approvals.length) await saved(conversationId);
+	}
 	await saved(conversationId);
 	if (status === "idle") await ensureRun(conversationId);
 	return !!paused?.paused;

@@ -2049,6 +2049,107 @@ export const personalMcpGrant = pgTable(
 	],
 );
 
+/** How one one-time Personal MCP call approval stands: awaiting the owner, claimed for dispatch, or closed. */
+export const PERSONAL_MCP_APPROVAL_STATUSES = [
+	"pending",
+	"approved",
+	"dispatching",
+	"done",
+	"failed",
+	"unknown",
+	"denied",
+	"expired",
+	"cancelled",
+] as const;
+export type PersonalMcpApprovalStatus =
+	(typeof PERSONAL_MCP_APPROVAL_STATUSES)[number];
+
+// One explicit, one-time approval request for a Personal MCP call that the trusted policy does not allow automatically.
+// The row binds the owner, Conversation, Run, Tool call, service configuration/account/operation definition and normalized
+// arguments it was requested for; a decision consumes it once, and no credential or authorization header is ever stored.
+export const personalMcpApproval = pgTable(
+	"personal_mcp_approval",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		// the owner's Polaris `sub`; only they may read or decide it
+		userId: text("user_id").notNull(),
+		conversationId: uuid("conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		// the BullMQ job id of the Run that waits for this call
+		runId: text("run_id").notNull(),
+		// the Tool call id from the Model within that Run
+		toolCallId: text("tool_call_id").notNull(),
+		// the Personal MCP Server (kept even if the server is later removed)
+		mcpServerId: text("mcp_server_id").notNull(),
+		serverName: text("server_name").notNull(),
+		// the service address the exact call is sent to
+		target: text("target").notNull(),
+		// the raw operation name the server listed
+		operation: text("operation").notNull(),
+		operationTitle: text("operation_title").default("").notNull(),
+		// stable digest of the operation's description and parameter structure when requested
+		definitionDigest: text("definition_digest").notNull(),
+		// the server configuration identity (address, auth mode, personal key hash) when requested
+		configKey: text("config_key").notNull(),
+		// the OAuth account key when requested; empty for a personal key
+		accountKey: text("account_key").default("").notNull(),
+		// normalized business arguments, canonicalized and digest-bound for dispatch
+		arguments: jsonb("arguments").$type<Record<string, unknown>>().notNull(),
+		argumentsDigest: text("arguments_digest").notNull(),
+		// false when the arguments cannot be shown well enough for the owner to judge; approval is then refused
+		approvable: boolean("approvable").default(true).notNull(),
+		status: text("status")
+			.$type<PersonalMcpApprovalStatus>()
+			.default("pending")
+			.notNull(),
+		// who decided (approved or denied), and when
+		decidedBy: text("decided_by"),
+		decidedAt: timestamp("decided_at", { withTimezone: true }),
+		expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+		// why a request closed without a decision, or why a dispatched call failed/was interrupted
+		closeReason: text("close_reason"),
+		// the known result of a dispatched call; null until answered
+		resultOk: boolean("result_ok"),
+		resultSummary: text("result_summary"),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.$onUpdate(() => new Date())
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("personal_mcp_approval_call_unique").on(
+			table.conversationId,
+			table.runId,
+			table.toolCallId,
+		),
+		index("personal_mcp_approval_conversation_idx").on(
+			table.conversationId,
+			table.createdAt,
+		),
+		index("personal_mcp_approval_owner_server_idx").on(
+			table.userId,
+			table.mcpServerId,
+		),
+		index("personal_mcp_approval_expiry_idx").on(table.status, table.expiresAt),
+		check(
+			"personal_mcp_approval_status",
+			sql`${table.status} in (${sqlStrings(PERSONAL_MCP_APPROVAL_STATUSES)})`,
+		),
+		check(
+			"personal_mcp_approval_arguments",
+			sql`jsonb_typeof(${table.arguments}) = 'object'`,
+		),
+		check(
+			"personal_mcp_approval_ids",
+			sql`char_length(${table.runId}) > 0 and char_length(${table.toolCallId}) > 0`,
+		),
+	],
+);
+
 // A Connection being made: the authorization a User started and its callback has not come back from yet; used once
 export const mcpPendingAuthorization = pgTable(
 	"mcp_pending_authorization",

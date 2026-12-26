@@ -1256,5 +1256,17 @@
   "connections_mcp_selected_none": "尚未选择操作",
   "connections_mcp_auto_off": "未允许自动调用",
   "connections_mcp_disconnect_confirm": "断开你在 {name} 的账号连接？本地访问会立即失效。",
-  "connections_revoke_failed": "本地已断开，但服务未确认撤销授权。如有需要，请到服务中一并撤销。"
+  "connections_revoke_failed": "本地已断开，但服务未确认撤销授权。如有需要，请到服务中一并撤销。",
+  "personal_mcp_approval_title": "确认一次个人 MCP 调用",
+  "personal_mcp_approval_server": "服务",
+  "personal_mcp_approval_operation": "操作",
+  "personal_mcp_approval_target": "目标",
+  "personal_mcp_approval_arguments": "参数",
+  "personal_mcp_approval_expires": "有效期至 {time}",
+  "personal_mcp_approval_allow_once": "仅允许这一次",
+  "personal_mcp_approval_deny": "拒绝",
+  "personal_mcp_approval_unshowable": "无法完整展示这些参数，不能批准。",
+  "personal_mcp_approval_unknown": "结果未知，请先到服务中核查状态，不要直接重发。",
+  "personal_mcp_approval_invalid": "该请求已失效。",
+  "personal_mcp_approval_failed": "提交决定失败。"
 }

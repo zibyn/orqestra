@@ -84,6 +84,8 @@ export type PersonalMcpRun = {
 		serverId: string;
 		operation: string;
 		args: Record<string, unknown>;
+		/** The Model's Tool call id, binding a one-time approval to this exact call. */
+		toolCallId?: string;
 		signal?: AbortSignal;
 	}): Promise<AgentToolResult<{ personalMcp: PersonalMcpActivity }>>;
 };
@@ -1067,11 +1069,12 @@ export function personalMcpTools(run: PersonalMcpRun): PersonalMcpAgentTool[] {
 				type: "object",
 				properties,
 			}),
-			execute: async (_toolCallId, params, signal) =>
+			execute: async (toolCallId, params, signal) =>
 				run.call({
 					serverId: op.serverId,
 					operation: op.operation,
 					args: (params ?? {}) as Record<string, unknown>,
+					toolCallId,
 					signal,
 				}),
 		};

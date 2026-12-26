@@ -142,6 +142,74 @@ export const conversationRoutes = (
 			},
 			{ params: idParams },
 		)
+		/** The Personal MCP confirmations of the User's Conversation, including still-valid pending ones. */
+		.get(
+			"/conversations/:id/personal-mcp-approvals",
+			async ({ user, params, status }) => {
+				const view = await conversations.get(user.id, params.id);
+				if (!view) return status(404, notFound);
+				return view.personalMcpApprovals;
+			},
+			{ params: idParams },
+		)
+		/** Approves only this exact one-time Personal MCP call; a concurrent, repeated or stale decision is refused. */
+		.post(
+			"/conversations/:id/personal-mcp-approvals/:approvalId/approve",
+			async ({ user, params, status }) => {
+				const result = await conversations.decidePersonalMcpApproval(
+					user.id,
+					params.id,
+					params.approvalId,
+					"approved",
+				);
+				if (!result) return status(404, notFound);
+				if ("error" in result) {
+					if (result.error === "not_found")
+						return status(404, {
+							errors: { approval: { code: "not_found" } },
+						});
+					return status(409, {
+						errors: {
+							approval: {
+								code: result.error,
+								...(result.reason ? { reason: result.reason } : {}),
+							},
+						},
+					});
+				}
+				return { approval: result.approval };
+			},
+			{ params: idParams.extend({ approvalId: z.uuid() }) },
+		)
+		/** Denies one pending Personal MCP call without sending it. */
+		.post(
+			"/conversations/:id/personal-mcp-approvals/:approvalId/deny",
+			async ({ user, params, status }) => {
+				const result = await conversations.decidePersonalMcpApproval(
+					user.id,
+					params.id,
+					params.approvalId,
+					"denied",
+				);
+				if (!result) return status(404, notFound);
+				if ("error" in result) {
+					if (result.error === "not_found")
+						return status(404, {
+							errors: { approval: { code: "not_found" } },
+						});
+					return status(409, {
+						errors: {
+							approval: {
+								code: result.error,
+								...(result.reason ? { reason: result.reason } : {}),
+							},
+						},
+					});
+				}
+				return { approval: result.approval };
+			},
+			{ params: idParams.extend({ approvalId: z.uuid() }) },
+		)
 		.post(
 			"/conversations/:id/retry",
 			async ({ user, params, status }) => {

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { type Db, db, type Tx } from "@orqestra/db";
 import { live } from "@orqestra/db/live";
 import {
+	conversation,
 	mcpConnection,
 	mcpServer,
 	type PersonalMcpDiscovery,
@@ -17,8 +18,22 @@ import {
 } from "@orqestra/db/secret";
 import { mcpServerKey } from "@orqestra/integrations/governor";
 import { clearRateLimit } from "@orqestra/integrations/postgres-pacer";
-import { and, eq, isNull, ne, notInArray } from "drizzle-orm";
+import { and, eq, isNull, ne, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
+import {
+	closeOpenPersonalMcpApprovalsForServer,
+	closePersonalMcpApproval,
+	createPersonalMcpApproval,
+	expirePersonalMcpApprovals,
+	findPersonalMcpApproval,
+	finishPersonalMcpApproval,
+	normalizePersonalMcpApprovalArguments,
+	PERSONAL_MCP_APPROVAL_POLL_MS,
+	PERSONAL_MCP_APPROVAL_TTL_MS,
+	type PersonalMcpApprovalRow,
+	personalMcpArgumentsDigest,
+	startPersonalMcpApprovalDispatch,
+} from "./approvals.ts";
 import {
 	clearConnections,
 	connectedUsers,
@@ -906,6 +921,381 @@ export function createPersonalMcpServers(from: Db) {
 		return personalView(row, connection, evaluated.operations);
 	}
 
+	type ApprovalSnapshot = Pick<
+		PersonalMcpApprovalRow,
+		| "target"
+		| "configKey"
+		| "accountKey"
+		| "definitionDigest"
+		| "argumentsDigest"
+	>;
+	type AssessedCall = {
+		ok: true;
+		row: typeof mcpServer.$inferSelect;
+		tool: PersonalMcpTool;
+		configKey: string;
+		accountKey: string;
+		grantedScope: string | null;
+		access: ReturnType<typeof personalOperationAccess>;
+	};
+	type AssessedFailure = { ok: false; reason: string; message: string };
+	type Assessed = AssessedCall | AssessedFailure;
+
+	const expectedOf = (row: PersonalMcpApprovalRow): ApprovalSnapshot => ({
+		target: row.target,
+		configKey: row.configKey,
+		accountKey: row.accountKey,
+		definitionDigest: row.definitionDigest,
+		argumentsDigest: row.argumentsDigest,
+	});
+
+	/** Rechecks the owner, service, discovery, account, selection, grant, definition, arguments and policy for one call. */
+	async function assessCall(
+		ownerId: string,
+		serverId: string,
+		operation: string,
+		args: Record<string, unknown>,
+		policy: PersonalMcpPolicy,
+		expected?: ApprovalSnapshot,
+	): Promise<Assessed> {
+		const [row] = await from
+			.select()
+			.from(mcpServer)
+			.where(and(eq(mcpServer.id, serverId), eq(mcpServer.ownerId, ownerId)))
+			.limit(1);
+		if (!row)
+			return {
+				ok: false,
+				reason: "not_found",
+				message: "This service is no longer available.",
+			};
+		if (!row.enabled)
+			return {
+				ok: false,
+				reason: "disabled",
+				message: "This service is disabled.",
+			};
+		const configKey = personalConfigKey(row);
+		const discovery = row.discovery;
+		if (
+			!discovery ||
+			discovery.status !== "connected" ||
+			discovery.configKey !== configKey
+		)
+			return {
+				ok: false,
+				reason: "not_available",
+				message: "This service's operations need to be checked again.",
+			};
+		if (
+			expected &&
+			(row.url !== expected.target || configKey !== expected.configKey)
+		)
+			return {
+				ok: false,
+				reason: "config_changed",
+				message: "This service configuration changed; confirm the call again.",
+			};
+		const tool = discovery.tools.find((t) => t.name === operation);
+		if (!tool)
+			return {
+				ok: false,
+				reason: "operation_unavailable",
+				message: "This operation is no longer offered by the service.",
+			};
+		const digest = personalOperationDigest(tool);
+		if (expected && digest !== expected.definitionDigest)
+			return {
+				ok: false,
+				reason: "operation_changed",
+				message: "This operation changed; confirm the call again.",
+			};
+		let accountKey = "";
+		let grantedScope: string | null = null;
+		if (row.auth === "oauth") {
+			const connection = await from.query.mcpConnection.findFirst({
+				where: and(
+					eq(mcpConnection.userId, ownerId),
+					eq(mcpConnection.mcpServerId, serverId),
+				),
+			});
+			if (!connection)
+				return {
+					ok: false,
+					reason: "needs_reconnect",
+					message: "Reconnect your account to this service.",
+				};
+			const status = connectionStatus({
+				status: connection.status,
+				tokens: decryptSecret(connection.tokens),
+			});
+			if (status !== "connected" || connection.configKey !== configKey)
+				return {
+					ok: false,
+					reason: "needs_reconnect",
+					message: "Reconnect your account to this service.",
+				};
+			if ((discovery.accountKey ?? "") !== connection.accountKey)
+				return {
+					ok: false,
+					reason: "account_changed",
+					message: "This service was discovered for another account.",
+				};
+			accountKey = connection.accountKey;
+			grantedScope = connection.scope;
+		} else if (discovery.accountKey && discovery.accountKey !== "") {
+			return {
+				ok: false,
+				reason: "account_changed",
+				message: "This service was discovered for another account.",
+			};
+		}
+		if (expected && accountKey !== expected.accountKey)
+			return {
+				ok: false,
+				reason: "account_changed",
+				message: "This service's account changed; confirm the call again.",
+			};
+		const [grant] = await from
+			.select()
+			.from(personalMcpGrant)
+			.where(
+				and(
+					eq(personalMcpGrant.userId, ownerId),
+					eq(personalMcpGrant.mcpServerId, serverId),
+					eq(personalMcpGrant.operation, operation),
+				),
+			)
+			.limit(1);
+		if (!grant)
+			return {
+				ok: false,
+				reason: "not_selected",
+				message: "This operation was not selected.",
+			};
+		if (grant.configKey !== configKey)
+			return {
+				ok: false,
+				reason: "config_changed",
+				message:
+					"This service configuration changed; select its operations again.",
+			};
+		if (grant.accountKey !== accountKey)
+			return {
+				ok: false,
+				reason: "account_changed",
+				message: "This service's account changed; select its operations again.",
+			};
+		if (grant.definitionDigest !== digest)
+			return {
+				ok: false,
+				reason: "operation_changed",
+				message: "This operation changed; select it again.",
+			};
+		if (
+			expected &&
+			personalMcpArgumentsDigest(args) !== expected.argumentsDigest
+		)
+			return {
+				ok: false,
+				reason: "parameters_changed",
+				message: "The call's parameters changed; confirm the call again.",
+			};
+		const access = personalOperationAccess({
+			url: row.url,
+			policy,
+			tool,
+			grantedScope,
+			args,
+			checkArgs: true,
+		});
+		if (expected && access.decision === "forbidden")
+			return {
+				ok: false,
+				reason: access.reason,
+				message: "This operation is not permitted by policy.",
+			};
+		return {
+			ok: true,
+			row,
+			tool,
+			configKey,
+			accountKey,
+			grantedScope,
+			access,
+		};
+	}
+
+	/** Whether the Run that requested an approval is still the active Run of its owner's personal Conversation. */
+	async function personalRunActive(
+		conversationId: string,
+		ownerId: string,
+		runId: string,
+	): Promise<boolean> {
+		if (!runId) return false;
+		const [row] = await from
+			.select({ id: conversation.id })
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.id, conversationId),
+					eq(conversation.userId, ownerId),
+					isNull(conversation.parentId),
+					isNull(conversation.workspaceId),
+					eq(conversation.purpose, "conversation"),
+					eq(conversation.status, "running"),
+					eq(conversation.jobId, runId),
+					or(
+						isNull(conversation.stoppedJobId),
+						ne(conversation.stoppedJobId, runId),
+					),
+				),
+			)
+			.limit(1);
+		return !!row;
+	}
+
+	async function credentialFor(
+		row: typeof mcpServer.$inferSelect,
+		ownerId: string,
+		serverId: string,
+		reach: Pick<OrqestraReach, "fetch" | "lookup">,
+	): Promise<string | undefined> {
+		if (row.auth === "oauth") {
+			try {
+				return await personalConnectionToken(
+					connectionStore,
+					ownerId,
+					serverId,
+					{
+						url: row.url,
+						marginMs: 0,
+						fetch: reach.fetch,
+						lookup: reach.lookup,
+					},
+				);
+			} catch (error) {
+				console.error(
+					`Refreshing the personal Connection of ${ownerId} to MCP Server "${serverId}" failed`,
+					error,
+				);
+				return undefined;
+			}
+		}
+		return row.credential ? decryptSecret(row.credential) : undefined;
+	}
+
+	/** Closes open approvals of a server once its configuration, account or discovered definition no longer matches. */
+	async function invalidateStaleApprovals(
+		ownerId: string,
+		row: typeof mcpServer.$inferSelect,
+		connectionAccountKey: string,
+	): Promise<void> {
+		const configKey = personalConfigKey(row);
+		const discovery = row.discovery;
+		const connected =
+			discovery?.status === "connected" &&
+			discovery.configKey === configKey &&
+			(row.auth !== "oauth" ||
+				(discovery.accountKey ?? "") === connectionAccountKey);
+		const tools = new Map(
+			(discovery?.status === "connected" ? discovery.tools : []).map((tool) => [
+				tool.name,
+				tool,
+			]),
+		);
+		await closeOpenPersonalMcpApprovalsForServer(from, {
+			ownerId,
+			serverId: row.id,
+			reason: row.enabled ? "not_available" : "disabled",
+			reasonFor: (approval) => {
+				if (!row.enabled) return "disabled";
+				if (approval.target !== row.url || approval.configKey !== configKey)
+					return "config_changed";
+				if (approval.accountKey !== connectionAccountKey)
+					return "account_changed";
+				const tool = tools.get(approval.operation);
+				if (
+					!tool ||
+					personalOperationDigest(tool) !== approval.definitionDigest
+				)
+					return "operation_changed";
+				return "not_available";
+			},
+			keep: (approval) => {
+				if (!row.enabled || !connected) return false;
+				if (approval.target !== row.url || approval.configKey !== configKey)
+					return false;
+				if (approval.accountKey !== connectionAccountKey) return false;
+				const tool = tools.get(approval.operation);
+				return (
+					!!tool && personalOperationDigest(tool) === approval.definitionDigest
+				);
+			},
+		});
+	}
+
+	async function validateApprovalState(
+		ownerId: string,
+		conversationId: string,
+		approvalId: string,
+		policy?: PersonalMcpPolicy,
+	): Promise<{ ok: true } | { ok: false; reason: string; message: string }> {
+		await expirePersonalMcpApprovals(from, { conversationId });
+		const row = await findPersonalMcpApproval(from, {
+			id: approvalId,
+			userId: ownerId,
+			conversationId,
+		});
+		if (!row)
+			return {
+				ok: false,
+				reason: "not_found",
+				message: "This request no longer exists.",
+			};
+		if (row.status !== "pending")
+			return {
+				ok: false,
+				reason: row.status === "expired" ? "expired" : "not_pending",
+				message: "This request is no longer waiting for a decision.",
+			};
+		if (!row.approvable)
+			return {
+				ok: false,
+				reason: "not_approvable",
+				message:
+					"These parameters cannot be shown fully, so this call cannot be approved.",
+			};
+		const normalized = normalizePersonalMcpApprovalArguments(row.arguments);
+		if (
+			personalMcpArgumentsDigest(normalized.arguments) !==
+				row.argumentsDigest ||
+			normalized.digest !== row.argumentsDigest
+		)
+			return {
+				ok: false,
+				reason: "parameters_changed",
+				message: "The call's parameters changed; confirm the call again.",
+			};
+		if (!(await personalRunActive(row.conversationId, ownerId, row.runId)))
+			return {
+				ok: false,
+				reason: "run_invalid",
+				message: "This Run is no longer active.",
+			};
+		const assessed = await assessCall(
+			ownerId,
+			row.mcpServerId,
+			row.operation,
+			normalized.arguments,
+			resolvedPolicy(policy),
+			expectedOf(row),
+		);
+		if (!assessed.ok)
+			return { ok: false, reason: assessed.reason, message: assessed.message };
+		return { ok: true };
+	}
+
 	/** Drops selections for operations no longer in a complete connected listing. */
 	async function pruneGrants(
 		ownerId: string,
@@ -1085,11 +1475,18 @@ export function createPersonalMcpServers(from: Db) {
 				stored,
 				connection?.accountKey ?? "",
 			);
-			await from
+			const [updated] = await from
 				.update(mcpServer)
 				.set({ discovery, checkedAt: new Date() })
-				.where(and(owned(ownerId, id), eq(mcpServer.auth, "oauth")));
+				.where(and(owned(ownerId, id), eq(mcpServer.auth, "oauth")))
+				.returning();
 			await pruneGrants(ownerId, id, discovery);
+			if (updated)
+				await invalidateStaleApprovals(
+					ownerId,
+					updated,
+					connection?.accountKey ?? "",
+				);
 		},
 
 		/** The platform MCP directory as ordinary Users see it; always platform-owned. */
@@ -1264,6 +1661,11 @@ export function createPersonalMcpServers(from: Db) {
 						checkedAt,
 					})
 					.where(owned(ownerId, id));
+				await closeOpenPersonalMcpApprovalsForServer(tx, {
+					ownerId,
+					serverId: id,
+					reason: "config_changed",
+				});
 				return cleared;
 			});
 			if (cleared.length)
@@ -1316,6 +1718,11 @@ export function createPersonalMcpServers(from: Db) {
 							.returning();
 						if (updated) {
 							await pruneGrants(ownerId, id, discovery);
+							await invalidateStaleApprovals(
+								ownerId,
+								updated,
+								connection?.accountKey ?? "",
+							);
 							return { errors: {}, server: await viewFor(ownerId, updated) };
 						}
 					}
@@ -1358,6 +1765,17 @@ export function createPersonalMcpServers(from: Db) {
 				const current = await from.query.mcpServer.findFirst({
 					where: owned(ownerId, id),
 				});
+				if (current) {
+					const nowConnected =
+						current.auth === "oauth"
+							? await connectionFor(ownerId, current)
+							: undefined;
+					await invalidateStaleApprovals(
+						ownerId,
+						current,
+						nowConnected?.accountKey ?? "",
+					);
+				}
 				return current
 					? { errors: {}, server: await viewFor(ownerId, current) }
 					: { errors: { id: { code: "not_found" } } };
@@ -1390,6 +1808,15 @@ export function createPersonalMcpServers(from: Db) {
 				.returning();
 			if (updated) {
 				await pruneGrants(ownerId, id, discovery);
+				const nowConnected =
+					updated.auth === "oauth"
+						? await connectionFor(ownerId, updated)
+						: undefined;
+				await invalidateStaleApprovals(
+					ownerId,
+					updated,
+					nowConnected?.accountKey ?? "",
+				);
 				return { errors: {}, server: await viewFor(ownerId, updated) };
 			}
 			const current = await from.query.mcpServer.findFirst({
@@ -1551,6 +1978,31 @@ export function createPersonalMcpServers(from: Db) {
 							},
 						});
 				}
+				const requestedSet = new Set(requested);
+				await closeOpenPersonalMcpApprovalsForServer(tx, {
+					ownerId,
+					serverId: id,
+					reason: "not_selected",
+					reasonFor: (approval) => {
+						if (!requestedSet.has(approval.operation)) return "not_selected";
+						if (approval.configKey !== configKey) return "config_changed";
+						if (approval.accountKey !== accountKey) return "account_changed";
+						return "operation_changed";
+					},
+					keep: (approval) => {
+						if (!requestedSet.has(approval.operation)) return false;
+						if (
+							approval.configKey !== configKey ||
+							approval.accountKey !== accountKey
+						)
+							return false;
+						const tool = byName.get(approval.operation);
+						return (
+							!!tool &&
+							personalOperationDigest(tool) === approval.definitionDigest
+						);
+					},
+				});
 			});
 			const current = await from.query.mcpServer.findFirst({
 				where: owned(ownerId, id),
@@ -1563,15 +2015,35 @@ export function createPersonalMcpServers(from: Db) {
 				: { errors: { id: { code: "not_found" } } };
 		},
 
+		/** Rechecks a pending one-time approval against the current owner, policy, service version, account and Run. */
+		async validateApproval(
+			ownerId: string,
+			conversationId: string,
+			approvalId: string,
+			policy?: PersonalMcpPolicy,
+		) {
+			return validateApprovalState(ownerId, conversationId, approvalId, policy);
+		},
+
 		/**
-		 * The admitted Personal MCP operations of an allowed personal Run and the rechecking caller they bind to. Only
-		 * selected operations the trusted policy permits automatically are returned; every call rechecks the owner,
-		 * server state, discovery, selection, identity, policy and arguments before reading a credential or sending.
+		 * The admitted Personal MCP operations of an allowed personal Run and the rechecking caller they bind to:
+		 * operations the trusted policy permits automatically run directly, while every other selected operation waits for
+		 * one explicit confirmation of that exact call. Every call rechecks the owner, server state, discovery, selection,
+		 * identity, policy and arguments before reading a credential or sending.
 		 */
 		async run(
 			ownerId: string,
-			reach: Pick<OrqestraReach, "fetch" | "lookup"> & { timeoutMs?: number },
+			reach: Pick<OrqestraReach, "fetch" | "lookup"> & {
+				timeoutMs?: number;
+				approvalTimeoutMs?: number;
+				approvalPollMs?: number;
+			},
 			policy?: PersonalMcpPolicy,
+			scope?: {
+				conversationId: string;
+				runId: string;
+				announce?: () => Promise<unknown>;
+			},
 		): Promise<PersonalMcpRun | undefined> {
 			const resolved = resolvedPolicy(policy);
 			const [rows, grants] = await Promise.all([
@@ -1599,7 +2071,11 @@ export function createPersonalMcpServers(from: Db) {
 					(row.discovery?.tools ?? []).map((tool) => [tool.name, tool]),
 				);
 				for (const view of evaluated.operations) {
-					if (view.state !== "automatic") continue;
+					if (
+						view.state !== "automatic" &&
+						view.state !== "pending_confirmation"
+					)
+						continue;
 					const tool = toolsByName.get(view.name);
 					if (!tool) continue;
 					descriptors.push({
@@ -1659,9 +2135,16 @@ export function createPersonalMcpServers(from: Db) {
 					isError: true,
 				};
 			};
+			const announce = async () => {
+				try {
+					await scope?.announce?.();
+				} catch {
+					// announcing is a refresh hint; the saved row still stands
+				}
+			};
 			return {
 				operations: descriptors,
-				async call({ serverId, operation, args, signal }) {
+				async call({ serverId, operation, args, toolCallId, signal }) {
 					const meta = known.get(`${serverId}\0${operation}`);
 					if (!meta)
 						return refuse(
@@ -1680,194 +2163,380 @@ export function createPersonalMcpServers(from: Db) {
 							"result_unknown",
 							"The earlier call's result is unknown; it is not sent again. Check the service's state first.",
 						);
-					const [row] = await from
-						.select()
-						.from(mcpServer)
-						.where(
-							and(eq(mcpServer.id, serverId), eq(mcpServer.ownerId, ownerId)),
-						)
-						.limit(1);
-					if (!row)
+					const assessed = await assessCall(
+						ownerId,
+						serverId,
+						operation,
+						args ?? {},
+						resolved,
+					);
+					if (!assessed.ok)
 						return refuse(
 							serverId,
 							operation,
 							"rejected",
-							"not_found",
-							"This service is no longer available.",
+							assessed.reason,
+							assessed.message,
 						);
-					if (!row.enabled)
+					if (assessed.access.decision === "forbidden")
 						return refuse(
 							serverId,
 							operation,
 							"rejected",
-							"disabled",
-							"This service is disabled.",
+							assessed.access.reason,
+							"This operation is not permitted by policy.",
 						);
-					const configKey = personalConfigKey(row);
-					const discovery = row.discovery;
+					if (assessed.access.decision === "automatic") {
+						const credential = await credentialFor(
+							assessed.row,
+							ownerId,
+							serverId,
+							reach,
+						);
+						if (!credential)
+							return refuse(
+								serverId,
+								operation,
+								"rejected",
+								"credential_unavailable",
+								"This service has no usable credential.",
+							);
+						const outcome = await callPersonalMcpOperation({
+							url: assessed.row.url,
+							credential,
+							operation,
+							args: args ?? {},
+							signal,
+							timeoutMs: reach.timeoutMs,
+							fetch: reach.fetch,
+							lookup: reach.lookup,
+						});
+						if (outcome.status === "ok") {
+							const isError = outcome.result.isError === true;
+							return {
+								content: outcome.result.content,
+								details: {
+									personalMcp: activity(
+										serverId,
+										assessed.row.name,
+										assessed.row.url,
+										operation,
+										isError ? "error" : "ok",
+										{ summary: personalResultSummary(outcome.result.content) },
+									),
+								},
+								isError,
+							};
+						}
+						if (outcome.status === "unknown") {
+							unknownCalls.add(callKey);
+							return refuse(
+								serverId,
+								operation,
+								"unknown",
+								"result_unknown",
+								outcome.message,
+							);
+						}
+						return refuse(
+							serverId,
+							operation,
+							"error",
+							outcome.reason ?? "failed",
+							outcome.message,
+						);
+					}
+					// Everything else the trusted policy does not allow automatically waits for one explicit confirmation.
+					if (!scope?.conversationId || !scope.runId || !toolCallId)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"not_admitted",
+							"This operation needs confirmation before it can run.",
+						);
 					if (
-						!discovery ||
-						discovery.status !== "connected" ||
-						discovery.configKey !== configKey
+						!(await personalRunActive(
+							scope.conversationId,
+							ownerId,
+							scope.runId,
+						))
 					)
 						return refuse(
 							serverId,
 							operation,
 							"rejected",
-							"not_available",
-							"This service's operations need to be checked again.",
+							"run_invalid",
+							"This Run is no longer active.",
 						);
-					const tool = discovery.tools.find((t) => t.name === operation);
-					if (!tool)
-						return refuse(
-							serverId,
-							operation,
-							"rejected",
-							"operation_unavailable",
-							"This operation is no longer offered by the service.",
-						);
-					const digest = personalOperationDigest(tool);
-					let accountKey = "";
-					let grantedScope: string | null = null;
-					if (row.auth === "oauth") {
-						const connection = await from.query.mcpConnection.findFirst({
-							where: and(
-								eq(mcpConnection.userId, ownerId),
-								eq(mcpConnection.mcpServerId, serverId),
-							),
-						});
-						if (!connection)
-							return refuse(
-								serverId,
-								operation,
-								"rejected",
-								"needs_reconnect",
-								"Reconnect your account to this service.",
-							);
-						const status = connectionStatus({
-							status: connection.status,
-							tokens: decryptSecret(connection.tokens),
-						});
-						if (status !== "connected" || connection.configKey !== configKey)
-							return refuse(
-								serverId,
-								operation,
-								"rejected",
-								"needs_reconnect",
-								"Reconnect your account to this service.",
-							);
-						if ((discovery.accountKey ?? "") !== connection.accountKey)
-							return refuse(
-								serverId,
-								operation,
-								"rejected",
-								"account_changed",
-								"This service was discovered for another account.",
-							);
-						accountKey = connection.accountKey;
-						grantedScope = connection.scope;
-					} else if (discovery.accountKey && discovery.accountKey !== "") {
-						return refuse(
-							serverId,
-							operation,
-							"rejected",
-							"account_changed",
-							"This service was discovered for another account.",
-						);
-					}
-					const [grant] = await from
-						.select()
-						.from(personalMcpGrant)
-						.where(
-							and(
-								eq(personalMcpGrant.userId, ownerId),
-								eq(personalMcpGrant.mcpServerId, serverId),
-								eq(personalMcpGrant.operation, operation),
-							),
-						)
-						.limit(1);
-					if (!grant)
-						return refuse(
-							serverId,
-							operation,
-							"rejected",
-							"not_selected",
-							"This operation was not selected.",
-						);
-					if (grant.configKey !== configKey)
-						return refuse(
-							serverId,
-							operation,
-							"rejected",
-							"config_changed",
-							"This service configuration changed; select its operations again.",
-						);
-					if (grant.accountKey !== accountKey)
-						return refuse(
-							serverId,
-							operation,
-							"rejected",
-							"account_changed",
-							"This service's account changed; select its operations again.",
-						);
-					if (grant.definitionDigest !== digest)
-						return refuse(
-							serverId,
-							operation,
-							"rejected",
-							"operation_changed",
-							"This operation changed; select it again.",
-						);
-					const access = personalOperationAccess({
-						url: row.url,
-						policy: resolved,
-						tool,
-						grantedScope,
-						args,
-						checkArgs: true,
+					const expiresAt = new Date(
+						Date.now() +
+							(reach.approvalTimeoutMs ?? PERSONAL_MCP_APPROVAL_TTL_MS),
+					);
+					const created = await createPersonalMcpApproval(from, {
+						userId: ownerId,
+						conversationId: scope.conversationId,
+						runId: scope.runId,
+						toolCallId,
+						mcpServerId: serverId,
+						serverName: assessed.row.name,
+						target: assessed.row.url,
+						operation,
+						operationTitle: assessed.tool.title ?? operation,
+						definitionDigest: personalOperationDigest(assessed.tool),
+						configKey: assessed.configKey,
+						accountKey: assessed.accountKey,
+						arguments: args ?? {},
+						expiresAt,
 					});
-					if (access.decision === "forbidden")
+					if ("conflict" in created)
 						return refuse(
 							serverId,
 							operation,
 							"rejected",
-							access.reason,
-							"This operation is not permitted by policy.",
+							"parameters_changed",
+							"The same call already requested different parameters; confirm the call again.",
 						);
-					if (access.decision !== "automatic")
-						return refuse(
-							serverId,
-							operation,
-							"rejected",
-							access.reason,
-							"This operation needs confirmation before it can run.",
-						);
-					let credential: string | undefined;
-					if (row.auth === "oauth") {
-						try {
-							credential = await personalConnectionToken(
-								connectionStore,
-								ownerId,
+					if (created.created) await announce();
+					const approvalId = created.row.id;
+					const pollMs = reach.approvalPollMs ?? PERSONAL_MCP_APPROVAL_POLL_MS;
+					let approved: PersonalMcpApprovalRow | undefined;
+					for (;;) {
+						if (signal?.aborted) {
+							const closed = await closePersonalMcpApproval(from, {
+								id: approvalId,
+								reason: "stopped",
+							});
+							if (closed) await announce();
+							return refuse(
 								serverId,
-								{
-									url: row.url,
-									marginMs: 0,
-									fetch: reach.fetch,
-									lookup: reach.lookup,
-								},
-							);
-						} catch (error) {
-							console.error(
-								`Refreshing the personal Connection of ${ownerId} to MCP Server "${serverId}" failed`,
-								error,
+								operation,
+								"rejected",
+								"stopped",
+								"The request was stopped and was not sent.",
 							);
 						}
-					} else {
-						credential = row.credential
-							? decryptSecret(row.credential)
-							: undefined;
+						const current = await findPersonalMcpApproval(from, {
+							id: approvalId,
+						});
+						if (!current)
+							return refuse(
+								serverId,
+								operation,
+								"rejected",
+								"not_found",
+								"This request is no longer available.",
+							);
+						if (current.status === "pending") {
+							if (current.expiresAt.getTime() <= Date.now()) {
+								const closed = await closePersonalMcpApproval(from, {
+									id: approvalId,
+									reason: "expired",
+									status: "expired",
+								});
+								if (closed) {
+									await announce();
+									return refuse(
+										serverId,
+										operation,
+										"rejected",
+										"expired",
+										"The confirmation request expired before it was answered.",
+									);
+								}
+								continue;
+							}
+							await new Promise((resolve) => setTimeout(resolve, pollMs));
+							continue;
+						}
+						if (current.status === "approved") {
+							approved = current;
+							break;
+						}
+						if (current.status === "denied") {
+							await announce();
+							return refuse(
+								serverId,
+								operation,
+								"rejected",
+								"denied",
+								"The user denied this operation.",
+							);
+						}
+						if (current.status === "expired") {
+							await announce();
+							return refuse(
+								serverId,
+								operation,
+								"rejected",
+								"expired",
+								"The confirmation request expired before it was answered.",
+							);
+						}
+						if (current.status === "unknown") {
+							await announce();
+							return refuse(
+								serverId,
+								operation,
+								"unknown",
+								current.closeReason ?? "result_unknown",
+								current.resultSummary ??
+									"The result of this call is unknown; check the service's state before trying again.",
+							);
+						}
+						if (current.status === "dispatching")
+							return refuse(
+								serverId,
+								operation,
+								"rejected",
+								"not_pending",
+								"This request is already being handled.",
+							);
+						const reason =
+							current.closeReason ??
+							(current.status === "done" ? "not_pending" : current.status);
+						await announce();
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							reason,
+							`This operation was not sent (${reason}).`,
+						);
 					}
-					if (!credential)
+					const approvedArgs = normalizePersonalMcpApprovalArguments(
+						approved.arguments,
+					);
+					if (
+						approvedArgs.digest !== approved.argumentsDigest ||
+						personalMcpArgumentsDigest(approvedArgs.arguments) !==
+							approved.argumentsDigest
+					) {
+						const closed = await closePersonalMcpApproval(from, {
+							id: approvalId,
+							reason: "parameters_changed",
+						});
+						if (closed) await announce();
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"parameters_changed",
+							"The call's parameters changed; confirm the call again.",
+						);
+					}
+					if (signal?.aborted) {
+						const closed = await closePersonalMcpApproval(from, {
+							id: approvalId,
+							reason: "stopped",
+						});
+						if (closed) await announce();
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"stopped",
+							"The request was stopped and was not sent.",
+						);
+					}
+					if (
+						!(await personalRunActive(
+							scope.conversationId,
+							ownerId,
+							scope.runId,
+						))
+					) {
+						const closed = await closePersonalMcpApproval(from, {
+							id: approvalId,
+							reason: "run_invalid",
+						});
+						if (closed) await announce();
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"run_invalid",
+							"This Run is no longer active.",
+						);
+					}
+					const recheck = await assessCall(
+						ownerId,
+						serverId,
+						operation,
+						approvedArgs.arguments,
+						resolvedPolicy(policy),
+						expectedOf(approved),
+					);
+					if (!recheck.ok) {
+						const closed = await closePersonalMcpApproval(from, {
+							id: approvalId,
+							reason: recheck.reason,
+						});
+						if (closed) await announce();
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							recheck.reason,
+							recheck.message,
+						);
+					}
+					const dispatching = await startPersonalMcpApprovalDispatch(
+						from,
+						approvalId,
+					);
+					if (!dispatching) {
+						const current = await findPersonalMcpApproval(from, {
+							id: approvalId,
+						});
+						const reason = current?.closeReason ?? "not_pending";
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							reason,
+							"This request was already used or closed.",
+						);
+					}
+					if (
+						signal?.aborted ||
+						!(await personalRunActive(
+							scope.conversationId,
+							ownerId,
+							scope.runId,
+						))
+					) {
+						const stopped = signal?.aborted === true;
+						await finishPersonalMcpApproval(from, {
+							id: approvalId,
+							status: "cancelled",
+							closeReason: stopped ? "stopped" : "run_invalid",
+						});
+						await announce();
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							stopped ? "stopped" : "run_invalid",
+							stopped
+								? "The request was stopped and was not sent."
+								: "This Run is no longer active.",
+						);
+					}
+					const credential = await credentialFor(
+						recheck.row,
+						ownerId,
+						serverId,
+						reach,
+					);
+					if (!credential) {
+						await finishPersonalMcpApproval(from, {
+							id: approvalId,
+							status: "failed",
+							resultOk: false,
+							closeReason: "credential_unavailable",
+						});
+						await announce();
 						return refuse(
 							serverId,
 							operation,
@@ -1875,11 +2544,27 @@ export function createPersonalMcpServers(from: Db) {
 							"credential_unavailable",
 							"This service has no usable credential.",
 						);
+					}
+					if (signal?.aborted) {
+						await finishPersonalMcpApproval(from, {
+							id: approvalId,
+							status: "cancelled",
+							closeReason: "stopped",
+						});
+						await announce();
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"stopped",
+							"The request was stopped and was not sent.",
+						);
+					}
 					const outcome = await callPersonalMcpOperation({
-						url: row.url,
+						url: recheck.row.url,
 						credential,
 						operation,
-						args,
+						args: approvedArgs.arguments,
 						signal,
 						timeoutMs: reach.timeoutMs,
 						fetch: reach.fetch,
@@ -1887,16 +2572,24 @@ export function createPersonalMcpServers(from: Db) {
 					});
 					if (outcome.status === "ok") {
 						const isError = outcome.result.isError === true;
+						const summary = personalResultSummary(outcome.result.content);
+						await finishPersonalMcpApproval(from, {
+							id: approvalId,
+							status: "done",
+							resultOk: !isError,
+							resultSummary: summary,
+						});
+						await announce();
 						return {
 							content: outcome.result.content,
 							details: {
 								personalMcp: activity(
 									serverId,
-									row.name,
-									row.url,
+									recheck.row.name,
+									recheck.row.url,
 									operation,
 									isError ? "error" : "ok",
-									{ summary: personalResultSummary(outcome.result.content) },
+									{ summary },
 								),
 							},
 							isError,
@@ -1904,6 +2597,13 @@ export function createPersonalMcpServers(from: Db) {
 					}
 					if (outcome.status === "unknown") {
 						unknownCalls.add(callKey);
+						await finishPersonalMcpApproval(from, {
+							id: approvalId,
+							status: "unknown",
+							resultSummary: outcome.message,
+							closeReason: "result_unknown",
+						});
+						await announce();
 						return refuse(
 							serverId,
 							operation,
@@ -1912,6 +2612,33 @@ export function createPersonalMcpServers(from: Db) {
 							outcome.message,
 						);
 					}
+					if (outcome.reason === "stopped") {
+						unknownCalls.add(callKey);
+						const message =
+							"The operation was stopped after it may have been sent; its result is unknown. Check the service's state first.";
+						await finishPersonalMcpApproval(from, {
+							id: approvalId,
+							status: "unknown",
+							resultSummary: message,
+							closeReason: "result_unknown",
+						});
+						await announce();
+						return refuse(
+							serverId,
+							operation,
+							"unknown",
+							"result_unknown",
+							message,
+						);
+					}
+					await finishPersonalMcpApproval(from, {
+						id: approvalId,
+						status: "failed",
+						resultOk: false,
+						resultSummary: outcome.message,
+						closeReason: outcome.reason ?? "failed",
+					});
+					await announce();
 					return refuse(
 						serverId,
 						operation,
@@ -1925,12 +2652,20 @@ export function createPersonalMcpServers(from: Db) {
 
 		/** `false` when no such server belongs to this owner. */
 		async setEnabled(ownerId: string, id: string, enabled: boolean) {
-			const updated = await from
-				.update(mcpServer)
-				.set({ enabled })
-				.where(owned(ownerId, id))
-				.returning({ id: mcpServer.id });
-			return updated.length > 0;
+			return from.transaction(async (tx) => {
+				const updated = await tx
+					.update(mcpServer)
+					.set({ enabled })
+					.where(owned(ownerId, id))
+					.returning({ id: mcpServer.id });
+				if (updated.length && !enabled)
+					await closeOpenPersonalMcpApprovalsForServer(tx, {
+						ownerId,
+						serverId: id,
+						reason: "disabled",
+					});
+				return updated.length > 0;
+			});
 		},
 
 		/** `false` when no such server belongs to this owner. */
@@ -1940,6 +2675,11 @@ export function createPersonalMcpServers(from: Db) {
 					where: owned(ownerId, id),
 				});
 				if (!server) return undefined;
+				await closeOpenPersonalMcpApprovalsForServer(tx, {
+					ownerId,
+					serverId: id,
+					reason: "not_found",
+				});
 				const cleared = await clearConnections(tx, id, null);
 				await tx.delete(mcpServer).where(owned(ownerId, id));
 				await clearRateLimit(tx, mcpServerKey(id));

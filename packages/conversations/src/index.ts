@@ -53,11 +53,19 @@ import { orrery as orreryClient } from "@orqestra/integrations/orrery";
 import {
 	type AddressResolver,
 	type ConnectionStore,
+	claimPersonalMcpApproval,
+	closeConversationApprovals,
+	closePersonalMcpApproval,
 	deleteMcpServer,
+	expirePersonalMcpApprovals,
 	type Fetch,
+	findPersonalMcpApproval,
+	listPersonalMcpApprovals,
 	type McpServersLive,
+	type PersonalMcpApprovalView,
 	type PersonalMcpPolicy,
 	type PersonalMcpServers,
+	personalMcpApprovalView,
 	revokeConnections,
 } from "@orqestra/mcp";
 import {
@@ -632,8 +640,9 @@ export interface ConversationCapabilities {
 	skillFiles: (versionId: number, path?: string) => Promise<SkillFile[]>;
 	mcpServers: Pick<McpServersLive, "write">;
 	agents: { forget: (ref: { tool: `mcp:${string}` }) => Promise<unknown> };
-	/** The signed-in Users' personal MCP Servers: previews and the admitted operations of a Run. */
-	personalMcpServers?: Pick<PersonalMcpServers, "preview" | "run">;
+	/** The signed-in Users' personal MCP Servers: previews, the admitted operations of a Run and approval validation. */
+	personalMcpServers?: Pick<PersonalMcpServers, "preview" | "run"> &
+		Partial<Pick<PersonalMcpServers, "validateApproval">>;
 }
 
 /** Every platform Skill, enabled or not, with its current version's description; personal Skills never enter this list. */
@@ -745,6 +754,10 @@ export function createConversations({
 	personalMcp?: {
 		lookup?: AddressResolver;
 		timeoutMs?: number;
+		/** How long a pending one-time approval stays open; default five minutes. */
+		approvalTimeoutMs?: number;
+		/** How often a waiting Tool call checks for the Owner's decision. */
+		approvalPollMs?: number;
 		policy?: PersonalMcpPolicy;
 	};
 }) {
@@ -903,6 +916,11 @@ export function createConversations({
 			where: eq(conversation.id, id),
 		});
 		if (!row) return { jobId: conv.jobId };
+		const stoppedApprovals = await closeConversationApprovals(db, {
+			conversationId: id,
+			reason: "stopped",
+		});
+		if (stoppedApprovals.length) await saved(id);
 		// an Issue execution root is fenced for good against late automatic work until a person starts it again
 		if (row.purpose === "issue_execution" && !row.parentId) {
 			await db.transaction(async (tx) => {
@@ -1344,6 +1362,10 @@ export function createConversations({
 					),
 				)
 				.returning({ key: libraryFile.key });
+			await closeConversationApprovals(tx, {
+				conversationId: id,
+				reason: "conversation_deleted",
+			});
 			// its Subagents' rows too, so the Sandbox ids are those last stored: a Run claims one under the row's lock
 			const deleted = await tx
 				.delete(conversation)
@@ -4404,7 +4426,108 @@ export function createConversations({
 					mcpServerName:
 						cfg.allMcpServers[c.mcpServerId]?.name ?? c.mcpServerId,
 				})),
+				/** One-time Personal MCP confirmations of this Conversation, newest first; pending ones are still valid. */
+				personalMcpApprovals: await listPersonalMcpApprovals(db, id),
 			};
+		},
+
+		/**
+		 * The owning User's one-time decision on a Personal MCP call: approve only this exact request, or deny it.
+		 * Returns undefined when the Conversation is not theirs; an error code when the request is gone, expired,
+		 * already decided, cannot show its parameters or no longer matches the live Owner, policy, version, account or Run.
+		 */
+		async decidePersonalMcpApproval(
+			userId: string,
+			id: string,
+			approvalId: string,
+			decision: "approved" | "denied",
+		): Promise<
+			| { approval: PersonalMcpApprovalView }
+			| {
+					error:
+						| "not_found"
+						| "not_pending"
+						| "expired"
+						| "not_approvable"
+						| "run_invalid"
+						| "invalidated";
+					reason?: string;
+			  }
+			| undefined
+		> {
+			const conv = await owned(userId, id);
+			if (
+				!conv ||
+				conv.userId !== userId ||
+				conv.workspaceId !== null ||
+				conv.parentId !== null ||
+				conv.purpose !== "conversation"
+			)
+				return undefined;
+			await expirePersonalMcpApprovals(db, { conversationId: id });
+			const row = await findPersonalMcpApproval(db, {
+				id: approvalId,
+				userId,
+				conversationId: id,
+			});
+			if (!row) return { error: "not_found" };
+			if (row.status !== "pending")
+				return { error: row.status === "expired" ? "expired" : "not_pending" };
+			const current = await db.query.conversation.findFirst({
+				where: eq(conversation.id, id),
+			});
+			const runActive =
+				!!current &&
+				current.status === "running" &&
+				current.jobId === row.runId &&
+				current.stoppedJobId !== row.runId;
+			if (!runActive) {
+				const closed = await closePersonalMcpApproval(db, {
+					id: row.id,
+					reason: "run_invalid",
+				});
+				if (closed) await saved(id);
+				return { error: "run_invalid" };
+			}
+			if (decision === "approved") {
+				if (!row.approvable) return { error: "not_approvable" };
+				const validation = personalMcpServers?.validateApproval
+					? await personalMcpServers.validateApproval(
+							userId,
+							id,
+							approvalId,
+							personalMcp?.policy,
+						)
+					: { ok: true as const };
+				if (!validation.ok) {
+					const closed = await closePersonalMcpApproval(db, {
+						id: row.id,
+						reason: validation.reason,
+					});
+					if (closed) await saved(id);
+					return { error: "invalidated", reason: validation.reason };
+				}
+			}
+			const claimed = await claimPersonalMcpApproval(db, {
+				id: approvalId,
+				userId,
+				conversationId: id,
+				decision,
+			});
+			if (!claimed) {
+				await expirePersonalMcpApprovals(db, { conversationId: id });
+				const after = await findPersonalMcpApproval(db, {
+					id: approvalId,
+					userId,
+					conversationId: id,
+				});
+				if (!after) return { error: "not_found" };
+				return {
+					error: after.status === "expired" ? "expired" : "not_pending",
+				};
+			}
+			await saved(id);
+			return { approval: personalMcpApprovalView(claimed) };
 		},
 
 		/** Starts a Conversation with no messages yet, so attachments can be uploaded before the first one is sent. */
@@ -4936,6 +5059,10 @@ export function createConversations({
 			await deleteSandboxes(dropped.subagents.map((d) => d.sandboxId));
 			// the withdrawn Files' objects; the Library's Files and their bytes stay
 			await deleteKeys(store, dropped.keys);
+			await closeConversationApprovals(db, {
+				conversationId: id,
+				reason: "run_invalid",
+			});
 			// no job of its would fail it
 			await enqueue(id).catch((error) => failUnqueued(id, jobId, error));
 			return true;
