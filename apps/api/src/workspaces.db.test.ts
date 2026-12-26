@@ -1297,6 +1297,122 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		);
 	});
 
+	it("omits a disallowed Workspace Skill from the preview and rejects its command", async () => {
+		await addUser(ada);
+		const pdfId = "00000000-0000-4000-8000-000000000001";
+		const docId = "00000000-0000-4000-8000-000000000002";
+		await addPlatformSkill(pdfId, "pdf", "PDFs");
+		await addPlatformSkill(docId, "doc", "Docs");
+		const toolPolicy = {
+			builtin: [],
+			mcp: [],
+			skills: [pdfId, docId],
+			personal: false,
+		};
+		await setAgentDefinition("faux", {
+			name: "Faux",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			toolPolicy,
+		});
+		const call = app(ada);
+		const workspaceId = (
+			await call("POST", "/api/workspaces", { name: "Paper" })
+		).body.id as string;
+		await call("POST", `/api/workspaces/${workspaceId}/members`, {
+			kind: "agent",
+			agentId: "faux",
+			role: "editor",
+		});
+		const issueId = (
+			await call("POST", `/api/workspaces/${workspaceId}/issues`, {
+				title: "Use a Skill",
+			})
+		).body.issue.id as string;
+		await withSnapshot(
+			{
+				agents: [
+					{
+						...agent("faux"),
+						skills: ["pdf", "doc"],
+						toolPolicy,
+					},
+				],
+				skills: {
+					pdf: {
+						id: pdfId,
+						versionId: 1,
+						description: "PDFs",
+						disableModelInvocation: false,
+					},
+					doc: {
+						id: docId,
+						versionId: 2,
+						description: "Docs",
+						disableModelInvocation: false,
+					},
+				},
+				sandboxProvider: {
+					url: "http://o",
+					token: "t",
+					cpu: 2,
+					memory: 2 ** 31,
+				},
+			},
+			async () => {
+				expect(
+					await call(
+						"PUT",
+						`/api/workspaces/${workspaceId}/agents/faux/config`,
+						{
+							allowedSkillIds: [pdfId],
+						},
+					),
+				).toMatchObject({ status: 200 });
+				const started = await call(
+					"POST",
+					`/api/workspaces/${workspaceId}/issues/${issueId}/comments`,
+					{
+						submissionId: "preview-skill",
+						text: "@faux work",
+						mentions: [{ actorKind: "agent", actorId: "faux" }],
+					},
+				);
+				expect(started.status).toBe(200);
+				const conversationId = started.body.targets[0].conversationId as string;
+				const preview = await call(
+					"GET",
+					`/api/tool-preview?conversationId=${conversationId}`,
+				);
+				expect(preview.status).toBe(200);
+				expect(preview.body.agentId).toBe("faux");
+				expect(preview.body.scenario).toBe("workspace");
+				expect(
+					preview.body.skills.map((skill: { name: string }) => skill.name),
+				).toEqual(["pdf"]);
+				expect(preview.body.unavailable.skills).toEqual([
+					expect.objectContaining({
+						id: docId,
+						name: "doc",
+						reason: "restricted",
+					}),
+				]);
+				expect(
+					await call(
+						"POST",
+						`/api/workspaces/${workspaceId}/issues/${issueId}/comments`,
+						{ text: "/skill:doc do it" },
+					),
+				).toEqual({
+					status: 422,
+					body: { errors: { text: { code: "skill_unavailable" } } },
+				});
+			},
+		);
+	});
+
 	it("reads and saves an Agent Member's config through the api and records Activity", async () => {
 		const pdfId = "00000000-0000-4000-8000-000000000001";
 		const docId = "00000000-0000-4000-8000-000000000002";

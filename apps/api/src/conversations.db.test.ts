@@ -77,6 +77,23 @@ function app(user: User | null) {
 
 const notFound = { errors: { conversation: { code: "not_found" } } };
 
+/** Runs `fn` with the shared capabilities snapshot patched, restoring it afterwards. */
+async function withSnapshot<T>(
+	patch: Partial<Record<keyof Snapshots, unknown>>,
+	fn: () => Promise<T>,
+) {
+	const snapshot = config as unknown as Record<string, unknown>;
+	const before = Object.fromEntries(
+		Object.keys(patch).map((key) => [key, snapshot[key]]),
+	);
+	Object.assign(snapshot, patch);
+	try {
+		return await fn();
+	} finally {
+		Object.assign(snapshot, before);
+	}
+}
+
 describe.skipIf(!url)("Conversations through the api", () => {
 	// sending queues a Run: a worker that does nothing takes it (and sets up BullMQ's schema)
 	let stopWorker: () => Promise<void>;
@@ -117,6 +134,248 @@ describe.skipIf(!url)("Conversations through the api", () => {
 		const { status, body } = await app(ada)("GET", "/api/agent-options");
 		expect(status).toBe(200);
 		expect(body.map((a: { id: string }) => a.id)).toEqual(["faux", "template"]);
+	});
+
+	it("previews a new Conversation's usable Tools with modes and reasons without probing", async () => {
+		const pdfId = "00000000-0000-4000-8000-000000000021";
+		const manualId = "00000000-0000-4000-8000-000000000022";
+		const docId = "00000000-0000-4000-8000-000000000023";
+		await db.$client.query(
+			"delete from skill where id = $1 or name = 'preview-doc'",
+			[docId],
+		);
+		await db.$client.query(
+			"insert into skill (id, name, enabled) values ($1, 'preview-doc', false)",
+			[docId],
+		);
+		const [version] = (
+			await db.$client.query<{ id: number }>(
+				`insert into skill_version (skill_id, skill_name, number, description, disable_model_invocation)
+				 values ($1, 'preview-doc', 1, 'Docs', false) returning id`,
+				[docId],
+			)
+		).rows;
+		await db.$client.query(
+			"update skill set current_version_id = $2 where id = $1",
+			[docId, version.id],
+		);
+		const toolPolicy = {
+			builtin: ["search", "parse"],
+			mcp: ["shared", "oauth", "offline"],
+			skills: [pdfId, manualId, docId],
+			personal: true,
+		};
+		await withSnapshot(
+			{
+				agents: [{ ...agent("faux"), toolPolicy } as AgentDefinition],
+				skills: {
+					pdf: {
+						id: pdfId,
+						versionId: 1,
+						description: "PDFs",
+						disableModelInvocation: false,
+					},
+					manual: {
+						id: manualId,
+						versionId: 2,
+						description: "By hand",
+						disableModelInvocation: true,
+					},
+				},
+				sandboxProvider: {
+					url: "http://o",
+					token: "t",
+					cpu: 2,
+					memory: 2 ** 31,
+				},
+				tools: { search: {} },
+				mcpServers: {
+					shared: { name: "Shared", headers: {} },
+					oauth: { name: "OAuth", auth: "oauth", headers: {} },
+				},
+				allMcpServers: {
+					shared: { name: "Shared", headers: {} },
+					oauth: { name: "OAuth", auth: "oauth", headers: {} },
+					offline: { name: "Offline", headers: {} },
+				},
+			},
+			async () => {
+				const original = globalThis.fetch;
+				let probes = 0;
+				globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+					probes++;
+					return original(...args);
+				}) as typeof fetch;
+				try {
+					const { status, body } = await app(ada)(
+						"GET",
+						"/api/tool-preview?agentId=faux",
+					);
+					expect(status).toBe(200);
+					expect(body).toMatchObject({
+						agentId: "faux",
+						scenario: "personal",
+						personal: true,
+						builtin: [
+							{
+								name: "search",
+								source: "platform",
+								invocation: "automatic",
+							},
+						],
+						mcp: [
+							{
+								id: "shared",
+								name: "Shared",
+								source: "platform",
+								invocation: "automatic",
+							},
+						],
+						skills: [
+							{
+								id: pdfId,
+								name: "pdf",
+								source: "platform",
+								invocation: "automatic",
+							},
+							{
+								id: manualId,
+								name: "manual",
+								source: "platform",
+								invocation: "manual",
+							},
+						],
+						unavailable: {
+							builtin: [
+								expect.objectContaining({
+									name: "parse",
+									source: "platform",
+									reason: "disabled",
+								}),
+							],
+							mcp: [
+								expect.objectContaining({
+									id: "oauth",
+									reason: "needs_reconnect",
+								}),
+								expect.objectContaining({
+									id: "offline",
+									reason: "disabled",
+								}),
+							],
+							skills: [
+								expect.objectContaining({
+									id: docId,
+									name: "preview-doc",
+									source: "platform",
+									reason: "disabled",
+								}),
+							],
+						},
+					});
+					expect(typeof body.checkedAt).toBe("string");
+					expect(probes).toBe(0);
+				} finally {
+					globalThis.fetch = original;
+				}
+			},
+		);
+		await db.$client.query("delete from skill where id = $1", [docId]);
+	});
+
+	it("reports no Sandbox as why Skills are unavailable and withholds Personal Tools in Incognito", async () => {
+		const pdfId = "00000000-0000-4000-8000-000000000031";
+		const manualId = "00000000-0000-4000-8000-000000000032";
+		const toolPolicy = {
+			builtin: [],
+			mcp: [],
+			skills: [pdfId, manualId],
+			personal: true,
+		};
+		await withSnapshot(
+			{
+				agents: [{ ...agent("faux"), toolPolicy } as AgentDefinition],
+				skills: {
+					pdf: {
+						id: pdfId,
+						versionId: 1,
+						description: "PDFs",
+						disableModelInvocation: false,
+					},
+					manual: {
+						id: manualId,
+						versionId: 2,
+						description: "By hand",
+						disableModelInvocation: true,
+					},
+				},
+				sandboxProvider: undefined,
+			},
+			async () => {
+				const preview = await app(ada)("GET", "/api/tool-preview?agentId=faux");
+				expect(preview.status).toBe(200);
+				expect(preview.body).toMatchObject({
+					scenario: "personal",
+					personal: true,
+					skills: [],
+					unavailable: {
+						skills: [
+							{
+								id: pdfId,
+								name: "pdf",
+								description: "PDFs",
+								source: "platform",
+								invocation: "automatic",
+								reason: "no_sandbox",
+							},
+							{
+								id: manualId,
+								name: "manual",
+								description: "By hand",
+								source: "platform",
+								invocation: "manual",
+								reason: "no_sandbox",
+							},
+						],
+					},
+				});
+				const incognito = await app(ada)(
+					"GET",
+					"/api/tool-preview?agentId=faux&incognito=true",
+				);
+				expect(incognito.body).toMatchObject({
+					scenario: "incognito",
+					personal: false,
+				});
+			},
+		);
+	});
+
+	it("previews an existing Conversation with its fixed Agent and scenario, refusing identity overrides", async () => {
+		const id = await conversations.start(ada.id, "faux", { incognito: true });
+		const preview = await app(ada)(
+			"GET",
+			`/api/tool-preview?conversationId=${id}&incognito=false`,
+		);
+		expect(preview.status).toBe(200);
+		expect(preview.body).toMatchObject({
+			agentId: "faux",
+			scenario: "incognito",
+			personal: false,
+		});
+		// neither another Agent, nor a client-chosen scenario, replaces what the server fixed
+		expect(
+			await app(ada)(
+				"GET",
+				`/api/tool-preview?conversationId=${id}&agentId=template`,
+			),
+		).toEqual({
+			status: 422,
+			body: { errors: { agentId: { code: "invalid" } } },
+		});
+		expect(
+			await app(bob)("GET", `/api/tool-preview?conversationId=${id}`),
+		).toEqual({ status: 404, body: notFound });
 	});
 
 	it("lists the enabled Models with their thinking levels, and the default one", async () => {

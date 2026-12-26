@@ -10,7 +10,7 @@ import {
 	type TelemetryContext,
 	type TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
-import { turnSkills } from "@orqestra/agents";
+import { effectiveToolScope } from "@orqestra/agents";
 import {
 	type MemoryMessage,
 	type RunConfig,
@@ -323,7 +323,9 @@ async function reply(
 	const background = run.backgroundCalls;
 	// a shared Integration Session acts as the app: no per-User OAuth MCP Servers, only shared-auth ones and built-ins
 	const shared = run.integration?.shared === true;
-	const toolbox = await openToolbox(config, turn.agent.tools, {
+	// the Run's evaluated usable items, chosen after its identity and scenario were fixed
+	const toolScope = run.toolScope ?? effectiveToolScope(config, turn.agent);
+	const toolbox = await openToolbox(config, toolScope.tools, {
 		signal,
 		governor,
 		// a Subagent's and a Firing's Conversation are their top-level Conversation's User's
@@ -353,7 +355,7 @@ async function reply(
 		},
 	});
 	// no Sandbox or Sandbox Tools without a Sandbox Provider; no Skill list without an available Skill
-	const skills = turnSkills(config, turn.agent);
+	const skills = toolScope.skills;
 	// Orrery Secrets the Sandbox Tools wrote for this Run, deleted when it ends
 	const cleanups: (() => Promise<void>)[] = [];
 	const sandbox = config.sandboxProvider

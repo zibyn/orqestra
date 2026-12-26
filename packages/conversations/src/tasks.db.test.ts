@@ -107,14 +107,23 @@ describe.skipIf(!url)(
 		it("fires a one-time task into a new Conversation: the prompt as the User's message sent by the task, in an Unattended Run; then it is finished", async () => {
 			const seen: Partial<RunHandle>[] = [];
 			handler = async (run) => {
-				const { unattended, userId, rootConversationId } = run;
-				const { scheduledTaskId, firingId } = run;
+				const {
+					unattended,
+					userId,
+					rootConversationId,
+					scheduledTaskId,
+					firingId,
+					scenario,
+					personalTools,
+				} = run;
 				seen.push({
 					unattended,
 					userId,
 					rootConversationId,
 					scheduledTaskId,
 					firingId,
+					scenario,
+					personalTools,
 				});
 				await reply(run);
 			};
@@ -140,6 +149,8 @@ describe.skipIf(!url)(
 					rootConversationId: conversationId,
 					scheduledTaskId: id,
 					firingId: expect.any(Number),
+					scenario: "scheduled",
+					personalTools: false,
 				},
 			]);
 		});

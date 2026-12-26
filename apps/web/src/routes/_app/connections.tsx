@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
 	createFileRoute,
 	getRouteApi,
@@ -162,6 +163,7 @@ function ConnectionsPage() {
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	const router = useRouter();
+	const queryClient = useQueryClient();
 	const timeZone = useTimeZone();
 	const [busy, setBusy] = useState<string>();
 	const [error, setError] = useState("");
@@ -210,10 +212,13 @@ function ConnectionsPage() {
 	}, [search, navigate]);
 
 	useEffect(() => {
-		const refresh = () =>
+		const refresh = () => {
 			void router.invalidate({
 				filter: (match) => match.routeId === "/_app/connections",
 			});
+			// a conversation's Tool preview follows the User's Connections
+			void queryClient.invalidateQueries({ queryKey: ["tool-preview"] });
+		};
 		const heard = (e: MessageEvent) => {
 			if (e.origin !== location.origin || e.data?.type !== MESSAGE) return;
 			setError(e.data.error ? callbackText(e.data.error) : "");
@@ -227,7 +232,7 @@ function ConnectionsPage() {
 			window.removeEventListener("message", heard);
 			window.removeEventListener("focus", back);
 		};
-	}, [router]);
+	}, [router, queryClient]);
 
 	async function connect(serverId: string) {
 		// opened before the request, while the click still allows a popup
@@ -257,6 +262,7 @@ function ConnectionsPage() {
 			else await ok(api().api.connections({ serverId }).delete());
 			setError("");
 			await router.invalidate();
+			await queryClient.invalidateQueries({ queryKey: ["tool-preview"] });
 		} catch (e) {
 			setError(errorText(e));
 		} finally {

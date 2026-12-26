@@ -2,9 +2,13 @@ import type { Message } from "@earendil-works/pi-ai";
 import {
 	type AgentDefinition,
 	availableTools,
+	effectiveToolScope,
 	effectiveTools,
 	resolveTurn,
 	restrictSkillSelection,
+	type ToolPreview,
+	type ToolPreviewSkillEntry,
+	toolPreview,
 	turnSkills,
 } from "@orqestra/agents";
 import { agentDefinition, decodeToolPolicy } from "@orqestra/agents/shared";
@@ -169,10 +173,13 @@ import {
 	resolveWorkspaceFilePaths,
 } from "./sandbox.ts";
 import {
+	oauthConnectionStates,
 	type RunHandler,
 	requeue,
 	type ServeOptions,
 	serveRuns,
+	type ToolScenario,
+	toolScenario,
 } from "./serve.ts";
 import {
 	type AgentMessageMetadata,
@@ -259,7 +266,14 @@ export {
 	type WorkspaceTextFileResult,
 } from "./sandbox.ts";
 export type { SearchConversation } from "./search.ts";
+/** One Conversation's Tool preview: the Agent fixed by the Conversation (or picked for a new one), scenario, and candidates. */
+export type ToolPreviewResponse = ToolPreview & {
+	agentId: string;
+	scenario: ToolScenario;
+	checkedAt: string;
+};
 export { searchConversations } from "./search.ts";
+export type { ToolScenario } from "./serve.ts";
 export {
 	type MemoryMessage,
 	NoSuchSubagent,
@@ -612,6 +626,7 @@ async function platformSkillCatalog(tx: Db | Tx) {
 			name: skill.name,
 			enabled: skill.enabled,
 			description: sql<string>`coalesce(${skillVersion.description}, '')`,
+			disableModelInvocation: sql<boolean>`coalesce(${skillVersion.disableModelInvocation}, false)`,
 		})
 		.from(skill)
 		.leftJoin(skillVersion, eq(skill.currentVersionId, skillVersion.id))
@@ -703,7 +718,9 @@ export function createConversations({
 				cfg,
 			);
 		const { name, args } = invoked;
-		const skill = turnSkills(cfg, agent).find((s) => s.name === name);
+		const skill = effectiveToolScope(cfg, agent).skills.find(
+			(s) => s.name === name,
+		);
 		const md = skill
 			? (await skillFiles(skill.versionId, "SKILL.md"))[0]
 			: undefined;
@@ -1929,12 +1946,10 @@ export function createConversations({
 				? resolveThinking(fallback).default
 				: ("off" as const);
 		const content = primaryTurn
-			? await expandSkill(
-					cfg,
-					primaryTurn.agent,
-					input.text,
-					primaryAgentId ? { userId: actorId, workspaceId } : undefined,
-				)
+			? await expandSkill(cfg, primaryTurn.agent, input.text, {
+					userId: actorId,
+					workspaceId,
+				})
 			: input.text;
 		const existingSharedId = await sharedCommentsId(db, workspaceId, issueId);
 		const attached = await sendAttachments(
@@ -3912,6 +3927,153 @@ export function createConversations({
 			}));
 		},
 
+		/**
+		 * What the Conversation can use now, for the Composer's Tool preview: by an existing Conversation's id (whose
+		 * Agent, identity, Sponsor and scenario the server fixes) or a new Conversation's pickable Agent id. It only reads
+		 * the local snapshots and Connection states; it probes no remote service.
+		 */
+		async toolPreview(
+			userId: string,
+			input: {
+				conversationId?: string;
+				agentId?: string;
+				incognito?: boolean;
+			},
+		): Promise<ToolPreviewResponse> {
+			if (input.conversationId && input.agentId)
+				throw new ConversationError(
+					"Pass either a Conversation or an Agent, not both",
+					"agentId",
+					"invalid",
+				);
+			if (!input.conversationId && !input.agentId)
+				throw new ConversationError(
+					"An agentId or conversationId is required",
+					"agentId",
+					"required",
+				);
+			const cfg = await config();
+			let conv: typeof conversation.$inferSelect | undefined;
+			let agentId: string;
+			let scenario: ToolScenario;
+			let previewUserId = userId;
+			let allowedSkillIds: readonly string[] | null | undefined;
+			let personalContext = false;
+			if (input.conversationId) {
+				const found = await owned(userId, input.conversationId);
+				if (!found)
+					throw new ConversationError(
+						"Conversation not found",
+						"conversationId",
+						"not_found",
+					);
+				conv = found;
+				const root =
+					conv.rootId === conv.id
+						? conv
+						: ((await db.query.conversation.findFirst({
+								where: eq(conversation.id, conv.rootId),
+							})) ?? conv);
+				if (!conv.agentId)
+					throw new ConversationError(
+						"This Conversation has no Agent",
+						"agentId",
+						"agent_offline",
+					);
+				agentId = conv.agentId;
+				const session = await db.query.integrationSession.findFirst({
+					where: eq(integrationSession.conversationId, root.id),
+					columns: { kind: true },
+				});
+				scenario = toolScenario({
+					isSubagent: !!conv.parentId,
+					workspace: !!root.workspaceId,
+					integration: !!session,
+					scheduled: !!root.scheduledTaskId,
+					incognito: root.incognito,
+					unattended: false,
+					nonUserTrigger: false,
+				});
+				personalContext = scenario === "personal";
+				if (root.workspaceId) {
+					if (!conv.parentId) {
+						const agentConfig = await getWorkspaceAgentConfig(
+							userId,
+							root.workspaceId,
+							agentId,
+						).catch((error) => {
+							if (
+								error instanceof WorkspaceError &&
+								error.field === "agentId" &&
+								error.code === "not_found"
+							)
+								return undefined;
+							throw error;
+						});
+						allowedSkillIds = agentConfig?.allowedSkillIds ?? null;
+					}
+					// the actual Workspace Run acts for the Agent Member's Sponsor
+					const [member] = await db
+						.select({ sponsorUserId: workspaceMember.sponsorUserId })
+						.from(workspaceMember)
+						.where(
+							and(
+								eq(workspaceMember.workspaceId, root.workspaceId),
+								eq(workspaceMember.actorKind, "agent"),
+								eq(workspaceMember.actorId, root.agentId ?? agentId),
+							),
+						);
+					previewUserId = member?.sponsorUserId ?? root.userId ?? conv.userId;
+				}
+			} else {
+				agentId = input.agentId as string;
+				scenario = input.incognito ? "incognito" : "personal";
+				personalContext = scenario === "personal";
+			}
+			const turn = resolveTurn(cfg, agentId);
+			if (!turn)
+				throw new ConversationError(
+					"This Agent is offline",
+					"agentId",
+					"agent_offline",
+				);
+			if (!conv && !turn.agent.pickable)
+				throw new ConversationError(
+					"This Agent cannot be picked",
+					"agentId",
+					"agent_not_pickable",
+				);
+			const catalogById = new Map<string, ToolPreviewSkillEntry>(
+				(await platformSkillCatalog(db)).map((entry) => [entry.id, entry]),
+			);
+			for (const [name, info] of Object.entries(cfg.skills))
+				if (!catalogById.has(info.id))
+					catalogById.set(info.id, {
+						id: info.id,
+						name,
+						description: info.description,
+						enabled: true,
+						disableModelInvocation: info.disableModelInvocation,
+					});
+			const oauth = await oauthConnectionStates(
+				cfg,
+				mcp.connections,
+				previewUserId,
+			);
+			const preview = toolPreview(cfg, turn.agent, {
+				allowedSkillIds,
+				skillCatalog: [...catalogById.values()],
+				oauth,
+				personalContext,
+			});
+			return {
+				agentId,
+				scenario,
+				checkedAt: new Date().toISOString(),
+				...preview,
+			};
+		},
+
 		/** An Agent Member's Workspace config and platform Skill choices; Members only. */
 		async workspaceAgentConfig(
 			userId: string,
@@ -4238,7 +4400,14 @@ export function createConversations({
 				input.references,
 				quotedText,
 			);
-			const content = await expandSkill(cfg, turn.agent, input.text);
+			const content = await expandSkill(
+				cfg,
+				turn.agent,
+				input.text,
+				existing?.workspaceId
+					? { userId, workspaceId: existing.workspaceId }
+					: undefined,
+			);
 			const attached = await sendAttachments(
 				{ store, orrery },
 				existing?.id,

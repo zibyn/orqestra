@@ -1,8 +1,11 @@
 import type { Message } from "@earendil-works/pi-ai";
 import {
+	effectiveToolScope,
 	resolveTurn,
 	restrictSkillSelection,
 	subagentInstructions,
+	type ToolConnectionState,
+	type ToolScope,
 } from "@orqestra/agents";
 import { db, type Tx } from "@orqestra/db";
 import {
@@ -28,10 +31,11 @@ import {
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
 import type { SandboxClient } from "@orqestra/integrations";
-import type {
-	BackgroundCallStart,
-	ConnectionStore,
-	McpAccess,
+import {
+	type BackgroundCallStart,
+	type ConnectionStore,
+	connectionStatus,
+	type McpAccess,
 } from "@orqestra/mcp";
 import { type MemoryService, memoryOn, type RunMemory } from "@orqestra/memory";
 import {
@@ -164,6 +168,79 @@ export type RunWorkspace = {
 };
 
 export type Turn = NonNullable<ReturnType<typeof resolveTurn>>;
+
+/**
+ * Who is acting in what situation for Personal Tools: only a User-initiated top-level personal Conversation (not
+ * Incognito) gets the speaker's own Tools. A Workspace, Integration, Scheduled Task, background trigger or Subagent
+ * keeps its existing platform-only meaning.
+ */
+export type ToolScenario =
+	| "personal"
+	| "incognito"
+	| "workspace"
+	| "integration"
+	| "scheduled"
+	| "background"
+	| "subagent";
+
+export interface ToolScenarioContext {
+	/** The Conversation is a Subagent's. */
+	isSubagent: boolean;
+	/** The root Conversation belongs to a Workspace (or is an Issue's). */
+	workspace: boolean;
+	/** The root Conversation is an Integration Session's. */
+	integration: boolean;
+	/** A Scheduled Task's Firing started the root Conversation. */
+	scheduled: boolean;
+	incognito: boolean;
+	/** The root Conversation is Unattended. */
+	unattended: boolean;
+	/** The input that woke this Run came from a system, Agent or external source rather than the User's own message. */
+	nonUserTrigger: boolean;
+}
+
+export function toolScenario(context: ToolScenarioContext): ToolScenario {
+	if (context.isSubagent) return "subagent";
+	if (context.workspace) return "workspace";
+	if (context.integration) return "integration";
+	if (context.scheduled) return "scheduled";
+	if (context.incognito) return "incognito";
+	if (context.unattended || context.nonUserTrigger) return "background";
+	return "personal";
+}
+
+/**
+ * The per-User OAuth Connections of an MCP snapshot, read locally without probing any server; a server whose
+ * Connection cannot be read is treated as needing reconnection.
+ */
+export async function oauthConnectionStates(
+	platform: Pick<Snapshots, "mcpServers">,
+	connections: ConnectionStore | undefined,
+	userId: string,
+): Promise<(serverId: string) => ToolConnectionState> {
+	const states: Record<string, ToolConnectionState> = {};
+	await Promise.all(
+		Object.entries(platform.mcpServers)
+			.filter(([, server]) => server.auth === "oauth")
+			.map(async ([id]) => {
+				if (!connections) {
+					states[id] = "none";
+					return;
+				}
+				try {
+					const connection = await connections.connection(userId, id);
+					states[id] = connection ? connectionStatus(connection) : "none";
+				} catch (error) {
+					console.error(
+						`Reading the Connection of ${userId} to MCP Server "${id}" failed`,
+						error,
+					);
+					states[id] = "needs_reconnect";
+				}
+			}),
+	);
+	return (serverId) => states[serverId] ?? "none";
+}
 /**
  * What a Run's Agent was shown of its User's Memory, kept in the Conversation for the next Runs to start from: a `snapshot` (the Memory
  * Overview and Index) or the `changes` since the one before, at the Memory Service's rev `rev`. No Recall finds it, and no User sees it as said.
@@ -380,6 +457,12 @@ export type RunHandle = {
 	unattended: boolean;
 	/** The Agent, Model and thinking level replying; a Subagent without instructions of its own gets the general worker's. */
 	turn: Turn;
+	/** The root Conversation and input source situation of this Run, decided before candidates are fetched. */
+	scenario: ToolScenario;
+	/** Whether this Run may use the signed-in User's Personal Tools. */
+	personalTools: boolean;
+	/** The usable platform items and constrained reads evaluated at Run start; omitted by in-memory test Runs. */
+	toolScope?: ToolScope;
 	/** The pending Question this Run published most recently, so the end Attention can point at it. */
 	pendingQuestion?: {
 		id: string;
@@ -1178,6 +1261,9 @@ type OpenRow = InputRow & {
 	model: string;
 	thinkingLevel: string;
 	issueCommentOrigin: IssueCommentOrigin | null;
+	origin: string | null;
+	subagentId: string | null;
+	backgroundCallId: string | null;
 };
 
 const recoveredQuestion = (
@@ -1494,6 +1580,9 @@ async function open(
 		inputRoundId: message.inputRoundId,
 		inputBatchId: message.inputBatchId,
 		inputBatchKind: message.inputBatchKind,
+		origin: message.origin,
+		subagentId: message.subagentId,
+		backgroundCallId: message.backgroundCallId,
 		createdAt: message.createdAt,
 	};
 	let rows: OpenRow[] = [];
@@ -1689,6 +1778,34 @@ async function open(
 			),
 		};
 	}
+	const runUserId = isThread ? sponsorId : actorId;
+	// the root Conversation and the input that woke this Run decide whether Personal Tools may be used
+	const scenario = toolScenario({
+		isSubagent: !!sub,
+		workspace: !!workspaceId,
+		integration: !!session,
+		scheduled: !!root.scheduledTaskId,
+		incognito,
+		unattended,
+		nonUserTrigger: !!(
+			last.origin ||
+			last.subagentId ||
+			last.backgroundCallId ||
+			last.inputSource
+		),
+	});
+	const personalTools =
+		scenario === "personal" && turn.agent.toolPolicy?.personal === true;
+	// the Worker receives only usable items and can read only the chosen Skill versions
+	const oauth = await oauthConnectionStates(cfg, mcp.connections, runUserId);
+	const toolScope = effectiveToolScope(cfg, turn.agent, { oauth });
+	const allowedSkillVersions = new Set(
+		toolScope.skills.map((skill) => skill.versionId),
+	);
+	const scopedSkillFiles = (versionId: number) =>
+		allowedSkillVersions.has(versionId)
+			? skillFiles(versionId)
+			: Promise.resolve([]);
 	let runWorkspace: RunWorkspace | undefined;
 	if (workspaceId && viewed) {
 		const id = workspaceId;
@@ -1709,7 +1826,7 @@ async function open(
 	return {
 		conversationId,
 		jobId: jobId ?? "",
-		userId: isThread ? sponsorId : actorId,
+		userId: runUserId,
 		rootConversationId: conv.rootId,
 		workspace: runWorkspace,
 		thread:
@@ -1760,6 +1877,9 @@ async function open(
 		},
 		isSubagent: !!sub,
 		unattended,
+		scenario,
+		personalTools,
+		toolScope,
 		turn,
 		get pendingQuestion() {
 			return lastQuestion;
@@ -2014,7 +2134,7 @@ async function open(
 				client,
 			};
 		},
-		skillFiles,
+		skillFiles: scopedSkillFiles,
 		store,
 		connections: mcp.connections,
 		async attachment(name) {

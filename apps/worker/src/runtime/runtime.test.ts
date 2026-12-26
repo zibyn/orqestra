@@ -2850,3 +2850,132 @@ describe("runAgent in a Workspace", () => {
 		expect(prompt).not.toContain("<workspace");
 	});
 });
+
+describe("Worker effective tool candidates", () => {
+	it("delivers only usable items from the evaluated scope, leaving offline selections out without affecting the rest", async () => {
+		const wiki = fakeMcpServer({
+			tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+		});
+		const wikiServer = {
+			name: "Wiki",
+			url: "https://wiki.example.com/mcp",
+			headers: {},
+		};
+		const isolated = {
+			...config,
+			agents: [
+				agent({
+					id: "isolated",
+					tools: ["search", "parse", "mcp:wiki", "mcp:offline"],
+					skills: ["pdf", "gone"],
+				}),
+			],
+			mcpServers: { wiki: wikiServer },
+			allMcpServers: {
+				wiki: wikiServer,
+				offline: {
+					name: "Offline",
+					url: "https://offline.example.com/mcp",
+					headers: {},
+				},
+			},
+			skills: {
+				pdf: {
+					id: "pdf-id",
+					versionId: 1,
+					description: "PDFs",
+					disableModelInvocation: false,
+				},
+			},
+			sandboxProvider: {
+				url: "http://o",
+				token: "t",
+				cpu: 2,
+				memory: 2 ** 31,
+			},
+		};
+		let allowed: string[] = [];
+		let offered: string[] = [];
+		let prompt = "";
+		script([
+			(c) => {
+				prompt = JSON.stringify(c.messages[0]);
+				offered =
+					c.messages.flatMap(
+						(msg) =>
+							(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+								(t) => t.name,
+							) ?? [],
+					) ?? [];
+				return fauxAssistantMessage("Done");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("use tools")),
+			turn: resolveTurn(isolated as never, "isolated") as Turn,
+			titled: true,
+		});
+		await runAgent(m.run, {
+			config: isolated as never,
+			openToolbox: ((services, allowedTools, options) => {
+				allowed = [...allowedTools];
+				return openToolbox(services, allowedTools, {
+					...options,
+					fetch: wiki.fetch,
+				});
+			}) as typeof openToolbox,
+		});
+		expect(allowed).toEqual(["search", "mcp:wiki"]);
+		expect(offered).toContain("search");
+		expect(offered).toContain("wiki__lookup");
+		expect(offered).not.toContain("parse");
+		expect(prompt).toContain("pdf");
+		expect(prompt).not.toContain("gone");
+	});
+
+	it("takes the Run's evaluated scope instead of re-deriving Skills from the raw config", async () => {
+		const skilled = {
+			...config,
+			agents: [agent({ id: "skilled", tools: [], skills: ["pdf"] })],
+			skills: {
+				pdf: {
+					id: "pdf-id",
+					versionId: 1,
+					description: "PDFs",
+					disableModelInvocation: false,
+				},
+			},
+			sandboxProvider: {
+				url: "http://o",
+				token: "t",
+				cpu: 2,
+				memory: 2 ** 31,
+			},
+		};
+		let prompt = "";
+		script([
+			(c) => {
+				prompt = JSON.stringify(c.messages[0]);
+				return fauxAssistantMessage("Done");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("hi")),
+			turn: resolveTurn(skilled as never, "skilled") as Turn,
+			titled: true,
+			toolScope: {
+				personal: false,
+				builtin: [],
+				mcp: [],
+				tools: [],
+				skills: [],
+				unavailable: { builtin: [], mcp: [], skills: [] },
+			},
+		});
+		await runAgent(m.run, {
+			config: skilled as never,
+			openToolbox,
+		});
+		expect(JSON.parse(prompt).content).toBe("You are a test.");
+	});
+});

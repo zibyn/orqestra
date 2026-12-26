@@ -33,6 +33,23 @@ export const conversationRoutes = (
 			});
 		})
 		.get("/agent-options", () => conversations.agentOptions())
+		/** What the signed-in User's current Conversation, or a new Conversation's pickable Agent, can use now. */
+		.get(
+			"/tool-preview",
+			({ user, query }) =>
+				conversations.toolPreview(user.id, {
+					conversationId: query.conversationId,
+					agentId: query.agentId,
+					incognito: query.incognito === "true",
+				}),
+			{
+				query: z.object({
+					conversationId: z.uuid().optional(),
+					agentId: z.string().min(1).optional(),
+					incognito: z.enum(["true", "false"]).optional(),
+				}),
+			},
+		)
 		.get("/model-options", () => conversations.modelOptions())
 		/** The personal Files and readable Workspaces' Issues and Files a Conversation may reference. */
 		.get("/reference-options", ({ user }) =>

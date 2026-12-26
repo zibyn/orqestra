@@ -1,8 +1,14 @@
 import { MAX_UPLOAD_BYTES } from "@orqestra/conversations/shared";
 import { invokedSkill } from "@orqestra/skills/shared";
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi } from "@tanstack/react-router";
-import { BookmarkIcon, FileIcon, PlusIcon, XIcon } from "lucide-react";
+import { getRouteApi, Link } from "@tanstack/react-router";
+import {
+	BookmarkIcon,
+	FileIcon,
+	PlusIcon,
+	WrenchIcon,
+	XIcon,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import {
 	PromptInput,
@@ -40,8 +46,11 @@ import { InputGroupButton } from "#/components/ui/input-group";
 import {
 	Popover,
 	PopoverContent,
+	PopoverHeader,
+	PopoverTitle,
 	PopoverTrigger,
 } from "#/components/ui/popover";
+import { useToolPreview } from "#/hooks/use-tool-preview";
 import { type Api, api, ok } from "#/lib/api";
 import { tooLarge, UploadError } from "#/lib/uploads";
 import { resetDate } from "#/lib/usage";
@@ -93,6 +102,8 @@ export const levelLabels: Record<Level, () => string> = {
 export function Composer({
 	agents,
 	agentId,
+	conversationId,
+	incognito,
 	manyAgents,
 	initial,
 	running,
@@ -102,6 +113,10 @@ export function Composer({
 }: {
 	agents: AgentOption[];
 	agentId: string;
+	/** The existing Conversation whose fixed Agent and scenario the preview reads; omitted for a new Conversation. */
+	conversationId?: string;
+	/** The Incognito choice of a new Conversation; an existing Conversation's own value is used by the server. */
+	incognito?: boolean;
 	/** Names the Conversation's Agent when Users had more than one to pick; it is picked when the Conversation starts, not here. */
 	manyAgents?: boolean;
 	/** Last message's pick; a Model no longer enabled falls back to the default one. */
@@ -145,12 +160,30 @@ export function Composer({
 		picked.thinking && model.thinking.allowed.includes(picked.thinking)
 			? picked.thinking
 			: model.thinking.default;
+	const toolPreview = useToolPreview({
+		conversationId,
+		agentId: conversationId ? undefined : agentId,
+		incognito,
+	});
+	const preview = toolPreview.data;
+	const reasonText = (reason: string) =>
+		reason === "no_sandbox"
+			? m.tool_preview_no_sandbox()
+			: reason === "disabled"
+				? m.tool_preview_disabled()
+				: reason === "needs_reconnect"
+					? m.tool_preview_needs_reconnect()
+					: m.tool_preview_restricted();
+	const modeText = (invocation: string) =>
+		invocation === "manual" ? m.tool_preview_manual() : m.tool_preview_auto();
 	// `/` then the start of `skill:name`, before any space, lists the Skills it matches
 	const typed = /^\/(\S*)$/.exec(text)?.[1];
 	const matches =
 		typed === undefined
 			? []
-			: agent.skills.filter((s) => `skill:${s.name}`.startsWith(typed));
+			: (preview?.skills ?? []).filter((s) =>
+					`skill:${s.name}`.startsWith(typed),
+				);
 	const [dismissed, setDismissed] = useState(false);
 	const showSkills = matches.length > 0 && !dismissed;
 	const pick = (name: string) => {
@@ -200,6 +233,15 @@ export function Composer({
 				? current[kind].filter((candidate) => candidate !== id)
 				: [...current[kind], id],
 		}));
+	const previewEmpty =
+		!!preview &&
+		preview.skills.length +
+			preview.unavailable.skills.length +
+			preview.builtin.length +
+			preview.unavailable.builtin.length +
+			preview.mcp.length +
+			preview.unavailable.mcp.length ===
+			0;
 
 	return (
 		<div className="mx-auto w-full max-w-3xl px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -219,9 +261,14 @@ export function Composer({
 					if (!text.trim() || sending || usedUp) return;
 					// pi would refuse it as sent; say why here instead
 					const skill = invokedSkill(text);
-					if (skill && !agent.skills.some((s) => s.name === skill.name)) {
-						setError(m.skill_not_usable({ name: skill.name }));
-						return;
+					if (skill) {
+						const usable = preview
+							? preview.skills.some((s) => s.name === skill.name)
+							: agent.skills.some((s) => s.name === skill.name);
+						if (!usable) {
+							setError(m.skill_not_usable({ name: skill.name }));
+							return;
+						}
 					}
 					setSending(true);
 					setError("");
@@ -423,6 +470,159 @@ export function Composer({
 							]);
 						}}
 					/>
+					<Popover>
+						<PopoverTrigger
+							render={
+								<InputGroupButton
+									size="icon-sm"
+									variant="outline"
+									className="rounded-full pointer-coarse:size-10"
+									aria-label={m.tool_preview_title()}
+								/>
+							}
+						>
+							<WrenchIcon />
+						</PopoverTrigger>
+						<PopoverContent
+							align="start"
+							side="top"
+							sideOffset={6}
+							className="max-h-[min(24rem,var(--available-height))] w-80 max-w-[min(20rem,calc(100vw-2rem))] overflow-y-auto"
+						>
+							<PopoverHeader>
+								<PopoverTitle>{m.tool_preview_title()}</PopoverTitle>
+							</PopoverHeader>
+							{!preview ? (
+								<p className="text-muted-foreground text-xs">
+									{toolPreview.isError
+										? m.request_failed()
+										: m.tool_preview_loading()}
+								</p>
+							) : (
+								<div className="flex flex-col gap-3">
+									{previewEmpty && (
+										<p className="text-muted-foreground text-xs">
+											{m.tool_preview_empty()}
+										</p>
+									)}
+									{preview.skills.length + preview.unavailable.skills.length >
+										0 && (
+										<section>
+											<h4 className="mb-1 font-medium text-muted-foreground text-xs">
+												{m.tool_preview_skills()}
+											</h4>
+											<ul className="flex flex-col gap-0.5">
+												{preview.skills.map((s) => (
+													<li key={s.id}>
+														<button
+															type="button"
+															className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-muted"
+															onClick={() => pick(s.name)}
+														>
+															<span className="truncate">/skill:{s.name}</span>
+															<span className="shrink-0 text-muted-foreground text-xs">
+																{modeText(s.invocation)}
+															</span>
+														</button>
+													</li>
+												))}
+												{preview.unavailable.skills.map((s) => (
+													<li
+														key={s.id}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-muted-foreground text-xs"
+													>
+														<span className="truncate">{s.name}</span>
+														<span className="shrink-0">
+															{reasonText(s.reason)}
+														</span>
+													</li>
+												))}
+											</ul>
+										</section>
+									)}
+									{preview.builtin.length + preview.unavailable.builtin.length >
+										0 && (
+										<section>
+											<h4 className="mb-1 font-medium text-muted-foreground text-xs">
+												{m.tool_preview_builtin()}
+											</h4>
+											<ul className="flex flex-col gap-0.5">
+												{preview.builtin.map((tool) => (
+													<li
+														key={tool.name}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-sm"
+													>
+														<span className="truncate">{tool.name}</span>
+														<span className="shrink-0 text-muted-foreground text-xs">
+															{m.tool_preview_auto()}
+														</span>
+													</li>
+												))}
+												{preview.unavailable.builtin.map((tool) => (
+													<li
+														key={tool.name}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-muted-foreground text-xs"
+													>
+														<span className="truncate">{tool.name}</span>
+														<span className="shrink-0">
+															{reasonText(tool.reason)}
+														</span>
+													</li>
+												))}
+											</ul>
+										</section>
+									)}
+									{preview.mcp.length + preview.unavailable.mcp.length > 0 && (
+										<section>
+											<h4 className="mb-1 font-medium text-muted-foreground text-xs">
+												{m.tool_preview_mcp()}
+											</h4>
+											<ul className="flex flex-col gap-0.5">
+												{preview.mcp.map((server) => (
+													<li
+														key={server.id}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-sm"
+													>
+														<span className="truncate">{server.name}</span>
+														<span className="shrink-0 text-muted-foreground text-xs">
+															{m.tool_preview_auto()}
+														</span>
+													</li>
+												))}
+												{preview.unavailable.mcp.map((server) => (
+													<li
+														key={server.id}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-muted-foreground text-xs"
+													>
+														<span className="truncate">{server.name}</span>
+														<span className="flex shrink-0 items-center gap-1">
+															{reasonText(server.reason)}
+															{server.reason === "needs_reconnect" && (
+																<Link
+																	to="/connections"
+																	className="text-link underline"
+																>
+																	{m.tool_preview_reconnect()}
+																</Link>
+															)}
+														</span>
+													</li>
+												))}
+											</ul>
+										</section>
+									)}
+									<p className="text-muted-foreground text-xs">
+										{m.tool_preview_checked({
+											time: new Date(preview.checkedAt).toLocaleTimeString(
+												getLocale(),
+												{ hour: "2-digit", minute: "2-digit" },
+											),
+										})}
+									</p>
+								</div>
+							)}
+						</PopoverContent>
+					</Popover>
 					<InputGroupButton
 						size="icon-sm"
 						variant="outline"

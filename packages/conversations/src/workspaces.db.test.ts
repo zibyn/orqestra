@@ -1376,6 +1376,11 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			{
 				workspace?: { guidance: string };
 				skills: string[];
+				scenario: string;
+				personalTools: boolean;
+				scopeSkills: string[];
+				docFiles: number;
+				pdfFiles: number;
 			}
 		>();
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
@@ -1386,6 +1391,11 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 					},
 				}),
 				skills: run.turn.agent.skills,
+				scenario: run.scenario,
+				personalTools: run.personalTools,
+				scopeSkills: run.toolScope?.skills.map((s) => s.id) ?? [],
+				docFiles: (await run.skillFiles(2)).length,
+				pdfFiles: (await run.skillFiles(1)).length,
 			});
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
@@ -1409,10 +1419,30 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 				guidance: "Always ask before deleting.",
 			},
 			skills: ["pdf"],
+			scenario: "workspace",
+			personalTools: false,
+			scopeSkills: ["pdf-id"],
+			// the Worker cannot read a Skill version its effective scope excludes
+			docFiles: 0,
+			pdfFiles: 1,
 		});
 		// personal and Incognito Runs keep the Agent Definition's full Skills and no Workspace config
-		expect(seen.get(personal)).toEqual({ skills: ["pdf", "doc"] });
-		expect(seen.get(incognito)).toEqual({ skills: ["pdf", "doc"] });
+		expect(seen.get(personal)).toEqual({
+			skills: ["pdf", "doc"],
+			scenario: "personal",
+			personalTools: false,
+			scopeSkills: ["pdf-id", "doc-id"],
+			docFiles: 1,
+			pdfFiles: 1,
+		});
+		expect(seen.get(incognito)).toEqual({
+			skills: ["pdf", "doc"],
+			scenario: "incognito",
+			personalTools: false,
+			scopeSkills: ["pdf-id", "doc-id"],
+			docFiles: 1,
+			pdfFiles: 1,
+		});
 	});
 
 	it("reloads the Workspace config for each Run, so an edit applies from the next Run", async () => {
@@ -1454,23 +1484,26 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const seen: {
 			guidance?: string;
 			skills: string[];
-			afterEdit?: { guidance?: string };
+			scopeSkills: string[];
+			afterEdit?: { guidance?: string; scopeSkills: string[] };
 		}[] = [];
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
 			const current = {
 				guidance: run.workspace?.guidance,
 				skills: run.turn.agent.skills,
+				scopeSkills: run.toolScope?.skills.map((s) => s.id) ?? [],
 			};
 			if (seen.length === 0) {
 				await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 					guidance: "Second guidance.",
 					allowedSkillIds: ["doc-id"],
 				});
-				// the Run keeps the config it started with
+				// the Run keeps the config and scope it started with
 				seen.push({
 					...current,
 					afterEdit: {
 						guidance: run.workspace?.guidance,
+						scopeSkills: run.toolScope?.skills.map((s) => s.id) ?? [],
 					},
 				});
 			} else seen.push(current);
@@ -1504,13 +1537,16 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			{
 				guidance: "First guidance.",
 				skills: ["pdf", "doc"],
+				scopeSkills: ["pdf-id", "doc-id"],
 				afterEdit: {
 					guidance: "First guidance.",
+					scopeSkills: ["pdf-id", "doc-id"],
 				},
 			},
 			{
 				guidance: "Second guidance.",
 				skills: ["doc"],
+				scopeSkills: ["doc-id"],
 			},
 		]);
 	});

@@ -2724,6 +2724,184 @@ describe.skipIf(!url)(
 			).toEqual({ [id]: true, [started]: true, [plain]: false });
 		});
 
+		it("evaluates Personal Tools from the root Conversation and input source, delivering only usable items", async () => {
+			const original = config.agents;
+			config.agents = original.map((a) => ({
+				...a,
+				toolPolicy: {
+					builtin: "all" as const,
+					mcp: "all" as const,
+					skills: "all" as const,
+					personal: true,
+				},
+			}));
+			const seen: {
+				scenario: string;
+				personalTools: boolean;
+				tools: string[];
+				skills: string[];
+			}[] = [];
+			override = async (run) => {
+				seen.push({
+					scenario: run.scenario,
+					personalTools: run.personalTools,
+					tools: run.toolScope?.tools ?? [],
+					skills: run.toolScope?.skills.map((s) => s.name) ?? [],
+				});
+				await run.save(fauxAssistantMessage("ok"));
+				await run.finish();
+			};
+			try {
+				const direct = await send("hi");
+				await waitFor(() => get(direct), idle(2));
+				const incognito = await conversations.send(userId, {
+					agentId: "faux",
+					text: "hi",
+					incognito: true,
+				});
+				await waitFor(() => get(incognito), idle(2));
+				await conversations.send(userId, {
+					conversationId: direct,
+					text: "tick",
+					origin: "timer",
+				});
+				await waitFor(
+					() => get(direct),
+					(v) => v?.status === "idle" && v.messages.length >= 4,
+				);
+				const integrated = await conversations.send(userId, {
+					agentId: "faux",
+					text: "hi",
+					origin: "linear",
+					session: {
+						kind: "linear",
+						id: `session-${crypto.randomUUID()}`,
+						shared: false,
+					},
+				});
+				await waitFor(() => get(integrated), idle(2));
+				expect(seen).toEqual([
+					{
+						scenario: "personal",
+						personalTools: true,
+						tools: [],
+						skills: ["pdf", "manual"],
+					},
+					{
+						scenario: "incognito",
+						personalTools: false,
+						tools: [],
+						skills: ["pdf", "manual"],
+					},
+					{
+						scenario: "background",
+						personalTools: false,
+						tools: [],
+						skills: ["pdf", "manual"],
+					},
+					{
+						scenario: "integration",
+						personalTools: false,
+						tools: [],
+						skills: ["pdf", "manual"],
+					},
+				]);
+			} finally {
+				config.agents = original;
+			}
+		});
+
+		it("withholds Personal Tools from a Subagent in a personal Conversation's tree", async () => {
+			const original = config.agents;
+			config.agents = original.map((a) => ({
+				...a,
+				toolPolicy: {
+					builtin: "all" as const,
+					mcp: "all" as const,
+					skills: "all" as const,
+					personal: true,
+				},
+			}));
+			const seen: {
+				sub: boolean;
+				scenario: string;
+				personalTools: boolean;
+			}[] = [];
+			script({
+				parent: [
+					({ run }) => {
+						seen.push({
+							sub: run.isSubagent,
+							scenario: run.scenario,
+							personalTools: run.personalTools,
+						});
+						return [start("look")];
+					},
+					say("started"),
+					({ run }) => {
+						seen.push({
+							sub: run.isSubagent,
+							scenario: run.scenario,
+							personalTools: run.personalTools,
+						});
+						return "noted";
+					},
+					({ run }) => {
+						seen.push({
+							sub: run.isSubagent,
+							scenario: run.scenario,
+							personalTools: run.personalTools,
+						});
+						return "done";
+					},
+				],
+				sub: [
+					({ run }) => {
+						seen.push({
+							sub: run.isSubagent,
+							scenario: run.scenario,
+							personalTools: run.personalTools,
+						});
+						return "sub";
+					},
+				],
+			});
+			try {
+				const id = await send("hi");
+				await waitFor(
+					() => get(id),
+					(v) =>
+						v?.status === "idle" &&
+						seen.some((s) => s.sub) &&
+						seen.some((s) => !s.sub) &&
+						seen.length >= 3,
+				);
+				const parent = seen.filter((s) => !s.sub);
+				const sub = seen.filter((s) => s.sub);
+				expect(parent[0]).toEqual({
+					sub: false,
+					scenario: "personal",
+					personalTools: true,
+				});
+				// a later Run woken by the Subagent's Notification is a background trigger
+				for (const run of parent.slice(1))
+					expect(run).toEqual({
+						sub: false,
+						scenario: "background",
+						personalTools: false,
+					});
+				expect(sub.length).toBeGreaterThan(0);
+				for (const run of sub)
+					expect(run).toEqual({
+						sub: true,
+						scenario: "subagent",
+						personalTools: false,
+					});
+			} finally {
+				config.agents = original;
+			}
+		});
+
 		describe("Unattended Runs", () => {
 			afterAll(() => {
 				config.limits = { ...DEFAULT_LIMITS };

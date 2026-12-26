@@ -283,6 +283,14 @@ export interface ToolScope {
 	unavailable: { builtin: ToolName[]; mcp: string[]; skills: string[] };
 }
 
+/** A per-User OAuth Connection state, read without probing the remote server. */
+export type ToolConnectionState = "connected" | "needs_reconnect" | "none";
+
+export interface ToolScopeOptions {
+	/** Per-User OAuth Connections: a server without a usable connection is unavailable now. */
+	oauth?: (serverId: string) => ToolConnectionState;
+}
+
 /**
  * The platform effective scope of an Agent's Tool Policy: selected Built-in Tools, MCP Servers and Skill candidates
  * that are usable now, and selected ones that are unavailable now. Stable IDs keep missing items recognizable.
@@ -291,6 +299,7 @@ export function effectiveToolScope(
 	platform: {
 		tools: ToolServices["tools"];
 		mcpServers: McpSnapshot["mcpServers"];
+		allMcpServers?: McpSnapshot["allMcpServers"];
 		skills: Record<string, SkillInfo>;
 		sandboxProvider?: unknown;
 	},
@@ -300,6 +309,7 @@ export function effectiveToolScope(
 		toolPolicy?: ToolPolicy;
 		missingSkills?: readonly string[];
 	},
+	options: ToolScopeOptions = {},
 ): ToolScope {
 	const skillsCatalog = Object.entries(platform.skills).map(([name, info]) => ({
 		id: info.id,
@@ -330,14 +340,21 @@ export function effectiveToolScope(
 
 	const availableMcp = Object.keys(platform.mcpServers);
 	const mcpSet = new Set(availableMcp);
+	const mcpUsable = (id: string) => {
+		const server = platform.mcpServers[id];
+		if (server?.auth !== "oauth" || !options.oauth) return true;
+		return options.oauth(id) === "connected";
+	};
 	let mcp: string[];
 	let unavailableMcp: string[];
 	if (policy.mcp === "all") {
-		mcp = availableMcp;
-		unavailableMcp = [];
+		mcp = availableMcp.filter(mcpUsable);
+		unavailableMcp = availableMcp.filter((id) => !mcpUsable(id));
 	} else {
-		mcp = policy.mcp.filter((id) => mcpSet.has(id));
-		unavailableMcp = policy.mcp.filter((id) => !mcpSet.has(id));
+		mcp = policy.mcp.filter((id) => mcpSet.has(id) && mcpUsable(id));
+		unavailableMcp = policy.mcp.filter(
+			(id) => !mcpSet.has(id) || !mcpUsable(id),
+		);
 	}
 
 	const enabledById = new Map(
@@ -373,6 +390,242 @@ export function effectiveToolScope(
 		builtin,
 		mcp,
 		tools: [...builtin, ...mcp.map(mcpToolRef)],
+		skills,
+		unavailable: {
+			builtin: unavailableBuiltin,
+			mcp: unavailableMcp,
+			skills: unavailableSkills,
+		},
+	};
+}
+
+/** Why a selected item is not usable in this conversation now. */
+export type ToolUnavailableReason =
+	| "disabled"
+	| "no_sandbox"
+	| "needs_reconnect"
+	| "restricted";
+
+export type ToolInvocation = "automatic" | "manual";
+
+/** A platform Skill in a conversation's Tool preview. */
+export interface ToolPreviewSkill {
+	id: string;
+	name: string;
+	description: string;
+	source: "platform";
+	invocation: ToolInvocation;
+}
+
+export interface ToolPreviewBuiltin {
+	name: ToolName;
+	source: "platform";
+	invocation: "automatic";
+}
+
+export interface ToolPreviewMcp {
+	id: string;
+	name: string;
+	source: "platform";
+	invocation: "automatic";
+}
+
+/** A platform Skill as the preview diagnostic may read it, enabled or not. */
+export interface ToolPreviewSkillEntry {
+	id: string;
+	name: string;
+	description: string;
+	enabled?: boolean;
+	disableModelInvocation?: boolean;
+}
+
+export interface ToolPreviewOptions extends ToolScopeOptions {
+	/** Workspace restriction on platform Skill IDs; `null`/omitted inherits, `[]` disables every Skill. */
+	allowedSkillIds?: readonly string[] | null;
+	/** Every platform Skill, enabled or not, for disabled/restricted diagnostics; defaults to the enabled snapshot. */
+	skillCatalog?: readonly ToolPreviewSkillEntry[];
+	/** Whether the conversation's scenario permits the User's Personal Tools. */
+	personalContext?: boolean;
+}
+
+/** What a conversation can use now: usable candidates and selected items unavailable, with a reason. */
+export interface ToolPreview {
+	personal: boolean;
+	builtin: ToolPreviewBuiltin[];
+	mcp: ToolPreviewMcp[];
+	skills: ToolPreviewSkill[];
+	unavailable: {
+		builtin: (ToolPreviewBuiltin & { reason: ToolUnavailableReason })[];
+		mcp: (ToolPreviewMcp & { reason: ToolUnavailableReason })[];
+		skills: (ToolPreviewSkill & { reason: ToolUnavailableReason })[];
+	};
+}
+
+/**
+ * The conversation preview of an Agent's platform Tools: the usable candidates (with their invocation mode), and
+ * selected items unavailable now with why. It reuses `effectiveToolScope` for usability, so preview, explicit commands
+ * and Runs share one decision; it probes no remote service.
+ */
+export function toolPreview(
+	platform: {
+		tools: ToolServices["tools"];
+		mcpServers: McpSnapshot["mcpServers"];
+		allMcpServers?: McpSnapshot["allMcpServers"];
+		skills: Record<string, SkillInfo>;
+		sandboxProvider?: unknown;
+	},
+	agent: {
+		tools?: ToolRef[];
+		skills?: readonly string[];
+		toolPolicy?: ToolPolicy;
+		missingSkills?: readonly string[];
+	},
+	options: ToolPreviewOptions = {},
+): ToolPreview {
+	const enabledCatalog: ToolPreviewSkillEntry[] = Object.entries(
+		platform.skills,
+	).map(([name, info]) => ({
+		id: info.id,
+		name,
+		description: info.description,
+		enabled: true,
+		disableModelInvocation: info.disableModelInvocation,
+	}));
+	const decoded = agent.toolPolicy
+		? {
+				policy: agent.toolPolicy,
+				missingSkills: [...(agent.missingSkills ?? [])],
+			}
+		: decodeToolPolicy(
+				{ tools: agent.tools, skills: agent.skills },
+				{
+					skills: enabledCatalog.map(({ id, name }) => ({ id, name })),
+				},
+			);
+	const policy = decoded.policy;
+
+	const catalog = [...(options.skillCatalog ?? [])];
+	const catalogIds = new Set(catalog.map((entry) => entry.id));
+	for (const entry of enabledCatalog)
+		if (!catalogIds.has(entry.id)) {
+			catalog.push(entry);
+			catalogIds.add(entry.id);
+		}
+	const catalogById = new Map(catalog.map((entry) => [entry.id, entry]));
+
+	const restrictedAgent =
+		options.allowedSkillIds === undefined || options.allowedSkillIds === null
+			? agent
+			: {
+					...agent,
+					...restrictSkillSelection(
+						agent,
+						options.allowedSkillIds,
+						platform.skills,
+					),
+				};
+	const scope = effectiveToolScope(platform, restrictedAgent, {
+		oauth: options.oauth,
+	});
+
+	const builtin: ToolPreviewBuiltin[] = scope.builtin.map((name) => ({
+		name,
+		source: "platform",
+		invocation: "automatic",
+	}));
+	const unavailableBuiltin: (ToolPreviewBuiltin & {
+		reason: ToolUnavailableReason;
+	})[] =
+		policy.builtin === "all"
+			? []
+			: policy.builtin
+					.filter((name) => !scope.builtin.includes(name))
+					.map((name) => ({
+						name,
+						source: "platform",
+						invocation: "automatic",
+						reason: "disabled" as const,
+					}));
+
+	const allMcp = platform.allMcpServers ?? platform.mcpServers;
+	const mcp: ToolPreviewMcp[] = scope.mcp.map((id) => ({
+		id,
+		name: (platform.mcpServers[id] ?? allMcp[id])?.name ?? id,
+		source: "platform",
+		invocation: "automatic",
+	}));
+	const selectedMcp = [
+		...new Set(policy.mcp === "all" ? Object.keys(allMcp) : policy.mcp),
+	];
+	const unavailableMcp: (ToolPreviewMcp & { reason: ToolUnavailableReason })[] =
+		selectedMcp
+			.filter((id) => !scope.mcp.includes(id))
+			.map((id) => {
+				const server = platform.mcpServers[id] ?? allMcp[id];
+				const reason: ToolUnavailableReason = !platform.mcpServers[id]
+					? "disabled"
+					: server?.auth === "oauth" && options.oauth?.(id) !== "connected"
+						? "needs_reconnect"
+						: "disabled";
+				return {
+					id,
+					name: server?.name ?? id,
+					source: "platform" as const,
+					invocation: "automatic" as const,
+					reason,
+				};
+			});
+
+	const skills: ToolPreviewSkill[] = scope.skills.map((skill) => ({
+		id: skill.id,
+		name: skill.name,
+		description: skill.description,
+		source: "platform",
+		invocation: skill.disableModelInvocation ? "manual" : "automatic",
+	}));
+	const usableSkillIds = new Set(scope.skills.map((skill) => skill.id));
+	const restrictedIds =
+		options.allowedSkillIds === undefined || options.allowedSkillIds === null
+			? undefined
+			: new Set(options.allowedSkillIds);
+	const selectedSkillIds = [
+		...new Set(
+			policy.skills === "all"
+				? catalog.map((entry) => entry.id)
+				: policy.skills,
+		),
+	];
+	const unavailableSkills: (ToolPreviewSkill & {
+		reason: ToolUnavailableReason;
+	})[] = selectedSkillIds.flatMap((id) => {
+		if (usableSkillIds.has(id)) return [];
+		const entry = catalogById.get(id);
+		if (!entry) return [];
+		const reason: ToolUnavailableReason = restrictedIds
+			? !restrictedIds.has(id)
+				? "restricted"
+				: !platform.sandboxProvider
+					? "no_sandbox"
+					: "disabled"
+			: !platform.sandboxProvider
+				? "no_sandbox"
+				: "disabled";
+		return [
+			{
+				id: entry.id,
+				name: entry.name,
+				description: entry.description,
+				source: "platform" as const,
+				invocation: entry.disableModelInvocation ? "manual" : "automatic",
+				reason,
+			},
+		];
+	});
+
+	return {
+		personal: policy.personal && !!options.personalContext,
+		builtin,
+		mcp,
 		skills,
 		unavailable: {
 			builtin: unavailableBuiltin,
