@@ -51,6 +51,7 @@ import {
 	quietTool,
 	refusal,
 	relay,
+	runSkillScriptTool,
 	STEP_LIMIT,
 	subagentTools,
 	timerTools,
@@ -368,6 +369,7 @@ async function reply(
 		config.sandboxProvider
 			? run.personalSkills
 			: undefined;
+	const scriptsAvailable = !!personal?.runScript;
 	// Orrery Secrets the Sandbox Tools wrote for this Run, deleted when it ends
 	const cleanups: (() => Promise<void>)[] = [];
 	const sandbox = config.sandboxProvider
@@ -479,9 +481,9 @@ async function reply(
 				systemPrompt:
 					turn.agent.instructions +
 					skillsPrompt(skills) +
-					personalSkillsPrompt(personal?.candidates ?? []) +
+					personalSkillsPrompt(personal?.candidates ?? [], scriptsAvailable) +
 					(personal?.explicit.length && !personal.candidates.length
-						? personalScriptsPrompt
+						? personalScriptsPrompt(scriptsAvailable)
 						: "") +
 					(memoryTools ? memoryInstructions(sub) : "") +
 					previousReportPrompt(run.previousReport) +
@@ -502,6 +504,11 @@ async function reply(
 					...(personal &&
 					(personal.candidates.length || personal.explicit.length)
 						? [loadSkillTool(personal)]
+						: []),
+					...(personal &&
+					scriptsAvailable &&
+					(personal.candidates.length || personal.explicit.length)
+						? [runSkillScriptTool(personal)]
 						: []),
 					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
 					...(brief ? [workspaceBriefTool(workspace)] : []),

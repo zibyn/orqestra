@@ -565,6 +565,13 @@ function ConnectionsPage() {
 												? m.connections_skill_invocation_manual()
 												: m.tool_preview_auto()}
 										</Badge>
+										{current?.hasScripts && (
+											<Badge variant="outline">
+												{s.scriptsEnabled
+													? m.connections_skill_scripts_enabled()
+													: m.connections_skill_scripts_disabled()}
+											</Badge>
+										)}
 									</>
 								}
 								description={
@@ -597,6 +604,24 @@ function ConnectionsPage() {
 												)
 											}
 										/>
+										{current?.hasScripts && (
+											<Switch
+												aria-label={m.connections_skill_scripts_toggle()}
+												checked={s.scriptsEnabled}
+												disabled={!!skillBusy}
+												onCheckedChange={(scripts) =>
+													actSkill(`skill-scripts-${s.name}`, () =>
+														ok(
+															personalSkillsApi()({ name: s.name }).scripts.put(
+																{
+																	scripts,
+																},
+															),
+														),
+													)
+												}
+											/>
+										)}
 										<Switch
 											aria-label={m.skill_enabled()}
 											checked={s.enabled}

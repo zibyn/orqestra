@@ -1,6 +1,7 @@
 // An orrery client kept in memory, for testing what uses Sandboxes without an orrery.
 
 import type {
+	CreateSandbox,
 	Exec,
 	ExecRequest,
 	Frame,
@@ -39,6 +40,9 @@ export function memoryOrrery({
 			state: SandboxState;
 			cause: string | null;
 			files: Map<string, Uint8Array<ArrayBuffer>>;
+			labels: Record<string, string>;
+			egress: NonNullable<CreateSandbox["egress"]>;
+			createdAt: string;
 		}
 	>();
 	const execs = new Map<string, { exec: Exec; frames: Frame[] }>();
@@ -60,8 +64,8 @@ export function memoryOrrery({
 		return s;
 	};
 	const view = (id: string) => {
-		const { state, cause } = find(id);
-		return { id, state, cause };
+		const { state, cause, labels, egress, createdAt } = find(id);
+		return { id, state, cause, labels, egress, createdAt };
 	};
 	const call = (name: string, ...args: unknown[]) => {
 		calls.push([name, ...args].join(" "));
@@ -87,8 +91,31 @@ export function memoryOrrery({
 		createSandbox: async (request) => {
 			call("createSandbox", JSON.stringify(request));
 			const id = `sb${++n}`;
-			sandboxes.set(id, { state: "pending", cause: null, files: new Map() });
+			sandboxes.set(id, {
+				state: "pending",
+				cause: null,
+				files: new Map(),
+				labels: request.labels ?? {},
+				egress: request.egress ?? { mode: "open" },
+				createdAt: new Date().toISOString(),
+			});
 			return view(id);
+		},
+		listSandboxes: async (query = {}) => {
+			call(
+				"listSandboxes",
+				...(query.label ? [query.label] : []),
+				...(query.state ? [query.state] : []),
+			);
+			const [key, value] = query.label?.split("=") ?? [];
+			const items = [...sandboxes.entries()]
+				.filter(
+					([, s]) =>
+						(!query.state || s.state === query.state) &&
+						(!key || s.labels[key] === value),
+				)
+				.map(([id]) => view(id));
+			return { items };
 		},
 		getSandbox: async (id, o = {}) => {
 			call("getSandbox", id, ...(o.waitFor ? [o.waitFor] : []));

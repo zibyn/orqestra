@@ -4,7 +4,7 @@ import type { Db, Tx } from "@orqestra/db";
 import { live } from "@orqestra/db/live";
 import { skill, skillFile, skillVersion } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
-import { and, desc, eq, isNotNull, isNull, max, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, like, max, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
 	type SkillErrors,
@@ -44,6 +44,10 @@ export const skillEnabledInput = z.object({
 export const skillInvocationInput = z.object({
 	name: z.string(),
 	invocation: skillInvocation,
+});
+export const skillScriptsInput = z.object({
+	name: z.string(),
+	scripts: z.boolean(),
 });
 export const skillCurrentInput = z.object({
 	name: z.string(),
@@ -444,14 +448,10 @@ export function createSkills(db: Db, store: ObjectStore) {
 		/** Every Skill of the owner (platform when omitted) with its versions, newest first; `description` is the current version's. */
 		async list(ownerId?: string) {
 			const scope = ownerId ?? null;
-			const [skills, versions] = await Promise.all([
-				db
-					.select()
-					.from(skill)
-					.where(
-						scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
-					)
-					.orderBy(skill.name),
+			const owned =
+				scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope);
+			const [skills, versions, scripted] = await Promise.all([
+				db.select().from(skill).where(owned).orderBy(skill.name),
 				db
 					.select({
 						id: skillVersion.id,
@@ -463,11 +463,16 @@ export function createSkills(db: Db, store: ObjectStore) {
 					})
 					.from(skillVersion)
 					.innerJoin(skill, eq(skillVersion.skillId, skill.id))
-					.where(
-						scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
-					)
+					.where(owned)
 					.orderBy(desc(skillVersion.number)),
+				db
+					.selectDistinct({ versionId: skillFile.versionId })
+					.from(skillFile)
+					.innerJoin(skillVersion, eq(skillFile.versionId, skillVersion.id))
+					.innerJoin(skill, eq(skillVersion.skillId, skill.id))
+					.where(and(owned, like(skillFile.path, "scripts/%"))),
 			]);
+			const scriptedVersions = new Set(scripted.map((r) => r.versionId));
 			return skills.map((s) => {
 				const own = versions.filter((v) => v.skillId === s.id);
 				const current = own.find((v) => v.id === s.currentVersionId);
@@ -479,13 +484,17 @@ export function createSkills(db: Db, store: ObjectStore) {
 					id: s.id,
 					name: s.name,
 					enabled: s.enabled,
+					scriptsEnabled: s.scriptsEnabled,
 					currentVersionId: s.currentVersionId,
 					description: current?.description ?? "",
 					invocationPreference: s.invocation,
 					invocation: state.invocation,
 					invocationLocked: current?.disableModelInvocation ?? false,
 					invocationReason: state.reason,
-					versions: own.map(({ skillId: _, ...v }) => v),
+					versions: own.map(({ skillId: _, ...v }) => ({
+						...v,
+						hasScripts: scriptedVersions.has(v.id),
+					})),
 				};
 			});
 		},
@@ -637,6 +646,24 @@ export function createSkills(db: Db, store: ObjectStore) {
 				const updated = await tx
 					.update(skill)
 					.set({ invocation })
+					.where(
+						and(
+							eq(skill.name, name),
+							scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
+						),
+					)
+					.returning({ id: skill.id });
+				if (!updated.length) throw new SkillNotFound("name");
+			});
+		},
+
+		/** Saves the owner's permission for a personal Skill's scripts. */
+		async setScripts(name: string, scripts: boolean, ownerId?: string) {
+			const scope = ownerId ?? null;
+			await write(async (tx) => {
+				const updated = await tx
+					.update(skill)
+					.set({ scriptsEnabled: scripts })
 					.where(
 						and(
 							eq(skill.name, name),

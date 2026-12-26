@@ -673,6 +673,13 @@
       "when": 1798303943920,
       "tag": "0095_jittery_ted_forrester",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1798305326651,
+      "tag": "0096_easy_skaar",
+      "breakpoints": true
     }
   ]
 }

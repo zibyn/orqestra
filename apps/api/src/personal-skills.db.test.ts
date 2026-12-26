@@ -77,7 +77,13 @@ const list = async (who: keyof typeof users) =>
 		invocationPreference: "automatic" | "manual";
 		invocationLocked: boolean;
 		invocationReason: "disable_model_invocation" | "manual_preference" | null;
-		versions: { id: number; number: number; description: string }[];
+		scriptsEnabled: boolean;
+		versions: {
+			id: number;
+			number: number;
+			description: string;
+			hasScripts: boolean;
+		}[];
 	}[];
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
@@ -168,6 +174,47 @@ describe.skipIf(!url)("personal Skills through the api", () => {
 	afterAll(async () => {
 		await reset();
 		await config.close();
+	});
+
+	it("shows whether a version has scripts and lets only its owner disable them", async () => {
+		expect(
+			(
+				await upload(
+					"a",
+					skillZip("weekly", "Ada's scanner", {
+						"scripts/scan.py": "print('scan')\n",
+					}),
+				)
+			).status,
+		).toBe(200);
+		expect((await upload("b", skillZip("weekly", "Bob's text"))).status).toBe(
+			200,
+		);
+		const [ada] = await list("a");
+		const [bob] = await list("b");
+		expect(ada.scriptsEnabled).toBe(true);
+		expect(ada.versions[0].hasScripts).toBe(true);
+		expect(bob.scriptsEnabled).toBe(true);
+		expect(bob.versions[0].hasScripts).toBe(false);
+
+		expect(
+			(await call("a", json("PUT", "/weekly/scripts", { scripts: false })))
+				.status,
+		).toBe(200);
+		expect((await list("a"))[0].scriptsEnabled).toBe(false);
+		expect((await list("b"))[0].scriptsEnabled).toBe(true);
+		expect(
+			(await call("b", json("PUT", "/weekly/scripts", { scripts: false })))
+				.status,
+		).toBe(200);
+		expect((await list("a"))[0].scriptsEnabled).toBe(false);
+		expect((await list("b"))[0].scriptsEnabled).toBe(false);
+		expect(
+			(await call("a", json("PUT", "/weekly/scripts", { scripts: true })))
+				.status,
+		).toBe(200);
+		expect((await list("a"))[0].scriptsEnabled).toBe(true);
+		expect((await list("b"))[0].scriptsEnabled).toBe(false);
 	});
 
 	it("denies a second User access to a personal Skill version with the same name", async () => {

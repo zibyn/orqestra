@@ -1186,5 +1186,18 @@
   "connections_skill_locked_by_version": "当前版本声明了 disable-model-invocation，只能手动使用；在输入框输入 /skill:{name} 调用。",
   "skill_loaded": "已加载 {name} · v{version}",
   "skill_load_failed": "加载失败",
-  "skill_load_tool": "加载技能"
+  "skill_load_tool": "加载技能",
+  "sandbox_script_template": "脚本 Template（可选）",
+  "sandbox_script_template_hint": "供个人技能脚本使用的独立 Template；脚本在其中以无出网模式运行。留空则禁用个人脚本。",
+  "connections_skill_scripts_enabled": "允许运行脚本",
+  "connections_skill_scripts_disabled": "脚本已禁用",
+  "connections_skill_scripts_toggle": "允许运行脚本",
+  "skill_script_tool": "运行技能脚本",
+  "skill_script_ran": "已运行 {name} · v{version}",
+  "skill_script_failed": "脚本失败 · {name} · v{version}",
+  "skill_script_timed_out": "脚本超时 · {name} · v{version}",
+  "skill_script_stopped": "脚本已停止 · {name} · v{version}",
+  "skill_script_start_failed": "脚本无法启动 · {name} · v{version}",
+  "skill_script_cleanup_failed": "脚本沙箱清理失败 · {name} · v{version}",
+  "skill_script_not_run": "脚本未运行"
 }

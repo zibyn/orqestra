@@ -7,6 +7,7 @@ import {
 	skillEditInput,
 	skillEnabledInput,
 	skillInvocationInput,
+	skillScriptsInput,
 } from "@orqestra/skills";
 import { SKILL_ZIP_MAX_BYTES } from "@orqestra/skills/shared";
 import { Elysia, status } from "elysia";
@@ -186,6 +187,13 @@ export const personalSkills = (signedIn: SignedIn, skills: Skills) =>
 				await skills.setInvocation(params.name, body.invocation, user.id);
 			},
 			{ params: nameParams, body: skillInvocationInput.omit({ name: true }) },
+		)
+		.put(
+			"/:name/scripts",
+			async ({ params, body, user }) => {
+				await skills.setScripts(params.name, body.scripts, user.id);
+			},
+			{ params: nameParams, body: skillScriptsInput.omit({ name: true }) },
 		)
 		.delete(
 			"/:name",

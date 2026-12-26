@@ -41,6 +41,11 @@ import {
 } from "@orqestra/mcp/testing";
 import { testMemoryService } from "@orqestra/memory/testing";
 import { zip } from "@orqestra/skills/test-zip";
+import {
+	SCRIPT_SANDBOX_EXPIRES_KEY,
+	SCRIPT_SANDBOX_KIND_KEY,
+	SCRIPT_SANDBOX_KIND_VALUE,
+} from "@orqestra/tools";
 import { createPostgresBackend, Worker } from "bullmq";
 import { openToolbox } from "./runtime/toolbox.ts";
 
@@ -280,6 +285,22 @@ const orrery = memoryOrrery({
 			);
 			files.set("out/chart.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0]));
 		}
+		if (command.includes("conversation secret"))
+			files.set(
+				"notes.txt",
+				new TextEncoder().encode("private conversation file"),
+			);
+		if (command === "scripts/process.py") {
+			const sample = files.get("skill/samples/sample.txt");
+			return {
+				stdout: sample
+					? `processed:${new TextDecoder().decode(sample).trim()}\n`
+					: "missing sample\n",
+			};
+		}
+		if (command === "scripts/hang.py")
+			return { cause: "timed_out", stdout: "partial\n" };
+		if (command === "scripts/wait.py") return { running: true };
 		const checked = command.match(/realpath -e -- '\/workspace\/([^']+)'/)?.[1];
 		if (checked !== undefined) {
 			const file = files.get(checked);
@@ -3055,6 +3076,788 @@ describe.skipIf(!url)(
 			} finally {
 				await config.skills.delete("weekly", userId);
 				await config.skills.delete("weekly", "u2");
+			}
+		});
+
+		it("runs a personal script without the Conversation files or Git credentials", async () => {
+			const gitServerId = "github-personal";
+			const callsBefore = orrery.calls.length;
+			const execsBefore = orrery.execs.length;
+			const uploaded = await config.skills.upload(
+				zip([
+					{
+						path: "weekly/SKILL.md",
+						content:
+							"---\nname: weekly\ndescription: Ada's sample processor\n---\nRun scripts/process.py on the sample.\n",
+					},
+					{
+						path: "weekly/scripts/process.py",
+						content:
+							"import sys\nprint('processed:' + open('samples/sample.txt').read().strip())\n",
+					},
+					{
+						path: "weekly/samples/sample.txt",
+						content: "sample data\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			expect(uploaded.errors).toEqual({});
+			const [saved] = await config.skills.list(userId);
+			const loaded = await current();
+			const previousProvider = loaded.sandboxProvider;
+			const server = {
+				name: "GitHub",
+				url: "https://api.githubcopilot.example/mcp/",
+				auth: "oauth" as const,
+				headers: {},
+				git: {
+					host: "github.com",
+					username: "x-access-token",
+					tokenEnv: "GH_TOKEN",
+				},
+			};
+			loaded.sandboxProvider = {
+				...(previousProvider ?? {}),
+				url: "http://orrery",
+				token: "t",
+				cpu: 1,
+				memory: 1,
+				scriptTemplate: "scripts-isolated",
+			};
+			loaded.mcpServers[gitServerId] = server;
+			loaded.allMcpServers[gitServerId] = server;
+			await connections.saveConnection(userId, gitServerId, {
+				tokens: { access_token: "gho_personal_secret", token_type: "Bearer" },
+				issuer: "https://github.com",
+			});
+			let offered: string[] = [];
+			script({
+				parent: [
+					(context) => {
+						offered =
+							context.messages.flatMap(
+								(msg) =>
+									(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+										(t) => t.name,
+									) ?? [],
+							) ?? [];
+						return fauxAssistantMessage(
+							fauxToolCall("bash", {
+								command: "printenv GH_TOKEN && conversation secret",
+							}),
+						);
+					},
+					fauxAssistantMessage(
+						fauxToolCall("load_skill", { skill_id: saved.id }),
+					),
+					fauxAssistantMessage(
+						fauxToolCall("run_skill_script", {
+							skill_id: saved.id,
+							script: "scripts/process.py",
+							input: "sample input",
+						}),
+					),
+					fauxAssistantMessage("Done"),
+				],
+			});
+			try {
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "run my script",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				expect(offered).toContain("run_skill_script");
+				const result = view?.messages
+					.map((row) => row.message)
+					.find(
+						(message): message is ToolResultMessage =>
+							message.role === "toolResult" &&
+							message.toolName === "run_skill_script",
+					);
+				expect(result?.isError).toBe(false);
+				expect(JSON.stringify(result?.content)).toContain(
+					"processed:sample data",
+				);
+				const details = result?.details as {
+					skill: {
+						id: string;
+						name: string;
+						source: string;
+						versionId: number;
+						version: number;
+					};
+					script: string;
+					status: string;
+					exitCode: number | null;
+					truncated: boolean;
+					cleanup: { sandboxId: string; deleted: boolean };
+				};
+				expect(details).toMatchObject({
+					skill: {
+						id: saved.id,
+						name: "weekly",
+						source: "personal",
+						versionId: saved.currentVersionId,
+						version: 1,
+					},
+					script: "scripts/process.py",
+					status: "ok",
+					exitCode: 0,
+					truncated: false,
+					cleanup: { deleted: true },
+				});
+				const scriptSandboxId = details.cleanup.sandboxId;
+				expect(orrery.state(scriptSandboxId)).toBe("deleted");
+				const {
+					rows: [row],
+				} = await db.execute<{ sandbox_id: string }>(
+					sql`select sandbox_id from conversation where id = ${id}`,
+				);
+				expect(scriptSandboxId).not.toBe(row.sandbox_id);
+				expect(
+					Buffer.from(
+						orrery.files(row.sandbox_id).get("notes.txt") ?? [],
+					).toString(),
+				).toBe("private conversation file");
+				// only a new Sandbox, with the package and no credentials, ever ran the script
+				const scriptCreate = orrery.calls
+					.slice(callsBefore)
+					.filter((c) => c.startsWith("createSandbox "))
+					.map((c) => JSON.parse(c.slice("createSandbox ".length)))
+					.find(
+						(r: { template?: string }) => r.template === "scripts-isolated",
+					);
+				expect(scriptCreate).toMatchObject({
+					template: "scripts-isolated",
+					egress: { mode: "none" },
+					cpu: 1,
+					memory: 1,
+					labels: { "orqestra.kind": "personal-skill-script" },
+				});
+				expect(scriptCreate.secrets).toBeUndefined();
+				expect([...orrery.files(scriptSandboxId).keys()].sort()).toEqual([
+					"skill/SKILL.md",
+					"skill/samples/sample.txt",
+					"skill/scripts/process.py",
+				]);
+				const bashExec = orrery.execs
+					.slice(execsBefore)
+					.find((e) => e.argv.at(-1)?.includes("printenv GH_TOKEN"));
+				expect(bashExec?.secrets?.GH_TOKEN).toMatch(/^orq-git-/);
+				const scriptExec = orrery.execs
+					.slice(execsBefore)
+					.find((e) => e.argv.at(-1) === "scripts/process.py");
+				expect(scriptExec).toMatchObject({
+					argv: ["python3", "scripts/process.py"],
+					cwd: "skill",
+					stdin: "sample input",
+				});
+				expect(scriptExec?.timeout).toBeGreaterThan(0);
+				expect(scriptExec?.secrets).toBeUndefined();
+				expect(scriptExec?.env).toBeUndefined();
+				expect(JSON.stringify(result)).not.toContain("gho_personal_secret");
+				expect(JSON.stringify(result)).not.toContain(
+					"private conversation file",
+				);
+				expect(orrery.calls.slice(callsBefore)).toContain(
+					`deleteSandbox ${scriptSandboxId}`,
+				);
+			} finally {
+				loaded.sandboxProvider = previousProvider;
+				delete loaded.mcpServers[gitServerId];
+				delete loaded.allMcpServers[gitServerId];
+				connections.connections.clear();
+				await config.skills.delete("weekly", userId);
+			}
+		});
+
+		it("refuses unactivated, disabled, revoked and out-of-package personal scripts without starting a Sandbox", async () => {
+			const callsBefore = orrery.calls.length;
+			const execsBefore = orrery.execs.length;
+			const uploaded = await config.skills.upload(
+				zip([
+					{
+						path: "weekly/SKILL.md",
+						content:
+							"---\nname: weekly\ndescription: Ada's sample processor\nallowed-tools: bash\n---\nRun scripts/process.py.\n",
+					},
+					{
+						path: "weekly/scripts/process.py",
+						content: "print('ran')\n",
+					},
+					{
+						path: "weekly/samples/sample.txt",
+						content: "sample data\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			expect(uploaded.errors).toEqual({});
+			const [saved] = await config.skills.list(userId);
+			const loaded = await current();
+			const previousProvider = loaded.sandboxProvider;
+			loaded.sandboxProvider = {
+				...(previousProvider ?? {}),
+				url: "http://orrery",
+				token: "t",
+				cpu: 1,
+				memory: 1,
+				scriptTemplate: "scripts-isolated",
+			};
+			script({
+				parent: [
+					fauxAssistantMessage(
+						fauxToolCall("run_skill_script", {
+							skill_id: saved.id,
+							script: "scripts/process.py",
+						}),
+					),
+					fauxAssistantMessage(
+						fauxToolCall("load_skill", { skill_id: saved.id }),
+					),
+					fauxAssistantMessage(
+						fauxToolCall("run_skill_script", {
+							skill_id: saved.id,
+							script: "../SKILL.md",
+						}),
+					),
+					fauxAssistantMessage(
+						fauxToolCall("run_skill_script", {
+							skill_id: saved.id,
+							script: "scripts/missing.py",
+						}),
+					),
+					async () => {
+						await config.skills.setScripts("weekly", false, userId);
+						return fauxAssistantMessage(
+							fauxToolCall("run_skill_script", {
+								skill_id: saved.id,
+								script: "scripts/process.py",
+							}),
+						);
+					},
+					async () => {
+						await config.skills.setScripts("weekly", true, userId);
+						await config.skills.setEnabled("weekly", false, userId);
+						return fauxAssistantMessage(
+							fauxToolCall("run_skill_script", {
+								skill_id: saved.id,
+								script: "scripts/process.py",
+							}),
+						);
+					},
+					fauxAssistantMessage("Done"),
+				],
+			});
+			try {
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "run my script",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				const results =
+					view?.messages
+						.map((row) => row.message)
+						.filter(
+							(message): message is ToolResultMessage =>
+								message.role === "toolResult" &&
+								message.toolName === "run_skill_script",
+						) ?? [];
+				expect(results).toHaveLength(5);
+				const texts = results.map((r) => JSON.stringify(r.content));
+				expect(texts[0]).toContain("Load this personal Skill before running");
+				expect(texts[1]).toContain("inside the Skill package under scripts");
+				expect(texts[2]).toContain("no script at scripts/missing.py");
+				expect(texts[3]).toContain(
+					"Scripts are disabled for this personal Skill",
+				);
+				expect(texts[4]).toContain("not available");
+				for (const result of results) {
+					expect(result.isError).toBe(true);
+					expect(JSON.stringify(result)).not.toContain("processed:");
+				}
+				expect(
+					orrery.calls
+						.slice(callsBefore)
+						.filter((c) => c.startsWith("createSandbox ")),
+				).toHaveLength(0);
+				expect(orrery.execs.slice(execsBefore)).toHaveLength(0);
+			} finally {
+				await config.skills.setEnabled("weekly", true, userId);
+				loaded.sandboxProvider = previousProvider;
+				await config.skills.delete("weekly", userId);
+			}
+		});
+
+		it("runs an explicitly selected personal Skill's script on its selected version", async () => {
+			await config.skills.upload(
+				zip([
+					{
+						path: "weekly/SKILL.md",
+						content:
+							"---\nname: weekly\ndescription: Ada v1\n---\nRun scripts/process.py.\n",
+					},
+					{
+						path: "weekly/scripts/process.py",
+						content:
+							"import sys\nprint('processed:' + open('samples/sample.txt').read().strip())\n",
+					},
+					{
+						path: "weekly/samples/sample.txt",
+						content: "v1 data\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			const [v1] = await config.skills.list(userId);
+			await config.skills.setInvocation("weekly", "manual", userId);
+			const loaded = await current();
+			const previousProvider = loaded.sandboxProvider;
+			loaded.sandboxProvider = {
+				...(previousProvider ?? {}),
+				url: "http://orrery",
+				token: "t",
+				cpu: 1,
+				memory: 1,
+				scriptTemplate: "scripts-isolated",
+			};
+			script({
+				parent: [
+					async () => {
+						expect(
+							(
+								await config.skills.upload(
+									zip([
+										{
+											path: "weekly/SKILL.md",
+											content:
+												"---\nname: weekly\ndescription: Ada v2\n---\nRun scripts/process.py.\n",
+										},
+										{
+											path: "weekly/scripts/process.py",
+											content: "print('processed:v2')\n",
+										},
+										{
+											path: "weekly/samples/sample.txt",
+											content: "v2 data\n",
+										},
+									]),
+									true,
+									userId,
+								)
+							).errors,
+						).toEqual({});
+						return fauxAssistantMessage(
+							fauxToolCall("run_skill_script", {
+								skill_id: v1.id,
+								script: "scripts/process.py",
+							}),
+						);
+					},
+					fauxAssistantMessage("Done"),
+				],
+			});
+			try {
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "/skill:weekly process the sample",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				const result = view?.messages
+					.map((row) => row.message)
+					.find(
+						(message): message is ToolResultMessage =>
+							message.role === "toolResult" &&
+							message.toolName === "run_skill_script",
+					);
+				expect(result?.isError).toBe(false);
+				expect(JSON.stringify(result?.content)).toContain("processed:v1 data");
+				expect(JSON.stringify(result?.content)).not.toContain("v2");
+				expect(result?.details).toMatchObject({
+					skill: {
+						id: v1.id,
+						versionId: v1.currentVersionId,
+						version: 1,
+					},
+					status: "ok",
+				});
+			} finally {
+				loaded.sandboxProvider = previousProvider;
+				await config.skills.delete("weekly", userId);
+			}
+		});
+
+		it("reports timeout, start failure and cleanup failure for personal scripts", async () => {
+			await config.skills.upload(
+				zip([
+					{
+						path: "weekly/SKILL.md",
+						content:
+							"---\nname: weekly\ndescription: Ada scripts\n---\nRun scripts/hang.py.\n",
+					},
+					{
+						path: "weekly/scripts/hang.py",
+						content: "import time\ntime.sleep(1000)\n",
+					},
+					{
+						path: "weekly/scripts/wait.py",
+						content: "import time\ntime.sleep(1000)\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			const [saved] = await config.skills.list(userId);
+			const loaded = await current();
+			const previousProvider = loaded.sandboxProvider;
+			loaded.sandboxProvider = {
+				...(previousProvider ?? {}),
+				url: "http://orrery",
+				token: "t",
+				cpu: 1,
+				memory: 1,
+				scriptTemplate: "scripts-isolated",
+			};
+			const send = async (script: string) => {
+				scriptParent([
+					fauxAssistantMessage(
+						fauxToolCall("load_skill", { skill_id: saved.id }),
+					),
+					fauxAssistantMessage(
+						fauxToolCall("run_skill_script", {
+							skill_id: saved.id,
+							script,
+						}),
+					),
+					fauxAssistantMessage("Done"),
+				]);
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "run it",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				return view?.messages
+					.map((row) => row.message)
+					.find(
+						(message): message is ToolResultMessage =>
+							message.role === "toolResult" &&
+							message.toolName === "run_skill_script",
+					);
+			};
+			const scriptParent = (parent: FauxResponseStep[]) => script({ parent });
+			try {
+				const timedOut = await send("scripts/hang.py");
+				expect(timedOut?.isError).toBe(true);
+				expect(timedOut?.details).toMatchObject({
+					status: "timed_out",
+					exitCode: null,
+					cleanup: { deleted: true },
+				});
+				expect(JSON.stringify(timedOut?.content)).toContain("time limit");
+
+				const createSandbox = orrery.client.createSandbox;
+				orrery.client.createSandbox = async (request, opts) => {
+					if (request.template === "scripts-isolated")
+						throw new Error("no enforcing Node");
+					return createSandbox(request, opts);
+				};
+				let startFailed: ToolResultMessage | undefined;
+				try {
+					startFailed = await send("scripts/hang.py");
+				} finally {
+					orrery.client.createSandbox = createSandbox;
+				}
+				expect(startFailed?.isError).toBe(true);
+				expect(startFailed?.details).toMatchObject({
+					status: "start_failed",
+					cleanup: { deleted: true },
+				});
+				expect(JSON.stringify(startFailed?.content)).toContain(
+					"could not start",
+				);
+
+				const deleteSandbox = orrery.client.deleteSandbox;
+				const failDelete = async (
+					id: string,
+					opts?: { signal?: AbortSignal },
+				) => {
+					const state = orrery.state(id);
+					if (!state || state === "pending") return deleteSandbox(id, opts);
+					throw new Error("provider down");
+				};
+				// fail only the script Sandbox: the first Sandbox here's creation of hang.py
+				orrery.client.deleteSandbox = failDelete;
+				let cleanupFailed: ToolResultMessage | undefined;
+				try {
+					// the script Sandbox was made by this Run; deleteSandbox fails for it
+					cleanupFailed = await send("scripts/hang.py");
+				} finally {
+					orrery.client.deleteSandbox = deleteSandbox;
+				}
+				expect(cleanupFailed?.isError).toBe(true);
+				expect(cleanupFailed?.details).toMatchObject({
+					status: "cleanup_failed",
+					cleanup: { deleted: false },
+				});
+				const cleanupDetails = cleanupFailed?.details as {
+					cleanup?: { sandboxId?: string };
+				};
+				expect(cleanupDetails.cleanup?.sandboxId).toBeDefined();
+				expect(orrery.state(cleanupDetails.cleanup!.sandboxId!)).not.toBe(
+					"deleted",
+				);
+			} finally {
+				loaded.sandboxProvider = previousProvider;
+				await config.skills.delete("weekly", userId);
+			}
+		});
+
+		it("cancels and deletes the temporary Sandbox when a personal script is stopped", async () => {
+			const callsBefore = orrery.calls.length;
+			await config.skills.upload(
+				zip([
+					{
+						path: "weekly/SKILL.md",
+						content:
+							"---\nname: weekly\ndescription: Ada wait\n---\nRun scripts/wait.py.\n",
+					},
+					{
+						path: "weekly/scripts/wait.py",
+						content: "import time\ntime.sleep(1000)\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			const [saved] = await config.skills.list(userId);
+			const loaded = await current();
+			const previousProvider = loaded.sandboxProvider;
+			loaded.sandboxProvider = {
+				...(previousProvider ?? {}),
+				url: "http://orrery",
+				token: "t",
+				cpu: 1,
+				memory: 1,
+				scriptTemplate: "scripts-isolated",
+			};
+			script({
+				parent: [
+					fauxAssistantMessage(
+						fauxToolCall("load_skill", { skill_id: saved.id }),
+					),
+					fauxAssistantMessage(
+						fauxToolCall("run_skill_script", {
+							skill_id: saved.id,
+							script: "scripts/wait.py",
+						}),
+					),
+					fauxAssistantMessage("Done"),
+				],
+			});
+			try {
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "run the waiting script",
+				});
+				await waitFor(
+					async () => orrery.calls.slice(callsBefore),
+					(calls) => calls.some((c) => c.endsWith(" scripts/wait.py")),
+				);
+				const execCall = orrery.calls
+					.slice(callsBefore)
+					.find((c) => c.endsWith(" scripts/wait.py"));
+				const sandboxId = execCall?.split(" ")[1] as string;
+				await conversations.stop(userId, id);
+				await waitFor(
+					() => Promise.resolve(orrery.state(sandboxId)),
+					(state) => state === "deleted",
+				);
+				expect(orrery.calls.slice(callsBefore)).toContain(
+					`deleteSandbox ${sandboxId}`,
+				);
+				expect(
+					orrery.calls
+						.slice(callsBefore)
+						.some((c) => c.startsWith("cancelExec ")),
+				).toBe(true);
+			} finally {
+				loaded.sandboxProvider = previousProvider;
+				await config.skills.delete("weekly", userId);
+			}
+		});
+
+		it("reclaims expired personal script Sandboxes when the Worker starts", async () => {
+			const loaded = await current();
+			const previousProvider = loaded.sandboxProvider;
+			loaded.sandboxProvider = {
+				...(previousProvider ?? {}),
+				url: "http://orrery",
+				token: "t",
+				cpu: 1,
+				memory: 1,
+				scriptTemplate: "scripts-isolated",
+			};
+			const orphan = await orrery.client.createSandbox({
+				cpu: 1,
+				memory: 1,
+				template: "scripts-isolated",
+				egress: { mode: "none" },
+				labels: {
+					[SCRIPT_SANDBOX_KIND_KEY]: SCRIPT_SANDBOX_KIND_VALUE,
+					[SCRIPT_SANDBOX_EXPIRES_KEY]: String(Date.now() - 1),
+				},
+			});
+			const active = await orrery.client.createSandbox({
+				cpu: 1,
+				memory: 1,
+				template: "scripts-isolated",
+				egress: { mode: "none" },
+				labels: {
+					[SCRIPT_SANDBOX_KIND_KEY]: SCRIPT_SANDBOX_KIND_VALUE,
+					[SCRIPT_SANDBOX_EXPIRES_KEY]: String(Date.now() + 60_000),
+				},
+			});
+			try {
+				await stopWorker?.();
+				await start();
+				expect(orrery.state(orphan.id)).toBe("deleted");
+				expect(orrery.state(active.id)).not.toBe("deleted");
+			} finally {
+				loaded.sandboxProvider = previousProvider;
+				await orrery.client.deleteSandbox(active.id).catch(() => {});
+			}
+		});
+
+		it("keeps personal scripts unavailable with their references when no isolation is configured", async () => {
+			const callsBefore = orrery.calls.length;
+			const execsBefore = orrery.execs.length;
+			const loaded = await current();
+			const previousProvider = loaded.sandboxProvider;
+			loaded.sandboxProvider = {
+				...(previousProvider ?? {}),
+				url: "http://orrery",
+				token: "t",
+				cpu: 1,
+				memory: 1,
+			};
+			await config.skills.upload(
+				zip([
+					{
+						path: "weekly/SKILL.md",
+						content:
+							"---\nname: weekly\ndescription: Ada format\n---\nRead references/format.md, then run scripts/process.py.\n",
+					},
+					{
+						path: "weekly/references/format.md",
+						content: "Ada reference content\n",
+					},
+					{
+						path: "weekly/scripts/process.py",
+						content: "print('ran')\n",
+					},
+				]),
+				false,
+				userId,
+			);
+			const [saved] = await config.skills.list(userId);
+			let prompt = "";
+			let offered: string[] = [];
+			script({
+				parent: [
+					(context) => {
+						prompt = String(
+							(context.messages[0] as { content?: unknown } | undefined)
+								?.content ?? "",
+						);
+						offered =
+							context.messages.flatMap(
+								(msg) =>
+									(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+										(t) => t.name,
+									) ?? [],
+							) ?? [];
+						return fauxAssistantMessage(
+							fauxToolCall("load_skill", {
+								skill_id: saved.id,
+								path: "references/format.md",
+							}),
+						);
+					},
+					fauxAssistantMessage(
+						fauxToolCall("run_skill_script", {
+							skill_id: saved.id,
+							script: "scripts/process.py",
+						}),
+					),
+					fauxAssistantMessage("Done"),
+				],
+			});
+			try {
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "use my weekly skill",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				expect(prompt).toContain("scripts cannot run");
+				expect(offered).toContain("load_skill");
+				expect(offered).not.toContain("run_skill_script");
+				const loadedRef = view?.messages
+					.map((row) => row.message)
+					.find(
+						(message): message is ToolResultMessage =>
+							message.role === "toolResult" &&
+							message.toolName === "load_skill",
+					);
+				expect(loadedRef?.isError).toBe(false);
+				expect(JSON.stringify(loadedRef?.content)).toContain(
+					"Ada reference content",
+				);
+				const attempted = view?.messages
+					.map((row) => row.message)
+					.find(
+						(message): message is ToolResultMessage =>
+							message.role === "toolResult" &&
+							message.toolName === "run_skill_script",
+					);
+				if (attempted) expect(attempted.isError).toBe(true);
+				expect(
+					orrery.calls
+						.slice(callsBefore)
+						.filter((c) => c.startsWith("createSandbox ")),
+				).toHaveLength(0);
+				expect(orrery.execs.slice(execsBefore)).toHaveLength(0);
+			} finally {
+				loaded.sandboxProvider = previousProvider;
+				await config.skills.delete("weekly", userId);
 			}
 		});
 

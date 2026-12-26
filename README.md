@@ -161,7 +161,9 @@ Agent 可以调用 Search（搜索网页）和 Scrape（读取一个网页，返
 
 ### 配置 Sandbox Provider（orrery）
 
-Skill 的脚本和 Agent 的工作都在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行；每个 Workspace 有一个持久的 Sandbox 供其 Issue 的 Run 共享，个人 Conversation 与 Integration Session 各有自己的 Sandbox。Admin 在 `/console/sandbox` 填写 orrery 的 API 地址（不带 `/api/v1`）、API Token（加密保存、只写不读）、Template（可选，留空用 orrery 默认的 Platform Template），以及每个 Sandbox 的 CPU 和内存（默认 2 CPU、2 GiB）。最多配置一个；没有配置时所有 Skill 都不可用。保存时会用该 Token 请求一次 orrery 的 `GET /api/v1/users/me`，失败时显示原因（无法连接、Token 无效等），配置照常保存。所有 User 的 Sandbox 都在这个 Token 所属的 orrery User 下运行。
+Skill 的脚本和 Agent 的工作都在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行；每个 Workspace 有一个持久的 Sandbox 供其 Issue 的 Run 共享，个人 Conversation 与 Integration Session 各有自己的 Sandbox。Admin 在 `/console/sandbox` 填写 orrery 的 API 地址（不带 `/api/v1`）、API Token（加密保存、只写不读）、Template（可选，留空用 orrery 默认的 Platform Template）、Script Template（可选），以及每个 Sandbox 的 CPU 和内存（默认 2 CPU、2 GiB）。最多配置一个；没有配置时所有 Skill 都不可用。保存时会用该 Token 请求一次 orrery 的 `GET /api/v1/users/me`，失败时显示原因（无法连接、Token 无效等），配置照常保存。所有 User 的 Sandbox 都在这个 Token 所属的 orrery User 下运行。
+
+**个人技能脚本的隔离要求**：个人 Skill 的脚本只在独立临时 Sandbox 中运行，不复用 Conversation、Workspace 或 Subagent 的 Sandbox。只有 Admin 在 `/console/sandbox` 配置了 Script Template 且用户未在「我的工具」停用该技能的脚本时才会发送创建与执行请求；未配置时脚本明确不可用，保留技能说明与引用，平台 Skill 的脚本路径不变。每次运行都请求 `egress: {mode: "none"}`，要求 orrery 至少有一个 `egress_policy` 为 `enforced` 的 Node；返回的 Sandbox 未确认 `egress.mode = "none"` 或创建被拒绝（例如 `422 unsupported`）都会作为启动失败报告，不执行脚本。Script Template 应只装脚本需要的最小工具链（例如 `python3`、`bash`、`node`），不要安装 `git`、`gh` 或注入任何平台的 API Token、用户连接、Git 凭据；`sandbox/Dockerfile` 面向工作 Sandbox，含 git 与 gh，不适合作为 Script Template。每次运行只上传该技能版本的包文件和调用方明确提供的 `stdin` 文本，不传 Conversation 文件、环境变量或 Secret；执行有 30 秒超时、输出上限和 Sandbox 的 CPU/内存限制，结束后始终用独立于 Run 信号的超时删除临时 Sandbox。临时 Sandbox 带 `orqestra.kind=personal-skill-script` 与 `orqestra.expires` 标签，Worker 启动时会回收已过期、因中断遗留的孤儿环境；清理失败会记录 Sandbox id 与状态，供下次回收。
 
 **签发 API Token**：用一个专门给 Orqestra 用的 orrery User 登录 CLI，再签发一枚 `user` scope 的 Token（`read_only` 不能创建 Sandbox）。明文只显示这一次，形如 `orr_<id>_<secret>`：
 

@@ -75,6 +75,50 @@ describe("orrery client", () => {
 		expect(fake.sent.map((s) => s.body)).toEqual([{ cpu: 1, memory: 1024 }]);
 	});
 
+	it("lists Sandboxes filtered by label, carrying egress, labels and creation time", async () => {
+		const fake = fakeOrrery((s) =>
+			s.url.includes("/sandboxes?")
+				? Response.json({
+						items: [
+							{
+								id: "sb1",
+								state: "ready",
+								cause: null,
+								labels: { "orqestra.kind": "personal-skill-script" },
+								egress: { mode: "none" },
+								created_at: "2026-12-27T01:00:00Z",
+							},
+						],
+						next_cursor: "c2",
+					})
+				: Response.json({ id: "sb1", state: "ready", cause: null }),
+		);
+		const client = orrery({ url: "http://o", token: "t", fetch: fake.fetch });
+		const page = await client.listSandboxes({
+			label: "orqestra.kind=personal-skill-script",
+			state: "ready",
+			cursor: "c1",
+			limit: 50,
+		});
+		expect(page).toEqual({
+			items: [
+				{
+					id: "sb1",
+					state: "ready",
+					cause: null,
+					labels: { "orqestra.kind": "personal-skill-script" },
+					egress: { mode: "none" },
+					createdAt: "2026-12-27T01:00:00Z",
+				},
+			],
+			nextCursor: "c2",
+		});
+		expect(fake.sent[0].method).toBe("GET");
+		expect(fake.sent[0].url).toBe(
+			"http://o/api/v1/sandboxes?label=orqestra.kind%3Dpersonal-skill-script&state=ready&cursor=c1&limit=50",
+		);
+	});
+
 	it("starts, waits for and deletes a Sandbox", async () => {
 		const fake = fakeOrrery(() =>
 			Response.json({ ...sandbox, state: "ready" }, { status: 202 }),

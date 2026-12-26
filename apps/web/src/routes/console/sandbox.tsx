@@ -77,6 +77,7 @@ function SandboxProvider() {
 			url: existing?.url ?? "",
 			token: "",
 			template: existing?.template ?? "",
+			scriptTemplate: existing?.scriptTemplate ?? "",
 			cpu: String(existing?.cpu ?? 2),
 			memory: String((existing?.memory ?? 2 * GiB) / GiB),
 		},
@@ -96,6 +97,7 @@ function SandboxProvider() {
 						});
 				}),
 				template: z.string(),
+				scriptTemplate: z.string(),
 				cpu: z.string().superRefine((value, ctx) => {
 					if (!value.trim())
 						ctx.addIssue({ code: "custom", message: m.save_required() });
@@ -118,6 +120,7 @@ function SandboxProvider() {
 					url: value.url,
 					token: value.token,
 					template: value.template,
+					scriptTemplate: value.scriptTemplate,
 					cpu: Number(value.cpu),
 					memory: Math.round(Number(value.memory) * GiB),
 				});
@@ -285,6 +288,27 @@ function SandboxProvider() {
 										/>
 										<FieldDescription>
 											{m.sandbox_template_hint()}
+										</FieldDescription>
+									</Field>
+								)}
+							</form.Field>
+							<form.Field name="scriptTemplate">
+								{(field) => (
+									<Field>
+										<FieldLabel htmlFor="sandbox-script-template">
+											{m.sandbox_script_template()}
+										</FieldLabel>
+										<Input
+											id="sandbox-script-template"
+											name={field.name}
+											value={field.state.value}
+											onBlur={field.handleBlur}
+											onChange={(e) =>
+												field.handleChange(e.currentTarget.value)
+											}
+										/>
+										<FieldDescription>
+											{m.sandbox_script_template_hint()}
 										</FieldDescription>
 									</Field>
 								)}

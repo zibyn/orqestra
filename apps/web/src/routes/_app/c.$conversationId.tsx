@@ -948,6 +948,41 @@ function ToolCallView({
 						| undefined
 				)?.skill
 			: undefined;
+	const scriptRun =
+		call.name === "run_skill_script"
+			? (result?.details as
+					| {
+							skill?: { name?: string; version?: number };
+							status?: string;
+					  }
+					| undefined)
+			: undefined;
+	const scriptDescription = () => {
+		const name = scriptRun?.skill?.name ?? "";
+		const version = scriptRun?.skill?.version ?? 0;
+		switch (scriptRun?.status) {
+			case "ok":
+				return m.skill_script_ran({ name, version });
+			case "failed":
+				return m.skill_script_failed({ name, version });
+			case "timed_out":
+				return m.skill_script_timed_out({ name, version });
+			case "stopped":
+				return m.skill_script_stopped({ name, version });
+			case "start_failed":
+				return m.skill_script_start_failed({ name, version });
+			case "cleanup_failed":
+				return m.skill_script_cleanup_failed({ name, version });
+			default:
+				if (!name)
+					return result?.isError
+						? m.skill_script_not_run()
+						: Object.values(call.arguments).map(String).join(" · ");
+				return result?.isError
+					? m.skill_script_failed({ name, version })
+					: Object.values(call.arguments).map(String).join(" · ");
+		}
+	};
 	const description = background
 		? backgroundCallLabels[background.status]()
 		: call.name === "load_skill"
@@ -959,7 +994,9 @@ function ToolCallView({
 				: result?.isError
 					? m.skill_load_failed()
 					: Object.values(call.arguments).map(String).join(" · ")
-			: Object.values(call.arguments).map(String).join(" · ");
+			: call.name === "run_skill_script"
+				? scriptDescription()
+				: Object.values(call.arguments).map(String).join(" · ");
 	const line = (
 		<TraceLine
 			status={
@@ -974,7 +1011,11 @@ function ToolCallView({
 				{pending ? <Spinner className="text-signal" /> : <WrenchIcon />}
 			</TraceIcon>
 			<TraceTitle>
-				{call.name === "load_skill" ? m.skill_load_tool() : call.name}
+				{call.name === "load_skill"
+					? m.skill_load_tool()
+					: call.name === "run_skill_script"
+						? m.skill_script_tool()
+						: call.name}
 			</TraceTitle>
 			<TraceDescription className="min-w-0 shrink truncate">
 				{description}

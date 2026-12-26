@@ -47,7 +47,7 @@ import {
 } from "@orqestra/models";
 import { skillInstructions } from "@orqestra/skills";
 import type { SkillFile } from "@orqestra/skills/shared";
-import type { SandboxProvider } from "@orqestra/tools";
+import { runIsolatedScript, type SandboxProvider } from "@orqestra/tools";
 import {
 	deletingWorkspaces,
 	getIssue,
@@ -425,13 +425,46 @@ export type PersonalSkillLoad = {
 	content: string;
 };
 
-/** The personal Skill access of one Run, rechecking the owner and version before every load. */
+/** A personal Skill script run in an isolated temporary Sandbox, with its cleanup evidence. */
+export type PersonalScriptResult = {
+	skill: PersonalSkillSelection;
+	script: string;
+	status:
+		| "ok"
+		| "failed"
+		| "timed_out"
+		| "stopped"
+		| "start_failed"
+		| "cleanup_failed";
+	exitCode: number | null;
+	cause: string;
+	stdout: string;
+	stderr: string;
+	truncated: boolean;
+	/** Stable failure reason code, never Provider details or credentials. */
+	reason?: string;
+	cleanup: { sandboxId?: string; deleted: boolean };
+};
+
+/** The personal Skill access of one Run, rechecking the owner and version before every load or script run. */
 export type PersonalSkillsRun = {
 	candidates: PersonalSkillCandidate[];
 	/** Personal Skills the User explicitly selected with /skill: in this Run's message, pinned to that version. */
 	explicit: { id: string; name: string }[];
 	/** Loads the selected Skill's body, or one reference at a package-relative path. */
 	load(request: { skillId: string; path?: string }): Promise<PersonalSkillLoad>;
+	/** Runs a selected version's script in a fresh isolated temporary Sandbox; absent when no isolation is configured. */
+	runScript?: (request: {
+		skillId: string;
+		script: string;
+		input?: string;
+		signal?: AbortSignal;
+	}) => Promise<PersonalScriptResult>;
+};
+
+type PersonalScriptEnvironment = {
+	provider: SandboxProvider & { scriptTemplate: string };
+	client: SandboxClient;
 };
 
 /** One Run, as its handler sees it: what to reply to, and every way to save or show the reply. */
@@ -1596,6 +1629,7 @@ async function personalSkillsRun(
 	ownerId: string,
 	skillFiles: (versionId: number, path?: string) => Promise<SkillFile[]>,
 	explicitBindings: PersonalSkillBinding[] = [],
+	scriptEnvironment?: PersonalScriptEnvironment,
 ): Promise<PersonalSkillsRun> {
 	const rows = await db
 		.select({
@@ -1755,6 +1789,139 @@ async function personalSkillsRun(
 				content,
 			};
 		},
+		...(scriptEnvironment
+			? {
+					runScript: async ({
+						skillId,
+						script,
+						input,
+						signal,
+					}: {
+						skillId: string;
+						script: string;
+						input?: string;
+						signal?: AbortSignal;
+					}): Promise<PersonalScriptResult> => {
+						const explicitBinding = explicit.get(skillId);
+						if (!explicitBinding && !candidateIds.has(skillId))
+							throw new Error(
+								"This personal Skill is not available to run scripts for.",
+							);
+						const boundVersion = bound.get(skillId);
+						if (!explicitBinding && !boundVersion)
+							throw new Error(
+								"Load this personal Skill before running its script.",
+							);
+						const [current] = await db
+							.select({
+								id: skill.id,
+								name: skill.name,
+								versionId: skillVersion.id,
+								version: skillVersion.number,
+								disableModelInvocation: skillVersion.disableModelInvocation,
+								invocation: skill.invocation,
+								scriptsEnabled: skill.scriptsEnabled,
+							})
+							.from(skill)
+							.innerJoin(
+								skillVersion,
+								and(
+									eq(skill.currentVersionId, skillVersion.id),
+									eq(skillVersion.skillId, skill.id),
+								),
+							)
+							.where(
+								and(
+									eq(skill.id, skillId),
+									eq(skill.ownerId, ownerId),
+									eq(skill.enabled, true),
+								),
+							);
+						if (!current)
+							throw new Error(
+								explicitBinding
+									? "This personal Skill version is no longer available; select it again."
+									: "This personal Skill is not available to load.",
+							);
+						if (!current.scriptsEnabled)
+							throw new Error("Scripts are disabled for this personal Skill.");
+						let versionId = current.versionId;
+						let version = current.version;
+						if (explicitBinding) {
+							const [chosen] = await db
+								.select({ id: skillVersion.id, number: skillVersion.number })
+								.from(skillVersion)
+								.where(
+									and(
+										eq(skillVersion.id, explicitBinding.versionId),
+										eq(skillVersion.skillId, skillId),
+									),
+								);
+							if (!chosen)
+								throw new Error(
+									"This personal Skill version is no longer available; select it again.",
+								);
+							versionId = chosen.id;
+							version = chosen.number;
+						} else {
+							if (
+								current.disableModelInvocation ||
+								current.invocation !== "automatic"
+							)
+								throw new Error(
+									"This personal Skill is not available to load.",
+								);
+							const [same] = await db
+								.select({ id: skillVersion.id, number: skillVersion.number })
+								.from(skillVersion)
+								.where(
+									and(
+										eq(skillVersion.id, boundVersion!.versionId),
+										eq(skillVersion.skillId, skillId),
+									),
+								);
+							if (!same)
+								throw new Error(
+									"This personal Skill version is no longer available; select it again.",
+								);
+							versionId = same.id;
+							version = same.number;
+						}
+						if (!script.startsWith("scripts/") || !safeSkillPath(script))
+							throw new Error(
+								"A Skill script path must be inside the Skill package under scripts/.",
+							);
+						const files = await skillFiles(versionId);
+						const scriptFile = files.find((f) => f.path === script);
+						if (!scriptFile)
+							throw new Error(`The personal Skill has no script at ${script}.`);
+						try {
+							const decoded = new TextDecoder("utf-8", {
+								fatal: true,
+							}).decode(scriptFile.content);
+							if (decoded.includes("\0")) throw new Error("binary");
+						} catch {
+							throw new Error(`The script ${script} must be a text file.`);
+						}
+						const result = await runIsolatedScript(
+							scriptEnvironment.client,
+							scriptEnvironment.provider,
+							{ files, script, input, signal },
+						);
+						return {
+							skill: {
+								id: current.id,
+								name: current.name,
+								source: "personal" as const,
+								versionId,
+								version,
+							},
+							script,
+							...result,
+						};
+					},
+				}
+			: {}),
 	};
 }
 
@@ -2029,9 +2196,23 @@ async function open(
 	const toolScope = effectiveToolScope(cfg, turn.agent, { oauth });
 	const explicitBinding =
 		last.skillBinding?.source === "personal" ? [last.skillBinding] : [];
+	const scriptTemplate = cfg.sandboxProvider?.scriptTemplate;
 	const personalSkills =
 		personalTools && cfg.sandboxProvider
-			? await personalSkillsRun(runUserId, skillFiles, explicitBinding)
+			? await personalSkillsRun(
+					runUserId,
+					skillFiles,
+					explicitBinding,
+					scriptTemplate
+						? {
+								provider: {
+									...cfg.sandboxProvider,
+									scriptTemplate,
+								},
+								client: orrery(cfg.sandboxProvider),
+							}
+						: undefined,
+				)
 			: undefined;
 	const allowedSkillVersions = new Set(
 		toolScope.skills.map((skill) => skill.versionId),

@@ -2018,6 +2018,8 @@ export const sandboxProvider = pgTable("sandbox_provider", {
 	token: text("token").notNull(),
 	// Template name or TemplateVersion id; null: orrery's default Platform Template
 	template: text("template"),
+	// Template for personal Skill script runs: required for them, always created with egress none; null disables scripts
+	scriptTemplate: text("script_template"),
 	cpu: doublePrecision("cpu").notNull(),
 	// bytes
 	memory: bigint("memory", { mode: "number" }).notNull(),
@@ -2070,6 +2072,8 @@ export const skill = pgTable(
 			.$type<"automatic" | "manual">()
 			.default("automatic")
 			.notNull(),
+		// the owner's permission for this personal Skill's scripts; false refuses every script run
+		scriptsEnabled: boolean("scripts_enabled").default(true).notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at")
 			.defaultNow()
