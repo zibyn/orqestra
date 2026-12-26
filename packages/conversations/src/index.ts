@@ -36,6 +36,7 @@ import {
 	issueShare,
 	libraryFile,
 	link,
+	mcpServer,
 	message,
 	messageMention,
 	skill,
@@ -4968,6 +4969,12 @@ export function createConversations({
 		 * deletes it with its Connections (revoked in the background once committed), then removes it from every Agent Definition.
 		 */
 		async deleteMcpServer(mcpServerId: string) {
+			// platform MCP Servers only: a personal one (or another User's) is never touched by Admin deletion
+			const platform = await db.query.mcpServer.findFirst({
+				where: and(eq(mcpServer.id, mcpServerId), isNull(mcpServer.ownerId)),
+				columns: { id: true },
+			});
+			if (!platform) return;
 			await endBackgroundCallsOf(config, mcpServerId, mcp);
 			const cleared = await mcpServers.write((tx) =>
 				deleteMcpServer(tx, mcpServerId),

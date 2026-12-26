@@ -12,7 +12,7 @@ import {
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
-const { integrationInstallation, mcpConnection } = await import(
+const { integrationInstallation, mcpConnection, mcpServer } = await import(
 	"@orqestra/db/schema"
 );
 const { decryptSecret, encryptSecret } = await import("@orqestra/db/secret");
@@ -389,6 +389,37 @@ describe.skipIf(!url)(
 			).toEqual([{ user_id: "u1" }]);
 			expect(await server()).toHaveLength(1);
 			expect(fetch).not.toHaveBeenCalled();
+		});
+
+		it("never takes over or rewrites a personal MCP Server that has its Integration's id", async () => {
+			await db.insert(integrationInstallation).values({
+				kind: "linear",
+				clientId: "lin-client",
+				clientSecret: encryptSecret("client-s3cret"),
+				workspace: "Acme",
+			});
+			await db.insert(mcpServer).values({
+				id: "linear",
+				ownerId: "u-a",
+				name: "Personal",
+				url: "https://mcp.example.com/mcp",
+				headers: [],
+				enabled: false,
+			});
+			const fetch = vi.fn<typeof globalThis.fetch>();
+			await keepMcpServers([source], { fetch });
+			const rows = await db.execute(
+				sql`select id, owner_id, name, integration_kind, enabled from mcp_server`,
+			);
+			expect(rows.rows).toEqual([
+				{
+					id: "linear",
+					owner_id: "u-a",
+					name: "Personal",
+					integration_kind: null,
+					enabled: false,
+				},
+			]);
 		});
 	},
 );

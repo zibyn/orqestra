@@ -44,6 +44,9 @@ const texts: {
 	credentials_refused: (e) => m.credentials_refused({ detail: e.detail }),
 	link_invalid: () => m.link_invalid(),
 	managed: () => m.save_managed(),
+	url_invalid: () => m.save_url_invalid(),
+	url_forbidden: () => m.save_url_forbidden(),
+	rate_limited: () => m.save_rate_limited(),
 };
 
 /** A field error of a /console save, in the User's language. */

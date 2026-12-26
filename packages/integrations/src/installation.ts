@@ -19,7 +19,7 @@ import {
 	secretReadable,
 } from "@orqestra/db/secret";
 import { createPostgresBackend, Queue, Worker } from "bullmq";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type {
 	Activity,
@@ -185,7 +185,7 @@ async function keepMcpServer(tx: Tx, source: WorkSource): Promise<Ended> {
 	const [stored] = await tx
 		.select()
 		.from(mcpServer)
-		.where(eq(mcpServer.id, source.kind))
+		.where(and(eq(mcpServer.id, source.kind), isNull(mcpServer.ownerId)))
 		.for("update");
 	if (!client && stored?.integrationKind !== source.kind) return none;
 	const values = client && {
@@ -230,9 +230,17 @@ async function keepMcpServer(tx: Tx, source: WorkSource): Promise<Ended> {
 	if (values)
 		await tx
 			.insert(mcpServer)
-			.values({ id: source.kind, ...values })
-			.onConflictDoUpdate({ target: mcpServer.id, set: values });
-	else await tx.delete(mcpServer).where(eq(mcpServer.id, source.kind));
+			.values({ id: source.kind, ownerId: null, ...values })
+			.onConflictDoUpdate({
+				target: mcpServer.id,
+				set: values,
+				// never take over or rewrite a personal record that happens to share the id
+				setWhere: isNull(mcpServer.ownerId),
+			});
+	else
+		await tx
+			.delete(mcpServer)
+			.where(and(eq(mcpServer.id, source.kind), isNull(mcpServer.ownerId)));
 	await tx.execute(sql`select pg_notify(${MCP_CHANGED}, '')`);
 	return { accessTokens: ended, client: oldClient };
 }

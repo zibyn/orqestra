@@ -22,9 +22,18 @@ import {
 	type TaskEnabledSession,
 } from "@modelcontextprotocol/ext-tasks/client";
 import { cut } from "@orqestra/db/cut";
+import type {
+	PersonalMcpDiscovery,
+	PersonalMcpTool,
+} from "@orqestra/db/schema";
 import { ProviderError } from "@orqestra/integrations/governor";
 import type { Fetch, McpServer } from "./index.ts";
 import { discoverAuthorization, type OAuthDiscoveryStep } from "./oauth.ts";
+import {
+	type AddressResolver,
+	controlledFetch,
+	McpOutboundError,
+} from "./transport.ts";
 
 /**
  * Who Orqestra is to an MCP Server: the request headers its Admin set, and for a per-User OAuth one the User's token, in
@@ -138,6 +147,217 @@ async function callWithTasks(
 	throw outcome.status === "failed"
 		? outcome.error
 		: new Error("The Tool call was cancelled");
+}
+
+/** Bounds for what a personal MCP Server may make Orqestra do in one check. */
+export const PERSONAL_MCP_PROBE = {
+	timeoutMs: 15_000,
+	maxPages: 20,
+	maxTools: 200,
+	maxResultBytes: 512 * 1024,
+	maxResponseBytes: 2 * 1024 * 1024,
+} as const;
+
+export type PersonalMcpProbeOptions = {
+	fetch?: Fetch;
+	lookup?: AddressResolver;
+	timeoutMs?: number;
+	maxPages?: number;
+	maxTools?: number;
+	maxResultBytes?: number;
+	maxResponseBytes?: number;
+};
+
+/**
+ * Lists every Tool of a personal MCP Server, one page at a time, and returns them only when the listing is complete:
+ * a repeated cursor, a page cap, a tool cap or a size cap fails instead of passing off a partial list as all of them.
+ * Only `tools/list` is ever called; no Tool is executed.
+ */
+async function listAllPersonalTools(
+	connection: McpConnection,
+	{
+		signal,
+		timeoutMs,
+		maxPages,
+		maxTools,
+		maxResultBytes,
+	}: {
+		signal: AbortSignal;
+		timeoutMs: number;
+		maxPages: number;
+		maxTools: number;
+		maxResultBytes: number;
+	},
+): Promise<PersonalMcpTool[]> {
+	if (!connection.client.getServerCapabilities()?.tools) return [];
+	const tools: PersonalMcpTool[] = [];
+	const seen = new Set<string>();
+	let cursor: string | undefined;
+	let bytes = 0;
+	for (let page = 0; ; page++) {
+		if (page >= maxPages) throw new Error("The server listed too many pages.");
+		const result = await connection.client.request(
+			{
+				method: "tools/list",
+				params: cursor === undefined ? {} : { cursor },
+			},
+			{ signal, timeout: timeoutMs },
+		);
+		for (const tool of result.tools) {
+			const entry: PersonalMcpTool = {
+				name: tool.name,
+				...(tool.title !== undefined && { title: tool.title }),
+				...(tool.description !== undefined && {
+					description: tool.description,
+				}),
+				...(tool.inputSchema !== undefined && {
+					inputSchema: tool.inputSchema,
+				}),
+			};
+			if (tools.length + 1 > maxTools)
+				throw new Error("The server listed too many Tools.");
+			bytes += Buffer.byteLength(JSON.stringify(entry));
+			if (bytes > maxResultBytes)
+				throw new Error("The server listed too many Tools.");
+			tools.push(entry);
+		}
+		const next = result.nextCursor;
+		if (next === undefined || next === null || next === "") break;
+		if (next === cursor || seen.has(next))
+			throw new Error("The server repeated a cursor before finishing.");
+		seen.add(next);
+		cursor = next;
+	}
+	return tools;
+}
+
+/**
+ * Checks what a personal MCP Server offers over the controlled outbound path. Without a key it first finds whether
+ * the server asks for OAuth or for a personal key; with a key it sends only that key. It only discovers Tools and never
+ * calls one. Never throws; a credential never appears in the result.
+ */
+export async function probePersonalMcpServer(
+	{ url, key }: { url: string; key?: string },
+	options: PersonalMcpProbeOptions = {},
+): Promise<PersonalMcpDiscovery> {
+	const timeoutMs = options.timeoutMs ?? PERSONAL_MCP_PROBE.timeoutMs;
+	const maxPages = options.maxPages ?? PERSONAL_MCP_PROBE.maxPages;
+	const maxTools = options.maxTools ?? PERSONAL_MCP_PROBE.maxTools;
+	const maxResultBytes =
+		options.maxResultBytes ?? PERSONAL_MCP_PROBE.maxResultBytes;
+	const maxResponseBytes =
+		options.maxResponseBytes ?? PERSONAL_MCP_PROBE.maxResponseBytes;
+	const clean = (text: string) =>
+		key ? text.split(key).join("[redacted]") : text;
+	let origin: string | undefined;
+	try {
+		origin = new URL(url).origin;
+	} catch {
+		return { status: "offline", tools: [], detail: "The URL is not valid." };
+	}
+	const transport = controlledFetch({
+		fetch: options.fetch,
+		lookup: options.lookup,
+		credentialOrigin: key ? origin : undefined,
+		maxResponseBytes,
+	});
+	const signal = AbortSignal.timeout(timeoutMs);
+	let connection: McpConnection | undefined;
+	try {
+		connection = await connectMcpServer(
+			url,
+			{ headers: key ? { Authorization: `Bearer ${key}` } : {} },
+			{ signal, timeoutMs, fetch: transport },
+		);
+		const tools = await listAllPersonalTools(connection, {
+			signal,
+			timeoutMs,
+			maxPages,
+			maxTools,
+			maxResultBytes,
+		});
+		return { status: "connected", tools };
+	} catch (error) {
+		const reason = failureReason(error);
+		if (reason === "auth") {
+			if (key)
+				return {
+					status: "auth_failed",
+					tools: [],
+					detail: "The server refused this key.",
+				};
+			let step: OAuthDiscoveryStep | undefined;
+			try {
+				await discoverAuthorization(
+					{ url, headers: {} },
+					controlledFetch({
+						fetch: options.fetch,
+						lookup: options.lookup,
+						maxResponseBytes,
+					}),
+					(s) => {
+						step = s;
+					},
+				);
+				return {
+					status: "oauth_required",
+					tools: [],
+					detail: "This server requires OAuth.",
+				};
+			} catch (discoveryError) {
+				const outbound = [...causes(discoveryError)].find(
+					(e): e is McpOutboundError => e instanceof McpOutboundError,
+				);
+				if (outbound)
+					return {
+						status: "offline",
+						tools: [],
+						detail: clean(`${outbound.reason}: ${outbound.message}`),
+					};
+				const discoveryReason = failureReason(discoveryError);
+				if (discoveryReason === "timeout" || discoveryReason === "unreachable")
+					return {
+						status: "offline",
+						tools: [],
+						detail: clean(
+							discoveryError instanceof Error
+								? discoveryError.message
+								: String(discoveryError),
+						),
+					};
+				if (step && step !== "resource_metadata")
+					return {
+						status: "oauth_required",
+						tools: [],
+						detail: "This server requires OAuth.",
+					};
+				if (!step) {
+					const why = discoveryError as Error;
+					return {
+						status: "offline",
+						tools: [],
+						detail: clean(why.message),
+					};
+				}
+				return {
+					status: "needs_key",
+					tools: [],
+					detail: "This server requires a personal key.",
+				};
+			}
+		}
+		const outbound = [...causes(error)].find(
+			(e): e is McpOutboundError => e instanceof McpOutboundError,
+		);
+		const detail = outbound
+			? `${outbound.reason}: ${outbound.message}`
+			: error instanceof Error
+				? error.message
+				: String(error);
+		return { status: "offline", tools: [], detail: clean(detail) };
+	} finally {
+		await connection?.close().catch(() => {});
+	}
 }
 
 /**

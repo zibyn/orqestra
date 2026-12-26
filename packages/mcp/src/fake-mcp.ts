@@ -51,10 +51,16 @@ const anything = {
 export function fakeMcpServer({
 	era = "dual",
 	tools = [],
+	pages,
+	repeatCursor = false,
 	tasks: withTasks = era !== "legacy",
 }: {
 	era?: McpEra;
 	tools?: FakeTool[];
+	/** `tools/list` answers these pages, with `page-1`, `page-2`, … as cursors; overrides `tools`. */
+	pages?: FakeTool[][];
+	/** Every `tools/list` answer repeats the same cursor, so a client must refuse the listing instead of looping. */
+	repeatCursor?: boolean;
 	/** Whether a 2026-07-28 server offers the Tasks extension. */
 	tasks?: boolean;
 } = {}) {
@@ -109,9 +115,33 @@ export function fakeMcpServer({
 				},
 			},
 		);
-		server.setRequestHandler("tools/list", () => ({
-			tools: tools.map(({ call: _, ...t }) => t),
-		}));
+		const strip = (list: FakeTool[]) => list.map(({ call: _, ...t }) => t);
+		server.setRequestHandler("tools/list", (request) => {
+			const list = pages ?? [tools];
+			const cursor = (request as { params?: { cursor?: string } }).params
+				?.cursor;
+			if (repeatCursor) {
+				const index = cursor === "loop-1" ? Math.min(1, list.length - 1) : 0;
+				return {
+					tools: strip(list[index] ?? []),
+					nextCursor: "loop-1",
+				};
+			}
+			if (pages) {
+				let index = 0;
+				if (cursor !== undefined) {
+					const match = /^page-(\d+)$/.exec(cursor);
+					index = match ? Number(match[1]) : -1;
+				}
+				if (index < 0 || index >= list.length)
+					throw new ProtocolError(-32602, `Unknown cursor: ${cursor}`);
+				return {
+					tools: strip(list[index] ?? []),
+					...(index + 1 < list.length && { nextCursor: `page-${index + 1}` }),
+				};
+			}
+			return { tools: strip(list[0] ?? []) };
+		});
 		server.setRequestHandler("tools/call", async (request, ctx) => {
 			const tool = tools.find((t) => t.name === request.params.name);
 			if (!tool) throw new ProtocolError(-32602, "Unknown tool");
@@ -158,6 +188,8 @@ export function fakeMcpServer({
 		supported: undefined as string[] | undefined,
 		/** How long each request takes to be answered. */
 		delayMs: 0,
+		/** When set, requests must carry `Authorization: Bearer <token>`. */
+		token: undefined as string | undefined,
 	};
 	const fetch = async (input: string | URL, init?: RequestInit) => {
 		const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -177,6 +209,12 @@ export function fakeMcpServer({
 		init?.signal?.throwIfAborted();
 		if (state.down)
 			throw new TypeError("fetch failed", { cause: new Error("ECONNREFUSED") });
+		if (
+			state.token &&
+			new Headers(init?.headers).get("authorization") !==
+				`Bearer ${state.token}`
+		)
+			return new Response(null, { status: 401 });
 		if (state.status) return new Response("nope", { status: state.status });
 		if (state.supported)
 			return Response.json({

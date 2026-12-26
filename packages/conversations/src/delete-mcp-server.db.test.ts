@@ -176,6 +176,45 @@ describe.skipIf(!url)("Deleting an MCP Server (Postgres)", () => {
 		expect(await db.select().from(schema.providerRateLimit)).toEqual([]);
 	});
 
+	it("leaves a personal MCP Server untouched when deletion names its id", async () => {
+		await db.insert(schema.mcpServer).values({
+			id: "pm-personal",
+			ownerId: "u-a",
+			name: "Mine",
+			url: "https://mcp.example.com/mcp",
+			headers: [],
+			enabled: true,
+		});
+		await config.agents.save({
+			id: "general",
+			create: false,
+			definition: {
+				...general,
+				toolPolicy: {
+					builtin: [],
+					mcp: ["pm-personal"],
+					skills: [],
+					personal: false,
+				},
+			},
+		});
+		await conversations.deleteMcpServer("pm-personal");
+		const rows = await db
+			.select({
+				id: schema.mcpServer.id,
+				ownerId: schema.mcpServer.ownerId,
+			})
+			.from(schema.mcpServer);
+		expect(rows).toEqual([{ id: "pm-personal", ownerId: "u-a" }]);
+		const agentRows = await db
+			.select({ definition: schema.agent.definition })
+			.from(schema.agent);
+		expect(
+			(agentRows[0].definition as { toolPolicy: { mcp: string[] } }).toolPolicy
+				.mcp,
+		).toEqual(["pm-personal"]);
+	});
+
 	it("cancels its Background Calls first, while it can still be asked, then deletes it, then forgets it", async () => {
 		await config.mcpServers.save(mcp("docs"));
 		const [conv] = await db

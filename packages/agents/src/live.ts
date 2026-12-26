@@ -98,6 +98,7 @@ export function createAgents(
 				db
 					.select({ id: mcpServer.id, name: mcpServer.name })
 					.from(mcpServer)
+					.where(isNull(mcpServer.ownerId))
 					.orderBy(mcpServer.createdAt),
 				db
 					.select({ id: skill.id, name: skill.name, enabled: skill.enabled })
@@ -245,7 +246,7 @@ export function createAgents(
 							eq(mcpConnection.userId, userId),
 						),
 					)
-					.where(eq(mcpServer.auth, "oauth"))
+					.where(and(eq(mcpServer.auth, "oauth"), isNull(mcpServer.ownerId)))
 					.orderBy(mcpServer.createdAt),
 				current(),
 			]);

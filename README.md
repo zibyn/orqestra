@@ -159,6 +159,19 @@ Admin 在 `/console/providers` 里从目录（pi 内置的 Provider 列表）选
 
 Agent 可以调用 Search（搜索网页）和 Scrape（读取一个网页，返回 Markdown）两个 Tool，由外部的 Search Provider（Tavily、Firecrawl、DeepSeek）提供。Admin 在 `/console/search` 添加 Search Provider 并填写 API Key（与 Provider 一样加密保存、只写不读）和 `baseUrl`（默认填好官方地址；自部署的 Firecrawl 或经过反向代理时改成自己的地址），再分别为 Search 和 Scrape 选一个。没有可用 Search Provider 的 Tool 不可用，Agent 照常运行但不带它。
 
+### 个人 MCP Server 与出站策略
+
+普通用户在「我的工具」可以添加自己的远程 MCP Server（仅 HTTPS、个人密钥或后续的 OAuth），服务端生成不可变 ID，密钥加密保存、只写不回显；个人记录不进入平台目录、全局快照、Admin 接口或其他用户。探测只调用 `tools/list`（分页取全，重复游标、页数/操作数/结果体积超限或超时都按离线处理，不会把残缺列表当成全部），并限制每人的探测频率与并发数。
+
+所有个人服务的请求都经过受控出站传输，部署时无需额外环境变量，但网络需满足：
+
+- 只连接公网单播地址：拒绝回环、私网（RFC 1918）、CGNAT、链路本地与元数据地址（如 `169.254.169.254`）、IPv6 ULA/链路本地/组播、IPv4 映射到内网的地址，以及 `localhost`、`.internal` 等保留名。
+- 每次请求都重新解析 DNS，并固定到已校验的地址建立 TLS 连接（同时检查实际连接的远端地址）；DNS 应答中只要含非公网地址就拒绝整次请求。
+- 重定向逐跳重新校验 HTTPS 与公网地址；携带凭据的请求拒绝跨来源重定向，绝不把密钥转发到其他来源。
+- 响应体有大小上限（默认 2 MiB），探测整体超时 15 秒、最多 20 页/200 个操作/512 KiB 目录。
+
+如果部署在会拦截 DNS 或强制经由 HTTP 代理的网络上，受控传输不会使用系统代理，需为 api/worker 放通到目标服务的直接 HTTPS 出站，或由部署方另行提供等价的外出网关。更换 `ORQESTRA_ENCRYPTION_KEY` 后已保存的个人密钥无法解密，需要用户重新填写。
+
 ### 配置 Sandbox Provider（orrery）
 
 Skill 的脚本和 Agent 的工作都在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行；每个 Workspace 有一个持久的 Sandbox 供其 Issue 的 Run 共享，个人 Conversation 与 Integration Session 各有自己的 Sandbox。Admin 在 `/console/sandbox` 填写 orrery 的 API 地址（不带 `/api/v1`）、API Token（加密保存、只写不读）、Template（可选，留空用 orrery 默认的 Platform Template）、Script Template（可选），以及每个 Sandbox 的 CPU 和内存（默认 2 CPU、2 GiB）。最多配置一个；没有配置时所有 Skill 都不可用。保存时会用该 Token 请求一次 orrery 的 `GET /api/v1/users/me`，失败时显示原因（无法连接、Token 无效等），配置照常保存。所有 User 的 Sandbox 都在这个 Token 所属的 orrery User 下运行。

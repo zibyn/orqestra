@@ -1,0 +1,837 @@
+import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { createConversations } from "@orqestra/conversations";
+import { db } from "@orqestra/db";
+import { memoryStore } from "@orqestra/db/store";
+import { fakeAuthorizationServer, fakeMcpServer } from "@orqestra/mcp/testing";
+import { sql } from "drizzle-orm";
+import { createApp, type User } from "./app.ts";
+import { createCapabilities } from "./capabilities.ts";
+
+const config = createCapabilities(db, memoryStore().store);
+const url = process.env.TEST_DATABASE_URL;
+
+const users: Record<string, User> = {
+	a: { id: "u-a", name: "Ada", admin: false },
+	b: { id: "u-b", name: "Bob", admin: false },
+	admin: { id: "u-admin", name: "Root", admin: true },
+	limit: { id: "u-limit", name: "Lee", admin: false },
+};
+
+type Fake = ReturnType<typeof fakeMcpServer>;
+const docsTool = {
+	name: "search_docs",
+	description: "Search the docs",
+	inputSchema: { type: "object" as const },
+};
+let fake = fakeMcpServer({ tools: [docsTool] });
+let extraFakes: Record<string, Fake> = {};
+let customFetch:
+	| ((input: string | URL, init?: RequestInit) => Promise<Response>)
+	| undefined;
+
+const lookup = async () => [{ address: "93.184.216.34", family: 4 as const }];
+
+const dispatch = (input: string | URL, init?: RequestInit) => {
+	if (customFetch) return customFetch(input, init);
+	const host = new URL(input).hostname;
+	const target = extraFakes[host] ?? fake;
+	return target.fetch(input, init);
+};
+
+const app = (
+	user: User | null,
+	options: {
+		lookup?: typeof lookup;
+		personalMcpLimits?: { maxProbesPerMinute?: number; maxConcurrent?: number };
+	} = {},
+) =>
+	createApp({
+		config,
+		session: async () => ({ user, cookies: [] }),
+		auth: () => new Response(null, { status: 404 }),
+		conversations: createConversations({
+			store: memoryStore().store,
+			capabilities: config,
+			fetch: dispatch,
+		}),
+		fetch: dispatch,
+		lookup: options.lookup ?? lookup,
+		personalMcpLimits: options.personalMcpLimits,
+	});
+
+const call = async (
+	who: keyof typeof users | null,
+	method: string,
+	path: string,
+	body?: unknown,
+	options: Parameters<typeof app>[1] = {},
+) => {
+	const response = await app(who ? users[who] : null, options).handle(
+		new Request(`http://localhost/api${path}`, {
+			method,
+			headers: body === undefined ? {} : { "content-type": "application/json" },
+			body: body === undefined ? undefined : JSON.stringify(body),
+		}),
+	);
+	const text = await response.text();
+	return {
+		status: response.status,
+		text,
+		body: text ? JSON.parse(text) : undefined,
+	};
+};
+
+describe.skipIf(!url)("personal MCP Servers through the api", () => {
+	const reset = async () => {
+		await db.execute(
+			sql`truncate mcp_server, mcp_connection, mcp_pending_authorization, mcp_registered_client, provider_rate_limit, agent cascade`,
+		);
+		await config.agents.save({
+			id: "general",
+			create: true,
+			definition: {
+				name: "General",
+				description: "d",
+				instructions: "",
+				toolPolicy: {
+					builtin: "all",
+					mcp: "all",
+					skills: [],
+					personal: false,
+				},
+				default: true,
+			},
+		});
+		extraFakes = {};
+		customFetch = undefined;
+		fake = fakeMcpServer({ tools: [docsTool] });
+	};
+	beforeEach(reset);
+	afterAll(async () => {
+		await reset();
+		await config.close();
+	});
+
+	const add = async (
+		who: "a" | "b" | "admin" | "limit",
+		body: Record<string, unknown>,
+		options?: Parameters<typeof call>[4],
+	) => call(who, "POST", "/personal-mcp-servers", body, options);
+
+	it("allows only the owning User to discover a personal MCP Server", async () => {
+		const key = "secret-of-ada";
+		const created = await call("a", "POST", "/personal-mcp-servers", {
+			name: "Docs",
+			url: "https://mcp.example.com/mcp",
+			key,
+		});
+		expect(created.status).toBe(200);
+		expect(created.body.errors).toEqual({});
+		const server = created.body.server;
+		expect(server.name).toBe("Docs");
+		expect(server.url).toBe("https://mcp.example.com/mcp");
+		expect(server.enabled).toBe(true);
+		expect(server.hasKey).toBe(true);
+		expect(server.status).toBe("connected");
+		expect(server.tools.map((t: { name: string }) => t.name)).toEqual([
+			"search_docs",
+		]);
+		expect(server.checkedAt).toBeTruthy();
+		expect(typeof server.id).toBe("string");
+		expect(created.text).not.toContain(key);
+		expect(fake.requests.length).toBeGreaterThan(0);
+		for (const request of fake.requests) {
+			expect(request.headers.get("authorization")).toBe(`Bearer ${key}`);
+			expect(request.method).not.toBe("tools/call");
+		}
+
+		const listQuery = async (who: "a" | "b" | "admin") =>
+			(await call(who, "GET", "/personal-mcp-servers")).body;
+		const listed = await listQuery("a");
+		expect(listed).toHaveLength(1);
+		expect(listed[0]).toMatchObject({
+			id: server.id,
+			name: "Docs",
+			hasKey: true,
+			status: "connected",
+		});
+		expect(JSON.stringify(listed)).not.toContain(key);
+		expect(await listQuery("b")).toEqual([]);
+		expect(await listQuery("admin")).toEqual([]);
+
+		const before = fake.requests.length;
+		expect(
+			(
+				await call("b", "PUT", `/personal-mcp-servers/${server.id}`, {
+					name: "Stolen",
+				})
+			).status,
+		).toBe(404);
+		expect(
+			(await call("b", "POST", `/personal-mcp-servers/${server.id}/check`))
+				.status,
+		).toBe(404);
+		expect(
+			(
+				await call("b", "PUT", `/personal-mcp-servers/${server.id}/enabled`, {
+					enabled: false,
+				})
+			).status,
+		).toBe(404);
+		expect(
+			(await call("b", "DELETE", `/personal-mcp-servers/${server.id}`)).status,
+		).toBe(404);
+		expect(fake.requests.length).toBe(before);
+
+		// the platform catalog, admin list, connection list, snapshot and admin routes never see it
+		expect((await call("admin", "GET", "/mcp-servers")).body).toEqual([]);
+		expect(
+			(await call("admin", "DELETE", `/mcp-servers/${server.id}`)).status,
+		).toBe(404);
+		expect((await call("a", "GET", "/connections")).body).toEqual([]);
+		expect(
+			(await call("a", "GET", "/personal-mcp-servers/platform")).body,
+		).toEqual([]);
+		const snapshot = await config.current();
+		expect(snapshot.mcpServers).toEqual({});
+		expect(snapshot.allMcpServers).toEqual({});
+		expect(JSON.stringify(snapshot)).not.toContain(key);
+		expect((await config.agents.list()).mcpServers).toEqual([]);
+		expect(await listQuery("a")).toHaveLength(1);
+	});
+
+	it("lists every page of a personal MCP Server and refuses a repeated cursor instead of a partial list", async () => {
+		const pages = [
+			[{ name: "first", inputSchema: { type: "object" as const } }],
+			[{ name: "second", inputSchema: { type: "object" as const } }],
+			[{ name: "third", inputSchema: { type: "object" as const } }],
+		];
+		fake = fakeMcpServer({ pages });
+		const created = await add("a", {
+			name: "Paged",
+			url: "https://mcp.example.com/mcp",
+			key: "k",
+		});
+		expect(created.status).toBe(200);
+		expect(created.body.server.status).toBe("connected");
+		expect(
+			created.body.server.tools.map((t: { name: string }) => t.name),
+		).toEqual(["first", "second", "third"]);
+		const pageCursors = fake.requests
+			.filter((r) => r.method === "tools/list")
+			.map((r) => r.params?.cursor);
+		expect(pageCursors).toEqual([undefined, "page-1", "page-2"]);
+
+		// a server that keeps repeating a cursor never looks like a complete listing
+		fake = fakeMcpServer({ repeatCursor: true, tools: [docsTool] });
+		const repeated = await add("a", {
+			name: "Looping",
+			url: "https://mcp.example.com/mcp",
+		});
+		expect(repeated.status).toBe(200);
+		expect(repeated.body.server.status).toBe("offline");
+		expect(repeated.body.server.tools).toEqual([]);
+		const listCalls = fake.requests.filter((r) => r.method === "tools/list");
+		expect(listCalls.length).toBeLessThan(4);
+	});
+
+	it("shows a connected server with zero Tools separately from an offline one", async () => {
+		fake = fakeMcpServer({ tools: [] });
+		const empty = await add("a", {
+			name: "Empty",
+			url: "https://mcp.example.com/mcp",
+		});
+		expect(empty.status).toBe(200);
+		expect(empty.body.server).toMatchObject({
+			status: "connected",
+			tools: [],
+		});
+		expect(empty.body.server.checkedAt).toBeTruthy();
+
+		fake = fakeMcpServer({ tools: [docsTool] });
+		fake.down = true;
+		const offline = await add("a", {
+			name: "Down",
+			url: "https://mcp.example.com/mcp",
+			key: "secret",
+		});
+		expect(offline.status).toBe(200);
+		expect(offline.body.server).toMatchObject({
+			status: "offline",
+			tools: [],
+		});
+		expect(offline.body.server.checkedAt).toBeTruthy();
+		expect(offline.text).not.toContain("secret");
+	});
+
+	it("detects a server that needs OAuth or a personal key before saving", async () => {
+		const as = fakeAuthorizationServer({
+			resource: "https://mcp.example.com/mcp",
+		});
+		customFetch = (input, init) => as.fetch(input, init);
+		const oauth = await add("a", {
+			name: "OAuth",
+			url: "https://mcp.example.com/mcp",
+		});
+		expect(oauth.status).toBe(200);
+		expect(oauth.body.server).toMatchObject({
+			status: "oauth_required",
+			tools: [],
+		});
+
+		customFetch = undefined;
+		fake = fakeMcpServer({ tools: [docsTool] });
+		fake.token = "right-key";
+		const checked = await call("a", "POST", "/personal-mcp-servers/check", {
+			url: "https://mcp.example.com/mcp",
+		});
+		expect(checked.status).toBe(200);
+		expect(checked.body).toMatchObject({ status: "needs_key", tools: [] });
+		// checking saves nothing: only the OAuth server created above is listed
+		expect(
+			(await call("a", "GET", "/personal-mcp-servers")).body,
+		).toMatchObject([{ name: "OAuth" }]);
+
+		const before = fake.requests.length;
+		const missing = await add("a", {
+			name: "Keyed",
+			url: "https://mcp.example.com/mcp",
+		});
+		expect(missing.status).toBe(200);
+		expect(missing.body.server.status).toBe("needs_key");
+		expect(missing.body.server.hasKey).toBe(false);
+
+		const wrongKey = "wrong-secret";
+		const wrong = await add("a", {
+			name: "Wrong",
+			url: "https://mcp.example.com/mcp",
+			key: wrongKey,
+		});
+		expect(wrong.status).toBe(200);
+		expect(wrong.body.server.status).toBe("auth_failed");
+		expect(wrong.body.server.hasKey).toBe(true);
+		expect(wrong.text).not.toContain(wrongKey);
+		expect(wrong.text).not.toContain("right-key");
+
+		const good = await add("a", {
+			name: "Good",
+			url: "https://mcp.example.com/mcp",
+			key: "right-key",
+		});
+		expect(good.status).toBe(200);
+		expect(good.body.server.status).toBe("connected");
+		expect(good.body.server.tools.map((t: { name: string }) => t.name)).toEqual(
+			["search_docs"],
+		);
+		expect(fake.requests.length).toBeGreaterThan(before);
+		expect(JSON.stringify(good.body)).not.toContain("right-key");
+
+		const rechecked = await call(
+			"a",
+			"POST",
+			`/personal-mcp-servers/${good.body.server.id}/check`,
+		);
+		expect(rechecked.status).toBe(200);
+		expect(rechecked.body.server.status).toBe("connected");
+	});
+
+	it("keeps an offline server saved and checks it again once it is back", async () => {
+		fake = fakeMcpServer({ tools: [docsTool] });
+		fake.token = "key-a";
+		fake.down = true;
+		const created = await add("a", {
+			name: "Docs",
+			url: "https://mcp.example.com/mcp",
+			key: "key-a",
+		});
+		expect(created.status).toBe(200);
+		expect(created.body.server).toMatchObject({
+			status: "offline",
+			tools: [],
+			hasKey: true,
+		});
+		expect(created.body.server.checkedAt).toBeTruthy();
+
+		fake.down = false;
+		const rechecked = await call(
+			"a",
+			"POST",
+			`/personal-mcp-servers/${created.body.server.id}/check`,
+		);
+		expect(rechecked.status).toBe(200);
+		expect(rechecked.body.server).toMatchObject({
+			status: "connected",
+			hasKey: true,
+		});
+		expect(
+			rechecked.body.server.tools.map((t: { name: string }) => t.name),
+		).toEqual(["search_docs"]);
+		expect(rechecked.text).not.toContain("key-a");
+	});
+
+	it("never carries an old key to a new address and replaces a key only for its own address", async () => {
+		const one = fakeMcpServer({ tools: [docsTool] });
+		one.token = "key-one";
+		const two = fakeMcpServer({ tools: [docsTool] });
+		two.token = "key-two";
+		extraFakes = { "one.example.com": one, "two.example.com": two };
+
+		const created = await add("a", {
+			name: "Docs",
+			url: "https://one.example.com/mcp",
+			key: "key-one",
+		});
+		expect(created.status).toBe(200);
+		expect(created.body.server.status).toBe("connected");
+		const id = created.body.server.id;
+		const oneBefore = one.requests.length;
+		// an old Connection (an OAuth authorization) exists for this server
+		await db.execute(
+			sql`insert into mcp_connection (user_id, mcp_server_id, tokens, issuer, connected_at) values ('u-a', ${id}, 'sealed', 'https://as.example.com', now())`,
+		);
+
+		// moving the address drops the old key and probes without it
+		const moved = await call("a", "PUT", `/personal-mcp-servers/${id}`, {
+			url: "https://two.example.com/mcp",
+		});
+		expect(moved.status).toBe(200);
+		expect(moved.body.server).toMatchObject({
+			status: "needs_key",
+			url: "https://two.example.com/mcp",
+			hasKey: false,
+		});
+		expect(one.requests.length).toBe(oneBefore);
+		expect(two.requests.length).toBeGreaterThan(0);
+		for (const request of two.requests) {
+			expect(request.headers.get("authorization")).toBeNull();
+		}
+		expect(JSON.stringify(moved.body)).not.toContain("key-one");
+		const connections = await db.execute(
+			sql`select 1 from mcp_connection where mcp_server_id = ${id}`,
+		);
+		expect(connections.rows).toEqual([]);
+
+		// a new key for the same address is sent, and replaces the old one
+		const keyed = await call("a", "PUT", `/personal-mcp-servers/${id}`, {
+			key: "key-two",
+		});
+		expect(keyed.status).toBe(200);
+		expect(keyed.body.server).toMatchObject({
+			status: "connected",
+			hasKey: true,
+		});
+		expect(keyed.text).not.toContain("key-two");
+		const twoAfterKey = two.requests.slice(
+			two.requests.findIndex(
+				(r) => r.headers.get("authorization") === "Bearer key-two",
+			),
+		);
+		expect(twoAfterKey.length).toBeGreaterThan(0);
+		for (const request of twoAfterKey)
+			expect(request.headers.get("authorization")).toBe("Bearer key-two");
+	});
+
+	it("stops probing a disabled server immediately and clears old discovery on an edit", async () => {
+		fake = fakeMcpServer({ tools: [docsTool] });
+		fake.token = "key-a";
+		const created = await add("a", {
+			name: "Docs",
+			url: "https://mcp.example.com/mcp",
+			key: "key-a",
+		});
+		const id = created.body.server.id;
+		expect(created.body.server.status).toBe("connected");
+
+		const disabled = await call(
+			"a",
+			"PUT",
+			`/personal-mcp-servers/${id}/enabled`,
+			{ enabled: false },
+		);
+		expect(disabled.status).toBe(200);
+		const before = fake.requests.length;
+		const checked = await call(
+			"a",
+			"POST",
+			`/personal-mcp-servers/${id}/check`,
+		);
+		expect(checked.status).toBe(409);
+		expect(fake.requests.length).toBe(before);
+
+		// editing the address while disabled still clears old auth and probes nothing
+		const edited = await call("a", "PUT", `/personal-mcp-servers/${id}`, {
+			url: "https://other.example.com/mcp",
+		});
+		expect(edited.status).toBe(200);
+		expect(edited.body.server).toMatchObject({
+			enabled: false,
+			status: "unchecked",
+			hasKey: false,
+			tools: [],
+			checkedAt: null,
+		});
+		expect(fake.requests.length).toBe(before);
+
+		const deleted = await call("a", "DELETE", `/personal-mcp-servers/${id}`);
+		expect(deleted.status).toBe(200);
+		expect((await call("a", "GET", "/personal-mcp-servers")).body).toEqual([]);
+		// deleting an already deleted one is not found
+		expect(
+			(await call("a", "DELETE", `/personal-mcp-servers/${id}`)).status,
+		).toBe(404);
+	});
+
+	it("rejects non-HTTPS and non-public targets before making any request", async () => {
+		const invalid = [
+			"http://mcp.example.com/mcp",
+			"https://user:pass@mcp.example.com/mcp",
+			"not a url",
+		];
+		const forbidden = [
+			"https://127.0.0.1/mcp",
+			"https://[::1]/mcp",
+			"https://169.254.169.254/latest/meta-data",
+			"https://10.0.0.1/mcp",
+			"https://172.16.0.1/mcp",
+			"https://192.168.1.1/mcp",
+			"https://[fe80::1]/mcp",
+			"https://[fc00::1]/mcp",
+			"https://localhost/mcp",
+		];
+		for (const url of invalid) {
+			const result = await add("a", { name: "Bad", url });
+			expect(result.status).toBe(422);
+			expect(result.body.errors.url.code).toBe("url_invalid");
+		}
+		for (const url of forbidden) {
+			const result = await add("a", { name: "Bad", url, key: "secret" });
+			expect(result.status).toBe(422);
+			expect(result.body.errors.url.code).toBe("url_forbidden");
+			expect(result.text).not.toContain("secret");
+		}
+		// a hostname that resolves to a private address is refused too, without reaching it
+		const privateLookup = async () => [
+			{ address: "10.0.0.7", family: 4 as const },
+		];
+		const resolved = await add(
+			"a",
+			{ name: "Private", url: "https://internal.example.com/mcp" },
+			{ lookup: privateLookup },
+		);
+		expect(resolved.status).toBe(422);
+		expect(resolved.body.errors.url.code).toBe("url_forbidden");
+		expect(fake.requests).toEqual([]);
+		expect((await call("a", "GET", "/personal-mcp-servers")).body).toEqual([]);
+	});
+
+	it("enforces the outbound policy again when a host's DNS answer changes", async () => {
+		let address = "93.184.216.34";
+		const changingLookup = async () => [{ address, family: 4 as const }];
+		const created = await add(
+			"a",
+			{
+				name: "Docs",
+				url: "https://mcp.example.com/mcp",
+				key: "secret",
+			},
+			{ lookup: changingLookup },
+		);
+		expect(created.status).toBe(200);
+		expect(created.body.server.status).toBe("connected");
+		address = "10.0.0.7";
+		const before = fake.requests.length;
+		const rechecked = await call(
+			"a",
+			"POST",
+			`/personal-mcp-servers/${created.body.server.id}/check`,
+			undefined,
+			{ lookup: changingLookup },
+		);
+		expect(rechecked.status).toBe(200);
+		expect(rechecked.body.server).toMatchObject({
+			status: "offline",
+			tools: [],
+		});
+		expect(rechecked.body.server.detail).toContain("url_forbidden");
+		expect(fake.requests.length).toBe(before);
+		expect(rechecked.text).not.toContain("secret");
+	});
+
+	it("refuses to forward a key across origins on a redirect", async () => {
+		const requested: string[] = [];
+		customFetch = async (input, init) => {
+			requested.push(String(input));
+			const url = new URL(String(input));
+			if (url.hostname === "mcp.example.com")
+				return new Response(null, {
+					status: 302,
+					headers: { location: "https://other.example.com/mcp" },
+				});
+			return fake.fetch(input, init);
+		};
+		const key = "secret-redirect";
+		const created = await add("a", {
+			name: "Redirects",
+			url: "https://mcp.example.com/mcp",
+			key,
+		});
+		expect(created.status).toBe(200);
+		expect(created.body.server).toMatchObject({ status: "offline" });
+		expect(created.text).not.toContain(key);
+		expect(requested.some((u) => u.includes("other.example.com"))).toBe(false);
+		expect(requested.some((u) => u.includes("127.0.0.1"))).toBe(false);
+
+		// a redirect to a private address is blocked before the second hop
+		requested.length = 0;
+		customFetch = async (input) => {
+			requested.push(String(input));
+			return new Response(null, {
+				status: 302,
+				headers: { location: "https://127.0.0.1/mcp" },
+			});
+		};
+		const privateRedirect = await add("a", {
+			name: "Private redirect",
+			url: "https://mcp.example.com/mcp",
+			key,
+		});
+		expect(privateRedirect.status).toBe(200);
+		expect(privateRedirect.body.server.status).toBe("offline");
+		expect(privateRedirect.body.server.detail).toContain("redirect_blocked");
+		expect(requested.filter((u) => u.includes("127.0.0.1"))).toEqual([]);
+		expect(privateRedirect.text).not.toContain(key);
+	});
+
+	it("never logs or echoes a personal key", async () => {
+		const spyLog = spyOn(console, "log").mockImplementation(() => {});
+		const spyError = spyOn(console, "error").mockImplementation(() => {});
+		const spyWarn = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const key = "super-secret-log-check";
+			fake.token = "a-different-key";
+			const failed = await add("a", {
+				name: "Wrong",
+				url: "https://mcp.example.com/mcp",
+				key,
+			});
+			expect(failed.body.server.status).toBe("auth_failed");
+			const offline = await add(
+				"a",
+				{
+					name: "Offline",
+					url: "https://down.example.com/mcp",
+					key,
+				},
+				{
+					lookup: async () => [{ address: "10.0.0.1", family: 4 as const }],
+				},
+			);
+			expect(offline.body.errors.url.code).toBe("url_forbidden");
+			const all = [
+				failed.text,
+				offline.text,
+				JSON.stringify(spyLog.mock.calls),
+				JSON.stringify(spyError.mock.calls),
+				JSON.stringify(spyWarn.mock.calls),
+			].join("\n");
+			expect(all).not.toContain(key);
+			const rows = await db.execute(sql`select credential from mcp_server`);
+			expect(JSON.stringify(rows)).not.toContain(key);
+		} finally {
+			spyLog.mockRestore();
+			spyError.mockRestore();
+			spyWarn.mockRestore();
+		}
+	});
+
+	it("limits how often one User may probe", async () => {
+		const options = { personalMcpLimits: { maxProbesPerMinute: 2 } };
+		fake.token = "key";
+		const first = await add(
+			"limit",
+			{ name: "One", url: "https://mcp.example.com/mcp", key: "key" },
+			options,
+		);
+		expect(first.status).toBe(200);
+		const id = first.body.server.id;
+		const second = await call(
+			"limit",
+			"POST",
+			`/personal-mcp-servers/${id}/check`,
+			undefined,
+			options,
+		);
+		expect(second.status).toBe(200);
+		const before = fake.requests.length;
+		const third = await call(
+			"limit",
+			"POST",
+			`/personal-mcp-servers/${id}/check`,
+			undefined,
+			options,
+		);
+		expect(third.status).toBe(429);
+		expect(third.body.errors.server.code).toBe("rate_limited");
+		expect(fake.requests.length).toBe(before);
+	});
+
+	it("keeps two Users' same-named servers apart and blocks Admin writes to personal records", async () => {
+		fake.token = "shared-token";
+		const first = await add("a", {
+			name: "Docs",
+			url: "https://mcp.example.com/mcp",
+			key: "shared-token",
+		});
+		const second = await add("b", {
+			name: "Docs",
+			url: "https://mcp.example.com/mcp",
+			key: "shared-token",
+		});
+		expect(first.status).toBe(200);
+		expect(second.status).toBe(200);
+		const aId = first.body.server.id;
+		const bId = second.body.server.id;
+		expect(aId).not.toBe(bId);
+		expect(
+			(await call("a", "GET", "/personal-mcp-servers")).body,
+		).toMatchObject([{ id: aId, name: "Docs" }]);
+		expect(
+			(await call("b", "GET", "/personal-mcp-servers")).body,
+		).toMatchObject([{ id: bId, name: "Docs" }]);
+
+		const renamed = await call("a", "PUT", `/personal-mcp-servers/${aId}`, {
+			name: "Ada's Docs",
+		});
+		expect(renamed.status).toBe(200);
+		expect(renamed.body.server.name).toBe("Ada's Docs");
+		expect((await call("b", "GET", "/personal-mcp-servers")).body[0].name).toBe(
+			"Docs",
+		);
+		// the id is server-assigned and immutable, even if a body names another one
+		const overwritten = await call("a", "PUT", `/personal-mcp-servers/${aId}`, {
+			id: bId,
+			name: "Renamed",
+		});
+		expect(overwritten.status).toBe(200);
+		expect(overwritten.body.server.id).toBe(aId);
+		expect((await call("b", "GET", "/personal-mcp-servers")).body[0].name).toBe(
+			"Docs",
+		);
+
+		// an Admin cannot create over, edit or disable a personal record
+		const taken = await call("admin", "POST", "/mcp-servers", {
+			id: aId,
+			create: true,
+			name: "Taken",
+			url: "https://mcp.example.com/mcp",
+			enabled: true,
+			headers: [],
+		});
+		expect(taken.status).toBe(422);
+		expect(taken.body.errors.id.code).toBe("id_taken");
+		const adminEdit = await call("admin", "PUT", "/mcp-servers/enabled", {
+			id: aId,
+			enabled: false,
+		});
+		expect(adminEdit.status).toBe(404);
+		const adminDelete = await call("admin", "DELETE", `/mcp-servers/${aId}`);
+		expect(adminDelete.status).toBe(404);
+		expect(
+			(await call("a", "GET", "/personal-mcp-servers")).body,
+		).toMatchObject([{ id: aId, name: "Renamed", enabled: true }]);
+	});
+
+	it("ignores prohibited platform fields on a personal record", async () => {
+		const created = await add("a", {
+			id: "docs",
+			name: "Docs",
+			url: "https://mcp.example.com/mcp",
+			key: "secret",
+			headers: [{ name: "Authorization", value: "Bearer bad" }],
+			git: { host: "github.com", username: "x", tokenEnv: "GH_TOKEN" },
+			oauthClientId: "client",
+			oauthClientSecret: "client-secret",
+			integrationKind: "github",
+			tokenHeader: "X-Token",
+			authorization: {
+				issuer: "https://as.example.com",
+				authorizationEndpoint: "https://as.example.com/authorize",
+				tokenEndpoint: "https://as.example.com/token",
+				scope: "x",
+			},
+		});
+		expect(created.status).toBe(200);
+		const id = created.body.server.id;
+		expect(id).not.toBe("docs");
+		const [row] = (
+			await db.execute(
+				sql`select id, owner_id, headers, git_host, git_username, token_env, oauth_client_id, oauth_client_secret, integration_kind, token_header, "authorization" as authorization, credential from mcp_server where id = ${id}`,
+			)
+		).rows as Record<string, unknown>[];
+		expect(row.owner_id).toBe("u-a");
+		expect(row.headers).toEqual([]);
+		expect(row.git_host).toBeNull();
+		expect(row.git_username).toBeNull();
+		expect(row.token_env).toBeNull();
+		expect(row.oauth_client_id).toBeNull();
+		expect(row.oauth_client_secret).toBeNull();
+		expect(row.integration_kind).toBeNull();
+		expect(row.token_header).toBeNull();
+		expect(row.authorization).toBeNull();
+		expect(row.credential).toBeTruthy();
+		expect(String(row.credential)).not.toContain("secret");
+		// only the fixed personal key reached the server, never the supplied header
+		for (const request of fake.requests)
+			expect(request.headers.get("authorization")).toBe("Bearer secret");
+	});
+
+	it("keeps personal servers out of the platform directory while listing platform ones", async () => {
+		fake.token = "platform-key";
+		const platform = await call("admin", "POST", "/mcp-servers", {
+			id: "platform-docs",
+			create: true,
+			name: "Platform Docs",
+			url: "https://mcp.example.com/mcp",
+			enabled: true,
+			headers: [{ name: "Authorization", value: "Bearer platform-key" }],
+		});
+		expect(platform.status).toBe(200);
+		const personal = await add("a", {
+			name: "Mine",
+			url: "https://mcp.example.com/mcp",
+			key: "platform-key",
+		});
+		expect(personal.status).toBe(200);
+		const platformDirectory = await call(
+			"a",
+			"GET",
+			"/personal-mcp-servers/platform",
+		);
+		expect(platformDirectory.body.map((s: { id: string }) => s.id)).toEqual([
+			"platform-docs",
+		]);
+		const adminList = await call("admin", "GET", "/mcp-servers");
+		expect(adminList.body.map((s: { id: string }) => s.id)).toEqual([
+			"platform-docs",
+		]);
+		const snapshot = await config.current();
+		expect(Object.keys(snapshot.mcpServers)).toEqual(["platform-docs"]);
+		expect(Object.keys(snapshot.allMcpServers)).toEqual(["platform-docs"]);
+		// an Admin editing that exact id as a personal record's body still cannot reach the personal one
+		const editPersonal = await call("admin", "POST", "/mcp-servers", {
+			id: personal.body.server.id,
+			create: false,
+			name: "Hijacked",
+			url: "https://mcp.example.com/mcp",
+			enabled: false,
+			headers: [],
+		});
+		expect(editPersonal.status).toBe(422);
+		expect(editPersonal.body.errors.id.code).toBe("not_found");
+		expect(
+			(await call("a", "GET", "/personal-mcp-servers")).body,
+		).toMatchObject([
+			{ id: personal.body.server.id, name: "Mine", enabled: true },
+		]);
+	});
+});

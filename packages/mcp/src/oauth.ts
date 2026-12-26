@@ -18,6 +18,7 @@ import {
 	validateAuthorizationResponseIssuer,
 } from "@modelcontextprotocol/client";
 import type { Fetch, FixedAuthorization, McpServer } from "./index.ts";
+import type { AddressResolver, PersonalMcpLimits } from "./transport.ts";
 
 /** The step of finding a per-User OAuth server's authorization server that failed. */
 export type OAuthDiscoveryStep =
@@ -410,7 +411,14 @@ export interface ConnectionContext {
  * Where Orqestra is, `ORQESTRA_URL` (unknown: no Client ID Metadata Document), and what it reaches MCP Servers and their
  * authorization servers with; tests pass fakes.
  */
-export type OrqestraReach = { orqestraUrl?: string; fetch?: Fetch };
+export type OrqestraReach = {
+	orqestraUrl?: string;
+	fetch?: Fetch;
+	/** Resolves hosts for personal MCP outbound checks; tests pass a fake. */
+	lookup?: AddressResolver;
+	/** Bounds on personal MCP probes; tests may lower them. */
+	personalMcpLimits?: PersonalMcpLimits;
+};
 
 export const callbackUrl = (orqestraUrl: string) =>
 	new URL("/api/connections/callback", orqestraUrl).href;

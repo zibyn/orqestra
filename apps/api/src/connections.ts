@@ -127,7 +127,11 @@ export const connectionRoutes = (
 			.delete(
 				"/:serverId",
 				async ({ user, params: { serverId }, status }) => {
+					// platform Connections only: a personal MCP Server's Connection is managed with the personal one
+					const current = await mcpServers.current();
 					const source = sources.find((s) => s.mcp && s.kind === serverId);
+					if (!current.allMcpServers[serverId] && !source)
+						return status(404, refused("not_found"));
 					const linked = source && (await accountOf(source, user.id));
 					if (source) await unlinkAccount(source, user.id);
 					if (

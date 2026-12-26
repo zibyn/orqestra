@@ -1,6 +1,13 @@
 import type { SerializedTaskReference } from "@modelcontextprotocol/ext-tasks/client";
 import { describe, expect, it, vi } from "vitest";
-import { type McpServices, openMcpTools } from "./index.ts";
+import {
+	controlledFetch,
+	isPublicAddress,
+	type McpServices,
+	openMcpTools,
+	personalUrlProblem,
+	probePersonalMcpServer,
+} from "./index.ts";
 import { connectMcpServer, pollMcpTask } from "./mcp.ts";
 import {
 	finishConnection,
@@ -876,5 +883,279 @@ describe("openMcpTools with Background Calls", () => {
 			"This service asked for more input, which Orqestra does not support.",
 		);
 		await close();
+	});
+});
+
+describe("personal MCP outbound transport", () => {
+	const lookup = async () => [{ address: "93.184.216.34", family: 4 as const }];
+
+	it("allows only public unicast addresses, including IPv4-mapped IPv6", () => {
+		for (const address of [
+			"93.184.216.34",
+			"2606:2800:220:1:248:1893:25c8:1946",
+		])
+			expect(isPublicAddress(address)).toBe(true);
+		for (const address of [
+			"127.0.0.1",
+			"10.1.2.3",
+			"172.16.0.1",
+			"192.168.1.1",
+			"100.64.0.1",
+			"169.254.169.254",
+			"0.0.0.0",
+			"224.0.0.1",
+			"::1",
+			"::",
+			"fc00::1",
+			"fe80::1",
+			"ff02::1",
+			"::ffff:127.0.0.1",
+		])
+			expect(isPublicAddress(address)).toBe(false);
+	});
+
+	it("rejects non-HTTPS URLs, credentials in URLs and reserved names without resolving or fetching", async () => {
+		for (const url of [
+			"http://mcp.example.com/mcp",
+			"https://user:pass@mcp.example.com/mcp",
+			"ftp://mcp.example.com/mcp",
+		])
+			expect(personalUrlProblem(url)).toBe("url_invalid");
+		for (const url of [
+			"https://127.0.0.1/mcp",
+			"https://[::1]/mcp",
+			"https://169.254.169.254/mcp",
+			"https://localhost/mcp",
+			"https://metadata.google.internal/latest",
+		])
+			expect(personalUrlProblem(url)).toBe("url_forbidden");
+
+		let calls = 0;
+		const fetch = async () => {
+			calls++;
+			return new Response("ok");
+		};
+		await expect(
+			controlledFetch({ fetch, lookup })("http://mcp.example.com/mcp"),
+		).rejects.toMatchObject({ reason: "url_invalid" });
+		await expect(
+			controlledFetch({ fetch, lookup })("https://127.0.0.1/mcp"),
+		).rejects.toMatchObject({ reason: "url_forbidden" });
+		expect(calls).toBe(0);
+	});
+
+	it("refuses a hostname when any resolved address is private, and re-checks on every request", async () => {
+		let calls = 0;
+		const fetch = async () => {
+			calls++;
+			return new Response("ok");
+		};
+		const mixed = async () => [
+			{ address: "93.184.216.34", family: 4 as const },
+			{ address: "10.0.0.5", family: 4 as const },
+		];
+		await expect(
+			controlledFetch({ fetch, lookup: mixed })("https://mcp.example.com/mcp"),
+		).rejects.toMatchObject({ reason: "url_forbidden" });
+		expect(calls).toBe(0);
+
+		let address = "93.184.216.34";
+		const changing = async () => [{ address, family: 4 as const }];
+		const transport = controlledFetch({ fetch, lookup: changing });
+		await expect(
+			transport("https://mcp.example.com/mcp"),
+		).resolves.toBeInstanceOf(Response);
+		address = "10.0.0.5";
+		await expect(
+			transport("https://mcp.example.com/mcp"),
+		).rejects.toMatchObject({
+			reason: "url_forbidden",
+		});
+		expect(calls).toBe(1);
+	});
+
+	it("re-validates redirects and never forwards credentials across origins", async () => {
+		const calls: string[] = [];
+		const fetch = async (input: string | URL) => {
+			calls.push(String(input));
+			if (String(input).endsWith("/start"))
+				return new Response(null, {
+					status: 302,
+					headers: { location: "/next" },
+				});
+			return new Response("ok");
+		};
+		const transport = controlledFetch({
+			fetch,
+			lookup,
+			credentialOrigin: "https://mcp.example.com",
+		});
+		const response = await transport("https://mcp.example.com/start", {
+			headers: { Authorization: "Bearer secret" },
+		});
+		expect(await response.text()).toBe("ok");
+		expect(calls).toEqual([
+			"https://mcp.example.com/start",
+			"https://mcp.example.com/next",
+		]);
+
+		calls.length = 0;
+		const crossOrigin = async (input: string | URL) => {
+			calls.push(String(input));
+			return new Response(null, {
+				status: 302,
+				headers: { location: "https://other.example.com/mcp" },
+			});
+		};
+		await expect(
+			controlledFetch({
+				fetch: crossOrigin,
+				lookup,
+				credentialOrigin: "https://mcp.example.com",
+			})("https://mcp.example.com/mcp", {
+				headers: { Authorization: "Bearer secret" },
+			}),
+		).rejects.toMatchObject({ reason: "redirect_blocked" });
+		expect(calls).toEqual(["https://mcp.example.com/mcp"]);
+
+		// an unauthenticated metadata/discovery request may follow to another public origin
+		calls.length = 0;
+		await controlledFetch({
+			fetch: async (input: string | URL) => {
+				calls.push(String(input));
+				return calls.length === 1
+					? new Response(null, {
+							status: 302,
+							headers: { location: "https://as.example.com/meta" },
+						})
+					: new Response("ok");
+			},
+			lookup,
+		})("https://mcp.example.com/mcp");
+		expect(calls).toEqual([
+			"https://mcp.example.com/mcp",
+			"https://as.example.com/meta",
+		]);
+	});
+
+	it("blocks a redirect to a private address before requesting it", async () => {
+		const calls: string[] = [];
+		const fetch = async (input: string | URL) => {
+			calls.push(String(input));
+			return new Response(null, {
+				status: 307,
+				headers: { location: "https://127.0.0.1/mcp" },
+			});
+		};
+		await expect(
+			controlledFetch({ fetch, lookup })("https://mcp.example.com/mcp"),
+		).rejects.toMatchObject({ reason: "url_forbidden" });
+		expect(calls).toEqual(["https://mcp.example.com/mcp"]);
+	});
+
+	it("bounds the response size", async () => {
+		const transport = controlledFetch({
+			fetch: async () => new Response("0123456789ABCDEF"),
+			lookup,
+			maxResponseBytes: 10,
+		});
+		const response = await transport("https://mcp.example.com/mcp");
+		await expect(response.text()).rejects.toThrow();
+	});
+});
+
+describe("personal MCP discovery", () => {
+	const lookup = async () => [{ address: "93.184.216.34", family: 4 as const }];
+	const tools = [1, 2, 3].map((n) => ({
+		name: `tool_${n}`,
+		description: `Tool ${n}`,
+		inputSchema: { type: "object" as const },
+	}));
+
+	it("lists all pages and stores each Tool's schema without calling any Tool", async () => {
+		let called = false;
+		const fake = fakeMcpServer({
+			pages: [
+				[tools[0]],
+				[
+					{
+						...tools[1],
+						call: () => {
+							called = true;
+							return { content: [] };
+						},
+					},
+					tools[2],
+				],
+			],
+		});
+		const result = await probePersonalMcpServer(
+			{ url: "https://mcp.example.com/mcp", key: "k" },
+			{ fetch: fake.fetch, lookup },
+		);
+		expect(result.status).toBe("connected");
+		expect(result.tools.map((t) => t.name)).toEqual([
+			"tool_1",
+			"tool_2",
+			"tool_3",
+		]);
+		expect(result.tools[0].inputSchema).toEqual({ type: "object" });
+		expect(called).toBe(false);
+		expect(fake.requests.map((r) => r.method)).not.toContain("tools/call");
+		for (const request of fake.requests)
+			expect(request.headers.get("authorization")).toBe("Bearer k");
+	});
+
+	it("fails instead of returning a partial list on page, Tool or size caps, repeated cursors or timeouts", async () => {
+		const pagesFake = fakeMcpServer({ pages: [[tools[0]], [tools[1]]] });
+		expect(
+			await probePersonalMcpServer(
+				{ url: "https://mcp.example.com/mcp" },
+				{ fetch: pagesFake.fetch, lookup, maxPages: 1 },
+			),
+		).toMatchObject({ status: "offline", tools: [] });
+
+		const toolsFake = fakeMcpServer({ tools });
+		expect(
+			await probePersonalMcpServer(
+				{ url: "https://mcp.example.com/mcp" },
+				{ fetch: toolsFake.fetch, lookup, maxTools: 2 },
+			),
+		).toMatchObject({ status: "offline", tools: [] });
+
+		expect(
+			await probePersonalMcpServer(
+				{ url: "https://mcp.example.com/mcp" },
+				{ fetch: toolsFake.fetch, lookup, maxResultBytes: 20 },
+			),
+		).toMatchObject({ status: "offline", tools: [] });
+
+		const loopFake = fakeMcpServer({ repeatCursor: true, tools: [tools[0]] });
+		expect(
+			await probePersonalMcpServer(
+				{ url: "https://mcp.example.com/mcp" },
+				{ fetch: loopFake.fetch, lookup },
+			),
+		).toMatchObject({ status: "offline", tools: [] });
+
+		const slowFake = fakeMcpServer({ tools });
+		slowFake.delayMs = 1_000;
+		expect(
+			await probePersonalMcpServer(
+				{ url: "https://mcp.example.com/mcp" },
+				{ fetch: slowFake.fetch, lookup, timeoutMs: 30 },
+			),
+		).toMatchObject({ status: "offline", tools: [] });
+	});
+
+	it("redacts the key from a failure detail and never returns it", async () => {
+		const fake = fakeMcpServer({ tools });
+		fake.down = true;
+		const result = await probePersonalMcpServer(
+			{ url: "https://mcp.example.com/mcp", key: "very-secret" },
+			{ fetch: fake.fetch, lookup },
+		);
+		expect(result.status).toBe("offline");
+		expect(JSON.stringify(result)).not.toContain("very-secret");
 	});
 });

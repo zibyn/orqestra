@@ -24,6 +24,14 @@ import {
 	Item,
 	ItemList,
 } from "#/components/ConsolePage";
+import {
+	type McpCheckResult,
+	type McpFormClient,
+	McpServerForm,
+	type PersonalMcpServer,
+	PersonalMcpStatusBadge,
+	PersonalMcpTools,
+} from "#/components/McpForms";
 import { PageFrame } from "#/components/PageFrame";
 import { Picker } from "#/components/Picker";
 import {
@@ -68,14 +76,23 @@ const linkInfo = async (link: string) => {
 };
 
 const getConnections = async (link?: string) => {
-	const [rows, integrations, pending, personalSkills, platformSkills] =
-		await Promise.all([
-			ok(api().api.connections.get()),
-			ok(api().api.integrations.get()),
-			link ? linkInfo(link) : undefined,
-			ok(api().api["personal-skills"].get()),
-			ok(api().api["personal-skills"].platform.get()),
-		]);
+	const [
+		rows,
+		integrations,
+		pending,
+		personalSkills,
+		platformSkills,
+		personalMcpServers,
+		platformMcpServers,
+	] = await Promise.all([
+		ok(api().api.connections.get()),
+		ok(api().api.integrations.get()),
+		link ? linkInfo(link) : undefined,
+		ok(api().api["personal-skills"].get()),
+		ok(api().api["personal-skills"].platform.get()),
+		ok(api().api["personal-mcp-servers"].get()),
+		ok(api().api["personal-mcp-servers"].platform.get()),
+	]);
 	// an Integration's own MCP Server is on that Integration's row, not again among the MCP Servers
 	const managed = new Set<string>(
 		integrations.flatMap((i) => (i.mcp ? [i.mcp] : [])),
@@ -92,6 +109,8 @@ const getConnections = async (link?: string) => {
 		pending,
 		personalSkills,
 		platformSkills,
+		personalMcpServers,
+		platformMcpServers,
 	};
 };
 
@@ -191,8 +210,15 @@ const app = getRouteApi("/_app");
  * with the User's own Connection to it.
  */
 function ConnectionsPage() {
-	const { rows, integrations, pending, personalSkills, platformSkills } =
-		Route.useLoaderData();
+	const {
+		rows,
+		integrations,
+		pending,
+		personalSkills,
+		platformSkills,
+		personalMcpServers,
+		platformMcpServers,
+	} = Route.useLoaderData();
 	const { agents: allAgents } = app.useLoaderData();
 	const agents = allAgents.filter((a) => a.pickable);
 	// what handles their work when they picked none, or theirs is no longer pickable
@@ -228,7 +254,34 @@ function ConnectionsPage() {
 		| { kind: "delete"; name: string }
 		| { kind: "rollback"; name: string; versionId: number; number: number }
 	>();
+	const [mcpBusy, setMcpBusy] = useState<string>();
+	const [mcpSheet, setMcpSheet] = useState<
+		{ kind: "new" } | { kind: "edit"; server: PersonalMcpServer }
+	>();
+	const [mcpDelete, setMcpDelete] = useState<PersonalMcpServer>();
 	const personalSkillsApi = () => api().api["personal-skills"];
+	const personalMcpApi = () => api().api["personal-mcp-servers"];
+	const mcpFormClient: McpFormClient = {
+		async check(body) {
+			const { data, error } = await personalMcpApi().check.post(body);
+			if (error?.status === 422 || error?.status === 429)
+				return error.value as { errors: SaveErrors };
+			if (error) throw error;
+			return data as unknown as McpCheckResult;
+		},
+		async create(body) {
+			return (await saved(personalMcpApi().post(body))) as unknown as {
+				errors: SaveErrors;
+				server?: PersonalMcpServer;
+			};
+		},
+		async update(id, body) {
+			return (await saved(personalMcpApi()({ id }).put(body))) as unknown as {
+				errors: SaveErrors;
+				server?: PersonalMcpServer;
+			};
+		},
+	};
 	const skillFormClient: SkillFormClient = {
 		create: (name, description) =>
 			saved(personalSkillsApi()({ name }).put({ description })),
@@ -261,6 +314,19 @@ function ConnectionsPage() {
 			setError(errorText(e));
 		} finally {
 			setSkillBusy(undefined);
+		}
+	}
+
+	async function actMcp(key: string, action: () => Promise<unknown>) {
+		setMcpBusy(key);
+		try {
+			await action();
+			setError("");
+			await refreshTools();
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setMcpBusy(undefined);
 		}
 	}
 
@@ -477,6 +543,13 @@ function ConnectionsPage() {
 						<PlusIcon data-icon="inline-start" />
 						{m.new_skill()}
 					</Button>
+					<Button
+						disabled={!!mcpBusy}
+						onClick={() => setMcpSheet({ kind: "new" })}
+					>
+						<PlugIcon data-icon="inline-start" />
+						{m.connections_mcp_add()}
+					</Button>
 				</>
 			}
 		>
@@ -671,6 +744,113 @@ function ConnectionsPage() {
 				</ItemList>
 			</div>
 			<div className="flex flex-col gap-2">
+				<h2 className="font-semibold text-sm">{m.connections_mcp_section()}</h2>
+				<ItemList
+					empty={{
+						icon: PlugIcon,
+						title: m.connections_mcp_empty_title(),
+						hint: m.connections_mcp_empty_hint(),
+					}}
+				>
+					{personalMcpServers.map((server) => (
+						<Item
+							key={server.id}
+							title={
+								<>
+									<span>{server.name}</span>
+									<Badge variant="secondary">
+										{m.connections_skill_source_personal()}
+									</Badge>
+									<Badge variant="outline">
+										{server.enabled
+											? m.connections_skill_status_enabled()
+											: m.connections_skill_status_disabled()}
+									</Badge>
+									<PersonalMcpStatusBadge
+										status={server.status}
+										tools={server.tools.length}
+									/>
+								</>
+							}
+							description={
+								<>
+									<span className="font-mono">{server.url}</span>
+									{server.checkedAt && (
+										<span className="mt-1 block text-muted-foreground text-xs">
+											{m.connections_mcp_checked({
+												date: date(server.checkedAt),
+											})}
+										</span>
+									)}
+									{server.detail && (
+										<span className="mt-1 block text-muted-foreground text-xs">
+											{server.detail}
+										</span>
+									)}
+								</>
+							}
+							actions={
+								<>
+									<Switch
+										aria-label={m.connections_mcp_enabled()}
+										checked={server.enabled}
+										disabled={!!mcpBusy}
+										onCheckedChange={(enabled) =>
+											actMcp(`mcp-enabled-${server.id}`, () =>
+												ok(
+													personalMcpApi()({ id: server.id }).enabled.put({
+														enabled,
+													}),
+												),
+											)
+										}
+									/>
+									<Button
+										size="sm"
+										variant="outline"
+										disabled={!!mcpBusy || !server.enabled}
+										onClick={() =>
+											actMcp(`mcp-check-${server.id}`, () =>
+												ok(personalMcpApi()({ id: server.id }).check.post()),
+											)
+										}
+									>
+										{m.connections_mcp_recheck()}
+									</Button>
+									<Button
+										size="sm"
+										variant="outline"
+										disabled={!!mcpBusy}
+										onClick={() => setMcpSheet({ kind: "edit", server })}
+									>
+										{m.connections_mcp_edit()}
+									</Button>
+									<DeleteButton
+										busy={mcpBusy === `mcp-delete-${server.id}`}
+										disabled={!!mcpBusy}
+										onClick={() => setMcpDelete(server)}
+									/>
+								</>
+							}
+						>
+							{server.tools.length > 0 && (
+								<div className="rounded-md border p-2">
+									<p className="mb-1 font-medium text-muted-foreground text-xs">
+										{m.connections_mcp_tools_heading()}
+									</p>
+									<PersonalMcpTools tools={server.tools} />
+								</div>
+							)}
+							{server.status === "connected" && server.tools.length === 0 && (
+								<p className="text-muted-foreground text-xs">
+									{m.connections_mcp_no_tools()}
+								</p>
+							)}
+						</Item>
+					))}
+				</ItemList>
+			</div>
+			<div className="flex flex-col gap-2">
 				<h2 className="font-semibold text-sm">
 					{m.connections_platform_section()}
 				</h2>
@@ -712,6 +892,34 @@ function ConnectionsPage() {
 									/>
 								);
 							})}
+						</ItemList>
+					</>
+				)}
+				{platformMcpServers.length > 0 && (
+					<>
+						<h3 className="font-medium text-muted-foreground text-xs">
+							{m.connections_mcp_platform_section()}
+						</h3>
+						<ItemList>
+							{platformMcpServers.map((server) => (
+								<Item
+									key={server.id}
+									title={
+										<>
+											<span>{server.name}</span>
+											<Badge variant="secondary">
+												{m.connections_skill_source_platform()}
+											</Badge>
+											<Badge variant="outline">
+												{server.enabled
+													? m.connections_skill_status_enabled()
+													: m.connections_skill_status_disabled()}
+											</Badge>
+										</>
+									}
+									description={<span className="font-mono">{server.url}</span>}
+								/>
+							))}
 						</ItemList>
 					</>
 				)}
@@ -965,6 +1173,31 @@ function ConnectionsPage() {
 					</div>
 				)}
 			</FormSheet>
+			<FormSheet
+				open={!!mcpSheet}
+				onClose={() => setMcpSheet(undefined)}
+				title={
+					mcpSheet?.kind === "edit"
+						? m.connections_mcp_edit_title()
+						: m.connections_mcp_new_title()
+				}
+				description={
+					mcpSheet?.kind === "edit"
+						? mcpSheet.server.name
+						: m.connections_mcp_new_hint()
+				}
+			>
+				{mcpSheet && (
+					<McpServerForm
+						client={mcpFormClient}
+						existing={mcpSheet.kind === "edit" ? mcpSheet.server : undefined}
+						onDone={() => {
+							setMcpSheet(undefined);
+							void refreshTools();
+						}}
+					/>
+				)}
+			</FormSheet>
 			<AlertDialog
 				open={!!pendingUpload}
 				onOpenChange={(open) => {
@@ -1046,6 +1279,39 @@ function ConnectionsPage() {
 								{skillConfirm.kind === "delete"
 									? m.delete()
 									: m.skill_rollback()}
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</AlertDialogContent>
+				)}
+			</AlertDialog>
+			<AlertDialog
+				open={!!mcpDelete}
+				onOpenChange={(open) => {
+					if (!open) setMcpDelete(undefined);
+				}}
+			>
+				{mcpDelete && (
+					<AlertDialogContent>
+						<AlertDialogHeader>
+							<AlertDialogTitle>{m.delete()}</AlertDialogTitle>
+							<AlertDialogDescription>
+								{m.connections_mcp_delete_confirm({ name: mcpDelete.name })}
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<AlertDialogFooter>
+							<AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+							<AlertDialogAction
+								variant="destructive"
+								disabled={!!mcpBusy}
+								onClick={() => {
+									const target = mcpDelete;
+									setMcpDelete(undefined);
+									void actMcp(`mcp-delete-${target.id}`, () =>
+										ok(personalMcpApi()({ id: target.id }).delete()),
+									);
+								}}
+							>
+								{m.delete()}
 							</AlertDialogAction>
 						</AlertDialogFooter>
 					</AlertDialogContent>

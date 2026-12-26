@@ -1888,15 +1888,44 @@ export const toolService = pgTable("tool_service", {
 	),
 });
 
-// MCP Servers an Admin configured; Agents reach them over Streamable HTTP
+/** One operation a personal MCP Server lists; enough to show it and later authorize it. */
+export type PersonalMcpTool = {
+	name: string;
+	title?: string;
+	description?: string;
+	inputSchema?: unknown;
+};
+
+/** What a personal MCP Server's last check found; tools is always complete when connected. */
+export type PersonalMcpDiscovery = {
+	status:
+		| "connected"
+		| "needs_key"
+		| "oauth_required"
+		| "auth_failed"
+		| "offline";
+	tools: PersonalMcpTool[];
+	/** A short reason, never a credential. */
+	detail?: string;
+};
+
+// MCP Servers: platform ones an Admin configured (ownerId null), or a User's own personal ones (ownerId = their Polaris `sub`).
+// Agents reach them over Streamable HTTP.
 export const mcpServer = pgTable(
 	"mcp_server",
 	{
-		// slug of the name, or typed by the Admin; never changes (Agent Definitions refer to it)
+		// slug of the name, or typed by the Admin for a platform one; generated and never changed for a personal one
 		id: text("id").primaryKey(),
+		// null: a platform MCP Server; a User's Polaris `sub` for a personal one
+		ownerId: text("owner_id"),
 		name: text("name").notNull(),
-		// http or https; internal addresses allowed
+		// http or https for platform ones; HTTPS only for personal ones
 		url: text("url").notNull(),
+		// for a personal one: its fixed key, encrypted with ORQESTRA_ENCRYPTION_KEY; never sent to the browser
+		credential: text("credential"),
+		// what the last check of a personal one found
+		discovery: jsonb("discovery").$type<PersonalMcpDiscovery>(),
+		checkedAt: timestamp("checked_at", { withTimezone: true }),
 		// each value encrypted with ORQESTRA_ENCRYPTION_KEY; never sent to the browser
 		headers: jsonb("headers")
 			.$type<{ name: string; value: string }[]>()
@@ -1939,9 +1968,15 @@ export const mcpServer = pgTable(
 			.notNull(),
 	},
 	(table) => [
+		index("mcp_server_owner_idx").on(table.ownerId),
 		check(
 			"mcp_server_git_host_whole",
 			sql`(${table.gitHost} is null) = (${table.gitUsername} is null) and (${table.gitHost} is null) = (${table.tokenEnv} is null)`,
+		),
+		// personal records may carry only their fixed key: no Git Host, headers, platform credentials or managed fields
+		check(
+			"mcp_server_personal_only",
+			sql`${table.ownerId} is null or (${table.gitHost} is null and ${table.gitUsername} is null and ${table.tokenEnv} is null and ${table.headers} = '[]'::jsonb and ${table.oauthClientId} is null and ${table.oauthClientSecret} is null and ${table.authorization} is null and ${table.tokenHeader} is null and ${table.integrationKind} is null)`,
 		),
 	],
 );

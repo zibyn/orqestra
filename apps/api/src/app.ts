@@ -19,7 +19,7 @@ import { integrationRoutes, integrationWebhooks } from "./integrations.ts";
 import { issueRoutes } from "./issues.ts";
 import { libraryRoutes } from "./library.ts";
 import { limits } from "./limits.ts";
-import { mcpServers } from "./mcp-servers.ts";
+import { mcpServers, personalMcpServerRoutes } from "./mcp-servers.ts";
 import { memoryRoutes } from "./memories.ts";
 import { providers } from "./providers.ts";
 import { pushRoutes } from "./push.ts";
@@ -80,6 +80,8 @@ export function createApp({
 	config,
 	orqestraUrl = "http://localhost",
 	fetch,
+	lookup,
+	personalMcpLimits,
 	sources,
 	memoryService,
 }: {
@@ -94,6 +96,12 @@ export function createApp({
 	// tests that connect no User may leave orqestraUrl out
 } & OrqestraReach) {
 	const user = signedIn(session);
+	const reach = {
+		orqestraUrl: orqestraUrl ?? "http://localhost",
+		fetch,
+		lookup,
+		personalMcpLimits,
+	};
 	return new Elysia()
 		.all("/auth/*", ({ request }) => auth(request))
 		.group("/api", (api) =>
@@ -134,23 +142,17 @@ export function createApp({
 				.use(pushRoutes(user, conversations))
 				.use(providers(user, config.models))
 				.use(searchProviders(user, config.tools))
-				.use(
-					mcpServers(user, config.mcpServers, conversations, {
-						orqestraUrl,
-						fetch,
-					}),
-				)
+				.use(mcpServers(user, config.mcpServers, conversations, reach))
+				.use(personalMcpServerRoutes(user, config.personalMcpServers, reach))
 				.use(
 					connectionRoutes(user, config.mcpServers, config.agents, {
-						orqestraUrl,
-						fetch,
+						...reach,
 						sources,
 					}),
 				)
 				.use(
 					integrationRoutes(user, config.agents, {
-						orqestraUrl,
-						fetch,
+						...reach,
 						sources,
 					}),
 				)

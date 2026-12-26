@@ -9,7 +9,7 @@ import {
 	user,
 } from "@orqestra/db/schema";
 import { decryptSecret, encryptSecret } from "@orqestra/db/secret";
-import { and, eq, lt, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import type { FixedAuthorization, McpServer } from "./index.ts";
 import {
 	type ConnectionStore,
@@ -208,7 +208,9 @@ export async function connectedUsers() {
 			connectedAt: mcpConnection.connectedAt,
 		})
 		.from(mcpConnection)
+		.innerJoin(mcpServer, eq(mcpConnection.mcpServerId, mcpServer.id))
 		.leftJoin(user, eq(user.id, mcpConnection.userId))
+		.where(isNull(mcpServer.ownerId))
 		.orderBy(mcpConnection.connectedAt);
 	const byServer: Record<
 		string,
