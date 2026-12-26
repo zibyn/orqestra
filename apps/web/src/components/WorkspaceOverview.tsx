@@ -35,6 +35,7 @@ import {
 	resolveWorkspacePanel,
 	type WorkspacePanelSearch,
 	type WorkspacePanelView,
+	workspacePanelCursorKey,
 	workspacePanelPageSize,
 	workspacePanelViews,
 } from "#/lib/workspace-view";
@@ -140,6 +141,7 @@ export function WorkspaceOverview({
 		IssueListSummary
 	>({
 		base: initialIssues,
+		baseKey: workspacePanelCursorKey(view, q, initialIssues),
 		items: initialIssues.issues,
 		next: initialIssues.next,
 		loadPage: async (cursor) => {
