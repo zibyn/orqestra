@@ -1001,7 +1001,6 @@ function ConnectionsPage() {
 											</Badge>
 										</>
 									}
-									description={<span className="font-mono">{server.url}</span>}
 								/>
 							))}
 						</ItemList>
