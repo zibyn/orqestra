@@ -173,3 +173,12 @@
 - 未修改 `.scratch/issue-native-work/issues/` 工单状态，未写 ADR，未 push/建 PR。
 - 证据目录保留供复核：`/home/zibyn/.cache/orqestra-verify/evidence/20261226-151200-07-handoff`（含快照、请求记录、数据库前后状态、最终截图）。
 - 验收结束确认：无自建 verify 容器/进程，无 `orqestra-accept-07-pg18` 容器，无自建临时 worktree，端口 3000/3001/55432/59000/53300/55441 空闲，工作区仅新增验收辅助脚本与 `acceptance.md`。
+
+## 最终复核与修复（review fixes）
+
+- 最终 fresh-context 复核（范围 `8c1984e..66732a0`，报告 `/tmp/issue-native-review.md`）报 Must fix 2、Should fix 4、Nice to have 3；已由两个独立 worktree 修复批处理并合并：
+  - 修复批一（`e784457`，合并 `191ae03`）：findings 1、7、8 —— 超过一页评论的旧评论深链改用 `comments?commentId=` 精确读取并合并聚焦，Deliverable 评论引用映射到 `#issue-delivery-<id>` 锚点；面板 Load more 额外页改用稳定 view/query/首屏 revision 作 cursor-page key；删除 `appendBodyCitation` 别名与重复测试。
+  - 修复批二（`156124f`，合并 `84cd8cb`）：findings 2、3、4、5、9 —— Retry 保留被删 Attempt/Subagent 中已记录结果的 Tool 调用摘要到 `input_recorded_actions`（迁移 `0090`）并在 `<recovery>` 呈现；评论提交锁/查重/唯一索引加入 `issueId`（迁移 `0091`）；`inputRecovery` 过滤下推 SQL；`boundedDeliverables` 跳过读取交付公开消息；Worker 分页测试改为经 `runAgent` + faux model 原样传递 `*Next`。
+  - 未处理 finding 6（仅测试调用的旧 `handoff` 入口仍在生产 Conversations API）：属 Lean 判断项且涉及 10 个测试文件、107 处调用，留作审计候选；findings 1–5、7–9 均已关闭。
+- 合并后复核：全新一次性 PG18 上空库迁移 92 条通过，`pnpm check`（434 files）与 `pnpm build` 通过；`pnpm test` 在 PG18 上 1779/1780 通过。未过的两个既有偶发用例单独复跑均通过（`conversations.db.test.ts` 的 “stops a Subagent on request…” 在整套并发负载下 `waitFor` 超时，单跑 1.88s 通过；`handoff.db.test.ts` 的状态断言竞态单跑 3 次 10/10 通过）。其余 13 个 workspace 项目全过（conversations 以外全绿）。
+- 修复界面验证（隔离 verify 实例 + Chrome，证据 `~/.cache/orqestra-verify/evidence/20261226-154719-comment-deep-link`、`20261226-154841-deliverable-citation`、`20261226-154855-panel-load-more`）：106 条评论时 `#issue-comment-1` 经 `comments?commentId=1` 精确读取并聚焦；Deliverable 引用链接聚焦 `#issue-delivery-<id>`；25 个议题 Load more 后在详情页触发 invalidate 返回仍保留 25 项。实例已清理。
