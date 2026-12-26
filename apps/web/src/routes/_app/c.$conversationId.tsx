@@ -121,6 +121,10 @@ import {
 } from "#/lib/conversation-references";
 import { fileSize } from "#/lib/format";
 import { dateInZone, useCron, useNextFirings } from "#/lib/next-firing";
+import {
+	canApprovePersonalMcpApproval,
+	formatPersonalMcpApprovalArguments,
+} from "#/lib/personal-mcp-approval";
 import { canShareConversation } from "#/lib/share";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
@@ -287,8 +291,7 @@ function PersonalMcpApprovalCard({
 				</p>
 			</div>
 		);
-	const args = JSON.stringify(approval.arguments, null, 2) ?? "{}";
-	const shownArgs = args.length > 4000 ? `${args.slice(0, 4000)}\n…` : args;
+	const args = formatPersonalMcpApprovalArguments(approval.arguments);
 	const expires = new Date(approval.expiresAt).toLocaleString(getLocale(), {
 		hour: "2-digit",
 		minute: "2-digit",
@@ -359,7 +362,7 @@ function PersonalMcpApprovalCard({
 				</dt>
 				<dd className="min-w-0">
 					<pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-background p-2 font-mono text-xs">
-						{shownArgs}
+						{args}
 					</pre>
 				</dd>
 			</dl>
@@ -381,7 +384,9 @@ function PersonalMcpApprovalCard({
 			<div className="flex flex-wrap gap-2">
 				<Button
 					size="sm"
-					disabled={!canWrite || !approval.approvable || busy !== null}
+					disabled={
+						!canApprovePersonalMcpApproval(approval, canWrite) || busy !== null
+					}
 					onClick={() => void decide("approve")}
 				>
 					{busy === "approve" ? <Spinner data-icon="inline-start" /> : null}

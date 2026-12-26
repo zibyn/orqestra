@@ -52,6 +52,12 @@ import {
 } from "#/components/ui/popover";
 import { type ToolPreview, useToolPreview } from "#/hooks/use-tool-preview";
 import { type Api, api, ok } from "#/lib/api";
+import {
+	canWriteComposerDraft,
+	composerDraftKey,
+	switchedComposerDraft,
+	writeComposerDraft,
+} from "#/lib/composer-draft";
 import { rememberToolsReturn } from "#/lib/tools-return";
 import { tooLarge, UploadError } from "#/lib/uploads";
 import { resetDate } from "#/lib/usage";
@@ -135,11 +141,14 @@ export function Composer({
 	) => Promise<unknown>;
 	onStop: () => void;
 }) {
-	const draftKey = conversationId
-		? `orqestra-draft:${conversationId}`
-		: `orqestra-draft:new:${agentId}`;
+	const { user } = app.useRouteContext();
+	const draftKey = composerDraftKey({
+		userId: user.id,
+		agentId,
+		conversationId,
+	});
 	const [text, setText] = useState("");
-	const [draftLoaded, setDraftLoaded] = useState(false);
+	const [loadedDraftKey, setLoadedDraftKey] = useState<string>();
 	const [selectedSkill, setSelectedSkill] = useState<{
 		id: string;
 		name: string;
@@ -176,25 +185,16 @@ export function Composer({
 		incognito,
 	});
 	const preview = toolPreview.data;
-	// the draft survives a trip to My Tools and back
+	// the draft survives a trip to My Tools and back; switching User or Agent loads only that draft
 	useEffect(() => {
-		try {
-			const saved = sessionStorage.getItem(draftKey);
-			if (saved) setText(saved);
-		} catch {
-			// unavailable: just start empty
-		}
-		setDraftLoaded(true);
+		const { loadedKey, text: saved } = switchedComposerDraft(draftKey);
+		setText(saved);
+		setLoadedDraftKey(loadedKey);
 	}, [draftKey]);
 	useEffect(() => {
-		if (!draftLoaded) return;
-		try {
-			if (text) sessionStorage.setItem(draftKey, text);
-			else sessionStorage.removeItem(draftKey);
-		} catch {
-			// unavailable: nothing to keep
-		}
-	}, [draftKey, text, draftLoaded]);
+		if (!canWriteComposerDraft(loadedDraftKey, draftKey)) return;
+		writeComposerDraft(draftKey, text);
+	}, [draftKey, text, loadedDraftKey]);
 	const reasonText = (reason: string) =>
 		reason === "no_sandbox"
 			? m.tool_preview_no_sandbox()
