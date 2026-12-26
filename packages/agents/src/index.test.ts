@@ -146,6 +146,65 @@ describe("loadConfig", () => {
 			});
 			expect(resolveTurn(config, "general")?.agent.tools).toEqual(["search"]);
 		});
+
+		it("keeps the four legacy `tools` shapes, and lets a new platform service reach only the inherited one", async () => {
+			const agents = {
+				general: agentWith({}),
+				empty: agentWith({ default: false, tools: [] }),
+				one: agentWith({ default: false, tools: ["mcp:github"] }),
+				mixed: agentWith({
+					default: false,
+					tools: ["search", "mcp:github"],
+				}),
+			};
+			const before = await loadConfig(withAgents(agents));
+			expect(
+				Object.fromEntries(
+					before.agents.map((a) => [
+						a.id,
+						resolveTurn(before, a.id)?.agent.tools,
+					]),
+				),
+			).toEqual({
+				general: [],
+				empty: [],
+				one: ["mcp:github"],
+				mixed: ["search", "mcp:github"],
+			});
+
+			const after = await loadConfig({
+				...withAgents(agents),
+				tools: {
+					search: { provider: "tavily", apiKey: "k", baseUrl: "https://x" },
+					scrape: { provider: "tavily", apiKey: "k", baseUrl: "https://x" },
+				},
+				mcpServers: {
+					github: {
+						name: "GitHub",
+						url: "https://mcp.example.com/mcp",
+						headers: {},
+					},
+					wiki: {
+						name: "Wiki",
+						url: "https://wiki.example.com/mcp",
+						headers: {},
+					},
+				},
+			});
+			expect(
+				Object.fromEntries(
+					after.agents.map((a) => [
+						a.id,
+						resolveTurn(after, a.id)?.agent.tools,
+					]),
+				),
+			).toEqual({
+				general: ["search", "scrape", "mcp:github", "mcp:wiki"],
+				empty: [],
+				one: ["mcp:github"],
+				mixed: ["search", "mcp:github"],
+			});
+		});
 	});
 
 	describe("Skills", () => {
@@ -202,6 +261,42 @@ describe("loadConfig", () => {
 		it("offers none without a Sandbox Provider", async () => {
 			const config = await load();
 			expect(turnSkills(config, config.defaultAgent)).toEqual([]);
+		});
+
+		it("offers no Skills when `skills` is omitted or explicitly empty", async () => {
+			const config = {
+				...(await loadConfig({
+					...withAgents({
+						general: agentWith({}),
+						empty: agentWith({ default: false, skills: [] }),
+					}),
+					sandboxProvider: orrery,
+				})),
+				skills: { pdf: skill("pdf") },
+			};
+			expect(config.agents.map((a) => [a.id, a.skills])).toEqual([
+				["general", []],
+				["empty", []],
+			]);
+			for (const a of config.agents) expect(turnSkills(config, a)).toEqual([]);
+		});
+
+		it("offers a referenced Skill again once it is enabled after being disabled", async () => {
+			const agent = agentWith({ skills: ["pdf"] });
+			const disabled = { skills: {}, sandboxProvider: orrery };
+			expect(turnSkills(disabled, agent)).toEqual([]);
+			const enabled = {
+				skills: { pdf: skill("pdf") },
+				sandboxProvider: orrery,
+			};
+			expect(turnSkills(enabled, agent)).toEqual([
+				{
+					name: "pdf",
+					versionId: 1,
+					description: "pdf things",
+					disableModelInvocation: false,
+				},
+			]);
 		});
 
 		it("gives the general worker no Skill, a Subagent from a template the template's", async () => {

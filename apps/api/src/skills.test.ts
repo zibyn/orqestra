@@ -89,6 +89,7 @@ describe("/api/skills for anyone but an Admin", () => {
 			expect(state.read).toBe(false);
 			for (const request of [
 				json("GET", ""),
+				json("GET", "/versions/1/files"),
 				json("PUT", "/pdf/enabled", { enabled: false }),
 				json("DELETE", "/pdf"),
 			])
@@ -240,6 +241,43 @@ describe.skipIf(!testDb)("an Admin's Skills (Postgres)", () => {
 				status: 404,
 				body: { errors: { [field]: { code: "not_found" } } },
 			});
+	});
+
+	it("refuses a package after the Admin's session expires, without reading the upload", async () => {
+		await send(upload(skillZip("pdf", "v1")));
+		const [{ currentVersionId: versionId }] = await list();
+		let signedIn = true;
+		const api = createApp({
+			config,
+			session: async () => ({
+				user: signedIn ? ada : null,
+				cookies: [],
+			}),
+			auth: () => new Response(),
+			conversations: {} as Conversations,
+		});
+		// the version's files are readable while the session lasts
+		expect(
+			(await api.handle(json("GET", `/versions/${versionId}/files`))).status,
+		).toBe(200);
+		signedIn = false;
+		for (const request of [
+			json("GET", ""),
+			json("GET", `/versions/${versionId}/files`),
+		]) {
+			const response = await api.handle(request);
+			expect(response.status).toBe(401);
+			expect(await response.json()).toEqual({
+				errors: { session: { code: "unauthorized" } },
+			});
+		}
+		const { stream, state } = body(skillZip("pdf", "v2"));
+		const response = await api.handle(upload(stream, "?replace=true"));
+		expect(response.status).toBe(401);
+		expect(await response.json()).toEqual({
+			errors: { session: { code: "unauthorized" } },
+		});
+		expect(state.read).toBe(false);
 	});
 
 	it("creates, disables and deletes a Skill", async () => {

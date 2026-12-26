@@ -82,6 +82,39 @@ describe.skipIf(!url)("@orqestra/agents writes (Postgres)", () => {
 	});
 
 	describe("Agent Definitions", () => {
+		it("stores legacy tools and skills shapes without rewriting them", async () => {
+			const shapes = {
+				omitted: other,
+				empty: { ...other, tools: [], skills: [] },
+				one: { ...other, tools: ["mcp:github"] },
+				mixed: { ...other, tools: ["search", "mcp:github"] },
+			};
+			for (const [id, definition] of Object.entries(shapes))
+				await agents.save({ id, create: true, definition });
+			const listed = await agents.list();
+			expect(
+				Object.fromEntries(
+					listed.agents.map((a) => [a.id, a.definition.tools]),
+				),
+			).toEqual({
+				general: undefined,
+				omitted: undefined,
+				empty: [],
+				one: ["mcp:github"],
+				mixed: ["search", "mcp:github"],
+			});
+			const current = await agents.current();
+			expect(
+				Object.fromEntries(current.agents.map((a) => [a.id, a.skills])),
+			).toEqual({
+				general: [],
+				omitted: [],
+				empty: [],
+				one: [],
+				mixed: [],
+			});
+		});
+
 		it("lets a new default Agent take over from the old one", async () => {
 			await agents.save({
 				id: "other",

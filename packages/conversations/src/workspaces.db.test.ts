@@ -1505,6 +1505,74 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		]);
 	});
 
+	it("inherits the Agent's Skills for a null Workspace list and disables them all for an empty list", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const definition = {
+			name: "plain",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			skills: ["pdf", "doc"],
+		};
+		await db
+			.insert(schema.agent)
+			.values({ id: "plain", definition })
+			.onConflictDoUpdate({
+				target: schema.agent.id,
+				set: { definition },
+			});
+		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
+			allowedSkillIds: null,
+		});
+		const seen: string[][] = [];
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			seen.push(run.turn.agent.skills);
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const inherited = await sendWorkspace("owner", workspaceId, "hi");
+		await waitFor(() => conversations.get("owner", inherited), idle(2));
+		expect(seen).toEqual([["pdf", "doc"]]);
+
+		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
+			allowedSkillIds: [],
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "No Skills",
+		});
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
+			submissionId: "empty-skills",
+			issueId: issue.id,
+			instruction: "hi",
+			agentIds: ["plain"],
+		});
+		const disabled = handed.executions[0].conversationId;
+		await waitFor(() => conversations.get("owner", disabled), idle(2));
+		expect(seen).toEqual([["pdf", "doc"], []]);
+		await expect(
+			conversations.sendIssueComment("user", "owner", workspaceId, issue.id, {
+				text: "/skill:pdf do it",
+			}),
+		).rejects.toThrow("This Skill is unavailable");
+		expect(
+			(
+				await conversations.listIssueComments(
+					"user",
+					"owner",
+					workspaceId,
+					issue.id,
+				)
+			).comments.some((comment) => comment.text.includes("do it")),
+		).toBe(false);
+	});
+
 	it("carries Workspace guidance into a Subagent while its template keeps its own Skills", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		await addAgentMember("owner", workspaceId, {

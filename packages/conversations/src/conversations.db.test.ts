@@ -2512,6 +2512,78 @@ describe.skipIf(!url)(
 			);
 		});
 
+		it("keeps an old message's expanded Skill at its version and expands a later message at the new version", async () => {
+			const original = config.skills;
+			skillMds.set(
+				1,
+				"---\nname: pdf\ndescription: PDFs\n---\n\n# PDF\n\nUse pypdf.\n",
+			);
+			skillMds.set(
+				2,
+				"---\nname: pdf\ndescription: PDFs\n---\n\n# PDF\n\nUse pdfplumber.\n",
+			);
+			try {
+				script({ parent: [say("ok"), say("ok")] });
+				const id = await conversations.send(userId, {
+					agentId: "skilled",
+					text: "/skill:pdf first",
+				});
+				await waitFor(() => get(id), idle(2));
+				// the Admin switches the platform Skill to its next version
+				config.skills = {
+					...original,
+					pdf: { ...original.pdf, versionId: 2 },
+				};
+				await conversations.send(userId, {
+					conversationId: id,
+					text: "/skill:pdf second",
+				});
+				const view = await waitFor(() => get(id), idle(4));
+				expect(view?.messages.map((m) => messageText(m.message))).toEqual([
+					'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\n# PDF\n\nUse pypdf.\n</skill>\n\nfirst',
+					"ok",
+					'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\n# PDF\n\nUse pdfplumber.\n</skill>\n\nsecond',
+					"ok",
+				]);
+			} finally {
+				config.skills = original;
+			}
+		});
+
+		it("offers a disabled Skill to the Agent again once it is re-enabled", async () => {
+			const original = config.skills;
+			try {
+				config.skills = { manual: original.manual };
+				const options = await conversations.agentOptions();
+				expect(options.find((a) => a.id === "skilled")?.skills).toEqual([
+					{ name: "manual", description: "By hand" },
+				]);
+				await expect(
+					conversations.send(userId, {
+						agentId: "skilled",
+						text: "/skill:pdf do it",
+					}),
+				).rejects.toThrow("This Skill is unavailable");
+
+				config.skills = original;
+				skillMds.set(
+					1,
+					"---\nname: pdf\ndescription: PDFs\n---\n\n# PDF\n\nUse pypdf.\n",
+				);
+				script({ parent: [say("ok")] });
+				const id = await conversations.send(userId, {
+					agentId: "skilled",
+					text: "/skill:pdf do it",
+				});
+				const view = await waitFor(() => get(id), idle(2));
+				expect(messageText(view?.messages[0].message)).toBe(
+					'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\n# PDF\n\nUse pypdf.\n</skill>\n\ndo it',
+				);
+			} finally {
+				config.skills = original;
+			}
+		});
+
 		it("lets the User invoke a Skill the Agent may not invoke itself, without further text", async () => {
 			skillMds.set(2, "---\nname: manual\n---\nBy hand.");
 			script({ parent: [say("ok")] });

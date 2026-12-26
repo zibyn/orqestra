@@ -1932,6 +1932,230 @@ describe.skipIf(!url)(
 			expect(view?.subagents[0].outcome).toBe("completed");
 		});
 
+		it("gives a Subagent started without a template Search and Scrape, and no MCP Server or Parse", async () => {
+			const loaded = await current();
+			const scrape = loaded.tools.scrape;
+			loaded.tools.scrape = loaded.tools.search;
+			try {
+				let offered: string[] = [];
+				script({
+					parent: [
+						fauxAssistantMessage(
+							fauxToolCall("subagent", { title: "Dig", brief: "dig" }),
+						),
+						fauxAssistantMessage("Waiting"),
+						fauxAssistantMessage("Done"),
+					],
+					sub: [
+						(context) => {
+							const first = context.messages[0] as {
+								toolsAdded?: { name: string }[];
+							};
+							offered = (first.toolsAdded ?? []).map((t) => t.name);
+							return fauxAssistantMessage("found");
+						},
+					],
+				});
+				const id = await conversations.send(userId, {
+					agentId: "faux",
+					text: "dig deep",
+				});
+				await waitFor(
+					() => conversations.get(userId, id),
+					(v) => v?.status === "idle" && v.messages.length === 6,
+				);
+				expect(offered).toEqual(expect.arrayContaining(["search", "scrape"]));
+				expect(offered).not.toContain("parse");
+				expect(offered.filter((n) => n.startsWith("slow__"))).toEqual([]);
+			} finally {
+				if (scrape) loaded.tools.scrape = scrape;
+				else delete loaded.tools.scrape;
+			}
+		});
+
+		it("uses an Issue Agent Sponsor's Connection, not the commenter's, for a per-User OAuth MCP Server", async () => {
+			await db
+				.insert(user)
+				.values([
+					{ id: userId, name: "Ada", lastActiveAt: new Date() },
+					{
+						id: "u2",
+						name: "Bob",
+						email: "bob@example.com",
+						lastActiveAt: new Date(),
+					},
+				])
+				.onConflictDoNothing();
+			const workspaceId = await workspaces.createWorkspace(userId, {
+				name: "Paper",
+			});
+			await workspaces.addUserMember(userId, workspaceId, {
+				email: "bob@example.com",
+				role: "editor",
+			});
+			await workspaces.addAgentMember(userId, workspaceId, {
+				agentId: "mcp",
+				role: "editor",
+				sponsorUserId: "u2",
+			});
+			const loaded = await current();
+			const shared = loaded.mcpServers.slow;
+			const previousSlow = slow;
+			const previousAs = as;
+			const fake = fakeMcpServer({
+				tools: [
+					{
+						name: "echo",
+						inputSchema: { type: "object" },
+						call: ({ text }) => ({
+							content: [{ type: "text" as const, text: String(text) }],
+						}),
+					},
+				],
+			});
+			const auth = fakeAuthorizationServer({ resource: shared.url });
+			auth.accessTokens.add("ada-token");
+			auth.accessTokens.add("bob-token");
+			slow = fake;
+			as = auth;
+			loaded.mcpServers.slow = { ...shared, auth: "oauth" };
+			connections.connections.clear();
+			await connections.saveConnection(userId, "slow", {
+				tokens: { access_token: "ada-token", token_type: "Bearer" },
+				issuer: "https://as.example.com",
+			});
+			await connections.saveConnection("u2", "slow", {
+				tokens: { access_token: "bob-token", token_type: "Bearer" },
+				issuer: "https://as.example.com",
+			});
+			try {
+				let offered: string[] = [];
+				script({
+					parent: [
+						(context) => {
+							const first = context.messages[0] as {
+								toolsAdded?: { name: string }[];
+							};
+							offered = (first.toolsAdded ?? []).map((t) => t.name);
+							return fauxAssistantMessage(
+								fauxToolCall("slow__echo", { text: "hi" }),
+							);
+						},
+						fauxAssistantMessage("Done"),
+					],
+				});
+				const issue = await workspaces.createIssue(
+					"user",
+					userId,
+					workspaceId,
+					{ title: "Sponsor credentials" },
+				);
+				const handed = await commentToAgents(conversations, {
+					actorId: userId,
+					workspaceId,
+					submissionId: crypto.randomUUID(),
+					issueId: issue.id,
+					instruction: "Call it",
+					agentIds: ["mcp"],
+				});
+				const id = handed.executions[0].conversationId;
+				await waitFor(
+					() => conversations.get("u2", id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.some((m) => m.message.role === "toolResult") &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				expect(offered).toContain("slow__echo");
+				expect(fake.requests.length).toBeGreaterThan(0);
+				expect(
+					new Set(fake.requests.map((r) => r.headers.get("authorization"))),
+				).toEqual(new Set(["Bearer bob-token"]));
+			} finally {
+				slow = previousSlow;
+				as = previousAs;
+				loaded.mcpServers.slow = shared;
+				connections.connections.clear();
+			}
+		});
+
+		it("gives a Subagent started from a template its MCP Tool with the parent User's Connection token", async () => {
+			const loaded = await current();
+			const shared = loaded.mcpServers.slow;
+			const previousSlow = slow;
+			const previousAs = as;
+			const fake = fakeMcpServer({
+				tools: [
+					{
+						name: "echo",
+						inputSchema: { type: "object" },
+						call: ({ text }) => ({
+							content: [{ type: "text" as const, text: String(text) }],
+						}),
+					},
+				],
+			});
+			const auth = fakeAuthorizationServer({ resource: shared.url });
+			auth.accessTokens.add("user-token");
+			slow = fake;
+			as = auth;
+			loaded.mcpServers.slow = { ...shared, auth: "oauth" };
+			connections.connections.clear();
+			await connections.saveConnection(userId, "slow", {
+				tokens: { access_token: "user-token", token_type: "Bearer" },
+				issuer: "https://as.example.com",
+			});
+			try {
+				let offered: string[] = [];
+				script({
+					parent: [
+						fauxAssistantMessage(
+							fauxToolCall("subagent", {
+								title: "Call it",
+								brief: "call it",
+								template: "mcp-sub",
+							}),
+						),
+						fauxAssistantMessage("Waiting"),
+						fauxAssistantMessage("Done"),
+					],
+					sub: [
+						(context) => {
+							const first = context.messages[0] as {
+								toolsAdded?: { name: string }[];
+							};
+							offered = (first.toolsAdded ?? []).map((t) => t.name);
+							return fauxAssistantMessage(
+								fauxToolCall("slow__echo", { text: "hi" }),
+							);
+						},
+						fauxAssistantMessage("done"),
+					],
+				});
+				const id = await conversations.send(userId, {
+					agentId: "faux",
+					text: "delegate",
+				});
+				await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.some((m) => m.subagentId) &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				expect(offered).toContain("slow__echo");
+				expect(fake.requests.length).toBeGreaterThan(0);
+				expect(
+					new Set(fake.requests.map((r) => r.headers.get("authorization"))),
+				).toEqual(new Set(["Bearer user-token"]));
+			} finally {
+				slow = previousSlow;
+				as = previousAs;
+				loaded.mcpServers.slow = shared;
+				connections.connections.clear();
+			}
+		});
+
 		it("traces a Subagent's first Run under the Tool call that started it, and the Run its Notification wakes as a root linked back to it", async () => {
 			script({
 				parent: [
@@ -2137,6 +2361,8 @@ describe.skipIf(!url)(
 			const [{ currentVersionId }] = await config.skills.list();
 			// the uploaded version, for the skilled template's Subagent
 			(await current()).skills.notes.versionId = currentVersionId ?? 0;
+			let prompt = "";
+			let offered: string[] = [];
 			try {
 				script({
 					parent: [
@@ -2151,7 +2377,17 @@ describe.skipIf(!url)(
 						fauxAssistantMessage("Done"),
 					],
 					sub: [
-						fauxAssistantMessage(fauxToolCall("bash", { command: "ls" })),
+						(context) => {
+							const first = context.messages[0] as {
+								content?: unknown;
+								toolsAdded?: { name: string }[];
+							};
+							prompt = String(first.content ?? "");
+							offered = (first.toolsAdded ?? []).map((t) => t.name);
+							return fauxAssistantMessage(
+								fauxToolCall("bash", { command: "ls" }),
+							);
+						},
 						fauxAssistantMessage("noted"),
 					],
 				});
@@ -2178,6 +2414,20 @@ describe.skipIf(!url)(
 				expect(
 					Buffer.from(files.get(".skills/notes/assets/logo.png") ?? []),
 				).toEqual(png);
+				expect(
+					JSON.parse(
+						Buffer.from(files.get(".skills/.versions.json") ?? []).toString(),
+					),
+				).toEqual({ notes: currentVersionId });
+				// what the model was offered: the Skill in its prompt and the Sandbox Tools
+				expect(prompt).toContain("<name>notes</name>");
+				expect(prompt).toContain("<description>Takes notes</description>");
+				expect(prompt).toContain(
+					"<location>/workspace/.skills/notes/SKILL.md</location>",
+				);
+				expect(offered).toEqual(
+					expect.arrayContaining(["read", "bash", "attach"]),
+				);
 			} finally {
 				await config.skills.delete("notes");
 			}

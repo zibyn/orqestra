@@ -669,6 +669,11 @@ describe("runAgent", () => {
 			tokens: { access_token: "ada-token", token_type: "Bearer" },
 			issuer: "https://as.example.com",
 		});
+		// a second Connection on the same server belongs to another User: this Run must not borrow its token
+		await connections.saveConnection("other-user", "gh", {
+			tokens: { access_token: "other-token", token_type: "Bearer" },
+			issuer: "https://as.example.com",
+		});
 		let offered = "";
 		script([
 			(context) => {
@@ -689,6 +694,9 @@ describe("runAgent", () => {
 		expect(fake.requests[0].headers.get("authorization")).toBe(
 			"Bearer ada-token",
 		);
+		expect(
+			new Set(fake.requests.map((r) => r.headers.get("authorization"))),
+		).toEqual(new Set(["Bearer ada-token"]));
 	});
 
 	it("gives a shared Integration Session only shared-auth MCP Tools, for the Run and its Subagents", async () => {
@@ -1019,6 +1027,15 @@ describe("runAgent with Skills", () => {
 			".skills/pdf/SKILL.md",
 			".skills/pdf/scripts/x.py",
 		]);
+		const decode = (path: string) =>
+			new TextDecoder().decode(o.files(id).get(path));
+		expect(decode(".skills/pdf/SKILL.md")).toBe("# PDF v1");
+		expect(decode(".skills/pdf/scripts/x.py")).toBe("print(1)");
+		expect(decode(".skills/manual/SKILL.md")).toBe("# Manual");
+		expect(JSON.parse(decode(".skills/.versions.json"))).toEqual({
+			pdf: 1,
+			manual: 3,
+		});
 		expect(o.calls.filter((c) => c.startsWith("createSandbox"))).toHaveLength(
 			1,
 		);
@@ -1133,8 +1150,14 @@ describe("runAgent with Skills", () => {
 	it("writes the Skills again only when the Sandbox lacks them at their version, leaving other Agents' Skills", async () => {
 		const o = memoryOrrery({ exec: shell });
 		const { m, deps } = setup(o);
+		let context: Context | undefined;
 		script([
-			fauxAssistantMessage(fauxToolCall("bash", { command: "echo hi" })),
+			(c) => {
+				context = c;
+				return fauxAssistantMessage(
+					fauxToolCall("bash", { command: "echo hi" }),
+				);
+			},
 			() => {
 				const id = m.sandboxId as string;
 				const files = o.files(id);
@@ -1166,11 +1189,19 @@ describe("runAgent with Skills", () => {
 		expect(o.calls).toContain(`startSandbox ${id}`);
 		expect(o.files(id).has(".skills/pdf/scripts/x.py")).toBe(true);
 		expect(o.files(id).has(".skills/other/SKILL.md")).toBe(true);
-		expect(
-			JSON.parse(
-				new TextDecoder().decode(o.files(id).get(".skills/.versions.json")),
-			),
-		).toEqual({ pdf: 1, manual: 3, other: 9 });
+		const decode = (path: string) =>
+			new TextDecoder().decode(o.files(id).get(path));
+		expect(decode(".skills/pdf/SKILL.md")).toBe("# PDF v1");
+		expect(decode(".skills/pdf/scripts/x.py")).toBe("print(1)");
+		expect(decode(".skills/manual/SKILL.md")).toBe("# Manual");
+		expect(JSON.parse(decode(".skills/.versions.json"))).toEqual({
+			pdf: 1,
+			manual: 3,
+			other: 9,
+		});
+		expect(systemPrompt(context)).toContain("<name>pdf</name>");
+		expect(systemPrompt(context)).not.toContain("manual");
+		expect(offeredTools(context)).toEqual(["read", "bash", "attach"]);
 		// manual was there at its version: only pdf is written again
 		expect(o.calls.filter((c) => c.startsWith("uploadArchive"))).toHaveLength(
 			2,

@@ -9,7 +9,7 @@ import { memoryStore } from "@orqestra/db/store";
 import { fakeMcpServer } from "@orqestra/mcp/testing";
 import { catalogProviders } from "@orqestra/models";
 import { eq, sql } from "drizzle-orm";
-import { createApp } from "./app.ts";
+import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
 
 const config = createCapabilities(db, memoryStore().store);
@@ -363,5 +363,61 @@ describe.skipIf(!url)("the console through the api", () => {
 		expect(await ids()).toEqual(["general", "other"]);
 		await call("DELETE", "/agents/other");
 		expect(await ids()).toEqual(["general"]);
+	});
+
+	it("refuses a Member and a signed-out caller on every platform management route", async () => {
+		const routes: [string, string, unknown?][] = [
+			["GET", "/providers"],
+			["POST", "/providers", {}],
+			["PUT", "/providers/models", {}],
+			["PUT", "/providers/models/price", {}],
+			["DELETE", "/providers/deepseek"],
+			["GET", "/search-providers"],
+			["POST", "/search-providers", {}],
+			["PUT", "/search-providers/tools", {}],
+			["DELETE", "/search-providers/tavily"],
+			["GET", "/mcp-servers"],
+			["GET", "/mcp-servers/callback-url"],
+			["POST", "/mcp-servers", {}],
+			["PUT", "/mcp-servers/enabled", {}],
+			["DELETE", "/mcp-servers/docs"],
+			["GET", "/sandbox-provider"],
+			["POST", "/sandbox-provider", {}],
+			["DELETE", "/sandbox-provider"],
+			["GET", "/document-parser"],
+			["POST", "/document-parser", {}],
+			["DELETE", "/document-parser"],
+			["GET", "/limits"],
+			["PUT", "/limits", {}],
+			["GET", "/agents"],
+			["POST", "/agents", {}],
+			["DELETE", "/agents/other"],
+		];
+		const callers: [User | null, number, string][] = [
+			[null, 401, "unauthorized"],
+			[{ id: "b1", name: "Bob", admin: false }, 403, "forbidden"],
+		];
+		for (const [user, status, code] of callers) {
+			const api = createApp({
+				config,
+				session: async () => ({ user, cookies: [] }),
+				auth: () => new Response(null, { status: 404 }),
+				conversations: {} as Conversations,
+			});
+			for (const [method, path, body] of routes) {
+				const response = await api.handle(
+					new Request(`http://localhost/api${path}`, {
+						method,
+						headers:
+							body === undefined ? {} : { "content-type": "application/json" },
+						body: body === undefined ? undefined : JSON.stringify(body),
+					}),
+				);
+				expect([method, path, response.status]).toEqual([method, path, status]);
+				expect(await response.json()).toEqual({
+					errors: { session: { code } },
+				});
+			}
+		}
 	});
 });
