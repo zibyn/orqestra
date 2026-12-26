@@ -74,6 +74,123 @@ export type IssueCommentOrigin = {
 	questionId?: string;
 };
 
+/** Who an input's source acts as: a person, an Agent, a system event, or unverifiable old history. */
+export type InputAuthority = "human" | "agent" | "system" | "unknown";
+
+/** The original scope of an Issue execution input: its Workspace, Issue, target execution and Agent. */
+export type InputScope = {
+	workspaceId: string | null;
+	issueId: string | null;
+	/** The Issue execution Conversation the input is delivered to. */
+	conversationId: string;
+	agentId: string | null;
+};
+
+/** Where one Issue execution input came from, who it acts as and the scope it was raised in. */
+export type InputSource =
+	| {
+			kind: "human_comment";
+			authority: "human";
+			scope: InputScope;
+			authorKind: WorkspaceMemberKind;
+			authorId: string;
+			publicMessageId: number;
+			publicReplyToId: number | null;
+			questionId?: string;
+	  }
+	| {
+			kind: "handoff";
+			authority: "human" | "agent";
+			scope: InputScope;
+			authorKind: WorkspaceMemberKind;
+			authorId: string;
+			handoffId: string;
+			submissionId: string;
+			publicMessageId: number;
+			publicReplyToId: number | null;
+	  }
+	| {
+			kind: "invitation";
+			authority: "human";
+			scope: InputScope;
+			authorKind: WorkspaceMemberKind;
+			authorId: string;
+			invitationId: string;
+			submissionId: string;
+			agentId: string;
+	  }
+	| {
+			kind: "question_answer";
+			authority: "human";
+			scope: InputScope;
+			authorKind: "user";
+			authorId: string;
+			questionId: string;
+			publicMessageId: number;
+			publicReplyToId: number | null;
+	  }
+	| {
+			kind: "agent_ask" | "agent_reply";
+			authority: "agent";
+			scope: InputScope;
+			agentMessageId: string;
+			requestId: string;
+			handoffId: string;
+			senderAgentId: string;
+			senderConversationId: string;
+			recipientAgentId: string;
+			recipientConversationId: string;
+			publicMessageId: number | null;
+			status: "delivered" | "blocked";
+	  }
+	| {
+			kind: "subagent_result";
+			authority: "system";
+			scope: InputScope;
+			subagentConversationId: string;
+			subagentNumber: number;
+			toolCallId: string;
+			outcome: string;
+	  }
+	| {
+			kind: "background_call";
+			authority: "system";
+			scope: InputScope;
+			backgroundCallId: string;
+			mcpServerId: string;
+			toolName: string;
+			status: string;
+	  }
+	| {
+			kind: "timer";
+			authority: "system";
+			scope: InputScope;
+			note: string;
+			ringsAt: string;
+	  }
+	| {
+			kind: "legacy";
+			authority: "unknown";
+			scope: InputScope;
+			reason:
+				| "missing_source"
+				| "timer_note_unrecorded"
+				| "source_row_missing"
+				| "pre_upgrade_message";
+			origin?: InputOrigin | null;
+			subagentId?: string | null;
+			backgroundCallId?: string | null;
+			agentMessageId?: string | null;
+			publicMessageId?: number | null;
+	  };
+
+/** A Tool call of a failed attempt that has no recorded result: its outcome stays unknown across Retry. */
+export type UnknownInputAction = {
+	toolCallId: string;
+	toolName: string;
+	messageId: number;
+};
+
 /** Workspaces a User may own until an Admin saves another value. */
 export const DEFAULT_MAX_WORKSPACES_PER_USER = 20;
 
@@ -472,6 +589,10 @@ export const conversation = pgTable(
 		),
 		// set when the User stopped this execution root; late automatic work must not wake it, a new human instruction clears it
 		stoppedAt: timestamp("stopped_at", { withTimezone: true }),
+		// an Issue execution root's current input round: one until its Turn ends, shared across Retry
+		inputRoundId: uuid("input_round_id"),
+		// Tool calls dropped by a failed attempt that have no recorded result; kept for the current round's Retry
+		inputUnknowns: jsonb("input_unknowns").$type<UnknownInputAction[]>(),
 		// the owner's Polaris `sub`; Polaris owns the User pool, so there is no local user table
 		userId: text("user_id").notNull(),
 		// the User whose latest message started the Run, in a shared Workspace Conversation; null for a personal one. No foreign key
@@ -695,6 +816,11 @@ export const message = pgTable(
 		issueCommentOrigin: jsonb(
 			"issue_comment_origin",
 		).$type<IssueCommentOrigin>(),
+		// an Issue execution root's input provenance and its round/batch boundaries
+		inputSource: jsonb("input_source").$type<InputSource>(),
+		inputRoundId: uuid("input_round_id"),
+		inputBatchId: uuid("input_batch_id"),
+		inputBatchKind: text("input_batch_kind").$type<"start" | "append">(),
 		// what Recall searches: a user or assistant message's text, without thinking or Tool calls; null for other messages
 		text: text("text").generatedAlwaysAs(sql`message_text(message)`),
 		// for a published Agent comment: the execution Conversation and message it came from
@@ -725,6 +851,9 @@ export const message = pgTable(
 		index("message_source_conversation_idx")
 			.on(table.sourceConversationId)
 			.where(sql`${table.sourceConversationId} is not null`),
+		index("message_input_round_idx")
+			.on(table.conversationId, table.inputRoundId)
+			.where(sql`${table.inputSource} is not null`),
 		// ILIKE rather than tsvector, which does not segment Chinese
 		index("message_text_trgm_idx").using("gin", table.text.op("gin_trgm_ops")),
 	],
@@ -1324,6 +1453,8 @@ export const inbox = pgTable(
 		issueCommentOrigin: jsonb(
 			"issue_comment_origin",
 		).$type<IssueCommentOrigin>(),
+		// set: the source and authority of an Issue execution input
+		inputSource: jsonb("input_source").$type<InputSource>(),
 		// false: delivered by the next Run, but does not start one
 		wake: boolean("wake").notNull(),
 		// the W3C trace context of the Tool call that set it going: the Run it wakes goes under `parent` (a Subagent's brief) or links to `link`

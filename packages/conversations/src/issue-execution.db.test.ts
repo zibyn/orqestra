@@ -11,6 +11,7 @@ if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { and, eq, sql } = await import("drizzle-orm");
+const timers = await import("./timers.ts");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
 const { noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
@@ -43,6 +44,7 @@ const config = {
 	skills: {},
 	tools: {},
 	mcpServers: {},
+	allMcpServers: {},
 	limits: { ...DEFAULT_LIMITS },
 } as unknown as Snapshots;
 
@@ -93,7 +95,13 @@ const stream = (...chunks: string[]) =>
 		},
 	});
 
-async function waitFor<T>(read: () => Promise<T>, ok: (v: T) => boolean) {
+const contentOf = (run: RunHandle) => {
+	const message = run.transcript.messages.at(-1)?.message;
+	const content = (message as { content?: unknown } | undefined)?.content;
+	return typeof content === "string" ? content : JSON.stringify(content ?? "");
+};
+
+async function waitFor<T>(read: () => T | Promise<T>, ok: (v: T) => boolean) {
 	for (let i = 0; i < 100; i++) {
 		const v = await read();
 		if (ok(v)) return v;
@@ -278,6 +286,662 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			error: "not_found",
 		});
 	}, 15_000);
+
+	it("keeps a round's ordered input batches across mid-Run drains and a failure, and starts a fresh round for the next mention", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Batch boundaries",
+		});
+		const observations: {
+			attempt: number;
+			inputs: RunHandle["inputs"];
+			batches: RunHandle["inputBatches"];
+			messages: { id: number; message: unknown }[];
+		}[] = [];
+		let attempt = 0;
+		let midId: number | undefined;
+		let lateId: number | undefined;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			if (run.isSubagent) return;
+			attempt++;
+			if (attempt === 1) {
+				await run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: "call-mid",
+								name: "read",
+								arguments: { path: "a.txt" },
+							},
+							{ type: "text", text: "intermediate work" },
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+				midId = (
+					await conversations.sendIssueComment(
+						"user",
+						"owner",
+						workspaceId,
+						issue.id,
+						{
+							text: "Mid-run delta",
+							mentions: [{ actorKind: "agent", actorId: "plain" }],
+						},
+					)
+				).id;
+				const delivered = await run.deliver();
+				expect(delivered).toHaveLength(1);
+				await run.save({
+					role: "toolResult",
+					toolCallId: "call-mid",
+					toolName: "read",
+					content: [{ type: "text", text: "stale tool output" }],
+					isError: false,
+					timestamp: Date.now(),
+				});
+				lateId = (
+					await conversations.sendIssueComment(
+						"user",
+						"owner",
+						workspaceId,
+						issue.id,
+						{
+							text: "Late before failure",
+							mentions: [{ actorKind: "agent", actorId: "plain" }],
+						},
+					)
+				).id;
+				throw new Error("failed before finishing");
+			}
+			observations.push({
+				attempt,
+				inputs: run.inputs,
+				batches: run.inputBatches,
+				messages: run.transcript.messages.map((m) => ({
+					id: m.id,
+					message: m.message,
+				})),
+			});
+			await run.save(
+				fauxAssistantMessage(
+					attempt === 2 ? "Round one done" : "Follow-up done",
+				),
+			);
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "ada", workspaceId, {
+			submissionId: "batch-boundaries",
+			issueId: issue.id,
+			instruction: "Initial ask",
+			agentIds: ["plain"],
+		});
+		const a = handed.executions[0].conversationId;
+		await waitFor(
+			() => conversations.get("owner", a),
+			(view) => view?.status === "failed",
+		);
+		expect(attempt).toBe(1);
+		await conversations.retry("owner", a);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(page) => page.comments.some((c) => c.text === "Round one done"),
+		);
+		await waitFor(
+			() => observations.length,
+			(length) => length === 1,
+		);
+		const first = observations[0];
+		expect(first.inputs.map((input) => input.source.kind)).toEqual([
+			"handoff",
+			"human_comment",
+			"human_comment",
+		]);
+		expect(first.inputs.map((input) => input.source)).toMatchObject([
+			{ publicMessageId: handed.commentId },
+			{ publicMessageId: midId, authorId: "owner" },
+			{ publicMessageId: lateId, authorId: "owner" },
+		]);
+		expect(first.batches.map((batch) => batch.kind)).toEqual([
+			"start",
+			"append",
+			"append",
+		]);
+		expect(first.batches.map((batch) => batch.messageIds)).toEqual(
+			first.inputs.map((input) => [input.messageId]),
+		);
+		const roundId = first.inputs[0].roundId;
+		expect(first.inputs.every((input) => input.roundId === roundId)).toBe(true);
+		expect(new Set(first.inputs.map((input) => input.batchId)).size).toBe(3);
+		expect(new Set(first.inputs.map((input) => input.messageId)).size).toBe(3);
+		const texts = first.messages.map((row) => JSON.stringify(row.message));
+		expect(texts.some((text) => text.includes("intermediate work"))).toBe(
+			false,
+		);
+		expect(texts.some((text) => text.includes("stale tool output"))).toBe(
+			false,
+		);
+		for (const phrase of [
+			"Initial ask",
+			"Mid-run delta",
+			"Late before failure",
+		])
+			expect(texts.filter((text) => text.includes(phrase))).toHaveLength(1);
+		const at = (phrase: string) =>
+			texts.findIndex((text) => text.includes(phrase));
+		expect(at("Mid-run delta")).toBeGreaterThan(at("Initial ask"));
+		expect(at("Late before failure")).toBeGreaterThan(at("Mid-run delta"));
+
+		// after the round succeeds, an unrelated mention starts a new round with only its own input
+		const follow = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issue.id,
+			{
+				text: "Follow-up ask",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(page) => page.comments.some((c) => c.text === "Follow-up done"),
+		);
+		await waitFor(
+			() => observations.length,
+			(length) => length === 2,
+		);
+		const next = observations[1];
+		expect(next.inputs).toHaveLength(1);
+		expect(next.inputs[0].source).toMatchObject({
+			kind: "human_comment",
+			authority: "human",
+			authorId: "ada",
+			publicMessageId: follow.id,
+		});
+		expect(next.inputs[0].roundId).not.toBe(roundId);
+		expect(next.batches).toEqual([
+			{
+				id: next.inputs[0].batchId,
+				kind: "start",
+				messageIds: [next.inputs[0].messageId],
+			},
+		]);
+	}, 20_000);
+
+	it("records invitations and Timers with their scope and keeps old in-flight inputs as verifiable gaps without dropping them", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Invite and timer",
+		});
+		const observed: {
+			inputs: RunHandle["inputs"];
+			recovery: RunHandle["recovery"];
+			messages: unknown[];
+		}[] = [];
+		let ringsAt: Date | undefined;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			observed.push({
+				inputs: run.inputs,
+				recovery: run.recovery,
+				messages: run.transcript.messages.map((m) => m.message),
+			});
+			if (observed.length === 1) {
+				ringsAt = await run.timer?.set(60, "check the data");
+				await run.save(fauxAssistantMessage("invited"));
+				await run.finish();
+				return;
+			}
+			await run.save(fauxAssistantMessage(`run ${observed.length}`));
+			await run.finish();
+		});
+		const invited = await conversations.inviteIssueAgent(
+			"owner",
+			workspaceId,
+			issue.id,
+			{ submissionId: "invite-sources", agentId: "plain" },
+		);
+		const conversationId = invited.conversationId;
+		await waitFor(
+			() => observed.length,
+			(length) => length === 1,
+		);
+		expect(observed[0].inputs).toHaveLength(1);
+		expect(observed[0].inputs[0].source).toMatchObject({
+			kind: "invitation",
+			authority: "human",
+			authorKind: "user",
+			authorId: "owner",
+			invitationId: expect.any(String),
+			submissionId: "invite-sources",
+			agentId: "plain",
+			scope: {
+				workspaceId,
+				issueId: issue.id,
+				conversationId,
+				agentId: "plain",
+			},
+		});
+
+		if (!ringsAt) throw new Error("timer was not set");
+		await timers.ring(conversationId, ringsAt.getTime());
+		await waitFor(
+			() => observed.length,
+			(length) => length === 2,
+		);
+		expect(observed[1].inputs).toHaveLength(1);
+		expect(observed[1].inputs[0].source).toMatchObject({
+			kind: "timer",
+			authority: "system",
+			note: "check the data",
+			ringsAt: ringsAt.toISOString(),
+			scope: {
+				workspaceId,
+				issueId: issue.id,
+				conversationId,
+				agentId: "plain",
+			},
+		});
+		expect(observed[1].inputs[0].roundId).not.toBe(
+			observed[0].inputs[0].roundId,
+		);
+
+		// an in-flight Inbox row from before sources were recorded: its provenance is a verifiable gap, never guessed
+		await db.insert(schema.inbox).values({
+			conversationId,
+			message: {
+				role: "user",
+				content: "old in-flight note",
+				timestamp: Date.now(),
+			},
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+			wake: true,
+		});
+		await conversations.requeue();
+		await waitFor(
+			() => observed.length,
+			(length) => length === 3,
+		);
+		const legacy = observed[2];
+		expect(legacy.inputs).toHaveLength(1);
+		expect(legacy.inputs[0].source).toMatchObject({
+			kind: "legacy",
+			authority: "unknown",
+			reason: "missing_source",
+			scope: {
+				workspaceId,
+				issueId: issue.id,
+				conversationId,
+				agentId: "plain",
+			},
+		});
+		expect(legacy.recovery.gaps).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "legacy_input",
+					reason: "missing_source",
+					messageId: legacy.inputs[0].messageId,
+				}),
+			]),
+		);
+		expect(
+			legacy.messages
+				.map((message) => JSON.stringify(message))
+				.filter((text) => text.includes("old in-flight note")),
+		).toHaveLength(1);
+	}, 20_000);
+
+	it("derives old in-flight input sources from durable ids without matching their role or text", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Same old words",
+		});
+		let runs = 0;
+		let captured:
+			| {
+					inputs: RunHandle["inputs"];
+					recovery: RunHandle["recovery"];
+					messages: unknown[];
+			  }
+			| undefined;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs++;
+			if (runs === 1) {
+				await run.backgroundCalls?.start({
+					serverId: "slow",
+					toolCallId: "bg-same-words",
+					toolName: "crunch",
+					reference: {} as never,
+				});
+				await run.save(fauxAssistantMessage("ready"));
+				await run.finish();
+				return;
+			}
+			captured = {
+				inputs: run.inputs,
+				recovery: run.recovery,
+				messages: run.transcript.messages.map((m) => m.message),
+			};
+			await run.save(fauxAssistantMessage("derived"));
+			await run.finish();
+		});
+		const invited = await conversations.inviteIssueAgent(
+			"owner",
+			workspaceId,
+			issue.id,
+			{ submissionId: "same-old-words", agentId: "plain" },
+		);
+		const conversationId = invited.conversationId;
+		await waitFor(
+			() => conversations.get("owner", conversationId),
+			(view) =>
+				view?.status === "idle" &&
+				view.messages.some(
+					(m) =>
+						m.message.role === "assistant" &&
+						JSON.stringify(m.message).includes("ready"),
+				),
+		);
+		const comment = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issue.id,
+			{ text: "Same old words" },
+		);
+		const [call] = await db
+			.select({ id: schema.backgroundCall.id })
+			.from(schema.backgroundCall)
+			.where(eq(schema.backgroundCall.conversationId, conversationId));
+		if (!call) throw new Error("background call missing");
+		const base = {
+			role: "user" as const,
+			content: "Same old words",
+			timestamp: Date.now(),
+		};
+		await db.insert(schema.inbox).values([
+			{
+				conversationId,
+				message: base,
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+				issueCommentOrigin: {
+					workspaceId,
+					issueId: issue.id,
+					authorKind: "user",
+					authorId: "ada",
+					publicMessageId: comment.id,
+					publicReplyToId: null,
+				},
+				wake: true,
+			},
+			{
+				conversationId,
+				message: base,
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+				backgroundCallId: call.id,
+				wake: true,
+			},
+			{
+				conversationId,
+				message: base,
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+				wake: true,
+			},
+		]);
+		await conversations.requeue();
+		await waitFor(() => captured, Boolean);
+		const seen = captured as NonNullable<typeof captured>;
+		expect(seen.inputs.map((input) => input.source.kind)).toEqual([
+			"human_comment",
+			"background_call",
+			"legacy",
+		]);
+		expect(seen.inputs[0].source).toMatchObject({
+			kind: "human_comment",
+			authority: "human",
+			authorKind: "user",
+			authorId: "ada",
+			publicMessageId: comment.id,
+			scope: {
+				workspaceId,
+				issueId: issue.id,
+				conversationId,
+				agentId: "plain",
+			},
+		});
+		expect(seen.inputs[1].source).toMatchObject({
+			kind: "background_call",
+			authority: "system",
+			backgroundCallId: call.id,
+			toolName: "crunch",
+			scope: {
+				workspaceId,
+				issueId: issue.id,
+				conversationId,
+				agentId: "plain",
+			},
+		});
+		expect(seen.inputs[2].source).toMatchObject({
+			kind: "legacy",
+			authority: "unknown",
+			reason: "missing_source",
+		});
+		expect(seen.recovery.gaps).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "legacy_input",
+					reason: "missing_source",
+					messageId: seen.inputs[2].messageId,
+				}),
+			]),
+		);
+		expect(
+			seen.messages
+				.map((message) => JSON.stringify(message))
+				.filter((text) => text.includes("Same old words")),
+		).toHaveLength(3);
+	}, 20_000);
+
+	it("treats pre-upgrade history as a verifiable gap instead of guessing inputs, while keeping old messages and Questions usable", async () => {
+		const workspaceId = await workspace();
+		const firstIssue = await createIssue("user", "owner", workspaceId, {
+			title: "Old task",
+		});
+		const secondIssue = await createIssue("user", "owner", workspaceId, {
+			title: "Old question",
+		});
+		let failed = false;
+		let asked = false;
+		const captured = new Map<
+			string,
+			{
+				inputs: RunHandle["inputs"];
+				recovery: RunHandle["recovery"];
+				messages: unknown[];
+			}
+		>();
+		stopWorker = await conversations.serveRuns(async (run) => {
+			const content = contentOf(run);
+			if (content.includes("Old task") && !failed) {
+				failed = true;
+				throw new Error("old failure");
+			}
+			if (content.includes("Old task")) {
+				captured.set(run.conversationId, {
+					inputs: run.inputs,
+					recovery: run.recovery,
+					messages: run.transcript.messages.map((m) => m.message),
+				});
+				await run.save(fauxAssistantMessage("legacy recovered"));
+				await run.finish();
+				return;
+			}
+			if (content.includes("Ask legacy") && !asked) {
+				asked = true;
+				await run.save(
+					fauxAssistantMessage(
+						[
+							{
+								type: "toolCall",
+								id: "ask-legacy",
+								name: "ask_user",
+								arguments: { question: "Legacy question?" },
+							},
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+				await run.finish(undefined, { question: true });
+				return;
+			}
+			if (content.includes("Legacy answer")) {
+				captured.set(run.conversationId, {
+					inputs: run.inputs,
+					recovery: run.recovery,
+					messages: run.transcript.messages.map((m) => m.message),
+				});
+				await run.save(fauxAssistantMessage("old question answered"));
+				await run.finish();
+				return;
+			}
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const first = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "old-task",
+			issueId: firstIssue.id,
+			instruction: "Old task",
+			agentIds: ["plain"],
+		});
+		const a1 = first.executions[0].conversationId;
+		await waitFor(
+			() => conversations.get("owner", a1),
+			(view) => view?.status === "failed",
+		);
+		const [oldInput] = await db
+			.select({ id: schema.message.id })
+			.from(schema.message)
+			.where(eq(schema.message.conversationId, a1))
+			.orderBy(schema.message.id);
+		if (!oldInput) throw new Error("old input missing");
+		// emulate rows written before inputs recorded sources and round boundaries
+		await db
+			.update(schema.message)
+			.set({
+				inputSource: null,
+				inputRoundId: null,
+				inputBatchId: null,
+				inputBatchKind: null,
+			})
+			.where(eq(schema.message.conversationId, a1));
+		await db
+			.update(schema.conversation)
+			.set({ inputRoundId: null, inputUnknowns: null })
+			.where(eq(schema.conversation.id, a1));
+		await conversations.retry("owner", a1);
+		await waitFor(() => captured.get(a1), Boolean);
+		const oldRun = captured.get(a1) as NonNullable<
+			ReturnType<typeof captured.get>
+		>;
+		expect(oldRun.inputs).toEqual([]);
+		expect(oldRun.recovery.gaps).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "legacy_input",
+					reason: "pre_upgrade_message",
+					messageId: oldInput.id,
+				}),
+			]),
+		);
+		expect(
+			oldRun.messages
+				.map((message) => JSON.stringify(message))
+				.filter((text) => text.includes("Old task")),
+		).toHaveLength(1);
+		expect(
+			(
+				await conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					firstIssue.id,
+				)
+			).comments.some((c) => c.text === "legacy recovered"),
+		).toBe(true);
+
+		// an old pending Question is still answered through its stable record and wakes its execution
+		const second = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "old-question",
+			issueId: secondIssue.id,
+			instruction: "Ask legacy",
+			agentIds: ["plain"],
+		});
+		const a2 = second.executions[0].conversationId;
+		const waiting = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					secondIssue.id,
+				),
+			(page) => page.questions.some((q) => q.status === "pending"),
+		);
+		const question = waiting.questions.find((q) => q.status === "pending");
+		if (!question) throw new Error("old question missing");
+		await db
+			.update(schema.message)
+			.set({
+				inputSource: null,
+				inputRoundId: null,
+				inputBatchId: null,
+				inputBatchKind: null,
+			})
+			.where(eq(schema.message.conversationId, a2));
+		await db
+			.update(schema.conversation)
+			.set({ inputRoundId: null, inputUnknowns: null })
+			.where(eq(schema.conversation.id, a2));
+		await conversations.answerIssueQuestion(
+			"owner",
+			workspaceId,
+			secondIssue.id,
+			question.id,
+			{ text: "Legacy answer" },
+		);
+		await waitFor(() => captured.get(a2), Boolean);
+		const answered = captured.get(a2) as NonNullable<
+			ReturnType<typeof captured.get>
+		>;
+		expect(answered.inputs).toHaveLength(1);
+		expect(answered.inputs[0].source).toMatchObject({
+			kind: "question_answer",
+			authority: "human",
+			questionId: question.id,
+		});
+		expect(answered.recovery.question).toMatchObject({
+			id: question.id,
+			question: "Legacy question?",
+			status: "answered",
+		});
+	}, 25_000);
 
 	it("continues a pending Question through its source execution and keeps the old shared root from running", async () => {
 		const workspaceId = await workspace();
@@ -1285,6 +1949,206 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		expect(page.questions).toEqual([]);
 		expect(page.executions[0]?.awaitingReply).toBe(false);
 	}, 15_000);
+
+	it("fences a stopped round's late cancellation result from the next human instruction's round", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Restart clean",
+		});
+		const rounds: RunHandle["inputs"][] = [];
+		const recoveries: RunHandle["recovery"][] = [];
+		let first = true;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			if (first) {
+				first = false;
+				await run.backgroundCalls?.start({
+					serverId: "slow",
+					toolCallId: "bg-stop-round",
+					toolName: "crunch",
+					reference: {} as never,
+				});
+				await run.save(fauxAssistantMessage("working"));
+				await new Promise<void>((resolve) => {
+					if (run.signal.aborted) resolve();
+					else
+						run.signal.addEventListener("abort", () => resolve(), {
+							once: true,
+						});
+				});
+				await run.finish().catch(() => {});
+				return;
+			}
+			rounds.push(run.inputs);
+			recoveries.push(run.recovery);
+			await run.save(fauxAssistantMessage("new work done"));
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "restart-clean",
+			issueId: issue.id,
+			instruction: "Old work",
+			agentIds: ["plain"],
+		});
+		const executionId = handed.executions[0].conversationId;
+		await waitFor(
+			() => conversations.get("owner", executionId),
+			(view) =>
+				view?.status === "running" &&
+				view.messages.some((m) => m.message.role === "assistant"),
+		);
+		await conversations.stop("owner", executionId);
+		await waitFor(
+			() => conversations.get("owner", executionId),
+			(view) => view?.status === "idle",
+		);
+		// a result of the stopped round arriving late stays fenced from the next human instruction's round
+		const [call] = await db
+			.select({ id: schema.backgroundCall.id })
+			.from(schema.backgroundCall)
+			.where(eq(schema.backgroundCall.conversationId, executionId));
+		if (!call) throw new Error("background call missing");
+		await db.insert(schema.inbox).values({
+			conversationId: executionId,
+			message: {
+				role: "user",
+				content: "late cancelled result of the stopped round",
+				timestamp: Date.now(),
+			},
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+			backgroundCallId: call.id,
+			inputSource: {
+				kind: "background_call",
+				authority: "system",
+				scope: {
+					workspaceId,
+					issueId: issue.id,
+					conversationId: executionId,
+					agentId: "plain",
+				},
+				backgroundCallId: call.id,
+				mcpServerId: "slow",
+				toolName: "crunch",
+				status: "cancelled",
+			},
+			wake: false,
+		});
+		const trigger = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{
+				text: "New work",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(page) => page.comments.some((c) => c.text === "new work done"),
+		);
+		expect(rounds).toHaveLength(1);
+		expect(rounds[0]).toHaveLength(1);
+		expect(rounds[0][0].source).toMatchObject({
+			kind: "human_comment",
+			authority: "human",
+			authorId: "owner",
+			publicMessageId: trigger.id,
+		});
+		expect(recoveries[0].backgroundCalls).toEqual([]);
+		const view = await conversations.get("owner", executionId);
+		expect(JSON.stringify(view?.messages)).not.toContain(
+			"late cancelled result",
+		);
+	}, 20_000);
+
+	it("fences a stale worker that lost its job ownership from saving or publishing into the retried Run", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Stale worker",
+		});
+		let releaseOld!: () => void;
+		const oldGate = new Promise<void>((resolve) => {
+			releaseOld = resolve;
+		});
+		let oldStarted!: () => void;
+		const oldStartedP = new Promise<void>((resolve) => {
+			oldStarted = resolve;
+		});
+		let staleRejected = false;
+		let attempt = 0;
+		stopWorker = await conversations.serveRuns(
+			async (run) => {
+				attempt++;
+				if (attempt === 1) {
+					oldStarted();
+					await oldGate;
+					await run
+						.save(fauxAssistantMessage("stale worker reply"))
+						.then(() => {})
+						.catch(() => {
+							staleRejected = true;
+						});
+					return;
+				}
+				await run.save(fauxAssistantMessage("retried reply"));
+				await run.finish();
+			},
+			{ stalledInterval: 200 },
+		);
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "stale-worker",
+			issueId: issue.id,
+			instruction: "Start",
+			agentIds: ["plain"],
+		});
+		const executionId = handed.executions[0].conversationId;
+		await oldStartedP;
+		const [{ jobId }] = await db
+			.select({ jobId: schema.conversation.jobId })
+			.from(schema.conversation)
+			.where(eq(schema.conversation.id, executionId));
+		// its worker's lock lapses: the job is marked failed while that handler goes on
+		await db.execute(
+			sql`update bullmq.job set lock_token = 'lapsed', locked_until_ms = 1, stalled_marked = true where id = ${jobId}`,
+		);
+		await waitFor(
+			() => conversations.get("owner", executionId),
+			(view) => view?.status === "failed",
+		);
+		await conversations.retry("owner", executionId);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(page) => page.comments.some((c) => c.text === "retried reply"),
+		);
+		releaseOld();
+		await waitFor(() => Promise.resolve(staleRejected), Boolean);
+		const page = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			workspaceId,
+			issue.id,
+		);
+		expect(page.comments.map((c) => c.text)).toContain("retried reply");
+		expect(page.comments.map((c) => c.text)).not.toContain(
+			"stale worker reply",
+		);
+		const view = await conversations.get("owner", executionId);
+		expect(JSON.stringify(view?.messages)).not.toContain("stale worker reply");
+		expect(view?.status).toBe("idle");
+	}, 20_000);
 
 	it("does not publish a completed reply saved after its root was stopped", async () => {
 		const workspaceId = await workspace();

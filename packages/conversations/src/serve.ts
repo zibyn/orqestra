@@ -3,9 +3,11 @@ import { resolveTurn, subagentInstructions } from "@orqestra/agents";
 import { db, type Tx } from "@orqestra/db";
 import {
 	attachment,
+	backgroundCall,
 	compaction,
 	conversation,
 	firing,
+	type InputSource,
 	type IntegrationKind,
 	type IssueCommentOrigin,
 	inbox,
@@ -15,6 +17,7 @@ import {
 	link,
 	message,
 	subagent,
+	timer,
 	type UsagePurpose,
 	usage,
 	workspaceMember,
@@ -172,11 +175,103 @@ export type TranscriptMessage = {
 	createdAt: Date;
 	/** The public Issue comment input this message delivered, when one woke the Run. */
 	issueCommentOrigin?: IssueCommentOrigin | null;
+	/** The input's source, authority and scope, for an Issue execution input. */
+	inputSource?: InputSource | null;
+	/** The Issue execution input round and batch whose boundary this message belongs to. */
+	inputRoundId?: string | null;
+	inputBatchId?: string | null;
+	inputBatchKind?: "start" | "append" | null;
 };
 /** A Conversation's messages up to the Run's first inputs, and its latest compaction. */
 export type Transcript = {
 	messages: TranscriptMessage[];
 	compaction?: { summary: string; firstKeptId: number; createdAt: Date };
+};
+
+/** One input of the current Issue execution round, with its order, batch boundary and source authority. */
+export type RunInputItem = {
+	messageId: number;
+	/** 0-based position among the current round's inputs. */
+	position: number;
+	roundId: string;
+	batchId: string;
+	batchKind: "start" | "append";
+	source: InputSource;
+};
+/** The inputs one drain of a Run consumed: a start batch or a mid-Run append, within a round. */
+export type RunInputBatch = {
+	id: string;
+	kind: "start" | "append";
+	messageIds: number[];
+};
+/** A Question an Issue execution asked or answered, with its stable ids. */
+export type RecoveredQuestion = {
+	id: string;
+	question: string;
+	suggestions: string[];
+	status: "pending" | "answered" | "withdrawn";
+	publicMessageId: number | null;
+	sourceMessageId: number | null;
+	answerCommentId: number | null;
+	answeredAt: Date | null;
+	withdrawnAt: Date | null;
+	createdAt: Date;
+};
+/** A Subagent of the execution tree, whether its work is still unfinished or its outcome is known. */
+export type RecoveredSubagent = {
+	conversationId: string;
+	number: number;
+	toolCallId: string;
+	outcome: string;
+	result: string | null;
+	state: "finished" | "unfinished";
+};
+/** A Background Call of the execution tree, whether it still runs or its status is known. */
+export type RecoveredBackgroundCall = {
+	id: string;
+	conversationId: string;
+	mcpServerId: string;
+	toolCallId: string;
+	toolName: string;
+	status: string;
+	state: "finished" | "unfinished";
+};
+/** An explicit delivery made by the execution, with its stable delivery key and public comment. */
+export type RecoveredDelivery = {
+	id: string;
+	deliveryKey: string;
+	publicMessageId: number | null;
+	sourceMessageId: number | null;
+	links: { id: string; url: string; title: string }[];
+	reviewedAt: Date | null;
+	reviewedById: string | null;
+	createdAt: Date;
+};
+/** Something the current round cannot verify: old input provenance or a dropped Tool call's result. */
+export type RecoveryGap =
+	| {
+			kind: "legacy_input";
+			reason: string;
+			messageId?: number;
+	  }
+	| {
+			kind: "unknown_action";
+			toolCallId: string;
+			toolName: string;
+			messageId: number;
+	  };
+/** The minimal facts needed to resume an Issue execution without rebuilding its history. */
+export type RunRecovery = {
+	roundId: string | null;
+	/** The Question the current round's inputs answer or ask, when one is referenced. */
+	question?: RecoveredQuestion;
+	/** The pending Question this execution is waiting on, if any. */
+	pendingQuestion?: RecoveredQuestion;
+	subagents: RecoveredSubagent[];
+	backgroundCalls: RecoveredBackgroundCall[];
+	timer?: { note: string; ringsAt: Date };
+	deliveries: RecoveredDelivery[];
+	gaps: RecoveryGap[];
 };
 /** Streaming events of the reply under way; the Conversation they belong to is the Run's. */
 export type StreamEvent =
@@ -274,6 +369,12 @@ export type RunHandle = {
 		publicMessageId: number;
 		sourceMessageId: number;
 	};
+	/** The current round's inputs, ordered, with their sources, authority and batch boundaries (Issue executions). */
+	inputs: RunInputItem[];
+	/** The batches those inputs arrived in: the round's first batch and any mid-Run appends. */
+	inputBatches: RunInputBatch[];
+	/** What Retry needs: the source Question, known results, ongoing work and verifiable gaps. */
+	recovery: RunRecovery;
 	transcript: Transcript;
 	/** The Conversation has a title, generated or the User's: it is not to be titled again. */
 	titled: boolean;
@@ -1016,6 +1117,253 @@ async function publishAssistantToComments(
 	return { kind: "reply" };
 }
 
+type InputRow = {
+	id: number;
+	message: Message | MemoryMessage;
+	createdAt: Date;
+	inputSource: InputSource | null;
+	inputRoundId: string | null;
+	inputBatchId: string | null;
+	inputBatchKind: "start" | "append" | null;
+};
+
+const recoveredQuestion = (
+	row: typeof issueQuestion.$inferSelect,
+): RecoveredQuestion => ({
+	id: row.id,
+	question: row.question,
+	suggestions: row.suggestions,
+	status: row.status,
+	publicMessageId: row.publicMessageId,
+	sourceMessageId: row.sourceMessageId,
+	answerCommentId: row.answerCommentId,
+	answeredAt: row.answeredAt,
+	withdrawnAt: row.withdrawnAt,
+	createdAt: row.createdAt,
+});
+
+/**
+ * The current round's ordered inputs and the minimal facts Retry needs, without replaying the execution's
+ * history: verifiable gaps for old input provenance or dropped Tool calls, live work and known deliveries.
+ */
+async function inputRecovery(
+	conv: typeof conversation.$inferSelect,
+	rows: InputRow[],
+): Promise<{
+	inputs: RunInputItem[];
+	inputBatches: RunInputBatch[];
+	recovery: RunRecovery;
+}> {
+	if (conv.purpose !== "issue_execution" || conv.parentId)
+		return {
+			inputs: [],
+			inputBatches: [],
+			recovery: {
+				roundId: null,
+				subagents: [],
+				backgroundCalls: [],
+				deliveries: [],
+				gaps: [],
+			},
+		};
+	const recorded = rows.filter(
+		(
+			row,
+		): row is InputRow & {
+			inputSource: InputSource;
+			inputRoundId: string;
+			inputBatchId: string;
+		} => !!row.inputSource && !!row.inputRoundId && !!row.inputBatchId,
+	);
+	const roundId = conv.inputRoundId ?? recorded.at(-1)?.inputRoundId ?? null;
+	const roundRows = roundId
+		? recorded.filter((row) => row.inputRoundId === roundId)
+		: [];
+	const inputs: RunInputItem[] = roundRows.map((row, position) => ({
+		messageId: row.id,
+		position,
+		roundId: row.inputRoundId,
+		batchId: row.inputBatchId,
+		batchKind: row.inputBatchKind ?? "append",
+		source: row.inputSource,
+	}));
+	const inputBatches: RunInputBatch[] = [];
+	for (const item of inputs) {
+		const batch = inputBatches.at(-1);
+		if (batch?.id === item.batchId) batch.messageIds.push(item.messageId);
+		else
+			inputBatches.push({
+				id: item.batchId,
+				kind: item.batchKind,
+				messageIds: [item.messageId],
+			});
+	}
+	const gaps: RecoveryGap[] = [];
+	for (const item of inputs)
+		if (item.source.kind === "legacy")
+			gaps.push({
+				kind: "legacy_input",
+				reason: item.source.reason,
+				messageId: item.messageId,
+			});
+	if (!inputs.length) {
+		const legacy = rows.filter(
+			(row) => row.message.role === "user" && !row.inputSource,
+		);
+		if (legacy.length)
+			gaps.push({
+				kind: "legacy_input",
+				reason: "pre_upgrade_message",
+				messageId: legacy.at(-1)?.id,
+			});
+	}
+	for (const action of conv.inputUnknowns ?? [])
+		gaps.push({ kind: "unknown_action", ...action });
+
+	const roundStartId = roundRows[0]?.id ?? null;
+	const roundStartAt = roundRows[0]?.createdAt ?? null;
+	const referencedSubagents = new Set<string>();
+	const referencedCalls = new Set<string>();
+	const referencedQuestions = new Set<string>();
+	for (const item of inputs) {
+		const source = item.source;
+		if (source.kind === "subagent_result")
+			referencedSubagents.add(source.subagentConversationId);
+		if (source.kind === "background_call")
+			referencedCalls.add(source.backgroundCallId);
+		if (source.kind === "question_answer")
+			referencedQuestions.add(source.questionId);
+	}
+	const subagentRows = await db
+		.select({
+			conversationId: subagent.conversationId,
+			number: subagent.number,
+			toolCallId: subagent.toolCallId,
+			outcome: subagent.outcome,
+			result: subagent.result,
+			createdAt: subagent.createdAt,
+		})
+		.from(subagent)
+		.innerJoin(conversation, eq(conversation.id, subagent.conversationId))
+		.where(eq(conversation.rootId, conv.rootId))
+		.orderBy(asc(conversation.depth), asc(subagent.number));
+	const subagents: RecoveredSubagent[] = subagentRows
+		.filter(
+			(row) =>
+				row.outcome === "queued" ||
+				row.outcome === "running" ||
+				referencedSubagents.has(row.conversationId) ||
+				(roundStartAt !== null && row.createdAt >= roundStartAt),
+		)
+		.map((row) => ({
+			conversationId: row.conversationId,
+			number: row.number,
+			toolCallId: row.toolCallId,
+			outcome: row.outcome,
+			result: row.result,
+			state:
+				row.outcome === "queued" || row.outcome === "running"
+					? "unfinished"
+					: "finished",
+		}));
+	const callRows = await db
+		.select({
+			id: backgroundCall.id,
+			conversationId: backgroundCall.conversationId,
+			mcpServerId: backgroundCall.mcpServerId,
+			toolCallId: backgroundCall.toolCallId,
+			toolName: backgroundCall.toolName,
+			status: backgroundCall.status,
+			messageId: backgroundCall.messageId,
+		})
+		.from(backgroundCall)
+		.innerJoin(conversation, eq(conversation.id, backgroundCall.conversationId))
+		.where(eq(conversation.rootId, conv.rootId))
+		.orderBy(asc(backgroundCall.startedAt));
+	const backgroundCalls: RecoveredBackgroundCall[] = callRows
+		.filter(
+			(row) =>
+				row.status === "running" ||
+				referencedCalls.has(row.id) ||
+				(roundStartId !== null && row.messageId >= roundStartId),
+		)
+		.map((row) => ({
+			id: row.id,
+			conversationId: row.conversationId,
+			mcpServerId: row.mcpServerId,
+			toolCallId: row.toolCallId,
+			toolName: row.toolName,
+			status: row.status,
+			state: row.status === "running" ? "unfinished" : "finished",
+		}));
+	const deliveryRows = await db
+		.select({
+			id: issueDeliverable.id,
+			deliveryKey: issueDeliverable.deliveryKey,
+			publicMessageId: issueDeliverable.publicMessageId,
+			sourceMessageId: issueDeliverable.sourceMessageId,
+			links: issueDeliverable.links,
+			reviewedAt: issueDeliverable.reviewedAt,
+			reviewedById: issueDeliverable.reviewedById,
+			createdAt: issueDeliverable.createdAt,
+		})
+		.from(issueDeliverable)
+		.where(eq(issueDeliverable.conversationId, conv.id))
+		.orderBy(asc(issueDeliverable.createdAt));
+	const deliveries: RecoveredDelivery[] = deliveryRows
+		.filter(
+			(row) =>
+				roundStartAt === null ||
+				(row.sourceMessageId !== null &&
+					roundStartId !== null &&
+					row.sourceMessageId >= roundStartId) ||
+				row.createdAt >= roundStartAt,
+		)
+		.map((row) => ({ ...row }));
+	const questionRows = referencedQuestions.size
+		? await db
+				.select()
+				.from(issueQuestion)
+				.where(inArray(issueQuestion.id, [...referencedQuestions]))
+				.orderBy(desc(issueQuestion.createdAt))
+		: [];
+	const pendingRows = conv.awaitingReply
+		? await db
+				.select()
+				.from(issueQuestion)
+				.where(
+					and(
+						eq(issueQuestion.conversationId, conv.id),
+						eq(issueQuestion.status, "pending"),
+					),
+				)
+				.limit(1)
+		: [];
+	const activeTimer = await db.query.timer.findFirst({
+		where: eq(timer.conversationId, conv.id),
+	});
+	return {
+		inputs,
+		inputBatches,
+		recovery: {
+			roundId,
+			...(questionRows[0]
+				? { question: recoveredQuestion(questionRows[0]) }
+				: {}),
+			...(pendingRows[0]
+				? { pendingQuestion: recoveredQuestion(pendingRows[0]) }
+				: {}),
+			subagents,
+			backgroundCalls,
+			...(activeTimer
+				? { timer: { note: activeTimer.note, ringsAt: activeTimer.ringsAt } }
+				: {}),
+			deliveries,
+			gaps,
+		},
+	};
+}
+
 async function open(
 	{
 		store,
@@ -1059,6 +1407,10 @@ async function open(
 			model: message.model,
 			thinkingLevel: message.thinkingLevel,
 			issueCommentOrigin: message.issueCommentOrigin,
+			inputSource: message.inputSource,
+			inputRoundId: message.inputRoundId,
+			inputBatchId: message.inputBatchId,
+			inputBatchKind: message.inputBatchKind,
 			createdAt: message.createdAt,
 		})
 		.from(message)
@@ -1224,6 +1576,7 @@ async function open(
 		};
 	}
 	let lastQuestion: RunHandle["pendingQuestion"];
+	const inputsAndRecovery = await inputRecovery(conv, rows as InputRow[]);
 
 	return {
 		conversationId,
@@ -1283,12 +1636,19 @@ async function open(
 		get pendingQuestion() {
 			return lastQuestion;
 		},
+		inputs: inputsAndRecovery.inputs,
+		inputBatches: inputsAndRecovery.inputBatches,
+		recovery: inputsAndRecovery.recovery,
 		transcript: {
 			messages: rows.map((r) => ({
 				id: r.id,
 				message: r.message as Message | MemoryMessage,
 				createdAt: r.createdAt,
 				issueCommentOrigin: r.issueCommentOrigin,
+				inputSource: r.inputSource,
+				inputRoundId: r.inputRoundId,
+				inputBatchId: r.inputBatchId,
+				inputBatchKind: r.inputBatchKind,
 			})),
 			compaction: previous && {
 				summary: previous.summary,
@@ -1352,6 +1712,17 @@ async function open(
 						!state.revoked &&
 						state.humanEnabled &&
 						issueOpen;
+				}
+				// a worker that lost its job to a new Run or Retry writes nothing into that Run's round
+				if (conv.workspaceId && conv.issueId) {
+					await lockRoot(tx, conversationId);
+					const [own] = await tx
+						.select({ jobId: conversation.jobId })
+						.from(conversation)
+						.where(eq(conversation.id, conversationId))
+						.for("update");
+					if (jobId && own?.jobId && own.jobId !== jobId)
+						throw new Error("The Run is no longer this job's");
 				}
 				const [row] = await tx
 					.insert(message)

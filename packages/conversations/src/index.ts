@@ -13,6 +13,7 @@ import {
 	compaction,
 	conversation,
 	type InputOrigin,
+	type InputSource,
 	type IntegrationKind,
 	ISSUE_STATUSES,
 	type IssueCommentOrigin,
@@ -104,6 +105,7 @@ import {
 	lt,
 	ne,
 	or,
+	type SQL,
 	sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -251,9 +253,17 @@ export {
 	type MemoryMessage,
 	NoSuchSubagent,
 	NoSuchTemplate,
+	type RecoveredBackgroundCall,
+	type RecoveredDelivery,
+	type RecoveredQuestion,
+	type RecoveredSubagent,
+	type RecoveryGap,
 	type RunConfig,
 	type RunHandle,
 	type RunHandler,
+	type RunInputBatch,
+	type RunInputItem,
+	type RunRecovery,
 	RunTimedOut,
 	type StreamEvent,
 	type TraceCarrier,
@@ -2021,7 +2031,12 @@ export function createConversations({
 				...(questionTarget ? { questionId: questionTarget.id } : {}),
 			};
 			for (const target of targets.values()) {
-				if (!target.waiting)
+				if (!target.waiting) {
+					// a human instruction starts a stopped execution fresh: pending results of the stopped round are fenced
+					if (target.row.stoppedAt)
+						await tx
+							.delete(inbox)
+							.where(eq(inbox.conversationId, target.row.id));
 					await tx
 						.update(conversation)
 						.set({
@@ -2035,6 +2050,33 @@ export function createConversations({
 							stoppedAt: null,
 						})
 						.where(eq(conversation.id, target.row.id));
+				}
+				const scope = {
+					workspaceId,
+					issueId,
+					conversationId: target.row.id,
+					agentId: target.row.agentId,
+				};
+				const inputSource: InputSource = questionTarget
+					? {
+							kind: "question_answer",
+							authority: "human",
+							scope,
+							authorKind: "user",
+							authorId: actorId,
+							questionId: questionTarget.id,
+							publicMessageId: row.id,
+							publicReplyToId: effectiveReplyToId ?? null,
+						}
+					: {
+							kind: "human_comment",
+							authority: "human",
+							scope,
+							authorKind: "user",
+							authorId: actorId,
+							publicMessageId: row.id,
+							publicReplyToId: effectiveReplyToId ?? null,
+						};
 				await tx.insert(inbox).values({
 					conversationId: target.row.id,
 					message: {
@@ -2051,6 +2093,7 @@ export function createConversations({
 					model: modelRef(target.turn.model),
 					thinkingLevel: target.turn.thinking,
 					issueCommentOrigin: origin,
+					inputSource,
 					wake: !target.waiting,
 				});
 			}
@@ -2265,6 +2308,7 @@ export function createConversations({
 				.for("update");
 			let conversationId: string;
 			let started = false;
+			const invitationId = crypto.randomUUID();
 			if (existingRoot) {
 				const existingState = await executionState(tx, existingRoot, cfg);
 				if (!existingState.allowed)
@@ -2310,6 +2354,21 @@ export function createConversations({
 					},
 					model: modelRef(turn.model),
 					thinkingLevel: turn.thinking,
+					inputSource: {
+						kind: "invitation",
+						authority: "human",
+						scope: {
+							workspaceId,
+							issueId,
+							conversationId,
+							agentId,
+						},
+						authorKind: "user",
+						authorId: userId,
+						invitationId,
+						submissionId,
+						agentId,
+					},
 					wake: true,
 				});
 				started = true;
@@ -2321,6 +2380,7 @@ export function createConversations({
 				started,
 			};
 			await tx.insert(issueInvitation).values({
+				id: invitationId,
 				workspaceId,
 				issueId,
 				submissionId,
@@ -2949,10 +3009,13 @@ export function createConversations({
 						)
 						.for("update");
 					let conversationId: string;
+					let fenceStopped = false;
 					if (existingRoot) {
 						const state = await executionState(tx, existingRoot);
-						if (state.allowed) conversationId = existingRoot.id;
-						else {
+						if (state.allowed) {
+							conversationId = existingRoot.id;
+							fenceStopped = existingRoot.stoppedAt !== null;
+						} else {
 							await tx
 								.update(conversation)
 								.set({ revokedAt: new Date() })
@@ -2985,6 +3048,10 @@ export function createConversations({
 							.returning({ id: conversation.id });
 						conversationId = inserted.id;
 					}
+					if (fenceStopped)
+						await tx
+							.delete(inbox)
+							.where(eq(inbox.conversationId, conversationId));
 					await tx
 						.update(conversation)
 						.set({
@@ -3011,6 +3078,22 @@ export function createConversations({
 						model: modelRef(turn.model),
 						thinkingLevel: turn.thinking,
 						issueCommentOrigin: origin,
+						inputSource: {
+							kind: "handoff",
+							authority: actorKind === "user" ? "human" : "agent",
+							scope: {
+								workspaceId,
+								issueId,
+								conversationId,
+								agentId,
+							},
+							authorKind: actorKind,
+							authorId: actorId,
+							handoffId,
+							submissionId,
+							publicMessageId: instructionRow.id,
+							publicReplyToId: null,
+						},
 						wake: true,
 					});
 					executions.push({ agentId, conversationId });
@@ -4247,6 +4330,25 @@ export function createConversations({
 				model: targetLast?.model ?? modelRef(plan.recipientTurn.model),
 				thinkingLevel: targetLast?.thinkingLevel ?? plan.recipientTurn.thinking,
 				agentMessageId: deliveryId,
+				inputSource: {
+					kind: plan.kind === "ask" ? "agent_ask" : "agent_reply",
+					authority: "agent",
+					scope: {
+						workspaceId,
+						issueId,
+						conversationId: recipientId,
+						agentId: plan.recipientAgentId,
+					},
+					agentMessageId: deliveryId,
+					requestId: resultRequestId,
+					handoffId: plan.handoffId,
+					senderAgentId,
+					senderConversationId: sender.id,
+					recipientAgentId: plan.recipientAgentId,
+					recipientConversationId: plan.recipientConversationId,
+					publicMessageId,
+					status: "delivered",
+				},
 				wake,
 			});
 			return {
@@ -4800,6 +4902,13 @@ export function createConversations({
 				);
 			const jobId = newJobId();
 			const dropped = await db.transaction(async (tx) => {
+				const before = await tx.query.conversation.findFirst({
+					where: eq(conversation.id, id),
+				});
+				const issueRoot =
+					before?.purpose === "issue_execution" && before.parentId === null;
+				const freshRoundId =
+					issueRoot && !before?.inputRoundId ? crypto.randomUUID() : undefined;
 				const claimed = await tx
 					.update(conversation)
 					.set({
@@ -4809,6 +4918,7 @@ export function createConversations({
 						// the Retrier's Run acts as them
 						actorId: userId,
 						...(sponsorUserId ? { userId: sponsorUserId } : {}),
+						...(freshRoundId ? { inputRoundId: freshRoundId } : {}),
 					})
 					.where(
 						and(
@@ -4829,12 +4939,99 @@ export function createConversations({
 						"id",
 						"nothing_to_retry",
 					);
+				const roundId = before?.inputRoundId ?? freshRoundId ?? null;
+				const roundInputs =
+					issueRoot && before?.inputRoundId
+						? await tx
+								.select({ id: message.id, createdAt: message.createdAt })
+								.from(message)
+								.where(
+									and(
+										eq(message.conversationId, id),
+										eq(message.inputRoundId, roundId as string),
+										isNotNull(message.inputSource),
+									),
+								)
+								.orderBy(asc(message.id))
+						: [];
+				const roundBoundary = roundInputs[0];
+				const after = (column: SQL) =>
+					roundBoundary
+						? sql`${column} > ${roundBoundary.id}`
+						: sql`${column} > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`;
+				const dropsMessage = roundBoundary
+					? sql`${message.conversationId} = ${id} and ${message.id} > ${roundBoundary.id} and (${message.inputSource} is null or ${message.inputRoundId} is distinct from ${roundId})`
+					: sql`${message.conversationId} = ${id} and ${message.id} > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`;
+				// Tool calls the dropped work made without a recorded result stay unknown across Retry.
+				let unknowns = before?.inputUnknowns ?? [];
+				if (roundBoundary) {
+					const droppedRows = await tx
+						.select({ id: message.id, message: message.message })
+						.from(message)
+						.where(dropsMessage)
+						.orderBy(asc(message.id));
+					const deliveryKeys = new Set(
+						(
+							await tx
+								.select({ deliveryKey: issueDeliverable.deliveryKey })
+								.from(issueDeliverable)
+								.where(eq(issueDeliverable.conversationId, id))
+						).map((row) => row.deliveryKey),
+					);
+					const resultIds = new Set<string>();
+					for (const row of droppedRows) {
+						const value = row.message as {
+							role?: string;
+							toolCallId?: string;
+						};
+						if (value.role === "toolResult" && value.toolCallId)
+							resultIds.add(value.toolCallId);
+					}
+					const seen = new Set(unknowns.map((a) => a.toolCallId));
+					const next = [...unknowns];
+					for (const row of droppedRows) {
+						const value = row.message as {
+							role?: string;
+							content?: unknown;
+						};
+						if (value.role !== "assistant" || !Array.isArray(value.content))
+							continue;
+						for (const part of value.content as {
+							type?: string;
+							id?: string;
+							name?: string;
+						}[]) {
+							if (
+								part.type !== "toolCall" ||
+								!part.id ||
+								!part.name ||
+								resultIds.has(part.id) ||
+								seen.has(part.id) ||
+								(part.name === "issue_deliver" && deliveryKeys.has(part.id))
+							)
+								continue;
+							seen.add(part.id);
+							next.push({
+								toolCallId: part.id,
+								toolName: part.name,
+								messageId: row.id,
+							});
+						}
+					}
+					if (next.length !== unknowns.length) {
+						unknowns = next;
+						await tx
+							.update(conversation)
+							.set({ inputUnknowns: unknowns })
+							.where(eq(conversation.id, id));
+					}
+				}
 				// the Background Calls it made go with it, cancelled once it is gone
 				const calls = await runningCalls(
 					tx,
 					and(
 						eq(backgroundCall.conversationId, id),
-						sql`${backgroundCall.messageId} > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`,
+						after(sql`${backgroundCall.messageId}`),
 					),
 				);
 				// the files the withdrawn reply attached: a conversation File goes with it, a library File stays
@@ -4844,27 +5041,25 @@ export function createConversations({
 					scope: string;
 				}>(
 					sql`select f.id, f.key, f.scope from ${attachment} a join ${libraryFile} f on f.id = a.file_id
-						where a.conversation_id = ${id} and a.message_id > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`,
+						where a.conversation_id = ${id} and ${after(sql`a.message_id`)}`,
 				);
 				// withdraw the public comments published from that reply first, so no duplicate survives the retry;
 				// explicit deliveries stay as history
 				await tx.execute(
 					sql`update ${issueQuestion} set status = 'withdrawn', withdrawn_at = now()
 						where conversation_id = ${id} and status = 'pending'
-							and source_message_id > (select max(m2.id) from message m2 where m2.conversation_id = ${id} and m2.message->>'role' = 'user')`,
+							and ${after(sql`source_message_id`)}`,
 				);
 				await tx.execute(
 					sql`delete from ${message} where ${message.sourceConversationId} = ${id}
-						and ${message.sourceMessageId} > (select max(m2.id) from message m2 where m2.conversation_id = ${id} and m2.message->>'role' = 'user')
+						and ${after(sql`${message.sourceMessageId}`)}
 						and not (${message.message} ? 'delivery')`,
 				);
 				// drop the failed reply, if one was saved, with the Subagents it started
-				await tx.execute(
-					sql`delete from ${message} where ${message.conversationId} = ${id} and ${message.id} > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`,
-				);
+				await tx.execute(sql`delete from ${message} where ${dropsMessage}`);
 				// with the Subagents those started in turn, and their Background Calls
 				const dropped = sql`with recursive dropped as (
-							select id from ${conversation} where ${conversation.parentId} = ${id} and ${conversation.createdAt} >= (select max(created_at) from ${message} where ${message.conversationId} = ${id})
+							select id from ${conversation} where ${conversation.parentId} = ${id} and ${conversation.createdAt} >= ${roundBoundary ? roundBoundary.createdAt : sql`(select max(created_at) from ${message} where ${message.conversationId} = ${id})`}
 							union all
 							select c.id from conversation c join dropped on c.parent_id = dropped.id
 						)`;

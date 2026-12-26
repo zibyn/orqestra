@@ -8,7 +8,10 @@ import {
 	type FiringOutcome,
 	firing,
 	type InputOrigin,
+	type InputSource,
 	inbox,
+	issueAgentMessage,
+	issueHandoff,
 	MAX_AGENT_DELIVERIES,
 	message,
 	messageMention,
@@ -609,7 +612,13 @@ export async function ensureRun(conversationId: string, hasInput = false) {
 		const jobId = newJobId();
 		await tx
 			.update(conversation)
-			.set({ status: "running", jobId })
+			.set({
+				status: "running",
+				jobId,
+				...(conv.purpose === "issue_execution" && !conv.parentId
+					? { inputRoundId: randomUUID(), inputUnknowns: null }
+					: {}),
+			})
 			.where(eq(conversation.id, conversationId));
 		return { parentId: conv.parentId, jobId };
 	});
@@ -820,6 +829,14 @@ async function settle(tx: Tx, conversationId: string, ended: Ended) {
 	// the Notification is answered on the Model the parent last replied with
 	const parentId = conv.parentId as string;
 	const last = await lastModel(tx, parentId);
+	const [parent] = await tx
+		.select({
+			workspaceId: conversation.workspaceId,
+			issueId: conversation.issueId,
+			agentId: conversation.agentId,
+		})
+		.from(conversation)
+		.where(eq(conversation.id, parentId));
 	const wake = await notificationWakes(
 		tx,
 		parentId,
@@ -837,6 +854,20 @@ async function settle(tx: Tx, conversationId: string, ended: Ended) {
 		model: last?.model ?? "",
 		thinkingLevel: last?.thinkingLevel ?? "off",
 		subagentId: conversationId,
+		inputSource: {
+			kind: "subagent_result",
+			authority: "system",
+			scope: {
+				workspaceId: parent?.workspaceId ?? null,
+				issueId: parent?.issueId ?? null,
+				conversationId: parentId,
+				agentId: parent?.agentId ?? null,
+			},
+			subagentConversationId: conversationId,
+			subagentNumber: row.number,
+			toolCallId: row.toolCallId,
+			outcome: end.outcome,
+		},
 		wake,
 		trace: linkTo(row.trace),
 	});
@@ -1227,6 +1258,165 @@ function staged(value: unknown): {
 	};
 }
 
+/** Where an Issue execution input is delivered: its target Conversation and the scope it belongs to. */
+type InputScopeContext = {
+	workspaceId: string | null;
+	issueId: string | null;
+	conversationId: string;
+	agentId: string | null;
+};
+
+/**
+ * The source and authority of one drained input, from what the sender recorded with it, or from the durable id it
+ * carries (never from message text or role); an old row whose source cannot be verified is a legacy gap.
+ */
+async function inputSourceOf(
+	tx: Tx,
+	input: typeof inbox.$inferSelect,
+	scope: InputScopeContext,
+): Promise<InputSource> {
+	if (input.inputSource) return input.inputSource;
+	const origin = input.issueCommentOrigin;
+	if (origin) {
+		if (origin.questionId && origin.authorKind === "user")
+			return {
+				kind: "question_answer",
+				authority: "human",
+				scope,
+				authorKind: "user",
+				authorId: origin.authorId,
+				questionId: origin.questionId,
+				publicMessageId: origin.publicMessageId,
+				publicReplyToId: origin.publicReplyToId,
+			};
+		const [handoff] = await tx
+			.select({
+				id: issueHandoff.id,
+				submissionId: issueHandoff.submissionId,
+			})
+			.from(issueHandoff)
+			.where(
+				and(
+					eq(issueHandoff.workspaceId, origin.workspaceId),
+					eq(issueHandoff.issueId, origin.issueId),
+					eq(issueHandoff.instructionMessageId, origin.publicMessageId),
+				),
+			)
+			.limit(1);
+		if (handoff)
+			return {
+				kind: "handoff",
+				authority: origin.authorKind === "user" ? "human" : "agent",
+				scope,
+				authorKind: origin.authorKind,
+				authorId: origin.authorId,
+				handoffId: handoff.id,
+				submissionId: handoff.submissionId,
+				publicMessageId: origin.publicMessageId,
+				publicReplyToId: origin.publicReplyToId,
+			};
+		return {
+			kind: "human_comment",
+			authority: "human",
+			scope,
+			authorKind: origin.authorKind,
+			authorId: origin.authorId,
+			publicMessageId: origin.publicMessageId,
+			publicReplyToId: origin.publicReplyToId,
+		};
+	}
+	if (input.agentMessageId) {
+		const row = await tx.query.issueAgentMessage.findFirst({
+			where: eq(issueAgentMessage.id, input.agentMessageId),
+		});
+		if (row)
+			return {
+				kind: row.kind === "ask" ? "agent_ask" : "agent_reply",
+				authority: "agent",
+				scope,
+				agentMessageId: row.id,
+				requestId: row.kind === "ask" ? row.id : (row.requestId ?? ""),
+				handoffId: row.handoffId,
+				senderAgentId: row.senderAgentId,
+				senderConversationId: row.senderConversationId,
+				recipientAgentId: row.recipientAgentId,
+				recipientConversationId: row.recipientConversationId,
+				publicMessageId: row.publicMessageId,
+				status: row.status,
+			};
+		return {
+			kind: "legacy",
+			authority: "unknown",
+			scope,
+			reason: "source_row_missing",
+			origin: input.origin,
+			agentMessageId: input.agentMessageId,
+		};
+	}
+	if (input.subagentId) {
+		const row = await tx.query.subagent.findFirst({
+			where: eq(subagent.conversationId, input.subagentId),
+		});
+		if (row)
+			return {
+				kind: "subagent_result",
+				authority: "system",
+				scope,
+				subagentConversationId: row.conversationId,
+				subagentNumber: row.number,
+				toolCallId: row.toolCallId,
+				outcome: row.outcome,
+			};
+		return {
+			kind: "legacy",
+			authority: "unknown",
+			scope,
+			reason: "source_row_missing",
+			origin: input.origin,
+			subagentId: input.subagentId,
+		};
+	}
+	if (input.backgroundCallId) {
+		const row = await tx.query.backgroundCall.findFirst({
+			where: eq(backgroundCall.id, input.backgroundCallId),
+		});
+		if (row)
+			return {
+				kind: "background_call",
+				authority: "system",
+				scope,
+				backgroundCallId: row.id,
+				mcpServerId: row.mcpServerId,
+				toolName: row.toolName,
+				status: row.status,
+			};
+		return {
+			kind: "legacy",
+			authority: "unknown",
+			scope,
+			reason: "source_row_missing",
+			origin: input.origin,
+			backgroundCallId: input.backgroundCallId,
+		};
+	}
+	if (input.origin === "timer")
+		return {
+			kind: "legacy",
+			authority: "unknown",
+			scope,
+			reason: "timer_note_unrecorded",
+			origin: input.origin,
+		};
+	return {
+		kind: "legacy",
+		authority: "unknown",
+		scope,
+		reason: "missing_source",
+		origin: input.origin,
+		publicMessageId: input.issueCommentOrigin?.publicMessageId ?? null,
+	};
+}
+
 export async function drain(
 	conversationId: string,
 	finish: boolean | "question" | "partial" | "quiet" | (() => Ended) = false,
@@ -1268,6 +1458,52 @@ export async function drain(
 						.returning()
 				).sort((a, b) => a.id - b.id)
 			: [];
+		const [convRow] = await tx
+			.select({
+				purpose: conversation.purpose,
+				parentId: conversation.parentId,
+				workspaceId: conversation.workspaceId,
+				issueId: conversation.issueId,
+				agentId: conversation.agentId,
+				inputRoundId: conversation.inputRoundId,
+			})
+			.from(conversation)
+			.where(eq(conversation.id, conversationId));
+		const issueRoot =
+			convRow?.purpose === "issue_execution" && convRow.parentId === null;
+		const scope: InputScopeContext | undefined = issueRoot
+			? {
+					workspaceId: convRow.workspaceId,
+					issueId: convRow.issueId,
+					conversationId,
+					agentId: convRow.agentId,
+				}
+			: undefined;
+		let roundId = issueRoot ? convRow.inputRoundId : null;
+		let batchId: string | null = null;
+		let batchKind: "start" | "append" | null = null;
+		if (issueRoot && inputs.length && scope) {
+			if (!roundId) {
+				roundId = randomUUID();
+				await tx
+					.update(conversation)
+					.set({ inputRoundId: roundId })
+					.where(eq(conversation.id, conversationId));
+			}
+			const [earlier] = await tx
+				.select({ id: message.id })
+				.from(message)
+				.where(
+					and(
+						eq(message.conversationId, conversationId),
+						eq(message.inputRoundId, roundId),
+						isNotNull(message.inputSource),
+					),
+				)
+				.limit(1);
+			batchKind = earlier ? "append" : "start";
+			batchId = randomUUID();
+		}
 		const sent: Message[] = [];
 		if (inputs.length) {
 			// only a Thread send stages an author; the conversation's Workspace then scopes its Attention
@@ -1280,6 +1516,8 @@ export async function drain(
 				: [];
 			for (const input of inputs) {
 				const { body, author, references } = staged(input.message);
+				const inputSource =
+					issueRoot && scope ? await inputSourceOf(tx, input, scope) : null;
 				const [row] = await tx
 					.insert(message)
 					.values({
@@ -1291,6 +1529,10 @@ export async function drain(
 						backgroundCallId: input.backgroundCallId,
 						origin: input.origin,
 						issueCommentOrigin: input.issueCommentOrigin,
+						inputSource,
+						inputRoundId: inputSource ? roundId : null,
+						inputBatchId: inputSource ? batchId : null,
+						inputBatchKind: inputSource ? batchKind : null,
 						authorKind: author?.actorKind ?? null,
 						authorId: author?.actorId ?? null,
 						replyToId: author?.replyToId ?? null,

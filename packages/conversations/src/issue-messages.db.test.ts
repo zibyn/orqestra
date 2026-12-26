@@ -311,6 +311,135 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 		expect(delivery?.deliveries).toBe(2);
 	});
 
+	it("records peer asks and replies with their sender, recipient, request and scope as Agent authority", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Peer sources",
+		});
+		const seen: {
+			agentId: string;
+			inputs: RunHandle["inputs"];
+			content: string;
+		}[] = [];
+		stopWorker = await conversations.serveRuns(async (run) => {
+			seen.push({
+				agentId: run.agentMember?.id ?? "",
+				inputs: run.inputs,
+				content: contentOf(run),
+			});
+			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
+			await run.finish();
+		});
+		const handed = await conversations.handoff("user", "owner", workspaceId, {
+			submissionId: "peer-sources",
+			issueId: issue.id,
+			instruction: "Work together",
+			agentIds: ["plain", "other"],
+		});
+		const a = handed.executions.find((e) => e.agentId === "plain")
+			?.conversationId as string;
+		const b = handed.executions.find((e) => e.agentId === "other")
+			?.conversationId as string;
+		await waitFor(
+			() =>
+				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
+			(page) =>
+				page.comments.filter((c) => c.authorKind === "agent").length === 2,
+		);
+		seen.length = 0;
+		const asked = await conversations.sendIssueAgentMessage(a, {
+			deliveryKey: "source-ask",
+			kind: "ask",
+			to: "other",
+			body: "Need your numbers",
+		});
+		const afterAsk = await waitFor(
+			() =>
+				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
+			(page) =>
+				page.comments.some(
+					(c) =>
+						(c.agentMessage as { id?: string } | null | undefined)?.id ===
+						asked.id,
+				),
+		);
+		const askComment = afterAsk.comments.find(
+			(c) =>
+				(c.agentMessage as { id?: string } | null | undefined)?.id === asked.id,
+		);
+		const askedRun = await waitFor(
+			() => Promise.resolve(seen.find((row) => row.agentId === "other")),
+			Boolean,
+		);
+		expect(askedRun?.inputs).toHaveLength(1);
+		const askSource = askedRun?.inputs[0].source;
+		expect(askSource).toMatchObject({
+			kind: "agent_ask",
+			authority: "agent",
+			agentMessageId: asked.id,
+			requestId: asked.requestId,
+			handoffId: expect.any(String),
+			senderAgentId: "plain",
+			senderConversationId: a,
+			recipientAgentId: "other",
+			recipientConversationId: b,
+			publicMessageId: askComment?.id,
+			status: "delivered",
+			scope: {
+				workspaceId,
+				issueId: issue.id,
+				conversationId: b,
+				agentId: "other",
+			},
+		});
+		seen.length = 0;
+		const replied = await conversations.sendIssueAgentMessage(b, {
+			deliveryKey: "source-reply",
+			kind: "reply",
+			requestId: asked.requestId,
+			body: "Numbers are 120",
+		});
+		const afterReply = await waitFor(
+			() =>
+				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
+			(page) =>
+				page.comments.some(
+					(c) =>
+						(c.agentMessage as { id?: string } | null | undefined)?.id ===
+						replied.id,
+				),
+		);
+		const replyComment = afterReply.comments.find(
+			(c) =>
+				(c.agentMessage as { id?: string } | null | undefined)?.id ===
+				replied.id,
+		);
+		const repliedRun = await waitFor(
+			() => Promise.resolve(seen.find((row) => row.agentId === "plain")),
+			Boolean,
+		);
+		expect(repliedRun?.inputs).toHaveLength(1);
+		expect(repliedRun?.inputs[0].source).toMatchObject({
+			kind: "agent_reply",
+			authority: "agent",
+			agentMessageId: replied.id,
+			requestId: asked.requestId,
+			handoffId: (askSource as { handoffId?: string }).handoffId,
+			senderAgentId: "other",
+			senderConversationId: b,
+			recipientAgentId: "plain",
+			recipientConversationId: a,
+			publicMessageId: replyComment?.id,
+			status: "delivered",
+			scope: {
+				workspaceId,
+				issueId: issue.id,
+				conversationId: a,
+				agentId: "plain",
+			},
+		});
+	}, 20_000);
+
 	it("does not let an Agent enable or wake another Agent outside a human handoff", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
