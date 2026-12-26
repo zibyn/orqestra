@@ -191,6 +191,15 @@ export type UnknownInputAction = {
 	messageId: number;
 };
 
+/** A Tool call of a failed attempt that has a recorded result: its outcome is known across Retry. */
+export type RecordedInputAction = {
+	toolCallId: string;
+	toolName: string;
+	messageId: number;
+	isError: boolean;
+	result: string;
+};
+
 /** Workspaces a User may own until an Admin saves another value. */
 export const DEFAULT_MAX_WORKSPACES_PER_USER = 20;
 
@@ -363,7 +372,7 @@ export const issueHandoff = pgTable(
 		issueId: uuid("issue_id")
 			.notNull()
 			.references(() => issue.id, { onDelete: "cascade" }),
-		// the client's stable id for one submission, unique per Workspace and submitter
+		// the client's stable id for one submission, unique per Workspace, Issue and submitter
 		submissionId: text("submission_id").notNull(),
 		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
 		actorId: text("actor_id").notNull(),
@@ -430,7 +439,7 @@ export const issueInvitation = pgTable(
 		issueId: uuid("issue_id")
 			.notNull()
 			.references(() => issue.id, { onDelete: "cascade" }),
-		// the client's stable id for one submission, unique per Workspace and submitter
+		// the client's stable id for one submission, unique per Workspace, Issue and submitter
 		submissionId: text("submission_id").notNull(),
 		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
 		actorId: text("actor_id").notNull(),
@@ -487,7 +496,7 @@ export const issueCommentSubmission = pgTable(
 		issueId: uuid("issue_id")
 			.notNull()
 			.references(() => issue.id, { onDelete: "cascade" }),
-		// the client's stable id for one submission, unique per Workspace and submitter
+		// the client's stable id for one submission, unique per Workspace, Issue and submitter
 		submissionId: text("submission_id").notNull(),
 		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
 		actorId: text("actor_id").notNull(),
@@ -507,6 +516,7 @@ export const issueCommentSubmission = pgTable(
 	(table) => [
 		uniqueIndex("issue_comment_submission_unique").on(
 			table.workspaceId,
+			table.issueId,
 			table.actorKind,
 			table.actorId,
 			table.submissionId,
@@ -540,7 +550,7 @@ export const issueShare = pgTable(
 		issueId: uuid("issue_id")
 			.notNull()
 			.references(() => issue.id, { onDelete: "cascade" }),
-		// the client's stable id for one submission, unique per Workspace and submitter
+		// the client's stable id for one submission, unique per Workspace, Issue and submitter
 		submissionId: text("submission_id").notNull(),
 		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
 		actorId: text("actor_id").notNull(),
@@ -658,6 +668,10 @@ export const conversation = pgTable(
 		inputRoundId: uuid("input_round_id"),
 		// Tool calls dropped by a failed attempt that have no recorded result; kept for the current round's Retry
 		inputUnknowns: jsonb("input_unknowns").$type<UnknownInputAction[]>(),
+		// Tool calls dropped by a failed attempt that have a recorded result; kept for the current round's Retry
+		inputRecordedActions: jsonb("input_recorded_actions").$type<
+			RecordedInputAction[]
+		>(),
 		// the owner's Polaris `sub`; Polaris owns the User pool, so there is no local user table
 		userId: text("user_id").notNull(),
 		// the User whose latest message started the Run, in a shared Workspace Conversation; null for a personal one. No foreign key

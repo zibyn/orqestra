@@ -260,6 +260,7 @@ export {
 	type MemoryMessage,
 	NoSuchSubagent,
 	NoSuchTemplate,
+	type RecoveredAction,
 	type RecoveredBackgroundCall,
 	type RecoveredDelivery,
 	type RecoveredQuestion,
@@ -1536,9 +1537,11 @@ export function createConversations({
 		const cfg = await config();
 		const questions = await issueQuestionsOf(db, workspaceId, issueId);
 		const deliverableRows = await issueDeliverablesOf(db, workspaceId, issueId);
-		const publicIds = deliverableRows
-			.map((row) => row.publicMessageId)
-			.filter((id): id is number => id !== null);
+		const publicIds = query.boundedDeliverables
+			? []
+			: deliverableRows
+					.map((row) => row.publicMessageId)
+					.filter((id): id is number => id !== null);
 		const publicMessages = publicIds.length
 			? await db
 					.select({ id: message.id, message: message.message })
@@ -1918,7 +1921,7 @@ export function createConversations({
 			: { role: "user" as const, content, timestamp: Date.now() };
 		const result = await db.transaction(async (tx) => {
 			if (submissionId) {
-				const lockKey = `comment:${workspaceId}:${actorKind}:${actorId}:${submissionId}`;
+				const lockKey = `comment:${workspaceId}:${issueId}:${actorKind}:${actorId}:${submissionId}`;
 				await tx.execute(
 					sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
 				);
@@ -1931,6 +1934,7 @@ export function createConversations({
 					.where(
 						and(
 							eq(issueCommentSubmission.workspaceId, workspaceId),
+							eq(issueCommentSubmission.issueId, issueId),
 							eq(issueCommentSubmission.actorKind, actorKind),
 							eq(issueCommentSubmission.actorId, actorId),
 							eq(issueCommentSubmission.submissionId, submissionId),
@@ -5046,14 +5050,33 @@ export function createConversations({
 				const dropsMessage = roundBoundary
 					? sql`${message.conversationId} = ${id} and ${message.id} > ${roundBoundary.id} and (${message.inputSource} is null or ${message.inputRoundId} is distinct from ${roundId})`
 					: sql`${message.conversationId} = ${id} and ${message.id} > (select max(id) from ${message} where ${message.conversationId} = ${id} and ${message.message}->>'role' = 'user')`;
-				// Tool calls the dropped work made without a recorded result stay unknown across Retry.
+				// the Subagents this work started go with it, and their Background Calls
+				const dropped = sql`with recursive dropped as (
+							select id from ${conversation} where ${conversation.parentId} = ${id} and ${conversation.createdAt} >= ${
+								roundBoundary
+									? sql`(select created_at from ${message} where ${message.id} = ${roundBoundary.id})`
+									: sql`(select max(created_at) from ${message} where ${message.conversationId} = ${id})`
+							}
+							union all
+							select c.id from conversation c join dropped on c.parent_id = dropped.id
+						)`;
+				// Tool calls the dropped work made stay recoverable across Retry: recorded results as known facts, calls without one as unknown.
 				let unknowns = before?.inputUnknowns ?? [];
+				let recorded = before?.inputRecordedActions ?? [];
 				if (roundBoundary) {
 					const droppedRows = await tx
 						.select({ id: message.id, message: message.message })
 						.from(message)
 						.where(dropsMessage)
 						.orderBy(asc(message.id));
+					const droppedTreeRows = await tx
+						.select({ id: message.id, message: message.message })
+						.from(message)
+						.where(
+							sql`${message.conversationId} in (${dropped} select id from dropped)`,
+						)
+						.orderBy(asc(message.id));
+					const allDropped = [...droppedRows, ...droppedTreeRows];
 					const deliveryKeys = new Set(
 						(
 							await tx
@@ -5062,18 +5085,47 @@ export function createConversations({
 								.where(eq(issueDeliverable.conversationId, id))
 						).map((row) => row.deliveryKey),
 					);
-					const resultIds = new Set<string>();
-					for (const row of droppedRows) {
+					const resultByCall = new Map<
+						string,
+						{ isError: boolean; result: string }
+					>();
+					for (const row of allDropped) {
 						const value = row.message as {
 							role?: string;
 							toolCallId?: string;
+							isError?: boolean;
+							content?: unknown;
 						};
-						if (value.role === "toolResult" && value.toolCallId)
-							resultIds.add(value.toolCallId);
+						if (value.role !== "toolResult" || !value.toolCallId) continue;
+						const text =
+							typeof value.content === "string"
+								? value.content
+								: Array.isArray(value.content)
+									? value.content
+											.map((part) =>
+												part &&
+												typeof part === "object" &&
+												(part as { type?: string }).type === "text" &&
+												typeof (part as { text?: unknown }).text === "string"
+													? ((part as { text: string }).text ?? "")
+													: "",
+											)
+											.join("")
+									: "";
+						const summary = text.replace(/\s+/g, " ").trim();
+						resultByCall.set(value.toolCallId, {
+							isError: value.isError === true,
+							result:
+								summary.length > 500 ? `${summary.slice(0, 500)}…` : summary,
+						});
 					}
-					const seen = new Set(unknowns.map((a) => a.toolCallId));
-					const next = [...unknowns];
-					for (const row of droppedRows) {
+					const seenUnknown = new Set(unknowns.map((a) => a.toolCallId));
+					const nextUnknowns = [...unknowns];
+					const seenRecorded = new Set(
+						recorded.map((action) => action.toolCallId),
+					);
+					const nextRecorded = [...recorded];
+					for (const row of allDropped) {
 						const value = row.message as {
 							role?: string;
 							content?: unknown;
@@ -5089,24 +5141,42 @@ export function createConversations({
 								part.type !== "toolCall" ||
 								!part.id ||
 								!part.name ||
-								resultIds.has(part.id) ||
-								seen.has(part.id) ||
 								(part.name === "issue_deliver" && deliveryKeys.has(part.id))
 							)
 								continue;
-							seen.add(part.id);
-							next.push({
+							const result = resultByCall.get(part.id);
+							if (result) {
+								if (seenRecorded.has(part.id)) continue;
+								seenRecorded.add(part.id);
+								nextRecorded.push({
+									toolCallId: part.id,
+									toolName: part.name,
+									messageId: row.id,
+									...result,
+								});
+								continue;
+							}
+							if (seenUnknown.has(part.id)) continue;
+							seenUnknown.add(part.id);
+							nextUnknowns.push({
 								toolCallId: part.id,
 								toolName: part.name,
 								messageId: row.id,
 							});
 						}
 					}
-					if (next.length !== unknowns.length) {
-						unknowns = next;
+					if (
+						nextUnknowns.length !== unknowns.length ||
+						nextRecorded.length !== recorded.length
+					) {
+						unknowns = nextUnknowns;
+						recorded = nextRecorded;
 						await tx
 							.update(conversation)
-							.set({ inputUnknowns: unknowns })
+							.set({
+								inputUnknowns: unknowns,
+								inputRecordedActions: recorded,
+							})
 							.where(eq(conversation.id, id));
 					}
 				}
@@ -5142,11 +5212,6 @@ export function createConversations({
 				// drop the failed reply, if one was saved, with the Subagents it started
 				await tx.execute(sql`delete from ${message} where ${dropsMessage}`);
 				// with the Subagents those started in turn, and their Background Calls
-				const dropped = sql`with recursive dropped as (
-							select id from ${conversation} where ${conversation.parentId} = ${id} and ${conversation.createdAt} >= ${roundBoundary ? roundBoundary.createdAt : sql`(select max(created_at) from ${message} where ${message.conversationId} = ${id})`}
-							union all
-							select c.id from conversation c join dropped on c.parent_id = dropped.id
-						)`;
 				const theirs = await runningCalls(
 					tx,
 					sql`${backgroundCall.conversationId} in (${dropped} select id from dropped)`,

@@ -146,6 +146,20 @@ export async function workspaceThreadPrompt(run: RunHandle): Promise<string> {
 			}, ${basis}${reviewed})`,
 		);
 	}
+	for (const action of recovery.recordedActions)
+		facts.push(
+			action.isError
+				? `- Recorded failed Tool result for ${inside(action.toolName)} (tool call ${inside(action.toolCallId)}, message #${action.messageId}): ${
+						action.result
+							? inside(action.result).replaceAll("\n", " ")
+							: "no result text"
+					}. This call has a recorded failed result; do not assume it took effect or blindly redo it, and do not treat Retry as permission to repeat an external write; verify or state that it is unknown.`
+				: `- Recorded Tool result for ${inside(action.toolName)} (tool call ${inside(action.toolCallId)}, message #${action.messageId}): ${
+						action.result
+							? inside(action.result).replaceAll("\n", " ")
+							: "no result text"
+					}. This call already has a recorded result; do not blindly redo it or treat Retry as permission to repeat an external write; reuse or verify this result.`,
+		);
 	for (const gap of recovery.gaps) {
 		if (gap.kind === "legacy_input")
 			facts.push(

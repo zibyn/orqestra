@@ -616,7 +616,11 @@ export async function ensureRun(conversationId: string, hasInput = false) {
 				status: "running",
 				jobId,
 				...(conv.purpose === "issue_execution" && !conv.parentId
-					? { inputRoundId: randomUUID(), inputUnknowns: null }
+					? {
+							inputRoundId: randomUUID(),
+							inputUnknowns: null,
+							inputRecordedActions: null,
+						}
 					: {}),
 			})
 			.where(eq(conversation.id, conversationId));

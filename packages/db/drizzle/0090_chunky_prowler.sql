@@ -1,0 +1,2 @@
+DROP INDEX "issue_comment_submission_unique";--> statement-breakpoint
+CREATE UNIQUE INDEX "issue_comment_submission_unique" ON "issue_comment_submission" USING btree ("workspace_id","issue_id","actor_kind","actor_id","submission_id");

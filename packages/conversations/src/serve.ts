@@ -57,10 +57,12 @@ import {
 	eq,
 	exists,
 	gt,
+	gte,
 	inArray,
 	isNotNull,
 	isNull,
 	lt,
+	or,
 	sql,
 } from "drizzle-orm";
 import { alertRun } from "./alerts.ts";
@@ -249,6 +251,14 @@ export type RecoveredDelivery = {
 	reviewedById: string | null;
 	createdAt: Date;
 };
+/** A Tool call of a dropped attempt whose result was recorded before the attempt was abandoned. */
+export type RecoveredAction = {
+	toolCallId: string;
+	toolName: string;
+	messageId: number;
+	isError: boolean;
+	result: string;
+};
 /** Something the current round cannot verify: old input provenance or a dropped Tool call's result. */
 export type RecoveryGap =
 	| {
@@ -273,6 +283,7 @@ export type RunRecovery = {
 	backgroundCalls: RecoveredBackgroundCall[];
 	timer?: { note: string; ringsAt: Date };
 	deliveries: RecoveredDelivery[];
+	recordedActions: RecoveredAction[];
 	gaps: RecoveryGap[];
 };
 /** Streaming events of the reply under way; the Conversation they belong to is the Run's. */
@@ -1201,6 +1212,7 @@ async function inputRecovery(
 				subagents: [],
 				backgroundCalls: [],
 				deliveries: [],
+				recordedActions: [],
 				gaps: [],
 			},
 		};
@@ -1279,31 +1291,38 @@ async function inputRecovery(
 			toolCallId: subagent.toolCallId,
 			outcome: subagent.outcome,
 			result: subagent.result,
-			createdAt: subagent.createdAt,
 		})
 		.from(subagent)
 		.innerJoin(conversation, eq(conversation.id, subagent.conversationId))
-		.where(eq(conversation.rootId, conv.rootId))
-		.orderBy(asc(conversation.depth), asc(subagent.number));
-	const subagents: RecoveredSubagent[] = subagentRows
-		.filter(
-			(row) =>
-				row.outcome === "queued" ||
-				row.outcome === "running" ||
-				referencedSubagents.has(row.conversationId) ||
-				(roundStartAt !== null && row.createdAt >= roundStartAt),
+		.where(
+			and(
+				eq(conversation.rootId, conv.rootId),
+				or(
+					eq(subagent.outcome, "queued"),
+					eq(subagent.outcome, "running"),
+					...[
+						referencedSubagents.size
+							? inArray(subagent.conversationId, [...referencedSubagents])
+							: undefined,
+						roundStartAt !== null
+							? gte(subagent.createdAt, roundStartAt)
+							: undefined,
+					].filter((value) => value !== undefined),
+				),
+			),
 		)
-		.map((row) => ({
-			conversationId: row.conversationId,
-			number: row.number,
-			toolCallId: row.toolCallId,
-			outcome: row.outcome,
-			result: row.result,
-			state:
-				row.outcome === "queued" || row.outcome === "running"
-					? "unfinished"
-					: "finished",
-		}));
+		.orderBy(asc(conversation.depth), asc(subagent.number));
+	const subagents: RecoveredSubagent[] = subagentRows.map((row) => ({
+		conversationId: row.conversationId,
+		number: row.number,
+		toolCallId: row.toolCallId,
+		outcome: row.outcome,
+		result: row.result,
+		state:
+			row.outcome === "queued" || row.outcome === "running"
+				? "unfinished"
+				: "finished",
+	}));
 	const callRows = await db
 		.select({
 			id: backgroundCall.id,
@@ -1312,28 +1331,35 @@ async function inputRecovery(
 			toolCallId: backgroundCall.toolCallId,
 			toolName: backgroundCall.toolName,
 			status: backgroundCall.status,
-			messageId: backgroundCall.messageId,
 		})
 		.from(backgroundCall)
 		.innerJoin(conversation, eq(conversation.id, backgroundCall.conversationId))
-		.where(eq(conversation.rootId, conv.rootId))
-		.orderBy(asc(backgroundCall.startedAt));
-	const backgroundCalls: RecoveredBackgroundCall[] = callRows
-		.filter(
-			(row) =>
-				row.status === "running" ||
-				referencedCalls.has(row.id) ||
-				(roundStartId !== null && row.messageId >= roundStartId),
+		.where(
+			and(
+				eq(conversation.rootId, conv.rootId),
+				or(
+					eq(backgroundCall.status, "running"),
+					...[
+						referencedCalls.size
+							? inArray(backgroundCall.id, [...referencedCalls])
+							: undefined,
+						roundStartId !== null
+							? gte(backgroundCall.messageId, roundStartId)
+							: undefined,
+					].filter((value) => value !== undefined),
+				),
+			),
 		)
-		.map((row) => ({
-			id: row.id,
-			conversationId: row.conversationId,
-			mcpServerId: row.mcpServerId,
-			toolCallId: row.toolCallId,
-			toolName: row.toolName,
-			status: row.status,
-			state: row.status === "running" ? "unfinished" : "finished",
-		}));
+		.orderBy(asc(backgroundCall.startedAt));
+	const backgroundCalls: RecoveredBackgroundCall[] = callRows.map((row) => ({
+		id: row.id,
+		conversationId: row.conversationId,
+		mcpServerId: row.mcpServerId,
+		toolCallId: row.toolCallId,
+		toolName: row.toolName,
+		status: row.status,
+		state: row.status === "running" ? "unfinished" : "finished",
+	}));
 	const deliveryRows = await db
 		.select({
 			id: issueDeliverable.id,
@@ -1348,18 +1374,26 @@ async function inputRecovery(
 			createdAt: issueDeliverable.createdAt,
 		})
 		.from(issueDeliverable)
-		.where(eq(issueDeliverable.conversationId, conv.id))
-		.orderBy(asc(issueDeliverable.createdAt));
-	const deliveries: RecoveredDelivery[] = deliveryRows
-		.filter(
-			(row) =>
-				roundStartAt === null ||
-				(row.sourceMessageId !== null &&
-					roundStartId !== null &&
-					row.sourceMessageId >= roundStartId) ||
-				row.createdAt >= roundStartAt,
+		.where(
+			and(
+				eq(issueDeliverable.conversationId, conv.id),
+				roundStartAt !== null
+					? roundStartId !== null
+						? or(
+								and(
+									isNotNull(issueDeliverable.sourceMessageId),
+									gte(issueDeliverable.sourceMessageId, roundStartId),
+								),
+								gte(issueDeliverable.createdAt, roundStartAt),
+							)
+						: gte(issueDeliverable.createdAt, roundStartAt)
+					: undefined,
+			),
 		)
-		.map((row) => ({ ...row }));
+		.orderBy(asc(issueDeliverable.createdAt));
+	const deliveries: RecoveredDelivery[] = deliveryRows.map((row) => ({
+		...row,
+	}));
 	const questionRows = referencedQuestions.size
 		? await db
 				.select()
@@ -1399,6 +1433,9 @@ async function inputRecovery(
 				? { timer: { note: activeTimer.note, ringsAt: activeTimer.ringsAt } }
 				: {}),
 			deliveries,
+			recordedActions: (conv.inputRecordedActions ?? []).map((action) => ({
+				...action,
+			})),
 			gaps,
 		},
 	};

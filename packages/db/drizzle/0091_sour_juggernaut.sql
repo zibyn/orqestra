@@ -1,0 +1,1 @@
+ALTER TABLE "conversation" ADD COLUMN "input_recorded_actions" jsonb;
