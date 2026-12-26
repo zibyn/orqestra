@@ -10,6 +10,7 @@ import {
 	questionAnswer,
 	questionStates,
 	replyTarget,
+	respondingAgents,
 } from "./comments";
 
 /** A comment with only what the grouping reads. */
@@ -152,6 +153,14 @@ describe("mentionTargets", () => {
 			{ actorKind: "user", actorId: "ada" },
 			{ actorKind: "agent", actorId: "plain" },
 		]);
+		expect(respondingAgents("hi @Ada and @Plain", members)).toEqual([
+			{
+				member: members[1],
+				name: "Plain",
+				sponsor: "Ada",
+			},
+		]);
+		expect(respondingAgents("code `@Plain`", members)).toEqual([]);
 	});
 });
 

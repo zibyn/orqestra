@@ -418,7 +418,8 @@ export type IssueInvitationReceipt = {
 	started: boolean;
 };
 
-// One explicit human invitation of an Agent Member to an existing Issue, kept so retrying the same submission changes nothing
+// Historical: one explicit human invitation of an Agent Member to an existing Issue, kept for old submission records
+// and in-flight work after direct @ mentions in comments replaced the invitation route
 export const issueInvitation = pgTable(
 	"issue_invitation",
 	{
@@ -454,6 +455,70 @@ export const issueInvitation = pgTable(
 			sql`${table.actorKind} in ('user', 'agent')`,
 		),
 		index("issue_invitation_issue_idx").on(table.issueId, table.createdAt),
+	],
+);
+
+/** One Agent target's delivery from a public Issue comment submission. */
+export type IssueCommentTargetResult = {
+	agentId: string;
+	conversationId: string;
+	/** Whether this submission created the Agent's execution root on the Issue. */
+	started: boolean;
+	/** Whether the input wakes the Agent now rather than waiting behind its pending Question. */
+	woken: boolean;
+};
+
+/** The stable result of one public Issue comment submission. */
+export type IssueCommentResult = {
+	id: number;
+	conversationId: string;
+	targets: IssueCommentTargetResult[];
+};
+
+// One public Issue comment submission, kept so retrying the same submission writes the comment and delivers to each
+// Agent target once.
+export const issueCommentSubmission = pgTable(
+	"issue_comment_submission",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		workspaceId: uuid("workspace_id")
+			.notNull()
+			.references(() => workspace.id, { onDelete: "cascade" }),
+		issueId: uuid("issue_id")
+			.notNull()
+			.references(() => issue.id, { onDelete: "cascade" }),
+		// the client's stable id for one submission, unique per Workspace and submitter
+		submissionId: text("submission_id").notNull(),
+		actorKind: text("actor_kind").$type<WorkspaceMemberKind>().notNull(),
+		actorId: text("actor_id").notNull(),
+		// the shared comment Conversation and public comment the submission wrote
+		commentConversationId: uuid("comment_conversation_id").references(
+			() => conversation.id,
+			{ onDelete: "set null" },
+		),
+		commentMessageId: bigint("comment_message_id", {
+			mode: "number",
+		}).references(() => message.id, { onDelete: "set null" }),
+		result: jsonb("result").$type<IssueCommentResult>().notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("issue_comment_submission_unique").on(
+			table.workspaceId,
+			table.actorKind,
+			table.actorId,
+			table.submissionId,
+		),
+		check(
+			"issue_comment_submission_actor_kind",
+			sql`${table.actorKind} in ('user', 'agent')`,
+		),
+		index("issue_comment_submission_issue_idx").on(
+			table.issueId,
+			table.createdAt,
+		),
 	],
 );
 

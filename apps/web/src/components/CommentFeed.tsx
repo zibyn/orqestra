@@ -73,6 +73,7 @@ import {
 	mentionTargets,
 	questionStates,
 	replyTarget,
+	respondingAgents,
 } from "#/lib/comments";
 import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
 import {
@@ -83,7 +84,12 @@ import {
 } from "#/lib/issues";
 import { activityKindLabel } from "#/lib/labels";
 import { errorText } from "#/lib/save-errors";
-import { memberName, threadTime, type WorkspaceMember } from "#/lib/threads";
+import {
+	memberMentionHandle,
+	memberName,
+	threadTime,
+	type WorkspaceMember,
+} from "#/lib/threads";
 import { uploadFiles } from "#/lib/uploads";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
@@ -248,7 +254,16 @@ function CommentItem({
 	const activity = agent ? commentActivity(comment) : undefined;
 	const replyText = agent ? messageText(comment.message as PiMessage) : "";
 	const mentionNames = comment.mentions
-		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
+		.map((mention) => {
+			const member = members.find(
+				(candidate) =>
+					candidate.actorKind === mention.actorKind &&
+					candidate.actorId === mention.actorId,
+			);
+			return member
+				? memberMentionHandle(members, member)
+				: memberName(members, mention.actorKind, mention.actorId);
+		})
 		.filter(Boolean);
 	const directed = comment.agentMessage ?? null;
 	const directedFrom = directed
@@ -1049,15 +1064,8 @@ export function CommentComposer({
 	const [error, setError] = useState("");
 	const replyTo = comments.find((comment) => comment.id === replyToId);
 	const replyName = replyTo ? commentAuthor(replyTo, members) : "";
-	const invitedAgentIds = new Set(
-		page.executions.map((execution) => execution.agentId),
-	);
-	const uninvitedMentions = mentionTargets(text, members)
-		.filter(
-			(mention) =>
-				mention.actorKind === "agent" && !invitedAgentIds.has(mention.actorId),
-		)
-		.map((mention) => memberName(members, "agent", mention.actorId));
+	const responding = respondingAgents(text, members);
+	const submission = useRef<{ key: string; id: string } | null>(null);
 	const matches = mention
 		? members.filter((member) =>
 				memberName(members, member.actorKind, member.actorId)
@@ -1068,7 +1076,7 @@ export function CommentComposer({
 
 	function chooseMention(member: WorkspaceMember) {
 		if (!mention) return;
-		const name = memberName(members, member.actorKind, member.actorId);
+		const name = memberMentionHandle(members, member);
 		const caret = mention.start + name.length + 2;
 		setText(
 			`${text.slice(0, mention.start)}@${name} ${text.slice(mention.end)}`,
@@ -1086,6 +1094,13 @@ export function CommentComposer({
 		setError("");
 		try {
 			const mentions = mentionTargets(text, members);
+			const key = JSON.stringify({
+				text,
+				replyToId: replyToId ?? null,
+				files: files.map((file) => [file.name, file.size, file.lastModified]),
+			});
+			if (submission.current?.key !== key)
+				submission.current = { key, id: crypto.randomUUID() };
 			const attachments =
 				files.length && page.conversationId
 					? await uploadFiles(page.conversationId, files)
@@ -1099,8 +1114,10 @@ export function CommentComposer({
 						replyToId,
 						mentions,
 						attachments,
+						submissionId: submission.current.id,
 					}),
 			);
+			submission.current = null;
 			setText("");
 			setFiles([]);
 			setMention(null);
@@ -1118,7 +1135,16 @@ export function CommentComposer({
 	}
 
 	const mentionNames = mentionTargets(text, members)
-		.map((mention) => memberName(members, mention.actorKind, mention.actorId))
+		.map((mention) => {
+			const member = members.find(
+				(candidate) =>
+					candidate.actorKind === mention.actorKind &&
+					candidate.actorId === mention.actorId,
+			);
+			return member
+				? memberMentionHandle(members, member)
+				: memberName(members, mention.actorKind, mention.actorId);
+		})
 		.filter(Boolean);
 
 	return (
@@ -1222,16 +1248,16 @@ export function CommentComposer({
 														>
 															{member.actorKind === "agent" && <BotIcon />}
 															<span>
-																{memberName(
-																	members,
-																	member.actorKind,
-																	member.actorId,
-																)}
+																{memberMentionHandle(members, member)}
 															</span>
 															{member.actorKind === "agent" &&
-																!invitedAgentIds.has(member.actorId) && (
+																member.sponsorUserId && (
 																	<span className="ml-auto text-xs text-muted-foreground">
-																		{m.comment_mention_invite_first_badge()}
+																		{memberName(
+																			members,
+																			"user",
+																			member.sponsorUserId,
+																		)}
 																	</span>
 																)}
 														</CommandItem>
@@ -1243,14 +1269,29 @@ export function CommentComposer({
 								</PopoverContent>
 							</Popover>
 						)}
-						{uninvitedMentions.length > 0 && (
-							<Alert>
-								<AlertDescription>
-									{m.comment_mention_invite_first({
-										names: uninvitedMentions.join("、"),
-									})}
-								</AlertDescription>
-							</Alert>
+						{responding.length > 0 && (
+							<div
+								role="status"
+								aria-live="polite"
+								className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+							>
+								<span>{m.comment_responding_agents()}</span>
+								{responding.map(({ member, name, sponsor }) => (
+									<Badge
+										key={`${member.actorKind}:${member.actorId}`}
+										variant="outline"
+										className="gap-1"
+									>
+										<BotIcon />
+										<span>{name}</span>
+										{sponsor && (
+											<span className="font-normal text-muted-foreground">
+												{m.issue_agent_sponsor({ name: sponsor })}
+											</span>
+										)}
+									</Badge>
+								))}
+							</div>
 						)}
 						{files.length > 0 && (
 							<AttachmentGroup>

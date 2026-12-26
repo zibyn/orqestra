@@ -1336,16 +1336,13 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 				wakeAgent: true,
 			}),
 		).rejects.toMatchObject({ code: "forbidden" });
-		await conversations.sendIssueComment(
-			"user",
-			"owner",
-			workspaceId,
-			issue.id,
-			{
+		await expect(
+			conversations.sendIssueComment("user", "owner", workspaceId, issue.id, {
+				submissionId: "sponsor-revoked-mention",
 				text: "still stopped",
 				mentions: [{ actorKind: "agent", actorId: "other" }],
-			},
-		);
+			}),
+		).rejects.toMatchObject({ code: "agent_offline" });
 		await new Promise((resolve) => setTimeout(resolve, 100));
 		expect(runs).toEqual(["other"]);
 		const page = await conversations.listIssueComments(
@@ -1355,6 +1352,9 @@ describe.skipIf(!url)("Issue Agent messages (Postgres)", () => {
 			issue.id,
 		);
 		expect(page.executions).toEqual([]);
+		expect(
+			page.comments.some((comment) => comment.text === "still stopped"),
+		).toBe(false);
 		const [sponsorRow] = await db
 			.select({ revokedAt: schema.conversation.revokedAt })
 			.from(schema.conversation)

@@ -70,10 +70,6 @@ const issuePatch = handoffIssueInput
 const linkInput = handoffLinkInput;
 
 const shareBody = shareInputSchema;
-const invitationBody = z.object({
-	submissionId: z.string().trim().min(1).max(200),
-	agentId: z.string().trim().min(1).max(200),
-});
 
 /**
  * The Issue detail after Conversations settles lapsed execution authority explicitly: each invalid root's Run,
@@ -206,6 +202,7 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 					replyToId: z.number().int().positive().optional(),
 					mentions: z.array(participant).max(100).optional(),
 					attachments: z.array(z.string()).max(20).optional(),
+					submissionId: z.string().trim().min(1).max(200).optional(),
 				}),
 			},
 		)
@@ -288,17 +285,6 @@ export const issueRoutes = (signedIn: SignedIn, conversations: Conversations) =>
 				),
 			}),
 			{ params: issueParams.extend({ conversationId: z.uuid() }) },
-		)
-		.post(
-			"/workspaces/:id/issues/:issueId/invitations",
-			({ user, params, body }) =>
-				conversations.inviteIssueAgent(
-					user.id,
-					params.id,
-					params.issueId,
-					body,
-				),
-			{ params: issueParams, body: invitationBody },
 		)
 		.post(
 			"/workspaces/:id/shares",

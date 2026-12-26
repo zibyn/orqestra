@@ -1354,7 +1354,7 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(olderQuestions.questionsNext).toBeUndefined();
 	});
 
-	it("starts an invited later Agent without preloading the body or comments, and lets it read the current Issue, old decision and attachment on demand", async () => {
+	it("starts a later Agent from a direct @ mention without preloading the body or comments, and lets it read the current Issue, old decision and attachment on demand", async () => {
 		const context = await workspace();
 		await updateIssue("user", "owner", context.workspaceId, context.issue.id, {
 			body: "Old goal",
@@ -1518,15 +1518,22 @@ describeDb("Workspace Runs (Postgres)", () => {
 				issueOps: conversations,
 			});
 		});
-		await conversations.inviteIssueAgent(
+		const mentioned = await conversations.sendIssueComment(
+			"user",
 			"owner",
 			context.workspaceId,
 			context.issue.id,
 			{
-				submissionId: "invite-b",
-				agentId: "plain",
+				submissionId: "mention-b",
+				text: "Check the current Issue, old decision and attachment, then report back.",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
 			},
 		);
+		expect(mentioned.targets[0]).toMatchObject({
+			agentId: "plain",
+			started: true,
+			woken: true,
+		});
 		const page = await waitFor(
 			() =>
 				conversations.listIssueComments(
@@ -2158,7 +2165,7 @@ describeDb("Workspace Runs (Postgres)", () => {
 					};
 				if (
 					run.agentMember?.name === "Other" &&
-					transcriptText.includes("invited you to participate")
+					transcriptText.includes("NEW-REQUEST-B")
 				)
 					loaded.b = {
 						messages: run.transcript.messages.map((row) => ({
@@ -2257,17 +2264,23 @@ describeDb("Workspace Runs (Postgres)", () => {
 					mentions: [{ actorKind: "agent", actorId: "plain" }],
 				},
 			);
-			const invitedB = await conversations.inviteIssueAgent(
-				"owner",
+			const triggerB = await conversations.sendIssueComment(
+				"user",
+				"ada",
 				context.workspaceId,
 				context.issue.id,
-				{ submissionId: `invite-b-${withCompaction}`, agentId: "other" },
+				{
+					submissionId: `mention-b-${withCompaction}`,
+					text: "NEW-REQUEST-B: read the current record",
+					mentions: [{ actorKind: "agent", actorId: "other" }],
+				},
 			);
+			const conversationB = triggerB.targets[0].conversationId;
 			await waitFor(
 				() => ({ a: aNew, b: bNew }),
 				(value) => !!value.a && !!value.b,
 			);
-			for (const id of [context.thread.id, invitedB.conversationId])
+			for (const id of [context.thread.id, conversationB])
 				await waitFor(
 					() => conversations.get("owner", id),
 					(view) => !!view && view.status !== "running",
@@ -2303,7 +2316,8 @@ describeDb("Workspace Runs (Postgres)", () => {
 			expect(systemA).toContain(`public comment #${triggerA.id}`);
 			expect(systemA).toContain(`reply to #${oldDecision.id}`);
 			const systemB = JSON.stringify(bNew?.messages[0]);
-			expect(systemB).toContain("invited you to participate");
+			expect(systemB).toContain("NEW-REQUEST-B");
+			expect(systemB).toContain(`public comment #${triggerB.id}`);
 			expect(loaded.a?.messages).toHaveLength(1);
 			expect(JSON.stringify(loaded.a?.messages)).toContain("NEW-REQUEST-A");
 			expect(JSON.stringify(loaded.a?.messages)).not.toContain(
@@ -2311,9 +2325,7 @@ describeDb("Workspace Runs (Postgres)", () => {
 			);
 			expect(loaded.a?.compaction).toBeUndefined();
 			expect(loaded.b?.messages).toHaveLength(1);
-			expect(JSON.stringify(loaded.b?.messages)).toContain(
-				"invited you to participate",
-			);
+			expect(JSON.stringify(loaded.b?.messages)).toContain("NEW-REQUEST-B");
 			expect(loaded.b?.compaction).toBeUndefined();
 			// old execution history and audit stay readable through the existing legitimate entry
 			const oldExecution = await conversations.get("owner", a);
@@ -2439,7 +2451,7 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(system).not.toContain("ASK-ROUND-MARKER");
 	}, 20_000);
 
-	it("keeps identity, Workspace conventions, workdir, tools and ordered inputs in one Issue Run, drops an old invitation, and keeps tool results, queued and last-step inputs continuous", async () => {
+	it("keeps identity, Workspace conventions, workdir, tools and ordered inputs in one Issue Run without an invitation placeholder, and keeps tool results, queued and last-step inputs continuous", async () => {
 		const context = await workspace();
 		await updateWorkspace("owner", context.workspaceId, {
 			brief: "SHARED-BRIEF-MARKER",
@@ -2454,20 +2466,15 @@ describeDb("Workspace Runs (Postgres)", () => {
 			context.issue.id,
 			{ text: "PARENT-COMMENT-MARKER" },
 		);
-		// prepare the first run as an invitation, the way a newly participating Agent starts
+		// start the Agent from the direct mention comment rather than a fixture root
 		await db
 			.delete(schema.conversation)
 			.where(eq(schema.conversation.id, context.thread.id));
-		let oldInvite: Context | undefined;
 		let first: Context | undefined;
 		let second: Context | undefined;
 		let third: Context | undefined;
 		const route = async (request: Context) => {
 			const text = JSON.stringify(request);
-			if (!first && text.includes("invited you to participate")) {
-				oldInvite ??= request;
-				return fauxAssistantMessage("OLD-INVITATION-REPLY");
-			}
 			const hasResult = request.messages.some(
 				(message) => message.role === "toolResult",
 			);
@@ -2522,28 +2529,19 @@ describeDb("Workspace Runs (Postgres)", () => {
 				issueOps: conversations,
 			});
 		});
-		const invited = await conversations.inviteIssueAgent(
-			"owner",
-			context.workspaceId,
-			context.issue.id,
-			{ submissionId: "invite-continuity", agentId: "plain" },
-		);
-		await waitFor(() => oldInvite, Boolean);
-		await waitFor(
-			() => conversations.get("owner", invited.conversationId),
-			(view) => !!view && view.status !== "running",
-		);
 		const trigger = await conversations.sendIssueComment(
 			"user",
 			"ada",
 			context.workspaceId,
 			context.issue.id,
 			{
+				submissionId: "mention-continuity",
 				text: "INPUT-ONE start",
 				replyToId: parent.id,
 				mentions: [{ actorKind: "agent", actorId: "plain" }],
 			},
 		);
+		const conversationId = trigger.targets[0].conversationId;
 		await waitFor(
 			() => ({ second, third }),
 			(value) => !!value.second && !!value.third,
@@ -2567,7 +2565,7 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(firstSystemText).toContain("SHARED-BRIEF-MARKER");
 		expect(firstSystemText).toContain("GUIDANCE-MARKER");
 		expect(firstSystemText).toContain(
-			`/workspace/issues/${context.issue.number}/agents/${invited.conversationId}`,
+			`/workspace/issues/${context.issue.number}/agents/${conversationId}`,
 		);
 		expect(firstSystemText).toContain(
 			'<agent name="Plain" role="editor" sponsor="owner">',
@@ -2584,7 +2582,6 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(firstSystemText).toContain(`reply to #${parent.id}`);
 		for (const text of [firstSystemText, firstRest]) {
 			expect(text).not.toContain("invited you to participate");
-			expect(text).not.toContain("OLD-INVITATION-REPLY");
 			expect(text).not.toContain("PARENT-COMMENT-MARKER");
 		}
 
@@ -2610,8 +2607,77 @@ describeDb("Workspace Runs (Postgres)", () => {
 			thirdText.indexOf("INPUT-THREE last-step"),
 		);
 		expect(thirdText).not.toContain("invited you to participate");
-		expect(thirdText).not.toContain("OLD-INVITATION-REPLY");
 	}, 30_000);
+
+	it("passes the first @ comment as the Run's real input and publishes one public reply without an invitation placeholder", async () => {
+		const context = await workspace();
+		await db
+			.delete(schema.conversation)
+			.where(eq(schema.conversation.id, context.thread.id));
+		const requests: Context[] = [];
+		faux.setResponses([
+			(request) => {
+				requests.push(request);
+				return fauxAssistantMessage("PUBLIC-REPLY-ONCE");
+			},
+		]);
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		const sent = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			context.workspaceId,
+			context.issue.id,
+			{
+				submissionId: "worker-first-mention",
+				text: "@plain 看一下导出多了哪几行",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		expect(sent.targets[0]).toMatchObject({
+			agentId: "plain",
+			started: true,
+			woken: true,
+		});
+		const page = await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(value) =>
+				value.comments.some((comment) => comment.text === "PUBLIC-REPLY-ONCE"),
+		);
+		expect(
+			page.comments.filter((comment) => comment.text === "PUBLIC-REPLY-ONCE"),
+		).toHaveLength(1);
+		expect(
+			page.comments.filter((comment) => comment.id === sent.id),
+		).toHaveLength(1);
+		expect(requests).toHaveLength(1);
+		const system = String(
+			(requests[0].messages[0] as { content?: unknown }).content ?? "",
+		);
+		expect(system).toContain(`public comment #${sent.id}`);
+		expect(system).toContain("看一下导出多了哪几行");
+		const requestText = JSON.stringify(requests[0]);
+		expect(requestText).not.toContain("invited you to participate");
+		const userMessages = requests[0].messages.filter(
+			(message) => message.role === "user",
+		);
+		expect(userMessages).toHaveLength(1);
+		expect(JSON.stringify(userMessages[0])).toContain("看一下导出多了哪几行");
+	}, 20_000);
 
 	it("looks up the current body, parent comment, older decision and attachment using the trigger's real IDs, then answers with the tool sample", async () => {
 		const context = await workspace();

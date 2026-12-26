@@ -60,7 +60,27 @@ export const threadTime = (
 		timeZone,
 	});
 
-/** The Actors a message names, found by `@name` in its text. */
+/** A Member's identity as plain text mentions show it: name, email or id. */
+const memberIdentity = (member: WorkspaceMember) =>
+	member.name ?? member.email ?? member.actorId;
+
+/**
+ * The unique handle a Member's mention uses in comment text: their display identity, or `identity#actorId` when
+ * several Members share the same identity so choosing one cannot start another.
+ */
+export function memberMentionHandle(
+	members: WorkspaceMember[],
+	member: WorkspaceMember,
+): string {
+	const identity = memberIdentity(member);
+	const same = members.filter(
+		(candidate) =>
+			memberIdentity(candidate).toLowerCase() === identity.toLowerCase(),
+	);
+	return same.length > 1 ? `${identity}#${member.actorId}` : identity;
+}
+
+/** The Actors a message names, found by `@name` in its text; ambiguous names never guess a Member. */
 export function parseMentions(
 	text: string,
 	members: WorkspaceMember[],
@@ -74,17 +94,28 @@ export function parseMentions(
 		.join("\n");
 	let remaining = effective;
 	const mentioned = new Set<string>();
+	const identities = new Map<string, number>();
+	for (const member of members) {
+		const identity = memberIdentity(member);
+		if (!identity) continue;
+		const key = identity.toLowerCase();
+		identities.set(key, (identities.get(key) ?? 0) + 1);
+	}
 	const named = members
-		.filter((member): member is WorkspaceMember & { name: string } => {
-			const name = member.name ?? member.email;
-			return !!name;
-		})
-		.map((member) => ({ member, name: member.name ?? member.email ?? "" }))
-		.sort((a, b) => b.name.length - a.name.length);
-	for (const { member, name } of named) {
-		const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		.map((member) => ({ member, handle: memberMentionHandle(members, member) }))
+		.filter(({ handle }) => !!handle)
+		.sort((a, b) => b.handle.length - a.handle.length);
+	for (const { member, handle } of named) {
+		const identity = memberIdentity(member);
+		// a shared display name resolves only through its explicit `#actorId` handle
+		if (
+			(identities.get(identity.toLowerCase()) ?? 0) > 1 &&
+			handle === identity
+		)
+			continue;
+		const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		const pattern = new RegExp(
-			`(^|[^\\p{L}\\p{N}_])@${escaped}(?![\\p{L}\\p{N}_])`,
+			`(^|[^\\p{L}\\p{N}_])@${escaped}(?![\\p{L}\\p{N}_]|\\.[\\p{L}\\p{N}])`,
 			"giu",
 		);
 		if (!pattern.test(remaining)) continue;

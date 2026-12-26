@@ -194,18 +194,17 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				title: "Two questions",
 			})
 		).body.issue.id as string;
-		for (const agentId of ["faux", "other"]) {
-			const invited = await call(
-				"POST",
-				`/api/workspaces/${workspaceId}/issues/${issueId}/invitations`,
-				{
-					submissionId: `api-two-questions-${agentId}`,
-					agentId,
-				},
-			);
-			expect(invited.status).toBe(200);
-		}
 		const commentsUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
+		const started = await call("POST", commentsUrl, {
+			submissionId: "api-two-questions",
+			text: "@faux @other ask your questions",
+			mentions: [
+				{ actorKind: "agent", actorId: "faux" },
+				{ actorKind: "agent", actorId: "other" },
+			],
+		});
+		expect(started.status).toBe(200);
+		expect(started.body.targets).toHaveLength(2);
 		const waiting = await waitFor(
 			async () => (await call("GET", commentsUrl)).body,
 			(body) =>
@@ -396,16 +395,14 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				title: "Deliver",
 			})
 		).body.issue.id as string;
-		const invited = await call(
-			"POST",
-			`/api/workspaces/${workspaceId}/issues/${issueId}/invitations`,
-			{
-				submissionId: "api-deliver",
-				agentId: "faux",
-			},
-		);
-		expect(invited.status).toBe(200);
 		const commentsUrl = `/api/workspaces/${workspaceId}/issues/${issueId}/comments`;
+		const started = await call("POST", commentsUrl, {
+			submissionId: "api-deliver",
+			text: "@faux deliver the pricing report",
+			mentions: [{ actorKind: "agent", actorId: "faux" }],
+		});
+		expect(started.status).toBe(200);
+		const executionId = started.body.targets[0].conversationId as string;
 		const page = await waitFor(
 			async () => (await call("GET", commentsUrl)).body,
 			(body) => body.deliverables?.length === 1,
@@ -436,9 +433,7 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 		expect((await app(cara)("GET", fileUrl(page.conversationId))).status).toBe(
 			404,
 		);
-		expect(
-			(await app(bob)("GET", fileUrl(invited.body.conversationId))).status,
-		).toBe(404);
+		expect((await app(bob)("GET", fileUrl(executionId))).status).toBe(404);
 
 		// delivery Attention reaches the Sponsor/starter, with the public message as target
 		const inbox = await call("GET", "/api/inbox?reason=delivery");
@@ -450,7 +445,7 @@ describe.skipIf(!url)("Review and resume through the api", () => {
 				subjectId: String(delivery.publicMessageId),
 				messageId: delivery.publicMessageId,
 				issueId,
-				conversationId: invited.body.conversationId,
+				conversationId: executionId,
 				actorKind: "agent",
 				actorId: "faux",
 				readAt: null,

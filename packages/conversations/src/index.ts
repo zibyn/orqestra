@@ -18,14 +18,14 @@ import {
 	type IntegrationKind,
 	ISSUE_STATUSES,
 	type IssueCommentOrigin,
-	type IssueInvitationReceipt,
+	type IssueCommentResult,
 	inbox,
 	integrationSession,
 	issue,
 	issueAgentMessage,
+	issueCommentSubmission,
 	issueDeliverable,
 	issueHandoff,
-	issueInvitation,
 	issueQuestion,
 	issueShare,
 	libraryFile,
@@ -196,6 +196,8 @@ import {
 } from "./uploads.ts";
 
 export type {
+	IssueCommentResult,
+	IssueCommentTargetResult,
 	IssueInvitationReceipt,
 	IssueShareReceipt,
 } from "@orqestra/db/schema";
@@ -892,6 +894,131 @@ export function createConversations({
 			})
 			.returning({ id: conversation.id });
 		return created.id;
+	}
+
+	/**
+	 * The pickable, executable state of one Agent Member before a human instruction is written: its Sponsor and Turn,
+	 * refusing offline, non-pickable, missing-Sponsor and over-limit Agents with the existing codes.
+	 */
+	async function requirePickableIssueAgent(
+		workspaceId: string,
+		agentId: string,
+		cfg: Snapshots,
+		field: string,
+		spendingField = field,
+	): Promise<{
+		sponsorUserId: string;
+		turn: NonNullable<ReturnType<typeof resolveTurn>>;
+	}> {
+		const state = await executionState(
+			db,
+			{
+				id: "",
+				purpose: "issue_execution",
+				workspaceId,
+				issueId: null,
+				agentId,
+				parentId: null,
+				rootId: "",
+				revokedAt: null,
+				stoppedAt: null,
+				humanEnabled: true,
+				handoffId: null,
+			},
+			cfg,
+		);
+		if (!state.agentMember)
+			throw new ConversationError(
+				"This Agent is not a Member of the Workspace",
+				field,
+				"agent_not_pickable",
+			);
+		if (!state.turn)
+			throw new ConversationError(
+				"This Agent is offline",
+				field,
+				"agent_offline",
+			);
+		if (!state.pickable)
+			throw new ConversationError(
+				"This Agent cannot be picked",
+				field,
+				"agent_not_pickable",
+			);
+		if (!state.sponsorValid || !state.sponsorUserId)
+			throw new ConversationError(
+				"This Agent has no valid Sponsor",
+				field,
+				"agent_offline",
+			);
+		if ((await spendingLimitStatus(state.sponsorUserId))?.reached)
+			throw new ConversationError(
+				SPENDING_LIMIT_USED_UP,
+				spendingField,
+				"spending_limit_reached",
+			);
+		return { sponsorUserId: state.sponsorUserId, turn: state.turn };
+	}
+
+	/**
+	 * The Agent's active execution root on the Issue, created if absent; an existing root that lost its authority is
+	 * revoked and replaced. The caller holds the Issue lock and stops any returned invalid row after commit.
+	 */
+	async function ensureIssueExecutionRootIn(
+		tx: Tx,
+		cfg: Snapshots,
+		input: {
+			workspaceId: string;
+			issueId: string;
+			agentId: string;
+			sponsorUserId: string;
+			actorKind: WorkspaceMemberKind;
+			actorId: string;
+		},
+	): Promise<{ row: ExecutionRow; created: boolean; invalid?: ExecutionRow }> {
+		const [existing] = await tx
+			.select(executionColumns)
+			.from(conversation)
+			.where(
+				and(
+					eq(conversation.workspaceId, input.workspaceId),
+					eq(conversation.issueId, input.issueId),
+					eq(conversation.purpose, "issue_execution"),
+					eq(conversation.agentId, input.agentId),
+					isNull(conversation.parentId),
+					isNull(conversation.revokedAt),
+				),
+			)
+			.for("update");
+		let invalid: ExecutionRow | undefined;
+		if (existing) {
+			const state = await executionState(tx, existing, cfg);
+			if (state.allowed) return { row: existing, created: false };
+			await tx
+				.update(conversation)
+				.set({ revokedAt: new Date() })
+				.where(eq(conversation.id, existing.id));
+			invalid = existing;
+		}
+		const [inserted] = await tx
+			.insert(conversation)
+			.values({
+				userId: input.sponsorUserId,
+				actorId:
+					input.actorKind === "user" ? input.actorId : input.sponsorUserId,
+				workspaceId: input.workspaceId,
+				issueId: input.issueId,
+				agentId: input.agentId,
+				purpose: "issue_execution",
+				humanEnabled: true,
+			})
+			.returning({ id: conversation.id });
+		const [row] = await tx
+			.select(executionColumns)
+			.from(conversation)
+			.where(eq(conversation.id, inserted.id));
+		if (!row) throw new Error("The execution root was not created");
+		return { row, created: true, ...(invalid ? { invalid } : {}) };
 	}
 
 	/** Stops one Issue execution root at a Writer's request; its subtree and background work stop, other roots go on. */
@@ -1672,8 +1799,10 @@ export function createConversations({
 
 	/**
 	 * Posts one public comment into the Issue's shared comment root: a Viewer reads but does not write. An explicit
-	 * mention of an active Agent, or a reply to that Agent's Question, also writes one targeted Inbox item into its
-	 * execution root in the same transaction; ordinary comments only write the shared stream.
+	 * mention of an active Agent starts or reuses that Agent's execution and writes the same public comment as the
+	 * targeted Inbox input; answering an Agent's Question writes to that execution; ordinary comments write only the
+	 * shared stream. When a submission id is given, retrying it returns the first result without another comment or
+	 * delivery.
 	 */
 	async function sendIssueComment(
 		actorKind: WorkspaceMemberKind,
@@ -1685,13 +1814,15 @@ export function createConversations({
 			replyToId?: number;
 			mentions?: { actorKind: WorkspaceMemberKind; actorId: string }[];
 			attachments?: string[];
+			/** The stable id of one comment submission, for retry and double-click deduplication. */
+			submissionId?: string;
 			/** The exact pending Question this comment answers. */
 			questionId?: string;
 			/** Optional answer target details; a mismatch with the Question is refused. */
 			agentId?: string;
 			conversationId?: string;
 		},
-	) {
+	): Promise<IssueCommentResult> {
 		await requireWriter(actorKind, actorId, workspaceId);
 		// an Agent's replies are written by its Runs, not through here
 		if (actorKind !== "user")
@@ -1701,37 +1832,48 @@ export function createConversations({
 				"forbidden",
 			);
 		const mentions = input.mentions ?? [];
-		const sharedConversationId = await ensureIssueConversation(
-			actorId,
-			workspaceId,
-			issueId,
-		);
+		const submissionId =
+			input.submissionId === undefined ? undefined : input.submissionId.trim();
+		if (submissionId !== undefined) {
+			if (!submissionId)
+				throw new ConversationError(
+					"A submission id is required",
+					"submissionId",
+					"required",
+				);
+			if (submissionId.length > 200)
+				throw new ConversationError(
+					"The submission id is too long",
+					"submissionId",
+					"too_long",
+				);
+		}
 		const cfg = await config();
 		const activeBefore = await revokeInvalidExecutions(workspaceId, issueId);
-		const mentionedAgentIds = new Set(
-			mentions
-				.filter((mention) => mention.actorKind === "agent")
-				.map((mention) => mention.actorId),
-		);
-		const primaryAgentId =
-			activeBefore.find((row) => mentionedAgentIds.has(row.agentId as string))
-				?.agentId ??
-			activeBefore[0]?.agentId ??
-			undefined;
+		const mentionedAgentIds = [
+			...new Set(
+				mentions
+					.filter((mention) => mention.actorKind === "agent")
+					.map((mention) => mention.actorId),
+			),
+		];
+		const mentionedTargets = new Map<
+			string,
+			{
+				sponsorUserId: string;
+				turn: NonNullable<ReturnType<typeof resolveTurn>>;
+			}
+		>();
+		for (const agentId of mentionedAgentIds)
+			mentionedTargets.set(
+				agentId,
+				await requirePickableIssueAgent(workspaceId, agentId, cfg, "agentId"),
+			);
+		const primaryAgentId = mentionedAgentIds[0] ?? activeBefore[0]?.agentId;
 		const primaryTurn = resolveTurn(
 			cfg,
 			primaryAgentId ?? cfg.defaultAgent?.id,
 		);
-		for (const row of activeBefore)
-			if (
-				mentionedAgentIds.has(row.agentId as string) &&
-				!resolveTurn(cfg, row.agentId as string)
-			)
-				throw new ConversationError(
-					"This Agent is offline",
-					"agentId",
-					"agent_offline",
-				);
 		const fallback = defaultModelOf(cfg);
 		const messageModel = primaryTurn
 			? modelRef(primaryTurn.model)
@@ -1751,9 +1893,10 @@ export function createConversations({
 					primaryAgentId ? { userId: actorId, workspaceId } : undefined,
 				)
 			: input.text;
+		const existingSharedId = await sharedCommentsId(db, workspaceId, issueId);
 		const attached = await sendAttachments(
 			{ store, orrery },
-			sharedConversationId,
+			existingSharedId,
 			input.attachments ?? [],
 			{
 				sandboxProvider: cfg.sandboxProvider,
@@ -1774,7 +1917,27 @@ export function createConversations({
 				}
 			: { role: "user" as const, content, timestamp: Date.now() };
 		const result = await db.transaction(async (tx) => {
+			if (submissionId) {
+				const lockKey = `comment:${workspaceId}:${actorKind}:${actorId}:${submissionId}`;
+				await tx.execute(
+					sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+				);
+			}
 			await lockIssue(tx, issueId);
+			if (submissionId) {
+				const [prior] = await tx
+					.select({ result: issueCommentSubmission.result })
+					.from(issueCommentSubmission)
+					.where(
+						and(
+							eq(issueCommentSubmission.workspaceId, workspaceId),
+							eq(issueCommentSubmission.actorKind, actorKind),
+							eq(issueCommentSubmission.actorId, actorId),
+							eq(issueCommentSubmission.submissionId, submissionId),
+						),
+					);
+				if (prior) return { replay: prior.result };
+			}
 			const [found] = await tx
 				.select({ id: issue.id })
 				.from(issue)
@@ -2017,52 +2180,92 @@ export function createConversations({
 				/** An ordinary mention while the execution waits for a person: queued without waking it. */
 				waiting: boolean;
 				turn: NonNullable<ReturnType<typeof resolveTurn>>;
+				/** Whether this submission created the Agent's execution root. */
+				created: boolean;
+				/** Whether a mention in this comment named this Agent. */
+				mentioned: boolean;
 			};
 			const targets = new Map<string, Target>();
 			const addTarget = (
 				row: ExecutionRow,
+				sponsorUserId: string,
 				replyToId?: number,
 				waiting = false,
+				turn?: NonNullable<ReturnType<typeof resolveTurn>>,
+				created = false,
+				mentioned = false,
 			) => {
-				const turn = resolveTurn(cfg, row.agentId as string);
-				if (!turn)
+				const agentId = row.agentId as string;
+				const resolved = turn ?? resolveTurn(cfg, agentId);
+				if (!resolved)
 					throw new ConversationError(
 						"This Agent is offline",
 						"agentId",
 						"agent_offline",
 					);
-				const existing = targets.get(row.id);
+				const existing = targets.get(agentId);
 				if (existing) {
 					if (replyToId !== undefined) existing.replyToId = replyToId;
 					if (!waiting) existing.waiting = false;
+					if (created) existing.created = true;
+					if (mentioned) existing.mentioned = true;
 					return;
 				}
-				targets.set(row.id, {
+				targets.set(agentId, {
 					row,
-					sponsorUserId: sponsors.get(row.id) as string,
+					sponsorUserId,
 					replyToId,
 					waiting,
-					turn,
+					turn: resolved,
+					created,
+					mentioned,
 				});
 			};
 			const answerTarget = questionTarget?.conversationId;
-			for (const mention of mentions)
-				if (mention.actorKind === "agent") {
-					const row = valid.find(
-						(candidate) => candidate.agentId === mention.actorId,
-					);
-					if (row)
-						addTarget(
-							row,
-							undefined,
-							row.awaitingReply && row.id !== answerTarget,
-						);
+			for (const agentId of mentionedAgentIds) {
+				const preflight = mentionedTargets.get(agentId);
+				if (!preflight) throw new Error("unreachable");
+				let row = valid.find((candidate) => candidate.agentId === agentId);
+				let created = false;
+				if (!row) {
+					const ensured = await ensureIssueExecutionRootIn(tx, cfg, {
+						workspaceId,
+						issueId,
+						agentId,
+						sponsorUserId: preflight.sponsorUserId,
+						actorKind,
+						actorId,
+					});
+					if (ensured.invalid) invalid.push(ensured.invalid);
+					row = ensured.row;
+					created = ensured.created;
+					valid.push(row);
 				}
+				await addParticipantIn(tx, actorKind, actorId, workspaceId, issueId, {
+					actorKind: "agent",
+					actorId: agentId,
+				});
+				addTarget(
+					row,
+					preflight.sponsorUserId,
+					undefined,
+					row.awaitingReply && row.id !== answerTarget,
+					preflight.turn,
+					created,
+					true,
+				);
+			}
 			if (questionTarget && questionTarget.sourceMessageId !== null) {
 				const row = valid.find(
 					(candidate) => candidate.id === questionTarget?.conversationId,
 				);
-				if (row) addTarget(row, questionTarget.sourceMessageId, false);
+				if (row)
+					addTarget(
+						row,
+						sponsors.get(row.id) as string,
+						questionTarget.sourceMessageId,
+						false,
+					);
 			} else if (
 				!questionTarget &&
 				replyTarget?.isQuestion &&
@@ -2072,7 +2275,13 @@ export function createConversations({
 				const row = valid.find(
 					(candidate) => candidate.id === replyTarget.sourceConversationId,
 				);
-				if (row) addTarget(row, replyTarget.sourceMessageId, false);
+				if (row)
+					addTarget(
+						row,
+						sponsors.get(row.id) as string,
+						replyTarget.sourceMessageId,
+						false,
+					);
 			}
 			for (const target of targets.values())
 				if ((await spendingLimitStatus(target.sponsorUserId))?.reached)
@@ -2083,7 +2292,7 @@ export function createConversations({
 					);
 			const effectiveReplyToId =
 				questionTarget?.publicMessageId ?? input.replyToId;
-			const [row] = await tx
+			const [posted] = await tx
 				.insert(message)
 				.values({
 					conversationId: sharedId,
@@ -2101,7 +2310,7 @@ export function createConversations({
 					.set({
 						status: "answered",
 						answeredAt: sql`now()`,
-						answerCommentId: row.id,
+						answerCommentId: posted.id,
 					})
 					.where(
 						and(
@@ -2122,18 +2331,45 @@ export function createConversations({
 					.insert(messageMention)
 					.values(
 						mentions.map((mention) => ({
-							messageId: row.id,
+							messageId: posted.id,
 							actorKind: mention.actorKind,
 							actorId: mention.actorId,
 						})),
 					)
 					.onConflictDoNothing();
+			const scopeId = [...targets.values()].some(
+				(target) => target.mentioned && !target.waiting,
+			)
+				? crypto.randomUUID()
+				: undefined;
+			if (scopeId)
+				await tx.insert(issueHandoff).values({
+					id: scopeId,
+					workspaceId,
+					issueId,
+					submissionId: `comment:${posted.id}`,
+					actorKind,
+					actorId,
+					commentConversationId: sharedId,
+					instructionMessageId: posted.id,
+					result: {
+						issueId,
+						commentConversationId: sharedId,
+						commentId: posted.id,
+						executions: [...targets.values()]
+							.filter((target) => target.mentioned)
+							.map((target) => ({
+								agentId: target.row.agentId as string,
+								conversationId: target.row.id,
+							})),
+					},
+				});
 			const origin: IssueCommentOrigin = {
 				workspaceId,
 				issueId,
 				authorKind: "user",
 				authorId: actorId,
-				publicMessageId: row.id,
+				publicMessageId: posted.id,
 				publicReplyToId: effectiveReplyToId ?? null,
 				...(questionTarget ? { questionId: questionTarget.id } : {}),
 			};
@@ -2155,6 +2391,7 @@ export function createConversations({
 							unattended: false,
 							humanEnabled: true,
 							stoppedAt: null,
+							...(scopeId && target.mentioned ? { handoffId: scopeId } : {}),
 						})
 						.where(eq(conversation.id, target.row.id));
 				}
@@ -2172,7 +2409,7 @@ export function createConversations({
 							authorKind: "user",
 							authorId: actorId,
 							questionId: questionTarget.id,
-							publicMessageId: row.id,
+							publicMessageId: posted.id,
 							publicReplyToId: effectiveReplyToId ?? null,
 						}
 					: {
@@ -2181,7 +2418,7 @@ export function createConversations({
 							scope,
 							authorKind: "user",
 							authorId: actorId,
-							publicMessageId: row.id,
+							publicMessageId: posted.id,
 							publicReplyToId: effectiveReplyToId ?? null,
 						};
 				await tx.insert(inbox).values({
@@ -2204,38 +2441,59 @@ export function createConversations({
 					wake: !target.waiting,
 				});
 			}
-			return {
-				sharedId,
-				messageId: row.id as number,
-				targets: [...targets.values()]
-					.filter((target) => !target.waiting)
-					.map((target) => target.row),
-				invalid,
+			const response: IssueCommentResult = {
+				id: posted.id,
+				conversationId: sharedId,
+				targets: [...targets.values()].map((target) => ({
+					agentId: target.row.agentId as string,
+					conversationId: target.row.id,
+					started: target.created,
+					woken: !target.waiting,
+				})),
 			};
+			if (submissionId)
+				await tx.insert(issueCommentSubmission).values({
+					workspaceId,
+					issueId,
+					submissionId,
+					actorKind,
+					actorId,
+					commentConversationId: sharedId,
+					commentMessageId: posted.id,
+					result: response,
+				});
+			return { fresh: response, invalid };
 		});
+		if ("replay" in result && result.replay) {
+			for (const target of result.replay.targets)
+				if (target.woken) await ensureRun(target.conversationId);
+			return result.replay;
+		}
+		const response = result.fresh;
 		for (const row of result.invalid) await stopConversation(row);
-		for (const target of result.targets) await ensureRun(target.id);
+		for (const target of response.targets)
+			if (target.woken) await ensureRun(target.conversationId);
 		for (const mention of mentions)
 			if (mention.actorKind === "user")
 				await recordMentionAttention(
 					mention.actorId,
 					{
 						workspaceId,
-						conversationId: result.sharedId,
-						messageId: result.messageId,
+						conversationId: response.conversationId,
+						messageId: response.id,
 					},
 					{ actorKind: "user", actorId },
 				);
 		await recordReplyAttention(
 			{
 				workspaceId,
-				conversationId: result.sharedId,
-				messageId: result.messageId,
+				conversationId: response.conversationId,
+				messageId: response.id,
 			},
 			{ actorKind: "user", actorId },
 		);
-		await saved(result.sharedId);
-		return { id: result.messageId, conversationId: result.sharedId };
+		await saved(response.conversationId);
+		return response;
 	}
 
 	/** Answers one exact pending Question on the Issue, binding the Answer to its Agent, Conversation and Question id. */
@@ -2307,217 +2565,6 @@ export function createConversations({
 				});
 			return saved;
 		});
-	}
-
-	/** A person's explicit invitation of one Agent Member to an existing Issue: starts its execution once, with no public instruction comment. */
-	async function inviteIssueAgent(
-		userId: string,
-		workspaceId: string,
-		issueId: string,
-		input: { submissionId: string; agentId: string },
-	): Promise<IssueInvitationReceipt> {
-		await requireWriter("user", userId, workspaceId);
-		const submissionId = input.submissionId?.trim() ?? "";
-		if (!submissionId)
-			throw new ConversationError(
-				"A submission id is required",
-				"submissionId",
-				"required",
-			);
-		if (submissionId.length > 200)
-			throw new ConversationError(
-				"The submission id is too long",
-				"submissionId",
-				"too_long",
-			);
-		const agentId = input.agentId?.trim() ?? "";
-		if (!agentId)
-			throw new ConversationError(
-				"An Agent is required",
-				"agentId",
-				"required",
-			);
-		const cfg = await config();
-		const state = await executionState(
-			db,
-			{
-				id: "",
-				purpose: "issue_execution",
-				workspaceId,
-				issueId: null,
-				agentId,
-				parentId: null,
-				rootId: "",
-				revokedAt: null,
-				stoppedAt: null,
-				humanEnabled: true,
-				handoffId: null,
-			},
-			cfg,
-		);
-		if (!state.agentMember)
-			throw new ConversationError(
-				"This Agent is not a Member of the Workspace",
-				"agentId",
-				"agent_not_pickable",
-			);
-		if (!state.turn)
-			throw new ConversationError(
-				"This Agent is offline",
-				"agentId",
-				"agent_offline",
-			);
-		if (!state.pickable)
-			throw new ConversationError(
-				"This Agent cannot be picked",
-				"agentId",
-				"agent_not_pickable",
-			);
-		if (!state.sponsorValid || !state.sponsorUserId)
-			throw new ConversationError(
-				"This Agent has no valid Sponsor",
-				"agentId",
-				"agent_offline",
-			);
-		if ((await spendingLimitStatus(state.sponsorUserId))?.reached)
-			throw new ConversationError(
-				SPENDING_LIMIT_USED_UP,
-				"agentId",
-				"spending_limit_reached",
-			);
-		const sponsorUserId = state.sponsorUserId;
-		const turn = state.turn;
-		const lockKey = `invitation:${workspaceId}:user:${userId}:${submissionId}`;
-		const result = await db.transaction(async (tx) => {
-			await tx.execute(
-				sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
-			);
-			await lockIssue(tx, issueId);
-			const [prior] = await tx
-				.select({ result: issueInvitation.result })
-				.from(issueInvitation)
-				.where(
-					and(
-						eq(issueInvitation.workspaceId, workspaceId),
-						eq(issueInvitation.actorKind, "user"),
-						eq(issueInvitation.actorId, userId),
-						eq(issueInvitation.submissionId, submissionId),
-					),
-				);
-			if (prior) return { replay: prior.result };
-			const issueRecord = await requireOpenIssue(tx, workspaceId, issueId);
-			await addParticipantIn(tx, "user", userId, workspaceId, issueId, {
-				actorKind: "agent",
-				actorId: agentId,
-			});
-			await ensureSharedCommentsIn(tx, userId, userId, workspaceId, issueId);
-			const [existingRoot] = await tx
-				.select(executionColumns)
-				.from(conversation)
-				.where(
-					and(
-						eq(conversation.workspaceId, workspaceId),
-						eq(conversation.issueId, issueId),
-						eq(conversation.purpose, "issue_execution"),
-						eq(conversation.agentId, agentId),
-						isNull(conversation.parentId),
-						isNull(conversation.revokedAt),
-					),
-				)
-				.for("update");
-			let conversationId: string;
-			let started = false;
-			const invitationId = crypto.randomUUID();
-			if (existingRoot) {
-				const existingState = await executionState(tx, existingRoot, cfg);
-				if (!existingState.allowed)
-					throw new ConversationError(
-						"This Agent can no longer work on this Issue",
-						"agentId",
-						"agent_offline",
-					);
-				conversationId = existingRoot.id;
-			} else {
-				const [inserted] = await tx
-					.insert(conversation)
-					.values({
-						userId: sponsorUserId,
-						actorId: userId,
-						workspaceId,
-						issueId,
-						agentId,
-						purpose: "issue_execution",
-					})
-					.returning({ id: conversation.id });
-				conversationId = inserted.id;
-				await tx
-					.update(conversation)
-					.set({
-						actorId: userId,
-						userId: sponsorUserId,
-						subagentsSinceUser: 0,
-						timerRingsSinceUser: 0,
-						awaitingReply: false,
-						unattended: false,
-						humanEnabled: true,
-						stoppedAt: null,
-					})
-					.where(eq(conversation.id, conversationId));
-				await tx.insert(inbox).values({
-					conversationId,
-					message: {
-						role: "user",
-						content:
-							"A person invited you to participate in this Issue. Read the current Issue and its shared discussion, then contribute what is useful; no next step was given.",
-						timestamp: Date.now(),
-					},
-					model: modelRef(turn.model),
-					thinkingLevel: turn.thinking,
-					inputSource: {
-						kind: "invitation",
-						authority: "human",
-						scope: {
-							workspaceId,
-							issueId,
-							conversationId,
-							agentId,
-						},
-						authorKind: "user",
-						authorId: userId,
-						invitationId,
-						submissionId,
-						agentId,
-					},
-					wake: true,
-				});
-				started = true;
-			}
-			const receipt: IssueInvitationReceipt = {
-				issueId: issueRecord.id,
-				agentId,
-				conversationId,
-				started,
-			};
-			await tx.insert(issueInvitation).values({
-				id: invitationId,
-				workspaceId,
-				issueId,
-				submissionId,
-				actorKind: "user",
-				actorId: userId,
-				agentId,
-				conversationId,
-				result: receipt,
-			});
-			return { fresh: receipt };
-		});
-		if ("replay" in result && result.replay) {
-			if (result.replay.started) await ensureRun(result.replay.conversationId);
-			return result.replay;
-		}
-		const receipt = result.fresh;
-		if (receipt.started) await ensureRun(receipt.conversationId);
-		return receipt;
 	}
 
 	/**
@@ -2681,53 +2728,13 @@ export function createConversations({
 			NonNullable<ReturnType<typeof resolveTurn>>
 		>();
 		for (const agentId of agentIds) {
-			const state = await executionState(
-				db,
-				{
-					id: "",
-					purpose: "issue_execution",
-					workspaceId,
-					issueId: null,
-					agentId,
-					parentId: null,
-					rootId: "",
-					revokedAt: null,
-					stoppedAt: null,
-					humanEnabled: true,
-					handoffId: null,
-				},
+			const state = await requirePickableIssueAgent(
+				workspaceId,
+				agentId,
 				cfg,
+				"agentIds",
+				"text",
 			);
-			if (!state.agentMember)
-				throw new ConversationError(
-					"This Agent is not a Member of the Workspace",
-					"agentIds",
-					"agent_not_pickable",
-				);
-			if (!state.turn)
-				throw new ConversationError(
-					"This Agent is offline",
-					"agentIds",
-					"agent_offline",
-				);
-			if (!state.pickable)
-				throw new ConversationError(
-					"This Agent cannot be picked",
-					"agentIds",
-					"agent_not_pickable",
-				);
-			if (!state.sponsorValid || !state.sponsorUserId)
-				throw new ConversationError(
-					"This Agent has no valid Sponsor",
-					"agentIds",
-					"agent_offline",
-				);
-			if ((await spendingLimitStatus(state.sponsorUserId))?.reached)
-				throw new ConversationError(
-					SPENDING_LIMIT_USED_UP,
-					"text",
-					"spending_limit_reached",
-				);
 			sponsors.set(agentId, state.sponsorUserId);
 			turns.set(agentId, state.turn);
 		}
@@ -3113,60 +3120,18 @@ export function createConversations({
 					const turn = turns.get(agentId) as NonNullable<
 						ReturnType<typeof resolveTurn>
 					>;
-					const [existingRoot] = await tx
-						.select(executionColumns)
-						.from(conversation)
-						.where(
-							and(
-								eq(conversation.workspaceId, workspaceId),
-								eq(conversation.issueId, issueId),
-								eq(conversation.purpose, "issue_execution"),
-								eq(conversation.agentId, agentId),
-								isNull(conversation.parentId),
-								isNull(conversation.revokedAt),
-							),
-						)
-						.for("update");
-					let conversationId: string;
-					let fenceStopped = false;
-					if (existingRoot) {
-						const state = await executionState(tx, existingRoot);
-						if (state.allowed) {
-							conversationId = existingRoot.id;
-							fenceStopped = existingRoot.stoppedAt !== null;
-						} else {
-							await tx
-								.update(conversation)
-								.set({ revokedAt: new Date() })
-								.where(eq(conversation.id, existingRoot.id));
-							invalid.push(existingRoot);
-							const [inserted] = await tx
-								.insert(conversation)
-								.values({
-									userId: sponsorUserId,
-									actorId: actorKind === "user" ? actorId : sponsorUserId,
-									workspaceId,
-									issueId,
-									agentId,
-									purpose: "issue_execution",
-								})
-								.returning({ id: conversation.id });
-							conversationId = inserted.id;
-						}
-					} else {
-						const [inserted] = await tx
-							.insert(conversation)
-							.values({
-								userId: sponsorUserId,
-								actorId: actorKind === "user" ? actorId : sponsorUserId,
-								workspaceId,
-								issueId,
-								agentId,
-								purpose: "issue_execution",
-							})
-							.returning({ id: conversation.id });
-						conversationId = inserted.id;
-					}
+					const ensured = await ensureIssueExecutionRootIn(tx, cfg, {
+						workspaceId,
+						issueId,
+						agentId,
+						sponsorUserId,
+						actorKind,
+						actorId,
+					});
+					if (ensured.invalid) invalid.push(ensured.invalid);
+					const { row } = ensured;
+					const conversationId = row.id;
+					const fenceStopped = row.stoppedAt !== null;
 					if (fenceStopped)
 						await tx
 							.delete(inbox)
@@ -4687,7 +4652,6 @@ export function createConversations({
 		citeIssueComment,
 		answerIssueQuestion,
 		reviewIssueDeliverable,
-		inviteIssueAgent,
 		shareIssueMaterial,
 		handoff,
 		listIssueAgentRecipients,

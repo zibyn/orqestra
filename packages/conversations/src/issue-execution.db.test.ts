@@ -482,7 +482,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		]);
 	}, 20_000);
 
-	it("records invitations and Timers with their scope and keeps old in-flight inputs as verifiable gaps without dropping them", async () => {
+	it("records a first mention and Timers with their scope, keeps old invitation inputs, and keeps old in-flight inputs as verifiable gaps without dropping them", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Invite and timer",
@@ -508,26 +508,30 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			await run.save(fauxAssistantMessage(`run ${observed.length}`));
 			await run.finish();
 		});
-		const invited = await conversations.inviteIssueAgent(
+		const started = await conversations.sendIssueComment(
+			"user",
 			"owner",
 			workspaceId,
 			issue.id,
-			{ submissionId: "invite-sources", agentId: "plain" },
+			{
+				submissionId: "mention-sources",
+				text: "Start on the data",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
 		);
-		const conversationId = invited.conversationId;
+		const conversationId = started.targets[0].conversationId;
 		await waitFor(
 			() => observed.length,
 			(length) => length === 1,
 		);
 		expect(observed[0].inputs).toHaveLength(1);
 		expect(observed[0].inputs[0].source).toMatchObject({
-			kind: "invitation",
+			kind: "human_comment",
 			authority: "human",
 			authorKind: "user",
 			authorId: "owner",
-			invitationId: expect.any(String),
-			submissionId: "invite-sources",
-			agentId: "plain",
+			publicMessageId: started.id,
+			publicReplyToId: null,
 			scope: {
 				workspaceId,
 				issueId: issue.id,
@@ -563,6 +567,56 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			observed[0].inputs[0].roundId,
 		);
 
+		// an old invitation input still carries its historical source and scope
+		const invitationId = crypto.randomUUID();
+		await db.insert(schema.inbox).values({
+			conversationId,
+			message: {
+				role: "user",
+				content: "old invitation input",
+				timestamp: Date.now(),
+			},
+			model: "faux/faux-1",
+			thinkingLevel: "off",
+			inputSource: {
+				kind: "invitation",
+				authority: "human",
+				scope: {
+					workspaceId,
+					issueId: issue.id,
+					conversationId,
+					agentId: "plain",
+				},
+				authorKind: "user",
+				authorId: "owner",
+				invitationId,
+				submissionId: "old-invite",
+				agentId: "plain",
+			},
+			wake: true,
+		});
+		await conversations.requeue();
+		await waitFor(
+			() => observed.length,
+			(length) => length === 3,
+		);
+		expect(observed[2].inputs).toHaveLength(1);
+		expect(observed[2].inputs[0].source).toMatchObject({
+			kind: "invitation",
+			authority: "human",
+			authorKind: "user",
+			authorId: "owner",
+			invitationId,
+			submissionId: "old-invite",
+			agentId: "plain",
+			scope: {
+				workspaceId,
+				issueId: issue.id,
+				conversationId,
+				agentId: "plain",
+			},
+		});
+
 		// an in-flight Inbox row from before sources were recorded: its provenance is a verifiable gap, never guessed
 		await db.insert(schema.inbox).values({
 			conversationId,
@@ -578,9 +632,9 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		await conversations.requeue();
 		await waitFor(
 			() => observed.length,
-			(length) => length === 3,
+			(length) => length === 4,
 		);
-		const legacy = observed[2];
+		const legacy = observed[3];
 		expect(legacy.inputs).toHaveLength(1);
 		expect(legacy.inputs[0].source).toMatchObject({
 			kind: "legacy",
@@ -643,13 +697,18 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			await run.save(fauxAssistantMessage("derived"));
 			await run.finish();
 		});
-		const invited = await conversations.inviteIssueAgent(
+		const started = await conversations.sendIssueComment(
+			"user",
 			"owner",
 			workspaceId,
 			issue.id,
-			{ submissionId: "same-old-words", agentId: "plain" },
+			{
+				submissionId: "start-same-old-words",
+				text: "Start the old words",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
 		);
-		const conversationId = invited.conversationId;
+		const conversationId = started.targets[0].conversationId;
 		await waitFor(
 			() => conversations.get("owner", conversationId),
 			(view) =>
@@ -1124,18 +1183,22 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			await run.save(fauxAssistantMessage("done"));
 			await run.finish();
 		});
-		const invitedA = await conversations.inviteIssueAgent(
+		const started = await conversations.sendIssueComment(
+			"user",
 			"owner",
 			workspaceId,
 			issue.id,
-			{ submissionId: "origin-invite-a", agentId: "plain" },
+			{
+				submissionId: "origin-start-both",
+				text: "Start both",
+				mentions: [
+					{ actorKind: "agent", actorId: "plain" },
+					{ actorKind: "agent", actorId: "other" },
+				],
+			},
 		);
-		const invitedB = await conversations.inviteIssueAgent(
-			"owner",
-			workspaceId,
-			issue.id,
-			{ submissionId: "origin-invite-b", agentId: "other" },
-		);
+		expect(started.targets).toHaveLength(2);
+		const executionIds = started.targets.map((target) => target.conversationId);
 		const replies = () =>
 			conversations.listIssueComments("user", "owner", workspaceId, issue.id);
 		await waitFor(
@@ -1185,10 +1248,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			publicMessageId: trigger.id,
 			publicReplyToId: parent.id,
 		};
-		for (const conversationId of [
-			invitedA.conversationId,
-			invitedB.conversationId,
-		]) {
+		for (const conversationId of executionIds) {
 			expect(seen.get(conversationId)).toEqual(expected);
 			const execution = await conversations.get("owner", conversationId);
 			const input = execution?.messages.find(
@@ -1211,6 +1271,75 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			),
 		).toHaveLength(4);
 	}, 15_000);
+
+	it("lets a first @ mention enable Agent-to-Agent delivery under the same Sponsor and the existing budget", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Mention enables peers",
+		});
+		stopWorker = await conversations.serveRuns(async (run) => {
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const started = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{
+				submissionId: "mention-pair",
+				text: "@plain @other start",
+				mentions: [
+					{ actorKind: "agent", actorId: "plain" },
+					{ actorKind: "agent", actorId: "other" },
+				],
+			},
+		);
+		const plain = started.targets.find((target) => target.agentId === "plain")
+			?.conversationId as string;
+		const other = started.targets.find((target) => target.agentId === "other")
+			?.conversationId as string;
+		for (const id of [plain, other])
+			await waitFor(
+				() => conversations.get("owner", id),
+				(view) => !!view && view.status !== "running",
+			);
+		const first = await conversations.sendIssueAgentMessage(plain, {
+			deliveryKey: "mention-peer-0",
+			kind: "ask",
+			to: "other",
+			body: "Please check the export",
+		});
+		expect(first).toMatchObject({
+			kind: "ask",
+			fromAgentId: "plain",
+			toAgentId: "other",
+			status: "delivered",
+		});
+		await waitFor(
+			() => conversations.get("owner", other),
+			(view) =>
+				!!view &&
+				view.messages.some((message) =>
+					JSON.stringify(message.message).includes("Please check the export"),
+				),
+		);
+		for (let i = 1; i < 8; i++)
+			await conversations.sendIssueAgentMessage(plain, {
+				deliveryKey: `mention-peer-${i}`,
+				kind: "ask",
+				to: "other",
+				body: `question ${i}`,
+			});
+		await expect(
+			conversations.sendIssueAgentMessage(plain, {
+				deliveryKey: "mention-peer-8",
+				kind: "ask",
+				to: "other",
+				body: "too many",
+			}),
+		).rejects.toMatchObject({ code: "agent_delivery_limit" });
+	}, 20_000);
 
 	it("withdraws the old public Question on Retry and publishes the new one once without another execution root", async () => {
 		const workspaceId = await workspace();

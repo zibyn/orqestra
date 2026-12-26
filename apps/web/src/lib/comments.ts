@@ -201,6 +201,32 @@ export function commentActivity(comment: Comment): {
 export const mentionTargets = (text: string, members: WorkspaceMember[]) =>
 	parseMentions(text, members);
 
+/** The Agent Members a comment will wake, with their visible identity and Sponsor. */
+export function respondingAgents(
+	text: string,
+	members: WorkspaceMember[],
+): { member: WorkspaceMember; name: string; sponsor: string | null }[] {
+	const targets = parseMentions(text, members);
+	return targets.flatMap((target) => {
+		if (target.actorKind !== "agent") return [];
+		const member = members.find(
+			(candidate) =>
+				candidate.actorKind === target.actorKind &&
+				candidate.actorId === target.actorId,
+		);
+		if (!member) return [];
+		return [
+			{
+				member,
+				name: memberName(members, member.actorKind, member.actorId),
+				sponsor: member.sponsorUserId
+					? memberName(members, "user", member.sponsorUserId)
+					: null,
+			},
+		];
+	});
+}
+
 /** A comment author's display name. */
 export const commentAuthor = (comment: Comment, members: WorkspaceMember[]) =>
 	comment.authorKind
