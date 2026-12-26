@@ -13,8 +13,13 @@ import {
 	issueViewSearch,
 	moveHighlight,
 	orderIssues,
+	panelIssueQuery,
 	parseIssueView,
+	parseWorkspacePanel,
 	patchIssueView,
+	resolveWorkspacePanel,
+	workspacePanelSearch,
+	workspacePanelViews,
 } from "./workspace-view";
 
 /** A Workspace Member with only what person grouping reads. */
@@ -65,6 +70,15 @@ const issue = (
 	updatedAt: new Date("2026-01-02T00:00:00.000Z"),
 	participants: [],
 	linkCount: 0,
+	progress: {
+		draft: false,
+		waitingQuestions: 0,
+		waitingAgents: 0,
+		runningAgents: 0,
+		failedAgents: 0,
+		deliverables: 0,
+		unreviewedDeliverables: 0,
+	},
 	...overrides,
 });
 
@@ -152,6 +166,60 @@ describe("parseIssueView", () => {
 		expect(parseIssueView({ view: "board" })).toEqual(defaults);
 		expect(issueViewSearch(parseIssueView({ view: "board" }))).toEqual({});
 		expect(parseIssueView({ view: "grid" })).toEqual(defaults);
+	});
+});
+
+describe("workspace panel", () => {
+	it("offers related, all and closed views and defaults to related", () => {
+		expect(workspacePanelViews.map((item) => item.value)).toEqual([
+			"mine",
+			"all",
+			"closed",
+		]);
+		expect(workspacePanelViews.map((item) => item.label())).toEqual([
+			m.workspace_panel_mine(),
+			m.workspace_panel_all(),
+			m.workspace_panel_closed(),
+		]);
+		expect(resolveWorkspacePanel(parseWorkspacePanel({}))).toBe("mine");
+		expect(resolveWorkspacePanel(parseWorkspacePanel({ panel: "nope" }))).toBe(
+			"mine",
+		);
+	});
+
+	it("round-trips panel view and trimmed search in the URL", () => {
+		expect(parseWorkspacePanel({})).toEqual({});
+		expect(parseWorkspacePanel({ panel: "all", panelQ: "  crash  " })).toEqual({
+			panel: "all",
+			panelQ: "crash",
+		});
+		expect(parseWorkspacePanel({ panel: "closed", panelQ: "   " })).toEqual({
+			panel: "closed",
+		});
+		expect(parseWorkspacePanel({ panel: "bogus", panelQ: 7 })).toEqual({});
+		expect(workspacePanelSearch("mine", "")).toEqual({});
+		expect(workspacePanelSearch("all", " crash ")).toEqual({
+			panel: "all",
+			panelQ: "crash",
+		});
+	});
+
+	it("builds the server query for related, status, search, cursor and limit", () => {
+		expect(panelIssueQuery("mine", "", undefined, 20)).toEqual({
+			related: "me",
+			limit: 20,
+		});
+		expect(panelIssueQuery("all", "   ", undefined, 20)).toEqual({ limit: 20 });
+		expect(panelIssueQuery("closed", "#24", "next", 15)).toEqual({
+			status: "closed",
+			q: "#24",
+			cursor: "next",
+			limit: 15,
+		});
+		expect(panelIssueQuery("mine", "128")).toEqual({
+			related: "me",
+			q: "128",
+		});
 	});
 });
 

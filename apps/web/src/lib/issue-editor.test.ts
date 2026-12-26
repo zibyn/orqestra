@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
 	appendBodyCitation,
+	clearIssueEditorSession,
+	clearIssueEditorWorkspace,
+	dropOtherUserEditorSessions,
 	editorDraft,
 	type IssueDraft,
+	initialIssueEditorSession,
 	issueSavePlan,
+	readIssueEditorSession,
 	reconcilePatchBaseline,
+	saveIssueEditorSession,
 } from "./issue-editor";
+import type { IssueDetail } from "./issues";
 
 const saved: IssueDraft = {
 	title: "Ship it",
@@ -118,5 +125,117 @@ describe("appendBodyCitation", () => {
 
 	it("writes only the citation into an empty body", () => {
 		expect(appendBodyCitation("   ", "> Decision")).toBe("> Decision");
+	});
+});
+
+describe("per-issue editor sessions", () => {
+	const detail = (body: string, bodyVersion: number): IssueDetail =>
+		({
+			issue: {
+				title: "Ship it",
+				body,
+				bodyVersion,
+				status: "open",
+			},
+		}) as IssueDetail;
+	const owner = (userId: string, workspaceId: string, issueId: string) => ({
+		userId,
+		workspaceId,
+		issueId,
+	});
+	const ada24 = owner("ada", "ws-1", "24");
+	const ada23 = owner("ada", "ws-1", "23");
+	const bob24 = owner("bob", "ws-1", "24");
+
+	it("keeps a draft, its baseline, save error and body conflict per user and Issue", () => {
+		const initial = initialIssueEditorSession(detail("v1", 1));
+		expect(initial.draft).toEqual({
+			title: "Ship it",
+			body: "v1",
+			status: "open",
+		});
+		expect(initial.saved).toEqual(initial.draft);
+		expect(initial.bodyVersion).toBe(1);
+		expect(initial.conflict).toBe(false);
+
+		saveIssueEditorSession(ada24, {
+			...initial,
+			draft: { title: "Ship it", body: "my local change", status: "open" },
+			saveState: "failed",
+			saveError: "body changed",
+			saveErrorTarget: "body",
+			conflict: true,
+		});
+		expect(readIssueEditorSession(bob24)).toBeUndefined();
+		expect(readIssueEditorSession(ada23)).toBeUndefined();
+		expect(readIssueEditorSession(ada24)).toMatchObject({
+			draft: { body: "my local change" },
+			saved: { body: "v1" },
+			bodyVersion: 1,
+			conflict: true,
+			saveState: "failed",
+			saveErrorTarget: "body",
+		});
+
+		saveIssueEditorSession(
+			ada23,
+			initialIssueEditorSession(detail("other", 4)),
+		);
+		clearIssueEditorSession(ada24);
+		expect(readIssueEditorSession(ada24)).toBeUndefined();
+		expect(readIssueEditorSession(ada23)?.bodyVersion).toBe(4);
+	});
+
+	it("keeps the older body baseline when a title save returns a new body during an issue switch", () => {
+		const started = initialIssueEditorSession(detail("v1", 1));
+		const snapshot = { ...started.draft, title: "Ship it now" };
+		const current = { ...snapshot, body: "local draft" };
+		saveIssueEditorSession(ada24, {
+			...started,
+			draft: current,
+			saveState: "saving",
+		});
+		saveIssueEditorSession(ada23, initialIssueEditorSession(detail("v1", 1)));
+
+		const next = reconcilePatchBaseline({
+			previous: { saved: started.saved, bodyVersion: started.bodyVersion },
+			snapshot,
+			current,
+			returned: { body: "another writer", bodyVersion: 2 },
+		});
+		saveIssueEditorSession(ada24, {
+			...started,
+			draft: next.draft,
+			saved: next.baseline.saved,
+			bodyVersion: next.baseline.bodyVersion,
+			saveState: "saved",
+		});
+
+		expect(readIssueEditorSession(ada23)).toMatchObject({
+			draft: { body: "v1" },
+			saveState: "idle",
+		});
+		const restored = readIssueEditorSession(ada24);
+		if (!restored) throw new Error("expected the saved editor session");
+		expect(restored.draft.body).toBe("local draft");
+		expect(restored.bodyVersion).toBe(1);
+		expect(
+			issueSavePlan(restored.saved, restored.draft, restored.bodyVersion),
+		).toEqual({
+			kind: "save",
+			patch: { body: "local draft", bodyVersion: 1 },
+		});
+	});
+
+	it("drops editor sessions on user change and Workspace revocation", () => {
+		saveIssueEditorSession(ada24, initialIssueEditorSession(detail("v1", 1)));
+		saveIssueEditorSession(bob24, initialIssueEditorSession(detail("v1", 1)));
+		dropOtherUserEditorSessions("bob");
+		expect(readIssueEditorSession(ada24)).toBeUndefined();
+		expect(readIssueEditorSession(bob24)).toBeDefined();
+
+		saveIssueEditorSession(ada23, initialIssueEditorSession(detail("v1", 1)));
+		clearIssueEditorWorkspace("bob", "ws-1");
+		expect(readIssueEditorSession(bob24)).toBeUndefined();
 	});
 });

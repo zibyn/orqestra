@@ -282,3 +282,234 @@ export function deliverableEvidenceState(
 				: "older";
 	return { basis, review };
 }
+
+/** One User's open draft for one Issue in this page session, isolated by User, Workspace and Issue. */
+export type DraftOwner = {
+	userId: string;
+	workspaceId: string;
+	issueId: string;
+};
+
+export type CommentDraftContent = {
+	text: string;
+	replyToId?: number;
+	files?: File[];
+};
+
+export type CommentDraftState = {
+	text: string;
+	replyToId?: number;
+	files: File[];
+	/** The stable submission id of the exact draft content, reused when retrying a failed send. */
+	submission?: { key: string; id: string };
+	/** The last failure for this exact content, ignored when it arrives after the draft changed. */
+	error?: string;
+};
+
+type StoredDraft = { owner: DraftOwner; state: CommentDraftState };
+type StoredScroll = { owner: DraftOwner; top: number };
+
+// In-memory only: drafts survive switching Issues in this page session, never a reload or another device.
+const commentDrafts = new Map<string, StoredDraft>();
+const readingPositions = new Map<string, StoredScroll>();
+const draftListeners = new Set<() => void>();
+let draftVersion = 0;
+
+function emitDraftChange() {
+	draftVersion += 1;
+	for (const listener of draftListeners) listener();
+}
+
+/** Subscribes to draft changes, so a mounted composer can adopt a late result for its Issue. */
+export function subscribeCommentDrafts(listener: () => void): () => void {
+	draftListeners.add(listener);
+	return () => {
+		draftListeners.delete(listener);
+	};
+}
+
+/** The current draft store version, compared by a component against its own last write. */
+export function commentDraftsVersion(): number {
+	return draftVersion;
+}
+
+const draftKey = (owner: DraftOwner) =>
+	JSON.stringify([owner.userId, owner.workspaceId, owner.issueId]);
+
+/** The submission key for a draft's exact content, so retry reuses one id and edits get a new one. */
+export function commentSubmissionKey(
+	draft: Pick<CommentDraftContent, "text" | "replyToId" | "files">,
+): string {
+	return JSON.stringify({
+		text: draft.text,
+		replyToId: draft.replyToId ?? null,
+		files: (draft.files ?? []).map((file) => [
+			file.name,
+			file.size,
+			file.lastModified,
+		]),
+	});
+}
+
+/** The draft for one Issue, or undefined when nothing is being edited. */
+export function readCommentDraft(
+	owner: DraftOwner,
+): CommentDraftState | undefined {
+	const stored = commentDrafts.get(draftKey(owner));
+	if (!stored) return undefined;
+	return {
+		...stored.state,
+		files: [...stored.state.files],
+		...(stored.state.submission
+			? { submission: { ...stored.state.submission } }
+			: {}),
+	};
+}
+
+/** Saves the draft for one Issue, dropping an obsolete submission id and error when its content changes. */
+export function saveCommentDraft(
+	owner: DraftOwner,
+	content: CommentDraftContent,
+): void {
+	const key = draftKey(owner);
+	const files = [...(content.files ?? [])];
+	if (!content.text && content.replyToId === undefined && files.length === 0) {
+		if (commentDrafts.delete(key)) emitDraftChange();
+		return;
+	}
+	const next: CommentDraftContent = {
+		text: content.text,
+		...(content.replyToId !== undefined
+			? { replyToId: content.replyToId }
+			: {}),
+		files,
+	};
+	const nextKey = commentSubmissionKey(next);
+	const previous = commentDrafts.get(key)?.state;
+	const sameContent =
+		previous !== undefined && commentSubmissionKey(previous) === nextKey;
+	commentDrafts.set(key, {
+		owner,
+		state: {
+			...next,
+			files,
+			...(sameContent && previous.submission
+				? { submission: { ...previous.submission } }
+				: {}),
+			...(sameContent && previous.error ? { error: previous.error } : {}),
+		},
+	});
+	emitDraftChange();
+}
+
+/**
+ * Returns the submission id for the draft's current content, creating one when the content is new. Retrying the
+ * same content reuses the id and every intentional change gets a fresh one.
+ */
+export function ensureCommentSubmission(
+	owner: DraftOwner,
+): { key: string; id: string } | undefined {
+	const stored = commentDrafts.get(draftKey(owner));
+	if (!stored) return undefined;
+	const key = commentSubmissionKey(stored.state);
+	if (stored.state.submission?.key === key)
+		return { ...stored.state.submission };
+	const submission = { key, id: crypto.randomUUID() };
+	stored.state.submission = submission;
+	emitDraftChange();
+	return { ...submission };
+}
+
+/**
+ * Records a failed send for the draft content it belongs to; a late failure for an older content is ignored.
+ */
+export function setCommentError(
+	owner: DraftOwner,
+	key: string,
+	error: string,
+): void {
+	const stored = commentDrafts.get(draftKey(owner));
+	if (!stored || commentSubmissionKey(stored.state) !== key) return;
+	stored.state.error = error;
+	emitDraftChange();
+}
+
+/**
+ * Applies a successful send. When the draft still holds exactly the sent content it is cleared; a newer edit or
+ * another Issue's draft is left untouched. Returns whether the draft was cleared.
+ */
+export function completeCommentSubmission(
+	owner: DraftOwner,
+	key: string,
+): boolean {
+	const storeKey = draftKey(owner);
+	const stored = commentDrafts.get(storeKey);
+	if (!stored) return false;
+	if (commentSubmissionKey(stored.state) === key) {
+		commentDrafts.delete(storeKey);
+		emitDraftChange();
+		return true;
+	}
+	if (stored.state.submission?.key === key) {
+		delete stored.state.submission;
+		delete stored.state.error;
+		emitDraftChange();
+	}
+	return false;
+}
+
+/** Remembers how far down an Issue's discussion the reader was, for switching back in this page session. */
+export function saveReadingPosition(owner: DraftOwner, top: number): void {
+	readingPositions.set(draftKey(owner), {
+		owner,
+		top: Math.max(0, top),
+	});
+}
+
+/** The saved reading position of one Issue, or 0. */
+export function readReadingPosition(owner: DraftOwner): number {
+	return readingPositions.get(draftKey(owner))?.top ?? 0;
+}
+
+/** Drops one deleted or no-longer-readable Issue's draft and reading position. */
+export function clearIssueSessions(owner: DraftOwner): void {
+	const key = draftKey(owner);
+	if (commentDrafts.delete(key)) emitDraftChange();
+	readingPositions.delete(key);
+}
+
+/** Drops every draft and reading position a User holds in one Workspace after losing access to it. */
+export function clearWorkspaceSessions(
+	userId: string,
+	workspaceId: string,
+): void {
+	let changed = false;
+	for (const [key, entry] of commentDrafts)
+		if (
+			entry.owner.userId === userId &&
+			entry.owner.workspaceId === workspaceId
+		) {
+			commentDrafts.delete(key);
+			changed = true;
+		}
+	if (changed) emitDraftChange();
+	for (const [key, entry] of readingPositions)
+		if (
+			entry.owner.userId === userId &&
+			entry.owner.workspaceId === workspaceId
+		)
+			readingPositions.delete(key);
+}
+
+/** Drops every cached draft and reading position belonging to another User after the signed-in User changes. */
+export function dropOtherUserDrafts(userId: string): void {
+	let changed = false;
+	for (const [key, entry] of commentDrafts)
+		if (entry.owner.userId !== userId) {
+			commentDrafts.delete(key);
+			changed = true;
+		}
+	if (changed) emitDraftChange();
+	for (const [key, entry] of readingPositions)
+		if (entry.owner.userId !== userId) readingPositions.delete(key);
+}

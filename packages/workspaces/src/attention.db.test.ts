@@ -1158,7 +1158,15 @@ describe.skipIf(!url)("Workspace Work aggregation (Postgres)", () => {
 			(await listWork("ada", { category: "needs_me" })).items.map(
 				(item) => item.kind,
 			),
-		).toEqual(expect.arrayContaining(["run_failed", "delivery", "draft"]));
+		).toEqual(expect.arrayContaining(["run_failed", "delivery"]));
+		expect(
+			(await listWork("ada", { category: "needs_me" })).items.some(
+				(item) => item.kind === "draft",
+			),
+		).toBe(false);
+		expect(
+			(await listWork("ada", { kind: "draft" })).items.map((item) => item.id),
+		).toEqual(expect.arrayContaining([draft.id, otherIssue.id]));
 		expect(
 			(await listWork("ada", { category: "delivery" })).items.map(
 				(item) => item.id,
@@ -1174,6 +1182,95 @@ describe.skipIf(!url)("Workspace Work aggregation (Postgres)", () => {
 		expect(
 			(await listWork("ada", { kind: "review" })).items.map((item) => item.id),
 		).toEqual([deliverable.id]);
+	});
+
+	it("keeps an unhanded draft recoverable but never as needing me, and keeps personal work to its owner", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		for (const id of ["ada", "bob"]) await addUser(id, `${id}@x.io`);
+		await addAgent("helper", "Helper");
+		await addAgent("ownerbot", "Owner Bot");
+		for (const id of ["ada", "bob"])
+			await addUserMember("owner", workspaceId, {
+				email: `${id}@x.io`,
+				role: "editor",
+			});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "helper",
+			role: "editor",
+			sponsorUserId: "ada",
+		});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "ownerbot",
+			role: "editor",
+			sponsorUserId: "owner",
+		});
+
+		const draft = await createIssue("user", "bob", workspaceId, {
+			title: "Human draft",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		const other = await createIssue("user", "owner", workspaceId, {
+			title: "Someone else's work",
+		});
+		const otherRun = await executionRoot(
+			workspaceId,
+			other.id,
+			"helper",
+			"owner",
+			{ status: "running" },
+		);
+		await recordAttention("ada", {
+			workspaceId,
+			reason: "assigned",
+			subjectKind: "issue",
+			subjectId: other.id,
+			actorKind: "user",
+			actorId: "owner",
+		});
+
+		// the draft is still findable for the people it belongs to
+		const bobDrafts = await listWork("bob", { kind: "draft" });
+		expect(bobDrafts.items).toEqual([
+			expect.objectContaining({
+				kind: "draft",
+				id: draft.id,
+				issueId: draft.id,
+			}),
+		]);
+		expect(bobDrafts.items[0].categories).toEqual([]);
+		const adaDrafts = await listWork("ada", { kind: "draft" });
+		expect(adaDrafts.items.map((item) => item.issueId)).toEqual([draft.id]);
+
+		// lacking a valid execution never puts the draft in "needs me"
+		expect(
+			(await listWork("bob", { category: "needs_me" })).items.some(
+				(item) => item.kind === "draft",
+			),
+		).toBe(false);
+		expect(
+			(await listWork("bob", { group: "priority" })).items.some(
+				(item) => item.kind === "draft",
+			),
+		).toBe(false);
+
+		// someone else's running Agent and Attention stay out of Bob's personal work and Inbox
+		expect(
+			(await listWork("bob")).items.some((item) => item.issueId === other.id),
+		).toBe(false);
+		expect(
+			(await listAttention("bob")).items.some(
+				(item) => item.issueId === other.id,
+			),
+		).toBe(false);
+		// while Ada, the Sponsor and the assignee, sees them
+		expect(
+			(await listWork("ada")).items.some(
+				(item) => item.kind === "execution" && item.id === otherRun,
+			),
+		).toBe(true);
+		expect(
+			(await listAttention("ada")).items.map((item) => item.subjectId),
+		).toEqual(expect.arrayContaining([draft.id, other.id]));
 	});
 
 	it("removes a revoked Member's work and hides an Issue they can no longer read", async () => {

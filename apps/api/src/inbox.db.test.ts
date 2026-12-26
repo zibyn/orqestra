@@ -337,10 +337,14 @@ describe.skipIf(!url)("Inbox and My Work through the api", () => {
 		);
 		const needsMe = await app(bob)("GET", "/api/work?category=needs_me");
 		expect(
-			(needsMe.body.items as { kind: string }[]).every((item) =>
-				["draft", "assigned"].includes(item.kind),
+			(needsMe.body.items as { kind: string }[]).map((item) => item.kind),
+		).toEqual(["assigned"]);
+		const drafts = await app(bob)("GET", "/api/work?kind=draft");
+		expect(
+			(drafts.body.items as { kind: string; id: string }[]).map(
+				(item) => item.id,
 			),
-		).toBe(true);
+		).toEqual([issueId]);
 		const home = await app(bob)(
 			"GET",
 			`/api/work?scope=workspace&workspaceId=${workspaceId}`,

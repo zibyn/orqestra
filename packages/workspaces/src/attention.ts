@@ -1087,7 +1087,7 @@ export async function listWork(
 			select
 				'draft'::text as kind,
 				i.id as source_id,
-				true as needs_me,
+				false as needs_me,
 				false as in_progress,
 				false as delivery,
 				i.workspace_id,

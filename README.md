@@ -18,7 +18,7 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 
 ## Workspace 与协作
 
-Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条按需创建的共享评论对话，每位在这里工作的 Agent Member 有自己的顶层执行对话；User 还可以围绕 Workspace 开多条私有对话，把选中的片段和文件分享进 Issue。Workspace 没有状态更新对象、看板或手动进度维护；Issues 页的列表布局、分组、筛选和显示选项只是 URL 中的展示状态，不保存为命名视图。
+Workspace 默认打开按 Issue 组织的沟通面板：左侧常驻议题列表（与我有关、全部、已关闭与按编号或标题检索），中间是当前议题的讨论与评论输入，旁边是可展开的议题现状（已定范围、问题、可行办法、资料与实际处理），窄屏逐层进入；列表进展从现有问题、执行与交付推导，不新增人工维护字段，未发评论草稿按当前用户、空间与议题保存在本次页面会话内，切换议题不串题，已有显式议题列表、资料、活动、设置与旧链接仍可达。Workspace 是一个协作空间：成员、Brief、Files、Issues、评论、Activity 和 Attention 都属于它。每个 Issue 有一条按需创建的共享评论对话，每位在这里工作的 Agent Member 有自己的顶层执行对话；User 还可以围绕 Workspace 开多条私有对话，把选中的片段和文件分享进 Issue。Workspace 没有状态更新对象、看板或手动进度维护；Issues 页的列表布局、分组、筛选和显示选项只是 URL 中的展示状态，不保存为命名视图。
 
 - **Member**：Workspace 的成员，是 User 或 Agent，角色为 Owner、Editor 或 Viewer。Owner 恰好一个且必须是 User；Agent Member 有一个 Sponsor（同 Workspace 的 Owner 或 Editor），用 Sponsor 的 Spending Limit 与 Connections 运行，但身份、消息作者和 Activity actor 都是 Agent 自己。同角色同权。
 - **Issue**：一件事的长期记录：编号、标题、正文、open/closed 状态、创建者、Participants、Links、Activity、共享评论对话，以及每位在这里工作的 Agent Member 的独立执行对话。可以先建草稿，也可以把选中的资料分享进现有 Issue 或随标题和描述新建 Issue；想让智能体参与时，直接在评论中 `@` 它：首次与后续相同，评论就是请求，回答它的提问即可继续。没有 Issue Type、自定义字段、模板、关联或父子层级；删除 Issue 会删除它的评论和执行对话，但保留 Activity 与 Usage。

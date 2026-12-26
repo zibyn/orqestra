@@ -12,7 +12,7 @@ import {
 	WrenchIcon,
 	XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MessageResponse } from "#/components/ai-elements/message";
 import { MarkdownEditor, MarkdownPreview } from "#/components/MarkdownEditor";
 import { Alert, AlertDescription } from "#/components/ui/alert";
@@ -63,17 +63,27 @@ import { agentStatus } from "#/lib/agents";
 import { api, ok } from "#/lib/api";
 import {
 	type Comment,
+	type CommentDraftState,
 	type CommentPage,
 	commentActivity,
 	commentAuthor,
+	commentDraftsVersion,
+	commentSubmissionKey,
+	completeCommentSubmission,
+	type DraftOwner,
 	deliverableEvidenceState,
+	ensureCommentSubmission,
 	groupComments,
 	hasStoppableExecutions,
 	type IssueDeliverable,
 	mentionTargets,
 	questionStates,
+	readCommentDraft,
 	replyTarget,
 	respondingAgents,
+	saveCommentDraft,
+	setCommentError,
+	subscribeCommentDrafts,
 } from "#/lib/comments";
 import { mergeCommentPages, mergeTimeline } from "#/lib/issue-timeline";
 import {
@@ -393,16 +403,18 @@ function CommentItem({
 					conversationId={conversationId}
 				/>
 				<MessageFooter className="flex-wrap gap-1 px-0">
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						className="w-fit"
-						onClick={() => onReply(replyTarget(comment))}
-					>
-						<ReplyIcon data-icon="inline-start" />
-						{m.comment_reply()}
-					</Button>
+					{canWrite && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							className="w-fit"
+							onClick={() => onReply(replyTarget(comment))}
+						>
+							<ReplyIcon data-icon="inline-start" />
+							{m.comment_reply()}
+						</Button>
+					)}
 					{canWrite && onCite && comment.text.trim() && (
 						<Button
 							type="button"
@@ -431,6 +443,7 @@ export function IssueTimeline({
 	page,
 	activity,
 	members,
+	currentUserId,
 	canWrite,
 	onAnswer,
 	onTakeOverExecution,
@@ -443,6 +456,7 @@ export function IssueTimeline({
 	page: CommentPage;
 	activity: IssueEvent[];
 	members: WorkspaceMember[];
+	currentUserId: string;
 	canWrite: boolean;
 	onAnswer: (text: string, comment: Comment) => void;
 	onTakeOverExecution?: (conversationId: string) => void;
@@ -457,7 +471,27 @@ export function IssueTimeline({
 	const [next, setNext] = useState(page.next);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [moreError, setMoreError] = useState("");
-	const [replyToId, setReplyToId] = useState<number | undefined>(undefined);
+	const draftOwner = useMemo<DraftOwner>(
+		() => ({ userId: currentUserId, workspaceId, issueId }),
+		[currentUserId, workspaceId, issueId],
+	);
+	const [replyToId, setReplyToIdState] = useState<number | undefined>(
+		() => readCommentDraft(draftOwner)?.replyToId,
+	);
+	const setReplyToId = (id: number | undefined) => {
+		const stored = readCommentDraft(draftOwner);
+		saveCommentDraft(draftOwner, {
+			text: stored?.text ?? "",
+			replyToId: id,
+			files: stored?.files ?? [],
+		});
+		setReplyToIdState(id);
+	};
+	useEffect(() => {
+		return subscribeCommentDrafts(() => {
+			setReplyToIdState(readCommentDraft(draftOwner)?.replyToId);
+		});
+	}, [draftOwner]);
 	const [stopping, setStopping] = useState<string | null>(null);
 	const [stopError, setStopError] = useState("");
 	const pageRef = useRef(page);
@@ -743,7 +777,7 @@ export function IssueTimeline({
 							disabled={stopping !== null}
 							onClick={() => onTakeOverExecution(execution.conversationId)}
 						>
-							{m.comment_take_over()}
+							{m.comment_take_over({ name })}
 						</Button>
 					) : null;
 				const anchor = {
@@ -812,6 +846,7 @@ export function IssueTimeline({
 				<CommentComposer
 					workspaceId={workspaceId}
 					issueId={issueId}
+					owner={draftOwner}
 					page={page}
 					comments={comments}
 					members={members}
@@ -956,7 +991,7 @@ export function DeliverableList({
 								</time>
 							</header>
 							<p className="text-xs text-muted-foreground">
-								{m.deliverable_source({ id: deliverable.conversationId })}
+								{m.deliverable_source({ name: deliverer })}
 							</p>
 							{deliverable.text && (
 								<MessageResponse>{deliverable.text}</MessageResponse>
@@ -1015,7 +1050,7 @@ export function DeliverableList({
 												size="sm"
 												onClick={() => onTakeOver(deliverable)}
 											>
-												{m.deliverable_take_over()}
+												{m.deliverable_take_over({ name: deliverer })}
 											</Button>
 										</>
 									)}
@@ -1033,6 +1068,7 @@ export function DeliverableList({
 export function CommentComposer({
 	workspaceId,
 	issueId,
+	owner,
 	page,
 	comments,
 	members,
@@ -1042,6 +1078,7 @@ export function CommentComposer({
 }: {
 	workspaceId: string;
 	issueId: string;
+	owner: DraftOwner;
 	page: CommentPage;
 	comments: Comment[];
 	members: WorkspaceMember[];
@@ -1053,19 +1090,62 @@ export function CommentComposer({
 	const picker = useRef<HTMLInputElement>(null);
 	const textarea = useRef<HTMLTextAreaElement>(null);
 	const mentionList = useRef<HTMLDivElement>(null);
-	const [text, setText] = useState("");
-	const [files, setFiles] = useState<File[]>([]);
+	const initial = useRef<CommentDraftState | undefined>(
+		readCommentDraft(owner),
+	);
+	const [text, setText] = useState(initial.current?.text ?? "");
+	const [files, setFiles] = useState<File[]>(initial.current?.files ?? []);
 	const [mention, setMention] = useState<{
 		start: number;
 		end: number;
 		query: string;
 	} | null>(null);
 	const [sending, setSending] = useState(false);
-	const [error, setError] = useState("");
+	const [error, setError] = useState(initial.current?.error ?? "");
+	const [receipt, setReceipt] = useState("");
+	const writtenVersion = useRef(commentDraftsVersion());
+	const writing = useRef(false);
 	const replyTo = comments.find((comment) => comment.id === replyToId);
 	const replyName = replyTo ? commentAuthor(replyTo, members) : "";
 	const responding = respondingAgents(text, members);
-	const submission = useRef<{ key: string; id: string } | null>(null);
+
+	const persistDraft = useCallback(
+		(next: { text?: string; replyToId?: number; files?: File[] }) => {
+			writing.current = true;
+			saveCommentDraft(owner, {
+				text: next.text ?? text,
+				replyToId: "replyToId" in next ? next.replyToId : replyToId,
+				files: next.files ?? files,
+			});
+			writtenVersion.current = commentDraftsVersion();
+			writing.current = false;
+		},
+		[owner, text, replyToId, files],
+	);
+
+	// every edit is kept in this page session for this User, Workspace and Issue only
+	useEffect(() => {
+		persistDraft({});
+	}, [persistDraft]);
+
+	useEffect(() => {
+		return subscribeCommentDrafts(() => {
+			if (writing.current) return;
+			const version = commentDraftsVersion();
+			if (version === writtenVersion.current) return;
+			writtenVersion.current = version;
+			const stored = readCommentDraft(owner);
+			if (!stored) {
+				setText("");
+				setFiles([]);
+				setError("");
+				return;
+			}
+			setText(stored.text);
+			setFiles(stored.files);
+			setError(stored.error ?? "");
+		});
+	}, [owner]);
 	const matches = mention
 		? members.filter((member) =>
 				memberName(members, member.actorKind, member.actorId)
@@ -1092,20 +1172,17 @@ export function CommentComposer({
 		if (!text.trim() || sending) return;
 		setSending(true);
 		setError("");
+		setReceipt("");
+		const key = commentSubmissionKey({ text, replyToId, files });
+		persistDraft({});
+		const submission = ensureCommentSubmission(owner);
 		try {
 			const mentions = mentionTargets(text, members);
-			const key = JSON.stringify({
-				text,
-				replyToId: replyToId ?? null,
-				files: files.map((file) => [file.name, file.size, file.lastModified]),
-			});
-			if (submission.current?.key !== key)
-				submission.current = { key, id: crypto.randomUUID() };
 			const attachments =
 				files.length && page.conversationId
 					? await uploadFiles(page.conversationId, files)
 					: [];
-			await ok(
+			const result = await ok(
 				api()
 					.api.workspaces({ id: workspaceId })
 					.issues({ issueId })
@@ -1114,21 +1191,36 @@ export function CommentComposer({
 						replyToId,
 						mentions,
 						attachments,
-						submissionId: submission.current.id,
+						submissionId: submission?.id,
 					}),
 			);
-			submission.current = null;
-			setText("");
-			setFiles([]);
-			setMention(null);
-			onSent();
+			writing.current = true;
+			const cleared = completeCommentSubmission(owner, key);
+			writtenVersion.current = commentDraftsVersion();
+			writing.current = false;
+			setError("");
+			if (cleared) {
+				setText("");
+				setFiles([]);
+				setMention(null);
+				onSent();
+			}
+			const names = (result.targets ?? [])
+				.map((target) => memberName(members, "agent", target.agentId))
+				.filter(Boolean);
+			if (names.length)
+				setReceipt(m.comment_delivery_sent({ names: names.join("、") }));
 			await router.invalidate();
 		} catch (e) {
-			setError(
+			const message =
 				e instanceof Error && e.name === "UploadError"
 					? errorText(e)
-					: issueErrorText(e),
-			);
+					: issueErrorText(e);
+			setError(message);
+			writing.current = true;
+			setCommentError(owner, key, message);
+			writtenVersion.current = commentDraftsVersion();
+			writing.current = false;
 		} finally {
 			setSending(false);
 		}
@@ -1291,6 +1383,15 @@ export function CommentComposer({
 										)}
 									</Badge>
 								))}
+							</div>
+						)}
+						{receipt && (
+							<div
+								role="status"
+								aria-live="polite"
+								className="text-xs text-muted-foreground"
+							>
+								{receipt}
 							</div>
 						)}
 						{files.length > 0 && (

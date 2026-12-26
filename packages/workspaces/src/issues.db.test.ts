@@ -530,6 +530,223 @@ describe.skipIf(!url)("Workspace Issues (Postgres)", () => {
 		expect(second.next).toBeUndefined();
 	});
 
+	it("aggregates each Issue once with derived progress and related filter for the workspace panel", async () => {
+		await addUser("owner", "owner@x.io");
+		await addUser("ada", "ada@x.io");
+		await addUser("bob", "bob@x.io");
+		await addAgent("alpha", "Alpha");
+		await addAgent("beta", "Beta");
+		await addAgent("gamma", "Gamma");
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		for (const id of ["ada", "bob"])
+			await addUserMember("owner", workspaceId, {
+				email: `${id}@x.io`,
+				role: "editor",
+			});
+		for (const agentId of ["alpha", "beta"])
+			await addAgentMember("owner", workspaceId, {
+				agentId,
+				role: "editor",
+				sponsorUserId: "ada",
+			});
+		await addAgentMember("owner", workspaceId, {
+			agentId: "gamma",
+			role: "editor",
+			sponsorUserId: "bob",
+		});
+
+		// #1: a human draft related to Ada
+		const draft = await createIssue("user", "owner", workspaceId, {
+			title: "Human draft",
+			participantIds: [{ actorKind: "user", actorId: "ada" }],
+		});
+		// #2: a running execution on an Issue Ada owns
+		const running = await createIssue("user", "ada", workspaceId, {
+			title: "Running export",
+		});
+		const runningRoot = (
+			await db
+				.insert(schema.conversation)
+				.values({
+					userId: "ada",
+					workspaceId,
+					issueId: running.id,
+					purpose: "issue_execution",
+					agentId: "gamma",
+					humanEnabled: true,
+					status: "running",
+				})
+				.returning({ id: schema.conversation.id })
+		)[0].id;
+		// #3: two pending Questions from two Agents on one Issue
+		const questions = await createIssue("user", "ada", workspaceId, {
+			title: "CSV has 128 rows",
+		});
+		const shared = (
+			await db
+				.insert(schema.conversation)
+				.values({
+					userId: "ada",
+					workspaceId,
+					issueId: questions.id,
+					purpose: "issue_comments",
+				})
+				.returning({ id: schema.conversation.id })
+		)[0].id;
+		const asked: {
+			agentId: string;
+			conversationId: string;
+			messageId: number;
+		}[] = [];
+		for (const agentId of ["alpha", "beta"]) {
+			const root = (
+				await db
+					.insert(schema.conversation)
+					.values({
+						userId: "ada",
+						workspaceId,
+						issueId: questions.id,
+						purpose: "issue_execution",
+						agentId,
+						humanEnabled: true,
+						awaitingReply: true,
+					})
+					.returning({ id: schema.conversation.id })
+			)[0].id;
+			const messageId = (
+				await db
+					.insert(schema.message)
+					.values({
+						conversationId: shared,
+						authorKind: "agent",
+						authorId: agentId,
+						message: { role: "assistant", content: [] },
+						model: "m",
+						thinkingLevel: "off",
+					})
+					.returning({ id: schema.message.id })
+			)[0].id;
+			await db.insert(schema.issueQuestion).values({
+				workspaceId,
+				issueId: questions.id,
+				agentId,
+				conversationId: root,
+				publicMessageId: messageId,
+				question: `Question from ${agentId}`,
+				suggestions: [],
+			});
+			asked.push({ agentId, conversationId: root, messageId });
+		}
+		// #4: someone else's work, unrelated to Ada
+		const unrelated = await createIssue("user", "owner", workspaceId, {
+			title: "Bob's private draft",
+		});
+		await db.insert(schema.conversation).values({
+			userId: "bob",
+			workspaceId,
+			issueId: unrelated.id,
+			purpose: "issue_execution",
+			agentId: "gamma",
+			humanEnabled: true,
+			status: "failed",
+			failure: "error",
+		});
+
+		// the list has one row per Issue, with derived progress rather than duplicated question rows
+		const all = await listIssues("user", "ada", workspaceId);
+		expect(all.issues.map((row) => row.id)).toEqual(
+			[running.id, questions.id, draft.id, unrelated.id].sort((a, b) => {
+				const at = (id: string) =>
+					all.issues.find((row) => row.id === id)?.updatedAt;
+				return new Date(at(b) ?? 0).getTime() - new Date(at(a) ?? 0).getTime();
+			}),
+		);
+		const byId = new Map(all.issues.map((row) => [row.id, row]));
+		expect(byId.get(draft.id)?.progress).toEqual(
+			expect.objectContaining({ draft: true, waitingQuestions: 0 }),
+		);
+		expect(byId.get(running.id)?.progress).toEqual(
+			expect.objectContaining({ draft: false, runningAgents: 1 }),
+		);
+		expect(byId.get(questions.id)?.progress).toEqual(
+			expect.objectContaining({ draft: false, waitingQuestions: 2 }),
+		);
+		expect(byId.get(unrelated.id)?.progress).toEqual(
+			expect.objectContaining({ failedAgents: 1 }),
+		);
+
+		// "mine" keeps the Issues Ada created, joins, sponsors an Agent on, or is notified about
+		const related = await listIssues("user", "ada", workspaceId, {
+			related: "me",
+		});
+		expect(new Set(related.issues.map((row) => row.id))).toEqual(
+			new Set([draft.id, running.id, questions.id]),
+		);
+		expect(
+			(
+				await listIssues("user", "bob", workspaceId, { related: "me" })
+			).issues.map((row) => row.id),
+		).toEqual(expect.arrayContaining([unrelated.id]));
+		expect(
+			(
+				await listIssues("user", "ada", workspaceId, { related: "me" })
+			).issues.some((row) => row.id === unrelated.id),
+		).toBe(false);
+
+		// each pending Question still carries its own Agent and reply target
+		const detail = await getIssue("user", "ada", workspaceId, questions.id);
+		expect(
+			detail.questions
+				.map((question) => ({
+					agentId: question.agentId,
+					publicMessageId: question.publicMessageId,
+					conversationId: question.conversationId,
+				}))
+				.sort((a, b) => a.agentId.localeCompare(b.agentId)),
+		).toEqual(
+			asked
+				.map((item) => ({
+					agentId: item.agentId,
+					publicMessageId: item.messageId,
+					conversationId: item.conversationId,
+				}))
+				.sort((a, b) => a.agentId.localeCompare(b.agentId)),
+		);
+
+		// search and status filters run before paging, so an older match is still reachable
+		const page = await listIssues("user", "ada", workspaceId, {
+			limit: 1,
+		});
+		expect(page.next).toBeTruthy();
+		let cursor = page.next;
+		const seen = page.issues.map((row) => row.id);
+		while (cursor) {
+			const rest = await listIssues("user", "ada", workspaceId, {
+				limit: 1,
+				cursor,
+			});
+			seen.push(...rest.issues.map((row) => row.id));
+			cursor = rest.next;
+		}
+		expect(new Set(seen)).toEqual(new Set(all.issues.map((row) => row.id)));
+		expect(
+			(await listIssues("user", "ada", workspaceId, { q: "128", limit: 1 }))
+				.issues,
+		).toEqual([expect.objectContaining({ id: questions.id })]);
+
+		// a stopped execution is no longer counted as running work, while the Issue is still not a draft
+		await db
+			.update(schema.conversation)
+			.set({ stoppedAt: new Date() })
+			.where(eq(schema.conversation.id, runningRoot));
+		const stopped = (await listIssues("user", "ada", workspaceId)).issues.find(
+			(row) => row.id === running.id,
+		);
+		expect(stopped?.progress).toEqual(
+			expect.objectContaining({ draft: false, runningAgents: 0 }),
+		);
+	});
+
 	it("edits the title, body and status and moves updated_at", async () => {
 		const workspaceId = await createWorkspace("owner", { name: "Paper" });
 		const issue = await createIssue("user", "owner", workspaceId, {
