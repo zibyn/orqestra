@@ -24,8 +24,7 @@ const agent = (id: string, pickable = true) =>
 		instructions: "",
 		default: id === "faux",
 		pickable,
-		tools: [],
-		skills: [],
+		toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 	}) as AgentDefinition;
 const config = {
 	agents: [agent("faux"), agent("template", false)],

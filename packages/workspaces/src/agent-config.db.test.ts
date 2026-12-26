@@ -31,7 +31,7 @@ const validateAllowed: import("./index.ts").WorkspaceAgentConfigSkillValidator =
 				);
 	};
 
-/** An Agent Definition as stored, for its allowed Skill names. */
+/** An Agent Definition as stored, for its allowed Skill IDs. */
 const addAgentRow = (id: string, skills: string[] = []) =>
 	db.insert(schema.agent).values({
 		id,
@@ -41,7 +41,12 @@ const addAgentRow = (id: string, skills: string[] = []) =>
 			instructions: "",
 			pickable: true,
 			default: false,
-			skills,
+			toolPolicy: {
+				builtin: "all",
+				mcp: "all",
+				skills,
+				personal: false,
+			},
 		},
 	});
 
@@ -76,7 +81,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		await addAgentRow("plain", ["pdf", "doc"]);
+		await addAgentRow("plain", [pdfId, docId]);
 
 		const saved = await updateWorkspaceAgentConfig(
 			"owner",
@@ -147,7 +152,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		await addAgentRow("plain", ["pdf"]);
+		await addAgentRow("plain", [pdfId]);
 		expect(
 			await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 				allowedSkillIds: [],
@@ -223,7 +228,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		await addAgentRow("plain", ["pdf", "doc"]);
+		await addAgentRow("plain", [pdfId, docId]);
 
 		expect(
 			await getWorkspaceAgentConfig("viewer", workspaceId, "plain"),

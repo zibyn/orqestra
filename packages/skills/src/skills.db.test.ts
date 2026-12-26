@@ -326,7 +326,6 @@ describe.skipIf(!url)("@orqestra/skills writes (Postgres)", () => {
 			.insert(schema.skillVersion)
 			.values({
 				skillId: legacy.id,
-				skillName: "legacy",
 				number: 1,
 				description: "old",
 				disableModelInvocation: false,
@@ -798,7 +797,6 @@ describe.skipIf(!url)("@orqestra/skills writes (Postgres)", () => {
 					.insert(schema.skillVersion)
 					.values({
 						skillId: created.id,
-						skillName: name,
 						number: i + 1,
 						description: "d",
 						disableModelInvocation: false,

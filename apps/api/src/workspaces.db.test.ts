@@ -39,8 +39,7 @@ const agent = (id: string): AgentDefinition => ({
 	instructions: "",
 	default: id === "faux",
 	pickable: true,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 });
 const hidden = { ...agent("hidden"), pickable: false };
 const config = {
@@ -104,7 +103,7 @@ const addAgentRow = (
 	id: string,
 	name: string,
 	description: string,
-	skills: string[] = [],
+	skillIds: string[] = [],
 ) =>
 	db.execute(sql`insert into agent (id, definition)
 		values (${id}, ${JSON.stringify({
@@ -113,7 +112,12 @@ const addAgentRow = (
 			instructions: "",
 			pickable: true,
 			default: false,
-			skills,
+			toolPolicy: {
+				builtin: "all",
+				mcp: "all",
+				skills: skillIds,
+				personal: false,
+			},
 		})}::jsonb)`);
 
 /** An Agent Definition stored as the console writes it. */
@@ -135,7 +139,6 @@ async function addPlatformSkill(
 		.insert(skillVersion)
 		.values({
 			skillId: id,
-			skillName: name,
 			number: 1,
 			description,
 			disableModelInvocation: false,
@@ -1124,8 +1127,12 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		const definition = {
 			...agent("faux"),
 			instructions: "Private instructions.",
-			skills: ["pdf"],
-			tools: ["search"],
+			toolPolicy: {
+				builtin: ["search"],
+				mcp: [],
+				skills: [],
+				personal: false,
+			},
 		};
 		await withSnapshot({ agents: [definition] }, async () => {
 			const { status, body } = await app(ada)("GET", "/api/agent-options");
@@ -1161,8 +1168,12 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		const definition = {
 			...agent("faux"),
 			instructions: "You are Faux.",
-			skills: ["pdf", "doc"],
-			tools: undefined,
+			toolPolicy: {
+				builtin: "all",
+				mcp: "all",
+				skills: [pdfId, docId],
+				personal: false,
+			},
 		};
 		await withSnapshot(
 			{
@@ -1277,7 +1288,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				agents: [
 					{
 						...agent("faux"),
-						skills: ["pdf"],
 						toolPolicy,
 					},
 				],
@@ -1336,7 +1346,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				agents: [
 					{
 						...agent("faux"),
-						skills: ["pdf", "doc"],
 						toolPolicy,
 					},
 				],
@@ -1453,7 +1462,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				agents: [
 					{
 						...agent("faux"),
-						skills: ["pdf", "doc"],
 						toolPolicy,
 					},
 				],
@@ -1625,7 +1633,6 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				agents: [
 					{
 						...agent("faux"),
-						skills: ["pdf", "doc"],
 						toolPolicy,
 					},
 				],
@@ -1672,7 +1679,7 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 		const call = app(ada);
 		const id = (await call("POST", "/api/workspaces", { name: "Paper" })).body
 			.id as string;
-		await addAgentRow("faux", "Faux", "test Agent", ["pdf"]);
+		await addAgentRow("faux", "Faux", "test Agent", [pdfId]);
 		await call("POST", `/api/workspaces/${id}/members`, {
 			kind: "agent",
 			agentId: "faux",

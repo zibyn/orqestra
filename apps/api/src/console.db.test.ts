@@ -59,6 +59,12 @@ describe.skipIf(!url)("the console through the api", () => {
 				name: "General",
 				description: "d",
 				instructions: "",
+				toolPolicy: {
+					builtin: "all",
+					mcp: "all",
+					skills: [],
+					personal: false,
+				},
 				default: true,
 			},
 		});
@@ -357,7 +363,12 @@ describe.skipIf(!url)("the console through the api", () => {
 	});
 
 	it("saves an Agent Definition and deletes it", async () => {
-		const definition = { name: "Other", description: "d", instructions: "" };
+		const definition = {
+			name: "Other",
+			description: "d",
+			instructions: "",
+			toolPolicy: { builtin: "all", mcp: "all", skills: [], personal: false },
+		};
 		const ids = async () =>
 			(await call("GET", "/agents")).body.agents.map(
 				(a: { id: string }) => a.id,
@@ -401,7 +412,7 @@ describe.skipIf(!url)("the console through the api", () => {
 			status: 422,
 			body: {
 				errors: {
-					toolPolicy: { code: "invalid", detail: expect.any(String) },
+					"": { code: "invalid", detail: expect.any(String) },
 				},
 			},
 		});
@@ -439,7 +450,12 @@ describe.skipIf(!url)("the console through the api", () => {
 			name: "Other",
 			description: "d2",
 			instructions: "hi",
-			tools: ["search"],
+			toolPolicy: {
+				builtin: ["search"],
+				mcp: [],
+				skills: [],
+				personal: false,
+			},
 			model: "faux/faux-1",
 			thinking: "high",
 			pickable: false,
@@ -449,7 +465,12 @@ describe.skipIf(!url)("the console through the api", () => {
 			name: "Kept",
 			description: "k",
 			instructions: "",
-			tools: ["scrape"],
+			toolPolicy: {
+				builtin: ["scrape"],
+				mcp: [],
+				skills: [],
+				personal: false,
+			},
 			default: false,
 		};
 		await call("POST", "/agents", {
@@ -498,9 +519,8 @@ describe.skipIf(!url)("the console through the api", () => {
 			instructions: "",
 			default: true,
 		});
-		const { tools: _tools, ...otherFields } = other;
 		expect(listed.find((a) => a.id === "other")!.definition).toEqual({
-			...otherFields,
+			...other,
 			toolPolicy: {
 				builtin: ["search"],
 				mcp: [],
@@ -509,11 +529,7 @@ describe.skipIf(!url)("the console through the api", () => {
 			},
 		});
 		const untouched = listed.find((a) => a.id === "kept")!;
-		expect(untouched.definition).toMatchObject({
-			name: "Kept",
-			tools: ["scrape"],
-		});
-		expect(untouched.definition.toolPolicy).toBeUndefined();
+		expect(untouched.definition).toEqual({ ...kept, pickable: true });
 		expect(untouched.toolPolicy).toEqual({
 			builtin: ["scrape"],
 			mcp: [],

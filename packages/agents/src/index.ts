@@ -20,12 +20,8 @@ import {
 import type { z } from "zod";
 import {
 	agentDefinition,
-	type DecodedToolPolicy,
-	decodeToolPolicy,
 	definitionIssues,
-	projectToolPolicy,
 	type ToolPolicy,
-	type ToolPolicyCatalog,
 } from "./shared.ts";
 
 export interface AgentDefinition {
@@ -34,14 +30,8 @@ export interface AgentDefinition {
 	description: string;
 	/** System prompt: the Markdown body. */
 	instructions: string;
-	/** As written; omitted means every Tool available to the Run, written means only those. */
-	tools?: ToolRef[];
-	/** Allowed Skills by name, as written; a Run gets the available ones from `turnSkills`. */
-	skills: string[];
-	/** Unified Tool selection; every resolved Definition has one. Hand-built legacy fixtures may omit it. */
-	toolPolicy?: ToolPolicy;
-	/** Old Skill names with no platform Skill now; kept missing, so a later same-named Skill never takes over. */
-	missingSkills?: string[];
+	/** Unified Tool selection. */
+	toolPolicy: ToolPolicy;
 	/** The Model, `<provider>/<id>`, and thinking level it runs on as a Subagent; omitted, its parent's. */
 	model?: string;
 	thinking?: ThinkingLevel;
@@ -63,7 +53,6 @@ export class InvalidAgents extends Error {
 /** Resolves the stored Agent Definitions; throws InvalidAgents naming each bad Agent and field. */
 export function resolveAgents(
 	rows: { id: string; definition: unknown }[],
-	catalog: ToolPolicyCatalog = {},
 ): AgentsSnapshot {
 	const errors: string[] = [];
 	const agents: AgentDefinition[] = [];
@@ -78,25 +67,7 @@ export function resolveAgents(
 		}
 		const def = parsed.data;
 		for (const issue of definitionIssues(def)) fail(issue.field, issue.message);
-		const decoded: DecodedToolPolicy = decodeToolPolicy(def, catalog);
-		const base: AgentDefinition = {
-			...def,
-			id: row.id,
-			toolPolicy: decoded.policy,
-			...(decoded.missingSkills.length
-				? { missingSkills: decoded.missingSkills }
-				: {}),
-		} as AgentDefinition;
-		if (def.toolPolicy === undefined) {
-			agents.push({ ...base, skills: def.skills ?? [] });
-		} else {
-			const projected = projectToolPolicy(def.toolPolicy, catalog);
-			agents.push({
-				...base,
-				skills: projected.skills,
-				...(projected.tools === undefined ? {} : { tools: projected.tools }),
-			});
-		}
+		agents.push({ ...def, id: row.id });
 	}
 
 	const defaults = agents.filter((a) => a.default);
@@ -135,8 +106,6 @@ const generalWorker: AgentDefinition = {
 	name: "General worker",
 	description: "",
 	instructions: "",
-	tools: [...searchToolNames],
-	skills: [],
 	toolPolicy: {
 		builtin: [...searchToolNames],
 		mcp: [],
@@ -176,9 +145,8 @@ export function resolveTurn(
 		picked.thinking && levels.allowed.includes(picked.thinking)
 			? picked.thinking
 			: levels.default;
-	const available = availableTools(config);
 	return {
-		agent: { ...agent, tools: effectiveTools(agent, available) },
+		agent,
 		model,
 		defaultModel,
 		thinking,
@@ -193,14 +161,12 @@ export const availableTools = (
 	...Object.keys(services.mcpServers).map(mcpToolRef),
 ];
 
-/** The Tools an Agent has in a Run: its Tool Policy's selected built-in Tools and MCP Servers, or the legacy fields. */
+/** The Tools an Agent has in a Run: its Tool Policy's selected built-in Tools and MCP Servers. */
 export const effectiveTools = (
-	agent: Pick<AgentDefinition, "tools" | "toolPolicy">,
+	policy: ToolPolicy,
 	available: readonly ToolRef[],
 ): ToolRef[] => {
-	if (!agent.toolPolicy) return agent.tools ?? [...available];
 	const { builtin, mcp } = splitToolRefs(available);
-	const policy = agent.toolPolicy;
 	const tools: ToolRef[] = policy.builtin === "all" ? builtin : policy.builtin;
 	const servers: ToolRef[] =
 		policy.mcp === "all" ? mcp.map(mcpToolRef) : policy.mcp.map(mcpToolRef);
@@ -212,48 +178,26 @@ export const effectiveTools = (
  * offline now; they stay selected and become usable again once enabled, and never match a same-named replacement.
  */
 export function restrictSkillSelection(
-	agent: Pick<AgentDefinition, "skills" | "toolPolicy">,
+	agent: Pick<AgentDefinition, "toolPolicy">,
 	allowedSkillIds: readonly string[],
 	skills: Record<string, Pick<SkillInfo, "id">>,
-): { skills: string[]; toolPolicy?: ToolPolicy } {
+): { toolPolicy: ToolPolicy } {
 	const allowed = new Set(allowedSkillIds);
-	if (!agent.toolPolicy) {
-		const allowedNames = new Set(
-			Object.entries(skills)
-				.filter(([, info]) => allowed.has(info.id))
-				.map(([name]) => name),
-		);
-		return {
-			skills: (agent.skills ?? []).filter((name) => allowedNames.has(name)),
-		};
-	}
 	const selected =
 		agent.toolPolicy.skills === "all"
 			? Object.values(skills)
 					.map((info) => info.id)
 					.filter((id) => allowed.has(id))
 			: agent.toolPolicy.skills.filter((id) => allowed.has(id));
-	const chosen = new Set(selected);
-	return {
-		toolPolicy: { ...agent.toolPolicy, skills: selected },
-		skills: Object.entries(skills)
-			.filter(([, info]) => chosen.has(info.id))
-			.map(([name]) => name),
-	};
+	return { toolPolicy: { ...agent.toolPolicy, skills: selected } };
 }
 
 /** The Skills a Run of `agent` offers: those its Tool Policy selects that are enabled, none without a Sandbox Provider. */
 export const turnSkills = (
 	config: { skills: Record<string, SkillInfo>; sandboxProvider?: unknown },
-	agent: { skills?: readonly string[]; toolPolicy?: ToolPolicy },
+	agent: { toolPolicy: ToolPolicy },
 ) => {
 	if (!config.sandboxProvider) return [];
-	if (!agent.toolPolicy) {
-		return (agent.skills ?? []).flatMap((name) => {
-			const skill = config.skills[name];
-			return skill ? [{ name, ...skill }] : [];
-		});
-	}
 	const entries = Object.entries(config.skills).map(([name, skill]) => ({
 		name,
 		...skill,
@@ -303,28 +247,10 @@ export function effectiveToolScope(
 		skills: Record<string, SkillInfo>;
 		sandboxProvider?: unknown;
 	},
-	agent: {
-		tools?: ToolRef[];
-		skills?: readonly string[];
-		toolPolicy?: ToolPolicy;
-		missingSkills?: readonly string[];
-	},
+	agent: { toolPolicy: ToolPolicy },
 	options: ToolScopeOptions = {},
 ): ToolScope {
-	const skillsCatalog = Object.entries(platform.skills).map(([name, info]) => ({
-		id: info.id,
-		name,
-	}));
-	const decoded = agent.toolPolicy
-		? {
-				policy: agent.toolPolicy,
-				missingSkills: [...(agent.missingSkills ?? [])],
-			}
-		: decodeToolPolicy(
-				{ tools: agent.tools, skills: agent.skills },
-				{ skills: skillsCatalog },
-			);
-	const policy = decoded.policy;
+	const policy = agent.toolPolicy;
 
 	const availableBuiltin = availableBuiltinTools(platform);
 	const builtinSet = new Set<ToolName>(availableBuiltin);
@@ -383,7 +309,6 @@ export function effectiveToolScope(
 			else unavailableSkills.push(id);
 		}
 	}
-	unavailableSkills.push(...decoded.missingSkills);
 
 	return {
 		personal: policy.personal,
@@ -474,12 +399,7 @@ export function toolPreview(
 		skills: Record<string, SkillInfo>;
 		sandboxProvider?: unknown;
 	},
-	agent: {
-		tools?: ToolRef[];
-		skills?: readonly string[];
-		toolPolicy?: ToolPolicy;
-		missingSkills?: readonly string[];
-	},
+	agent: { toolPolicy: ToolPolicy },
 	options: ToolPreviewOptions = {},
 ): ToolPreview {
 	const enabledCatalog: ToolPreviewSkillEntry[] = Object.entries(
@@ -491,18 +411,7 @@ export function toolPreview(
 		enabled: true,
 		disableModelInvocation: info.disableModelInvocation,
 	}));
-	const decoded = agent.toolPolicy
-		? {
-				policy: agent.toolPolicy,
-				missingSkills: [...(agent.missingSkills ?? [])],
-			}
-		: decodeToolPolicy(
-				{ tools: agent.tools, skills: agent.skills },
-				{
-					skills: enabledCatalog.map(({ id, name }) => ({ id, name })),
-				},
-			);
-	const policy = decoded.policy;
+	const policy = agent.toolPolicy;
 
 	const catalog = [...(options.skillCatalog ?? [])];
 	const catalogIds = new Set(catalog.map((entry) => entry.id));

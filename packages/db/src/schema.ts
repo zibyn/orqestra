@@ -2039,26 +2039,35 @@ export const agent = pgTable("agent", {
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-// Skills an Admin uploaded; `id` is the Skill's immutable identity, while `name` is its frontmatter name, which Agent
-// Definitions refer to until 06 switches them to `id`
-export const skill = pgTable("skill", {
-	// unique among platform Skills until 06 allows personal Skills to share names
-	name: text("name").primaryKey(),
-	id: uuid("id").notNull().unique().defaultRandom(),
-	// where the Skill's files are kept in object storage, with a trailing slash; null for a Skill written before
-	// stable IDs (or by an old writer), whose files stay under `skills/<name>/`
-	objectPrefix: text("object_prefix"),
-	// the version Agents use; set in the transaction that adds the first one
-	currentVersionId: integer("current_version_id").references(
-		(): AnyPgColumn => skillVersion.id,
-	),
-	enabled: boolean("enabled").default(true).notNull(),
-	createdAt: timestamp("created_at").defaultNow().notNull(),
-	updatedAt: timestamp("updated_at")
-		.defaultNow()
-		.$onUpdate(() => new Date())
-		.notNull(),
-});
+// Skills an Admin (platform, owner null) or a User uploaded; `id` is the Skill's immutable identity, while `name` is
+// its frontmatter name, unique within its owner's scope
+export const skill = pgTable(
+	"skill",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		// null: a platform Skill; a User's Polaris `sub` for a personal one
+		ownerId: text("owner_id"),
+		name: text("name").notNull(),
+		// where the Skill's files are kept in object storage, with a trailing slash; null for a Skill written before
+		// stable IDs, whose files stay under `skills/<name>/`
+		objectPrefix: text("object_prefix"),
+		// the version Agents use; set in the transaction that adds the first one
+		currentVersionId: integer("current_version_id").references(
+			(): AnyPgColumn => skillVersion.id,
+		),
+		enabled: boolean("enabled").default(true).notNull(),
+		createdAt: timestamp("created_at").defaultNow().notNull(),
+		updatedAt: timestamp("updated_at")
+			.defaultNow()
+			.$onUpdate(() => new Date())
+			.notNull(),
+	},
+	(table) => [
+		unique("skill_owner_name_unique")
+			.on(table.ownerId, table.name)
+			.nullsNotDistinct(),
+	],
+);
 
 // A full snapshot of a Skill per upload or edit, never changed afterwards
 export const skillVersion = pgTable(
@@ -2068,10 +2077,6 @@ export const skillVersion = pgTable(
 		skillId: uuid("skill_id")
 			.notNull()
 			.references(() => skill.id, { onDelete: "cascade" }),
-		// kept for writers and readers of the old by-name contract until 06
-		skillName: text("skill_name")
-			.notNull()
-			.references(() => skill.name, { onDelete: "cascade" }),
 		// 1, 2, ... within the Skill
 		number: integer("number").notNull(),
 		// from SKILL.md's frontmatter
@@ -2079,7 +2084,7 @@ export const skillVersion = pgTable(
 		disableModelInvocation: boolean("disable_model_invocation").notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 	},
-	(table) => [unique().on(table.skillName, table.number)],
+	(table) => [unique().on(table.skillId, table.number)],
 );
 
 export const skillFile = pgTable(

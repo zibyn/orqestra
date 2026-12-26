@@ -11,7 +11,7 @@ import {
 	toolPreview,
 	turnSkills,
 } from "@orqestra/agents";
-import { agentDefinition, decodeToolPolicy } from "@orqestra/agents/shared";
+import { agentDefinition } from "@orqestra/agents/shared";
 import { type Db, db, type Tx } from "@orqestra/db";
 import {
 	agent,
@@ -512,13 +512,21 @@ async function writableWorkspaceOrThrow(userId: string, workspaceId: string) {
 	);
 }
 
+/** Whether an Agent's Tool Policy selects a built-in Tool (when it is available). */
+const selectsBuiltin = (
+	agent: Pick<AgentDefinition, "toolPolicy">,
+	tool: string,
+) =>
+	agent.toolPolicy.builtin === "all" ||
+	agent.toolPolicy.builtin.includes(tool as never);
+
 /** Tool display names, including MCP servers by name. */
 function toolSummary(
 	cfg: Snapshots,
-	agent: Pick<AgentDefinition, "tools">,
+	agent: Pick<AgentDefinition, "toolPolicy">,
 	available: readonly ToolRef[],
 ) {
-	return effectiveTools(agent, available).map((tool) => {
+	return effectiveTools(agent.toolPolicy, available).map((tool) => {
 		const server = mcpServerOf(tool);
 		return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
 	});
@@ -630,6 +638,7 @@ async function platformSkillCatalog(tx: Db | Tx) {
 		})
 		.from(skill)
 		.leftJoin(skillVersion, eq(skill.currentVersionId, skillVersion.id))
+		.where(isNull(skill.ownerId))
 		.orderBy(skill.name);
 }
 
@@ -655,13 +664,11 @@ async function validateWorkspaceSkillIds(
 		? agentDefinition.safeParse(row[0].definition)
 		: undefined;
 	if (parsed?.success) {
-		const decoded = decodeToolPolicy(parsed.data, {
-			skills: catalog.map(({ id, name }) => ({ id, name })),
-		});
+		const selected = parsed.data.toolPolicy.skills;
 		allowed =
-			decoded.policy.skills === "all"
+			selected === "all"
 				? platformIds
-				: new Set(decoded.policy.skills.filter((id) => platformIds.has(id)));
+				: new Set(selected.filter((id) => platformIds.has(id)));
 	}
 	for (const id of allowedSkillIds)
 		if (!allowed.has(id))
@@ -704,7 +711,7 @@ export function createConversations({
 	/** The User's text, with the current SKILL.md of the Skill it invokes as `/skill:name` put in, so later versions leave it as sent. */
 	async function expandSkill(
 		cfg: Snapshots,
-		agent: Pick<AgentDefinition, "id" | "skills" | "toolPolicy">,
+		agent: Pick<AgentDefinition, "id" | "toolPolicy">,
 		text: string,
 		scope?: { userId: string; workspaceId: string },
 	) {
@@ -741,9 +748,9 @@ export function createConversations({
 	async function workspaceScopedAgent(
 		userId: string,
 		workspaceId: string,
-		agent: Pick<AgentDefinition, "id" | "skills" | "toolPolicy">,
+		agent: Pick<AgentDefinition, "id" | "toolPolicy">,
 		cfg: Snapshots,
-	): Promise<Pick<AgentDefinition, "id" | "skills" | "toolPolicy">> {
+	): Promise<Pick<AgentDefinition, "id" | "toolPolicy">> {
 		const agentConfig = await getWorkspaceAgentConfig(
 			userId,
 			workspaceId,
@@ -1959,7 +1966,9 @@ export function createConversations({
 			{
 				sandboxProvider: cfg.sandboxProvider,
 				parse:
-					!!primaryTurn?.agent.tools.includes("parse") && !!cfg.tools.parse,
+					!!primaryTurn &&
+					selectsBuiltin(primaryTurn.agent, "parse") &&
+					!!cfg.tools.parse,
 			},
 		);
 		const messageValue = attached
@@ -4086,20 +4095,11 @@ export function createConversations({
 			if (!definition) return { ...base, definition: null };
 			const catalog = await platformSkillCatalog(db);
 			const byId = new Map(catalog.map((entry) => [entry.id, entry]));
-			const decoded = definition.toolPolicy
-				? {
-						policy: definition.toolPolicy,
-						missingSkills: [...(definition.missingSkills ?? [])],
-					}
-				: decodeToolPolicy(
-						{ tools: definition.tools, skills: definition.skills },
-						{ skills: catalog.map(({ id, name }) => ({ id, name })) },
-					);
 			const hasSandbox = !!cfg.sandboxProvider;
 			const allowedIds =
-				decoded.policy.skills === "all"
+				definition.toolPolicy.skills === "all"
 					? catalog.map((entry) => entry.id)
-					: decoded.policy.skills.filter((id) => byId.has(id));
+					: definition.toolPolicy.skills.filter((id) => byId.has(id));
 			const skills = allowedIds.flatMap((id) => {
 				const entry = byId.get(id);
 				return entry
@@ -4415,7 +4415,7 @@ export function createConversations({
 				{
 					sandboxProvider: cfg.sandboxProvider,
 					// as the toolbox offers Parse: listed by the Agent and served by a Document Parser
-					parse: turn.agent.tools.includes("parse") && !!cfg.tools.parse,
+					parse: selectsBuiltin(turn.agent, "parse") && !!cfg.tools.parse,
 				},
 			);
 			const parts = [{ type: "text" as const, text: content }];

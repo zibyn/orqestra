@@ -21,6 +21,12 @@ const general = {
 	name: "General",
 	description: "d",
 	instructions: "",
+	toolPolicy: {
+		builtin: "all" as const,
+		mcp: "all" as const,
+		skills: [] as string[],
+		personal: false,
+	},
 	default: true,
 };
 // nothing listens there, so the connection test fails fast
@@ -326,6 +332,7 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 	it("leaves an MCP Server or Skill an Agent references but that was just deleted unavailable, without failing the load", async () => {
 		await config.mcpServers.save(mcp("docs"));
 		await config.skills.create("pdf", "d");
+		const [pdf] = await config.skills.list();
 		await config.tools.sandboxProvider.save({
 			url: "http://127.0.0.1:9",
 			token: "orr_1_s",
@@ -333,10 +340,16 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			cpu: 2,
 			memory: 2147483648,
 		});
+		const policy: ToolPolicy = {
+			builtin: [],
+			mcp: ["docs"],
+			skills: [pdf.id],
+			personal: false,
+		};
 		await config.agents.save({
 			id: "general",
 			create: false,
-			definition: { ...general, tools: ["mcp:docs"], skills: ["pdf"] },
+			definition: { ...general, toolPolicy: policy },
 		});
 		// deleted past the Agent Definitions, as another snapshot may still hold them
 		await db.execute(sql`delete from mcp_server where id = 'docs'`);
@@ -344,10 +357,9 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 		const fresh = createCapabilities(db, memoryStore().store);
 		try {
 			const loaded = await fresh.current();
-			expect(loaded.defaultAgent).toMatchObject({
-				tools: ["mcp:docs"],
-				skills: ["pdf"],
-			});
+			expect(loaded.defaultAgent.toolPolicy).toEqual(policy);
+			expect(loaded.defaultAgent).not.toHaveProperty("tools");
+			expect(loaded.defaultAgent).not.toHaveProperty("skills");
 			expect(availableTools(loaded)).not.toContain("mcp:docs");
 			expect(turnSkills(loaded, loaded.defaultAgent)).toEqual([]);
 		} finally {

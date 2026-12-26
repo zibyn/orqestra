@@ -296,6 +296,7 @@ async function loadSkills(db: Db) {
 				eq(skillVersion.skillId, skill.id),
 			),
 		)
+		.where(isNull(skill.ownerId))
 		.orderBy(skill.name);
 	const skills: Record<string, SkillInfo> = {};
 	for (const { name, enabled, ...info } of rows)
@@ -319,7 +320,7 @@ async function addVersion(
 				objectPrefix: skill.objectPrefix,
 			})
 			.from(skill)
-			.where(eq(skill.name, name));
+			.where(and(eq(skill.name, name), isNull(skill.ownerId)));
 		if (existing) {
 			if (!replace) return { name: { code: "skill_exists" } };
 			// two saves cannot take the same number, nor write the Skill's objects at once
@@ -364,7 +365,6 @@ async function addVersion(
 		.insert(skillVersion)
 		.values({
 			skillId: target.id,
-			skillName: target.name,
 			number: (last ?? 0) + 1,
 			description,
 			disableModelInvocation,
@@ -410,7 +410,11 @@ export function createSkills(db: Db, store: ObjectStore) {
 		/** Every Skill with its versions, newest first; `description` is the current version's. */
 		async list() {
 			const [skills, versions] = await Promise.all([
-				db.select().from(skill).orderBy(skill.name),
+				db
+					.select()
+					.from(skill)
+					.where(isNull(skill.ownerId))
+					.orderBy(skill.name),
 				db
 					.select({
 						id: skillVersion.id,
@@ -499,7 +503,7 @@ export function createSkills(db: Db, store: ObjectStore) {
 			const [target] = await db
 				.select({ id: skill.id })
 				.from(skill)
-				.where(eq(skill.name, name));
+				.where(and(eq(skill.name, name), isNull(skill.ownerId)));
 			const [version] = target
 				? await db
 						.select({ id: skillVersion.id })
@@ -541,7 +545,7 @@ export function createSkills(db: Db, store: ObjectStore) {
 				const [found] = await tx
 					.select({ id: skill.id })
 					.from(skill)
-					.where(eq(skill.name, name));
+					.where(and(eq(skill.name, name), isNull(skill.ownerId)));
 				if (!found) throw new SkillNotFound("name");
 				await lockSkill(tx, found.id);
 				const updated = await tx
@@ -559,7 +563,7 @@ export function createSkills(db: Db, store: ObjectStore) {
 				const [found] = await tx
 					.select({ id: skill.id })
 					.from(skill)
-					.where(eq(skill.name, name));
+					.where(and(eq(skill.name, name), isNull(skill.ownerId)));
 				if (!found) throw new SkillNotFound("versionId");
 				await lockSkill(tx, found.id);
 				const [target] = await tx
@@ -592,7 +596,7 @@ export function createSkills(db: Db, store: ObjectStore) {
 						objectPrefix: skill.objectPrefix,
 					})
 					.from(skill)
-					.where(eq(skill.name, name));
+					.where(and(eq(skill.name, name), isNull(skill.ownerId)));
 				if (!found) return;
 				await lockSkill(tx, found.id);
 				const [locked] = await tx

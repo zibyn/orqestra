@@ -57,8 +57,7 @@ const agent = (id: string): AgentDefinition => ({
 	instructions: "",
 	default: false,
 	pickable: true,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 });
 const general = agent("general");
 const coder = agent("coder");

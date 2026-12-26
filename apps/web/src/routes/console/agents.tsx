@@ -97,7 +97,7 @@ type Listed = Data["agents"][number];
 function Agents() {
 	const { agents, availableTools, platformSkills } = Route.useLoaderData();
 	const sheet = useSheet<Listed | undefined>();
-	const needsPersonal = agents.some((agent) => !agent.toolPolicy?.personal);
+	const needsPersonal = agents.some((agent) => !agent.toolPolicy.personal);
 
 	return (
 		<ConsolePage
@@ -157,16 +157,13 @@ function AgentItem({
 	const skillName = (id: string) =>
 		platformSkills.find((skill) => skill.id === id)?.name ?? id;
 	const issues = [
-		...(agent.missingSkills ?? []).map((skill) =>
-			m.skill_unavailable({ skill }),
-		),
-		...(policy && Array.isArray(policy.builtin) ? policy.builtin : [])
+		...(Array.isArray(policy.builtin) ? policy.builtin : [])
 			.filter((tool) => !availableTools.includes(tool))
 			.map((tool) => m.tool_unavailable({ tool })),
-		...(policy && Array.isArray(policy.mcp) ? policy.mcp : [])
+		...(Array.isArray(policy.mcp) ? policy.mcp : [])
 			.filter((id) => !availableTools.includes(mcpToolRef(id)))
 			.map((server) => m.mcp_server_unavailable({ server })),
-		...(policy && Array.isArray(policy.skills) ? policy.skills : [])
+		...(Array.isArray(policy.skills) ? policy.skills : [])
 			.filter((id) => !platformSkills.some((s) => s.id === id && s.available))
 			.map((id) => m.skill_unavailable({ skill: skillName(id) })),
 	];
@@ -881,7 +878,7 @@ function EnablePersonalDialog({ agents }: { agents: Listed[] }) {
 	function show() {
 		setSelected(
 			agents
-				.filter((agent) => !agent.toolPolicy?.personal)
+				.filter((agent) => !agent.toolPolicy.personal)
 				.map((agent) => agent.id),
 		);
 		setFailed([]);
@@ -964,7 +961,7 @@ function EnablePersonalDialog({ agents }: { agents: Listed[] }) {
 													{agent.id}
 												</span>
 											</span>
-											{agent.toolPolicy?.personal && (
+											{agent.toolPolicy.personal && (
 												<span className="text-xs text-muted-foreground">
 													{m.agent_summary_personal_allowed()}
 												</span>

@@ -20,6 +20,7 @@ import {
 	TracerProvider,
 } from "@opentelemetry/sdk-trace";
 import { type AgentDefinition, resolveTurn } from "@orqestra/agents";
+import type { ToolPolicy } from "@orqestra/agents/shared";
 import type {
 	MemoryMessage,
 	RunHandle,
@@ -56,6 +57,13 @@ models.setProvider(faux.provider);
 const memoryRun = (options: Parameters<typeof memoryRunOf>[0]) =>
 	memoryRunOf({ streamSimple: models.streamSimple.bind(models), ...options });
 
+const policy = (fields: Partial<ToolPolicy> = {}): ToolPolicy => ({
+	builtin: [],
+	mcp: [],
+	skills: [],
+	personal: false,
+	...fields,
+});
 const agent = (fields: Partial<AgentDefinition>): AgentDefinition => ({
 	id: "faux",
 	name: "Faux",
@@ -63,8 +71,12 @@ const agent = (fields: Partial<AgentDefinition>): AgentDefinition => ({
 	instructions: "You are a test.",
 	default: false,
 	pickable: true,
-	tools: ["search", "scrape"],
-	skills: [],
+	toolPolicy: {
+		builtin: ["search", "scrape"],
+		mcp: [],
+		skills: [],
+		personal: false,
+	},
 	...fields,
 });
 const config = {
@@ -601,7 +613,7 @@ describe("runAgent", () => {
 		});
 		const mcpConfig = {
 			...config,
-			agents: [agent({ id: "mcp", tools: ["mcp:s"] })],
+			agents: [agent({ id: "mcp", toolPolicy: policy({ mcp: ["s"] }) })],
 			mcpServers: {
 				s: { name: "S", url: "https://s.example.com/mcp", headers: {} },
 			},
@@ -647,7 +659,7 @@ describe("runAgent", () => {
 		});
 		const oauthConfig = {
 			...config,
-			agents: [agent({ id: "gh", tools: ["mcp:gh"] })],
+			agents: [agent({ id: "gh", toolPolicy: policy({ mcp: ["gh"] }) })],
 			mcpServers: {
 				gh: {
 					name: "GH",
@@ -713,7 +725,9 @@ describe("runAgent", () => {
 			].fetch(input, init);
 		const sharedConfig = {
 			...config,
-			agents: [agent({ id: "mcp", tools: ["mcp:gh", "mcp:wiki"] })],
+			agents: [
+				agent({ id: "mcp", toolPolicy: policy({ mcp: ["gh", "wiki"] }) }),
+			],
 			mcpServers: {
 				gh: {
 					name: "GH",
@@ -789,7 +803,9 @@ describe("runAgent", () => {
 			].fetch(input, init);
 		const privateConfig = {
 			...config,
-			agents: [agent({ id: "mcp", tools: ["mcp:gh", "mcp:wiki"] })],
+			agents: [
+				agent({ id: "mcp", toolPolicy: policy({ mcp: ["gh", "wiki"] }) }),
+			],
 			mcpServers: {
 				gh: {
 					name: "GH",
@@ -861,7 +877,10 @@ describe("runAgent with Skills", () => {
 	const skillConfig = () => ({
 		...config,
 		agents: [
-			agent({ id: "skilled", tools: [], skills: ["pdf", "manual", "gone"] }),
+			agent({
+				id: "skilled",
+				toolPolicy: policy({ skills: ["pdf-id", "manual-id"] }),
+			}),
 		],
 		skills: {
 			pdf: {
@@ -993,7 +1012,9 @@ describe("runAgent with Skills", () => {
 		const o = memoryOrrery();
 		const { m, deps } = setup(o, {
 			...skillConfig(),
-			agents: [agent({ id: "skilled", tools: [], skills: ["gone"] })],
+			agents: [
+				agent({ id: "skilled", toolPolicy: policy({ skills: ["gone-id"] }) }),
+			],
 		});
 		await runAgent(m.run, deps);
 		expect(systemPrompt(contexts[0])).toBe("You are a test.");
@@ -1330,8 +1351,8 @@ describe("runAgent with memory", () => {
 	const memoryConfig = {
 		...config,
 		agents: [
-			agent({ id: "remembers", tools: [] }),
-			agent({ id: "small", tools: [] }),
+			agent({ id: "remembers", toolPolicy: policy() }),
+			agent({ id: "small", toolPolicy: policy() }),
 		],
 	};
 	const memDeps = { ...deps(), config: memoryConfig };
@@ -1906,7 +1927,9 @@ describe("runAgent with a Document Parser", () => {
 	}) as unknown as typeof fetch;
 	const parseConfig = (sandbox: boolean) => ({
 		...config,
-		agents: [agent({ id: "reader", tools: ["parse"] })],
+		agents: [
+			agent({ id: "reader", toolPolicy: policy({ builtin: ["parse"] }) }),
+		],
 		tools: { parse: { baseUrl: "https://mineru.net", apiKey: "k" } },
 		sandboxProvider: sandbox
 			? { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 }
@@ -2182,7 +2205,12 @@ describe("runAgent traces", () => {
 		});
 		const mcpConfig = {
 			...config,
-			agents: [agent({ id: "mcp", tools: ["search", "mcp:s"] })],
+			agents: [
+				agent({
+					id: "mcp",
+					toolPolicy: policy({ builtin: ["search"], mcp: ["s"] }),
+				}),
+			],
 			mcpServers: {
 				s: { name: "S", url: "https://s.example.com/mcp", headers: {} },
 			},
@@ -2321,7 +2349,9 @@ describe("runAgent traces", () => {
 	it("carries the messages, Memory, Tool arguments and results only when content capture is on", async () => {
 		const remembers = {
 			...config,
-			agents: [agent({ id: "remembers", tools: ["search"] })],
+			agents: [
+				agent({ id: "remembers", toolPolicy: policy({ builtin: ["search"] }) }),
+			],
 		};
 		const said =
 			/hello there|Food taste|likes durian|secret words|hidden result|secret reply|You are a test/;
@@ -2866,8 +2896,11 @@ describe("Worker effective tool candidates", () => {
 			agents: [
 				agent({
 					id: "isolated",
-					tools: ["search", "parse", "mcp:wiki", "mcp:offline"],
-					skills: ["pdf", "gone"],
+					toolPolicy: policy({
+						builtin: ["search", "parse"],
+						mcp: ["wiki", "offline"],
+						skills: ["pdf-id", "gone-id"],
+					}),
 				}),
 			],
 			mcpServers: { wiki: wikiServer },
@@ -2936,7 +2969,9 @@ describe("Worker effective tool candidates", () => {
 	it("takes the Run's evaluated scope instead of re-deriving Skills from the raw config", async () => {
 		const skilled = {
 			...config,
-			agents: [agent({ id: "skilled", tools: [], skills: ["pdf"] })],
+			agents: [
+				agent({ id: "skilled", toolPolicy: policy({ skills: ["pdf-id"] }) }),
+			],
 			skills: {
 				pdf: {
 					id: "pdf-id",

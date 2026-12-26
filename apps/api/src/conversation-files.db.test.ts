@@ -22,8 +22,7 @@ const agent = {
 	instructions: "",
 	default: false,
 	pickable: true,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 } as AgentDefinition;
 const config = {
 	agents: [agent],

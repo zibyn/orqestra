@@ -37,13 +37,25 @@ const config = {
 	close: () => Promise.all(Object.values(lives).map((l) => l.close())),
 };
 
+const defaultPolicy = {
+	builtin: "all",
+	mcp: "all",
+	skills: [],
+	personal: false,
+} as const;
 const general = {
 	name: "General",
 	description: "d",
 	instructions: "",
+	toolPolicy: defaultPolicy,
 	default: true,
 };
-const other = { name: "Other", description: "d", instructions: "" };
+const other = {
+	name: "Other",
+	description: "d",
+	instructions: "",
+	toolPolicy: defaultPolicy,
+};
 // nothing listens there, so the connection test fails fast; a fake answers deleting's requests
 const serverUrl = "http://127.0.0.1:9/mcp";
 const mcp = (id: string) => ({
@@ -112,22 +124,53 @@ describe.skipIf(!url)("Deleting an MCP Server (Postgres)", () => {
 			tokens: 1,
 			updatedAt: new Date(),
 		});
-		const tools = ["search", "mcp:docs", "mcp:files"];
 		await config.agents.save({
 			id: "general",
 			create: false,
-			definition: { ...general, tools },
+			definition: {
+				...general,
+				toolPolicy: {
+					builtin: ["search"],
+					mcp: ["docs", "files"],
+					skills: [],
+					personal: false,
+				},
+			},
 		});
 		await config.agents.save({
 			id: "other",
 			create: true,
-			definition: { ...other, tools: ["mcp:docs"] },
+			definition: {
+				...other,
+				toolPolicy: {
+					builtin: [],
+					mcp: ["docs"],
+					skills: [],
+					personal: false,
+				},
+			},
 		});
 		await conversations.deleteMcpServer("docs");
 		const { agents, mcpServers } = await config.agents.list();
-		expect(agents.map((a) => [a.id, a.definition.tools])).toEqual([
-			["general", ["search", "mcp:files"]],
-			["other", []],
+		expect(agents.map((a) => [a.id, a.definition.toolPolicy])).toEqual([
+			[
+				"general",
+				{
+					builtin: ["search"],
+					mcp: ["files"],
+					skills: [],
+					personal: false,
+				},
+			],
+			[
+				"other",
+				{
+					builtin: [],
+					mcp: [],
+					skills: [],
+					personal: false,
+				},
+			],
 		]);
 		expect(mcpServers).toEqual([{ id: "files", name: "files" }]);
 		expect(await db.select().from(schema.providerRateLimit)).toEqual([]);

@@ -67,6 +67,14 @@ Compose 启动八个服务：`postgres`、`rustfs`（存放 Attachment 与 Skill
 
 升级：`docker compose pull && docker compose up -d`，迁移会在 api 和 worker 启动前自动执行。
 
+从旧工具配置升级（数据库迁移 0093，统一工具选择与个人工具）前：
+
+1. **丢弃库演练与备份。** 先在隔离数据库用旧版本样本和空库分别演练；再备份正式数据库，例如 `pg_dump -Fc -f orqestra-before-personal-tools.dump "$DATABASE_URL"`，并用 `pg_restore --list` 确认备份可读。备份单独保管，不要放进日志或提交到仓库。
+2. **让旧 API 与 Worker 退出。** 先停止旧 api 与 worker（例如 `docker compose stop api worker web`），确认没有旧进程继续写入，再切换。旧进程不会识别新格式；升级后需要回退时，先恢复备份，不要用旧版本读取新库。
+3. **执行迁移。** 运行 `pnpm db:migrate`（或在 Compose 中执行 `migrate` 服务）。迁移入口会在执行前判断是否空库：空库的通用助手（General）开启个人工具来源；无法证明是新装时保守关闭。已有 Agent Definition 的旧 `tools` / `skills` 转为 `toolPolicy`，平台技能名称转为稳定 ID；Workspace 的技能子集也按稳定 ID 保存。未解析的旧技能名称不会保留授权，之后同名重建的技能不会自动继承。迁移不改写历史迁移、旧消息、技能版本归属和文件字节。升级后旧格式不再被读取或写入：Agent Definition 的 `tools` / `skills` 字段、`skill_version.skill_name` 及旧按名外键与写入触发器、旧定义兼容投影均已移除；旧消息中的技能展开仍可读取，既有技能对象前缀保持不变。
+4. **启动并核对。** 启动新 api、worker 与 web，核对 Agent 编辑页的范围摘要、Workspace 技能子集和历史技能文件。升级后的既有 General 及所有旧 Agent 默认不允许个人工具；Admin 可在 `/console/agents` 一次选择需要开启的智能体。重复执行迁移不会覆盖管理员之后的修改。
+5. **失败时恢复。** 定义或配置冲突（例如同一 Agent 同时含旧字段与新 `toolPolicy`）会让迁移整体回滚并报错，不会删除冲突数据；修正数据或按第 1 步从隔离备份恢复：`pg_restore --clean --if-exists -d "$DATABASE_URL" orqestra-before-personal-tools.dump`（或在新的空库恢复后切换连接）。不要只回滚部分表。
+
 从单人协作之前的版本（数据库迁移 0076 及以前）升级到多人协作版本前：
 
 1. **丢弃库演练，禁止在真实数据上试迁移。** 先在隔离数据库用 0076 样例和空库分别演练，并验证升级后会阻断、排空后成功、以及备份可恢复。
@@ -186,10 +194,10 @@ Admin 在 `/console/agents` 新建、编辑、删除 Agent，保存后 api 和 w
 
 - id 新建时由名称生成，可手动修改，创建后不可改。
 - Models 不选表示所有已启用的 Model；引用了未启用或已不存在的 Model 只会警告，一个 Model 都不剩的 Agent 不可用。
-- Tool 默认全部可用（包括以后新增的）；关闭「全部 Tool」后可逐个挑选，收窄这个 Agent 的 Tool。
+- 内置工具、平台 MCP 与平台技能各自可选「全部（含以后新增）」或指定项；空选即禁用该组。另有「允许在个人对话中使用对话者的工具」开关，只授权来源，不列出任何个人工具。新安装的通用助手默认开启该开关；从旧版本升级的既有 Agent 默认关闭，可在控制台一次为所选智能体开启。
 - 恰好一个默认 Agent，且必须是用户可选的；默认 Agent 不能删除。删除 Agent 后它的对话变为只读。
 - 关闭“用户可选”的 Agent 只作为子智能体（Subagent）模板。Agent 可通过 `subagent` Tool 把任务交给 Subagent，Subagent 从空白上下文开始，只把最终结果交回。
-- Orqestra 不内置 Skill。[docs/skills/git](docs/skills/git/SKILL.md) 是 Agent 在 Sandbox 里改代码、推送、开 PR 的 Git 约定示例：Admin 在 `/console/skills` 把这个目录打成 zip 上传（`cd docs/skills && zip -r git.zip git`），再在 Agent 的 Skills 里勾选。
+- Orqestra 不内置 Skill。[docs/skills/git](docs/skills/git/SKILL.md) 是 Agent 在 Sandbox 里改代码、推送、开 PR 的 Git 约定示例：Admin 在 `/console/skills` 把这个目录打成 zip 上传（`cd docs/skills && zip -r git.zip git`），再在 Agent 的平台技能里选择。
 
 ### 输出 Run 追踪
 

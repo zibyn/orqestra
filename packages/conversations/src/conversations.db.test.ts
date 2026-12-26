@@ -65,13 +65,22 @@ const agent = (id: string): AgentDefinition => ({
 	instructions: id === "faux" ? "You are a test." : "",
 	default: false,
 	pickable: true,
-	tools: ["search", "scrape"],
-	skills: [],
+	toolPolicy: {
+		builtin: ["search", "scrape"],
+		mcp: [],
+		skills: [],
+		personal: false,
+	},
 });
 const fauxAgent = agent("faux");
 const skilled = {
 	...agent("skilled"),
-	skills: ["pdf", "manual", "gone"],
+	toolPolicy: {
+		builtin: ["search", "scrape"],
+		mcp: [],
+		skills: ["pdf-id", "manual-id"],
+		personal: false,
+	},
 };
 const config = {
 	agents: [
@@ -84,7 +93,7 @@ const config = {
 	models: faux.models,
 	streamSimple,
 	defaultAgent: fauxAgent,
-	// `gone` is listed by `skilled` but disabled or deleted, so it is missing here
+	// `pdf` and `manual` are what `skilled` selects; other Skills are not offered to it
 	skills: {
 		pdf: {
 			id: "pdf-id",
@@ -2644,7 +2653,16 @@ describe.skipIf(!url)(
 			};
 			cfg.agents = [
 				...before.agents,
-				{ ...agent("inherits"), tools: undefined, pickable: false },
+				{
+					...agent("inherits"),
+					toolPolicy: {
+						builtin: "all",
+						mcp: "all",
+						skills: [],
+						personal: false,
+					},
+					pickable: false,
+				},
 			];
 			cfg.tools = { search: {}, scrape: {} };
 			cfg.mcpServers = { github: { name: "GitHub" } };

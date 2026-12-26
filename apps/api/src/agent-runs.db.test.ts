@@ -33,8 +33,7 @@ const agent = (id: string, name: string): AgentDefinition => ({
 	instructions: "",
 	default: id === "faux",
 	pickable: true,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 });
 const config = {
 	agents: [agent("faux", "Faux Agent"), agent("other", "Other Agent")],

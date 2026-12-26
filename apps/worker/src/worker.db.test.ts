@@ -169,8 +169,12 @@ const fauxAgent: AgentDefinition = {
 	instructions: "You are a test.",
 	default: false,
 	pickable: true,
-	tools: ["search", "scrape"],
-	skills: [],
+	toolPolicy: {
+		builtin: ["search", "scrape"],
+		mcp: [],
+		skills: [],
+		personal: false,
+	},
 };
 // a template whose Subagents get a Sandbox: it may use a Skill
 const skilledAgent: AgentDefinition = {
@@ -178,12 +182,17 @@ const skilledAgent: AgentDefinition = {
 	id: "skilled",
 	instructions: "You carry out one task with a Skill.",
 	pickable: false,
-	skills: ["notes"],
+	toolPolicy: {
+		builtin: ["search", "scrape"],
+		mcp: [],
+		skills: ["notes-id"],
+		personal: false,
+	},
 };
 const smallAgent: AgentDefinition = {
 	...fauxAgent,
 	id: "small",
-	tools: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 };
 // a second top-level Agent for Issue collaboration tests
 const reviewerAgent: AgentDefinition = {
@@ -191,13 +200,18 @@ const reviewerAgent: AgentDefinition = {
 	id: "reviewer",
 	name: "Reviewer",
 	instructions: "You are the reviewer.",
-	tools: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 };
 // an Agent that may use the MCP Server `slow`, whose `crunch` it puts in the background
 const mcpAgent: AgentDefinition = {
 	...fauxAgent,
 	id: "mcp",
-	tools: ["search", "mcp:slow"],
+	toolPolicy: {
+		builtin: ["search"],
+		mcp: ["slow"],
+		skills: [],
+		personal: false,
+	},
 };
 // a template whose Subagents may use it too
 const mcpSubAgent: AgentDefinition = {
@@ -491,6 +505,12 @@ describe.skipIf(!url)(
 						instructions:
 							"You are a helpful, honest assistant. Answer clearly and concisely, ask a short\nclarifying question when a request is ambiguous, and say so when you are not sure.",
 						thinking: "low",
+						toolPolicy: {
+							builtin: "all",
+							mcp: "all",
+							skills: [],
+							personal: false,
+						},
 						pickable: true,
 						default: true,
 					},

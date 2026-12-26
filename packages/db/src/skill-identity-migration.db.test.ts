@@ -115,7 +115,7 @@ describe.skipIf(!url)("skill identity migration (0091 to latest)", () => {
 		await admin.end();
 	});
 
-	it("upgrades a platform Skill without changing the bytes of any version", async () => {
+	it("upgrades a platform Skill without changing version ownership or the bytes of any version", async () => {
 		const { rows: skills } = await client.query<{
 			name: string;
 			enabled: boolean;
@@ -145,14 +145,13 @@ describe.skipIf(!url)("skill identity migration (0091 to latest)", () => {
 
 		const { rows: versions } = await client.query<{
 			id: number;
-			skill_name: string;
 			skill_id: string;
 			number: number;
 			description: string;
 			disable_model_invocation: boolean;
 			created_at: string;
 		}>(
-			`select id, skill_name, skill_id, number, description,
+			`select id, skill_id, number, description,
 			        disable_model_invocation,
 			        to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') as created_at
 			 from skill_version order by id`,
@@ -160,7 +159,6 @@ describe.skipIf(!url)("skill identity migration (0091 to latest)", () => {
 		expect(versions).toEqual([
 			{
 				id: pdfV1,
-				skill_name: "pdf",
 				skill_id: pdf?.id,
 				number: 1,
 				description: "v1",
@@ -169,7 +167,6 @@ describe.skipIf(!url)("skill identity migration (0091 to latest)", () => {
 			},
 			{
 				id: pdfV2,
-				skill_name: "pdf",
 				skill_id: pdf?.id,
 				number: 2,
 				description: "v2",
@@ -178,7 +175,6 @@ describe.skipIf(!url)("skill identity migration (0091 to latest)", () => {
 			},
 			{
 				id: docV1,
-				skill_name: "doc",
 				skill_id: doc?.id,
 				number: 1,
 				description: "d",
@@ -236,31 +232,40 @@ describe.skipIf(!url)("skill identity migration (0091 to latest)", () => {
 		]);
 	});
 
-	it("gives each lifecycle of a name its own ID and associates versions written by name", async () => {
+	it("gives each lifecycle of a name its own ID and keeps versions with their Skill", async () => {
 		const first = await client.query<{ id: string }>(
 			`insert into skill (name) values ('life') returning id`,
 		);
 		const firstId = first.rows[0].id;
 		const v1 = await client.query<{ id: number; skill_id: string }>(
-			`insert into skill_version (skill_name, number, description, disable_model_invocation)
-			 values ('life', 1, 'old', false) returning id, skill_id`,
+			`insert into skill_version (skill_id, number, description, disable_model_invocation)
+			 values ($1, 1, 'old', false) returning id, skill_id`,
+			[firstId],
 		);
 		expect(v1.rows[0].skill_id).toBe(firstId);
 		await client.query(
-			`update skill set current_version_id = $1 where name = 'life'`,
-			[v1.rows[0].id],
+			`update skill set current_version_id = $1 where id = $2`,
+			[v1.rows[0].id, firstId],
 		);
 
-		await client.query(`delete from skill where name = 'life'`);
+		await client.query(`delete from skill where id = $1`, [firstId]);
 		const second = await client.query<{ id: string }>(
 			`insert into skill (name) values ('life') returning id`,
 		);
 		const secondId = second.rows[0].id;
 		expect(secondId).not.toBe(firstId);
 		const v2 = await client.query<{ id: number; skill_id: string }>(
-			`insert into skill_version (skill_name, number, description, disable_model_invocation)
-			 values ('life', 1, 'new', false) returning id, skill_id`,
+			`insert into skill_version (skill_id, number, description, disable_model_invocation)
+			 values ($1, 1, 'new', false) returning id, skill_id`,
+			[secondId],
 		);
 		expect(v2.rows[0].skill_id).toBe(secondId);
+		await expect(
+			client.query(
+				`insert into skill_version (skill_id, number, description, disable_model_invocation)
+				 values ($1, 2, 'stale', false)`,
+				[firstId],
+			),
+		).rejects.toThrow();
 	});
 });

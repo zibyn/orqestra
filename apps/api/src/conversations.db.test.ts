@@ -26,8 +26,7 @@ const agent = (id: string, pickable = true): AgentDefinition => ({
 	instructions: "",
 	default: id === "faux",
 	pickable,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 });
 const config = {
 	agents: [agent("faux"), agent("template", false)],
@@ -150,8 +149,8 @@ describe.skipIf(!url)("Conversations through the api", () => {
 		);
 		const [version] = (
 			await db.$client.query<{ id: number }>(
-				`insert into skill_version (skill_id, skill_name, number, description, disable_model_invocation)
-				 values ($1, 'preview-doc', 1, 'Docs', false) returning id`,
+				`insert into skill_version (skill_id, number, description, disable_model_invocation)
+				 values ($1, 1, 'Docs', false) returning id`,
 				[docId],
 			)
 		).rows;

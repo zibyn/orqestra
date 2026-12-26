@@ -335,7 +335,6 @@ describe.skipIf(!testDb)("an Admin's Skills (Postgres)", () => {
 			.insert(skillVersion)
 			.values({
 				skillId: legacyId,
-				skillName: "legacy",
 				number: 1,
 				description: "old",
 				disableModelInvocation: false,
@@ -351,7 +350,6 @@ describe.skipIf(!testDb)("an Admin's Skills (Postgres)", () => {
 			.insert(skillVersion)
 			.values({
 				skillId: legacyId,
-				skillName: "legacy",
 				number: 2,
 				description: "old bytes",
 				disableModelInvocation: false,
