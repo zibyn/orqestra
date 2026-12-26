@@ -53,8 +53,18 @@ const config = {
 	streamSimple: piModels.streamSimple.bind(piModels),
 	defaultAgent: plain,
 	skills: {
-		pdf: { versionId: 1, description: "PDFs", disableModelInvocation: false },
-		doc: { versionId: 2, description: "Docs", disableModelInvocation: false },
+		pdf: {
+			id: "pdf-id",
+			versionId: 1,
+			description: "PDFs",
+			disableModelInvocation: false,
+		},
+		doc: {
+			id: "doc-id",
+			versionId: 2,
+			description: "Docs",
+			disableModelInvocation: false,
+		},
 	},
 	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 	tools: {},

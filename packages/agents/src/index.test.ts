@@ -209,6 +209,7 @@ describe("loadConfig", () => {
 
 	describe("Skills", () => {
 		const skill = (name: string) => ({
+			id: `${name}-id`,
 			versionId: 1,
 			description: `${name} things`,
 			disableModelInvocation: false,
@@ -251,6 +252,7 @@ describe("loadConfig", () => {
 			expect(turnSkills(config, config.defaultAgent)).toEqual([
 				{
 					name: "pdf",
+					id: "pdf-id",
 					versionId: 1,
 					description: "pdf things",
 					disableModelInvocation: false,
@@ -292,6 +294,7 @@ describe("loadConfig", () => {
 			expect(turnSkills(enabled, agent)).toEqual([
 				{
 					name: "pdf",
+					id: "pdf-id",
 					versionId: 1,
 					description: "pdf things",
 					disableModelInvocation: false,

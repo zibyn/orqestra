@@ -50,7 +50,12 @@ const config = {
 	models: faux.models,
 	defaultAgent: skilled,
 	skills: {
-		pdf: { versionId: 1, description: "", disableModelInvocation: false },
+		pdf: {
+			id: "pdf-id",
+			versionId: 1,
+			description: "",
+			disableModelInvocation: false,
+		},
 	},
 	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 	tools: { parse: { baseUrl: "http://mineru", apiKey: "" } },

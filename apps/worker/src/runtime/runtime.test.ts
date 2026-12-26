@@ -865,11 +865,13 @@ describe("runAgent with Skills", () => {
 		],
 		skills: {
 			pdf: {
+				id: "pdf-id",
 				versionId: 1,
 				description: "Fill & read <PDF> forms",
 				disableModelInvocation: false,
 			},
 			manual: {
+				id: "manual-id",
 				versionId: 3,
 				description: "Only on request",
 				disableModelInvocation: true,

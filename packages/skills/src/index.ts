@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { stripFrontmatter } from "@earendil-works/pi-coding-agent";
 import type { Db, Tx } from "@orqestra/db";
 import { live } from "@orqestra/db/live";
@@ -17,8 +17,10 @@ import {
 /** NOTIFY channel, no payload: a Skill changed, reload them (web -> web and worker). */
 const SKILLS_CHANNEL = "skills_changed";
 
-/** A Skill Runs can use; read its files with `skillFiles(db, store, versionId)`. */
+/** A Skill Runs can use; read its files with `skillFiles(db, store, id, versionId, path)`. */
 export interface SkillInfo {
+	/** The Skill's stable ID; its name may later belong to another Skill. */
+	id: string;
 	/** The current version when the Skills were loaded. */
 	versionId: number;
 	description: string;
@@ -54,20 +56,28 @@ export class SkillNotFound extends Error {
 	}
 }
 
-// A Skill's files are objects named by their bytes under its name: its versions share those they have in common,
-// and deleting the Skill deletes them all
-const skillPrefix = (name: string) => `skills/${name}/`;
-const objectKey = (name: string, sha256: string) =>
-	`${skillPrefix(name)}${sha256}`;
+// A Skill's files are objects named by their bytes under its prefix: its versions share those they have in common,
+// and deleting the Skill deletes them all. A Skill from before stable IDs keeps its name prefix; a new one has a prefix
+// no frontmatter name can take (`_` is not allowed in a name), so a later Skill with the same name cannot reach it.
+type StoredSkill = {
+	id: string;
+	name: string;
+	objectPrefix: string | null;
+};
+const legacyPrefix = (name: string) => `skills/${name}/`;
+const newPrefix = (id: string) => `skills/_${id}/`;
+const skillPrefix = (target: Pick<StoredSkill, "name" | "objectPrefix">) =>
+	target.objectPrefix ?? legacyPrefix(target.name);
+const objectKey = (prefix: string, sha256: string) => `${prefix}${sha256}`;
 const hash = (content: Uint8Array) =>
 	createHash("sha256").update(content).digest("hex");
 
 /**
- * Locks the Skill's name until the transaction ends, whether a Skill has it or not, so its writers put and delete its
- * objects one at a time.
+ * Locks the Skill's ID until the transaction ends, so its writers put and delete its objects one at a time; a deleted
+ * Skill's name belongs to a new ID, so recreating it never waits for or shares the old Skill's cleanup.
  */
-const lockSkill = (tx: Tx, name: string) =>
-	tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`skill:${name}`}))`);
+const lockSkill = (tx: Tx, id: string) =>
+	tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`skill-id:${id}`}))`);
 
 /** How long a Skill's puts, or the deletion of its objects, may hold its lock and a database connection. */
 const STORAGE_TIMEOUT_MS = 60_000;
@@ -79,23 +89,26 @@ const STORAGE_TIMEOUT_MS = 60_000;
 async function putFiles(
 	tx: Tx,
 	store: ObjectStore,
-	name: string,
+	target: StoredSkill,
 	files: { sha256: string; content: Uint8Array }[],
 ) {
 	const stored = await tx
 		.selectDistinct({ sha256: skillFile.sha256 })
 		.from(skillFile)
 		.innerJoin(skillVersion, eq(skillFile.versionId, skillVersion.id))
-		.where(and(eq(skillVersion.skillName, name), isNotNull(skillFile.sha256)));
+		.where(
+			and(eq(skillVersion.skillId, target.id), isNotNull(skillFile.sha256)),
+		);
 	const known = new Set(stored.map((f) => f.sha256));
 	const missing = new Map(
 		files.filter((f) => !known.has(f.sha256)).map((f) => [f.sha256, f]),
 	);
+	const prefix = skillPrefix(target);
 	const signal = AbortSignal.timeout(STORAGE_TIMEOUT_MS);
 	const settled = await Promise.allSettled(
 		[...missing.values()].map((f) =>
 			store.put(
-				objectKey(name, f.sha256),
+				objectKey(prefix, f.sha256),
 				new Response(f.content as Uint8Array<ArrayBuffer>)
 					.body as ReadableStream<Uint8Array>,
 				{ signal, keepOnFailure: true },
@@ -110,17 +123,48 @@ async function putFiles(
 	const error = failed.find((e) => e !== signal.reason) ?? failed[0];
 	for (const other of failed)
 		if (other !== error)
-			console.error(`Skill ${name}'s save also failed to store a file`, other);
+			console.error(
+				`Skill ${target.name}'s save also failed to store a file`,
+				other,
+			);
 	throw error;
 }
 
-/** A version's files, paths relative to the Skill's folder, or only the one at `path`; for Runs, by the `versionId` of `current()`. */
-export async function skillFiles(
+/**
+ * A version's files, paths relative to the Skill's folder, or only the one at `path`; by the Skill's stable ID and
+ * version for new callers, or by `versionId` alone for callers of the old contract. A version of another Skill is
+ * never read under the wrong ID.
+ */
+export function skillFiles(
+	db: Db,
+	store: ObjectStore,
+	skillId: string,
+	versionId: number,
+	path?: string,
+): Promise<SkillFile[]>;
+export function skillFiles(
 	db: Db,
 	store: ObjectStore,
 	versionId: number,
 	path?: string,
+): Promise<SkillFile[]>;
+export async function skillFiles(
+	db: Db,
+	store: ObjectStore,
+	skillOrVersion: string | number,
+	versionOrPath?: number | string,
+	maybePath?: string,
 ): Promise<SkillFile[]> {
+	const skillId =
+		typeof skillOrVersion === "string" ? skillOrVersion : undefined;
+	const versionId =
+		typeof skillOrVersion === "number"
+			? skillOrVersion
+			: (versionOrPath as number);
+	const path =
+		typeof skillOrVersion === "number"
+			? (versionOrPath as string | undefined)
+			: maybePath;
 	const rows = await db
 		.select({
 			path: skillFile.path,
@@ -130,22 +174,39 @@ export async function skillFiles(
 				sql<Uint8Array | null>`case when ${skillFile.sha256} is null then ${skillFile.content} end`.mapWith(
 					skillFile.content,
 				),
-			name: skillVersion.skillName,
+			name: skill.name,
+			objectPrefix: skill.objectPrefix,
 		})
 		.from(skillFile)
 		.innerJoin(skillVersion, eq(skillFile.versionId, skillVersion.id))
+		.innerJoin(skill, eq(skillVersion.skillId, skill.id))
 		.where(
 			and(
 				eq(skillFile.versionId, versionId),
+				skillId === undefined ? undefined : eq(skillVersion.skillId, skillId),
 				path === undefined ? undefined : eq(skillFile.path, path),
 			),
 		)
 		.orderBy(skillFile.path);
+	if (skillId !== undefined && !rows.length) {
+		const [other] = await db
+			.select({ skillId: skillVersion.skillId })
+			.from(skillVersion)
+			.where(eq(skillVersion.id, versionId));
+		if (other && other.skillId !== skillId)
+			throw new Error(
+				`Skill version ${versionId} does not belong to Skill ${skillId}`,
+			);
+	}
 	return Promise.all(
-		rows.map(async ({ path, sha256, content, name }) => {
+		rows.map(async ({ path, sha256, content, name, objectPrefix }) => {
 			if (content) return { path, content };
 			// none only when the Skill was deleted since its files were listed
-			const object = sha256 && (await store.get(objectKey(name, sha256)));
+			const object =
+				sha256 &&
+				(await store.get(
+					objectKey(skillPrefix({ name, objectPrefix }), sha256),
+				));
 			if (!object)
 				throw new Error(`Skill file ${name}/${path} is not in object storage`);
 			return {
@@ -165,7 +226,10 @@ export async function backfillSkillFiles(db: Db, store: ObjectStore) {
 	let moved = 0;
 	for (;;) {
 		const [next] = await db
-			.select({ versionId: skillFile.versionId, name: skillVersion.skillName })
+			.select({
+				versionId: skillFile.versionId,
+				skillId: skillVersion.skillId,
+			})
 			.from(skillFile)
 			.innerJoin(skillVersion, eq(skillFile.versionId, skillVersion.id))
 			.where(isNull(skillFile.sha256))
@@ -173,8 +237,17 @@ export async function backfillSkillFiles(db: Db, store: ObjectStore) {
 			.limit(1);
 		if (!next) return moved;
 		moved += await db.transaction(async (tx) => {
-			await lockSkill(tx, next.name);
-			// read under the lock: another process may have moved them meanwhile
+			await lockSkill(tx, next.skillId);
+			// read under the lock: another process may have moved them meanwhile, or deleted the Skill
+			const [target] = await tx
+				.select({
+					id: skill.id,
+					name: skill.name,
+					objectPrefix: skill.objectPrefix,
+				})
+				.from(skill)
+				.where(eq(skill.id, next.skillId));
+			if (!target) return 0;
 			const left = await tx
 				.select({ path: skillFile.path, content: skillFile.content })
 				.from(skillFile)
@@ -188,7 +261,7 @@ export async function backfillSkillFiles(db: Db, store: ObjectStore) {
 				if (!content) throw new Error(`Skill file ${path} has no content`);
 				return { path, content, sha256: hash(content) };
 			});
-			await putFiles(tx, store, next.name, files);
+			await putFiles(tx, store, target, files);
 			for (const f of files)
 				await tx
 					.update(skillFile)
@@ -208,6 +281,7 @@ export async function backfillSkillFiles(db: Db, store: ObjectStore) {
 async function loadSkills(db: Db) {
 	const rows = await db
 		.select({
+			id: skill.id,
 			name: skill.name,
 			enabled: skill.enabled,
 			versionId: skillVersion.id,
@@ -215,7 +289,13 @@ async function loadSkills(db: Db) {
 			disableModelInvocation: skillVersion.disableModelInvocation,
 		})
 		.from(skill)
-		.innerJoin(skillVersion, eq(skill.currentVersionId, skillVersion.id))
+		.innerJoin(
+			skillVersion,
+			and(
+				eq(skill.currentVersionId, skillVersion.id),
+				eq(skillVersion.skillId, skill.id),
+			),
+		)
 		.orderBy(skill.name);
 	const skills: Record<string, SkillInfo> = {};
 	for (const { name, enabled, ...info } of rows)
@@ -230,25 +310,61 @@ async function addVersion(
 	{ name, description, disableModelInvocation, files }: SkillFiles,
 	replace: boolean,
 ): Promise<SkillErrors> {
-	const inserted = await tx
-		.insert(skill)
-		.values({ name })
-		.onConflictDoNothing()
-		.returning({ name: skill.name });
-	if (!inserted.length && !replace) return { name: { code: "skill_exists" } };
-	// two saves cannot take the same number, nor write the Skill's objects at once
-	await lockSkill(tx, name);
+	let target: StoredSkill | undefined;
+	for (;;) {
+		const [existing] = await tx
+			.select({
+				id: skill.id,
+				name: skill.name,
+				objectPrefix: skill.objectPrefix,
+			})
+			.from(skill)
+			.where(eq(skill.name, name));
+		if (existing) {
+			if (!replace) return { name: { code: "skill_exists" } };
+			// two saves cannot take the same number, nor write the Skill's objects at once
+			await lockSkill(tx, existing.id);
+			const [locked] = await tx
+				.select({
+					id: skill.id,
+					name: skill.name,
+					objectPrefix: skill.objectPrefix,
+				})
+				.from(skill)
+				.where(eq(skill.id, existing.id));
+			// deleted before its lock was taken: the save starts a new Skill with its own ID
+			if (!locked) continue;
+			target = locked;
+			break;
+		}
+		const id = randomUUID();
+		const [inserted] = await tx
+			.insert(skill)
+			.values({ id, name, objectPrefix: newPrefix(id) })
+			.onConflictDoNothing()
+			.returning({
+				id: skill.id,
+				name: skill.name,
+				objectPrefix: skill.objectPrefix,
+			});
+		if (inserted) {
+			await lockSkill(tx, inserted.id);
+			target = inserted;
+			break;
+		}
+	}
 	const hashed = files.map((f) => ({ ...f, sha256: hash(f.content) }));
 	// before the version is committed, so no version names a file not yet stored
-	await putFiles(tx, store, name, hashed);
+	await putFiles(tx, store, target, hashed);
 	const [{ last }] = await tx
 		.select({ last: max(skillVersion.number) })
 		.from(skillVersion)
-		.where(eq(skillVersion.skillName, name));
+		.where(eq(skillVersion.skillId, target.id));
 	const [version] = await tx
 		.insert(skillVersion)
 		.values({
-			skillName: name,
+			skillId: target.id,
+			skillName: target.name,
 			number: (last ?? 0) + 1,
 			description,
 			disableModelInvocation,
@@ -265,7 +381,7 @@ async function addVersion(
 	await tx
 		.update(skill)
 		.set({ currentVersionId: version.id })
-		.where(eq(skill.name, name));
+		.where(eq(skill.id, target.id));
 	return {};
 }
 
@@ -298,7 +414,7 @@ export function createSkills(db: Db, store: ObjectStore) {
 				db
 					.select({
 						id: skillVersion.id,
-						skillName: skillVersion.skillName,
+						skillId: skillVersion.skillId,
 						number: skillVersion.number,
 						description: skillVersion.description,
 						createdAt: skillVersion.createdAt,
@@ -307,14 +423,15 @@ export function createSkills(db: Db, store: ObjectStore) {
 					.orderBy(desc(skillVersion.number)),
 			]);
 			return skills.map((s) => {
-				const own = versions.filter((v) => v.skillName === s.name);
+				const own = versions.filter((v) => v.skillId === s.id);
 				return {
+					id: s.id,
 					name: s.name,
 					enabled: s.enabled,
 					currentVersionId: s.currentVersionId,
 					description:
 						own.find((v) => v.id === s.currentVersionId)?.description ?? "",
-					versions: own.map(({ skillName: _, ...v }) => v),
+					versions: own.map(({ skillId: _, ...v }) => v),
 				};
 			});
 		},
@@ -379,15 +496,27 @@ export function createSkills(db: Db, store: ObjectStore) {
 			base: number,
 			files: { path: string; text?: string }[],
 		): Promise<{ errors: SkillErrors }> {
-			const [version] = await db
-				.select({ id: skillVersion.id })
-				.from(skillVersion)
-				.where(
-					and(eq(skillVersion.id, base), eq(skillVersion.skillName, name)),
-				);
-			if (!version) throw new SkillNotFound("base");
+			const [target] = await db
+				.select({ id: skill.id })
+				.from(skill)
+				.where(eq(skill.name, name));
+			const [version] = target
+				? await db
+						.select({ id: skillVersion.id })
+						.from(skillVersion)
+						.where(
+							and(
+								eq(skillVersion.id, base),
+								eq(skillVersion.skillId, target.id),
+							),
+						)
+				: [];
+			if (!target || !version) throw new SkillNotFound("base");
 			const old = new Map(
-				(await skillFiles(db, store, base)).map((f) => [f.path, f.content]),
+				(await skillFiles(db, store, target.id, base)).map((f) => [
+					f.path,
+					f.content,
+				]),
 			);
 			const contents: SkillFile[] = [];
 			for (const { path, text } of files) {
@@ -408,50 +537,90 @@ export function createSkills(db: Db, store: ObjectStore) {
 		},
 
 		async setEnabled(name: string, enabled: boolean) {
-			const updated = await write((tx) =>
-				tx
+			await write(async (tx) => {
+				const [found] = await tx
+					.select({ id: skill.id })
+					.from(skill)
+					.where(eq(skill.name, name));
+				if (!found) throw new SkillNotFound("name");
+				await lockSkill(tx, found.id);
+				const updated = await tx
 					.update(skill)
 					.set({ enabled })
-					.where(eq(skill.name, name))
-					.returning({ name: skill.name }),
-			);
-			if (!updated.length) throw new SkillNotFound("name");
+					.where(eq(skill.id, found.id))
+					.returning({ id: skill.id });
+				if (!updated.length) throw new SkillNotFound("name");
+			});
 		},
 
 		/** Agents use this version from their next Run on; it must be one of the Skill's. */
 		async setCurrent(name: string, versionId: number) {
-			const updated = await write((tx) =>
-				tx
+			await write(async (tx) => {
+				const [found] = await tx
+					.select({ id: skill.id })
+					.from(skill)
+					.where(eq(skill.name, name));
+				if (!found) throw new SkillNotFound("versionId");
+				await lockSkill(tx, found.id);
+				const [target] = await tx
+					.select({ id: skill.id })
+					.from(skill)
+					.where(eq(skill.id, found.id));
+				if (!target) throw new SkillNotFound("versionId");
+				const updated = await tx
 					.update(skill)
 					.set({ currentVersionId: versionId })
 					.where(
 						and(
-							eq(skill.name, name),
-							sql`exists (select 1 from ${skillVersion} where ${skillVersion.id} = ${versionId} and ${skillVersion.skillName} = ${name})`,
+							eq(skill.id, target.id),
+							sql`exists (select 1 from ${skillVersion} where ${skillVersion.id} = ${versionId} and ${skillVersion.skillId} = ${target.id})`,
 						),
 					)
-					.returning({ name: skill.name }),
-			);
-			if (!updated.length) throw new SkillNotFound("versionId");
+					.returning({ id: skill.id });
+				if (!updated.length) throw new SkillNotFound("versionId");
+			});
 		},
 
 		/** Also deletes its versions and their files; Agent Definitions that name it are left to their owner. */
 		async delete(name: string) {
+			let target: StoredSkill | undefined;
 			await write(async (tx) => {
-				await lockSkill(tx, name);
-				await tx.delete(skill).where(eq(skill.name, name));
+				const [found] = await tx
+					.select({
+						id: skill.id,
+						name: skill.name,
+						objectPrefix: skill.objectPrefix,
+					})
+					.from(skill)
+					.where(eq(skill.name, name));
+				if (!found) return;
+				await lockSkill(tx, found.id);
+				const [locked] = await tx
+					.select({
+						id: skill.id,
+						name: skill.name,
+						objectPrefix: skill.objectPrefix,
+					})
+					.from(skill)
+					.where(eq(skill.id, found.id));
+				if (!locked) return;
+				target = locked;
+				await tx.delete(skill).where(eq(skill.id, locked.id));
 			});
-			// once no version names them, holding the name so no file is put meanwhile, and only while no Skill has it
-			// again. Those storage does not delete are left, named by nothing, until the name is deleted again
+			if (!target) return;
+			const deleted = target;
+			// once its versions are gone, holding its ID so no file is put meanwhile. Its prefix belongs to that ID,
+			// so a new Skill with the same name has its own and its uploads are untouched. Those storage does not
+			// delete are left, named by nothing, until an ID is deleted again (never the same one)
 			await db
 				.transaction(async (tx) => {
-					await lockSkill(tx, name);
+					await lockSkill(tx, deleted.id);
 					const [again] = await tx
-						.select({ name: skill.name })
+						.select({ id: skill.id })
 						.from(skill)
-						.where(eq(skill.name, name));
+						.where(eq(skill.id, deleted.id));
 					if (!again)
-						await store.deletePrefix(skillPrefix(name), {
+						await store.deletePrefix(skillPrefix(deleted), {
 							signal: AbortSignal.timeout(STORAGE_TIMEOUT_MS),
 						});
 				})

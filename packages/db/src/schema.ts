@@ -2039,9 +2039,15 @@ export const agent = pgTable("agent", {
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-// Skills an Admin uploaded; `name` is the Skill's frontmatter name, which Agent Definitions refer to
+// Skills an Admin uploaded; `id` is the Skill's immutable identity, while `name` is its frontmatter name, which Agent
+// Definitions refer to until 06 switches them to `id`
 export const skill = pgTable("skill", {
+	// unique among platform Skills until 06 allows personal Skills to share names
 	name: text("name").primaryKey(),
+	id: uuid("id").notNull().unique().defaultRandom(),
+	// where the Skill's files are kept in object storage, with a trailing slash; null for a Skill written before
+	// stable IDs (or by an old writer), whose files stay under `skills/<name>/`
+	objectPrefix: text("object_prefix"),
 	// the version Agents use; set in the transaction that adds the first one
 	currentVersionId: integer("current_version_id").references(
 		(): AnyPgColumn => skillVersion.id,
@@ -2059,6 +2065,10 @@ export const skillVersion = pgTable(
 	"skill_version",
 	{
 		id: serial("id").primaryKey(),
+		skillId: uuid("skill_id")
+			.notNull()
+			.references(() => skill.id, { onDelete: "cascade" }),
+		// kept for writers and readers of the old by-name contract until 06
 		skillName: text("skill_name")
 			.notNull()
 			.references(() => skill.name, { onDelete: "cascade" }),
@@ -2080,7 +2090,7 @@ export const skillFile = pgTable(
 			.references(() => skillVersion.id, { onDelete: "cascade" }),
 		// relative to the Skill's folder: SKILL.md, scripts/…
 		path: text("path").notNull(),
-		// hex; the bytes are the object at skills/<Skill name>/<sha256>, which the Skill's versions share.
+		// hex; the bytes are the object at the Skill's prefix + sha256, which the Skill's versions share.
 		// Null only for a file from before, until backfillSkillFiles has moved its content there.
 		sha256: text("sha256"),
 		size: integer("size"),

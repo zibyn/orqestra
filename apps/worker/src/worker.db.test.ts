@@ -404,6 +404,7 @@ function patch(loaded: Loaded) {
 		memory: 1,
 	};
 	loaded.skills.notes = {
+		id: "notes-id",
 		versionId: 0,
 		description: "Takes notes",
 		disableModelInvocation: false,

@@ -298,6 +298,134 @@ describe.skipIf(!url)("@orqestra/skills writes (Postgres)", () => {
 		expect((await skills.list())[1].versions).toHaveLength(1);
 	});
 
+	it("gives a new Skill a stable ID and stores its files under it, while a migrated Skill keeps its old prefix", async () => {
+		expect(await skills.upload(skillZip("pdf", "d"), false)).toEqual({
+			errors: {},
+			name: "pdf",
+		});
+		const [pdf] = await skills.list();
+		expect(pdf.id).toBeTruthy();
+		expect((await skills.current()).pdf).toMatchObject({ id: pdf.id });
+		expect(new Map(objects)).toEqual(
+			new Map([
+				[
+					`skills/_${pdf.id}/${sha256("---\nname: pdf\ndescription: d\n---\nBody\n")}`,
+					new TextEncoder().encode(
+						"---\nname: pdf\ndescription: d\n---\nBody\n",
+					),
+				],
+			]),
+		);
+
+		const legacyMd = "---\nname: legacy\ndescription: old\n---\n";
+		const [legacy] = await db
+			.insert(schema.skill)
+			.values({ name: "legacy", objectPrefix: "skills/legacy/" })
+			.returning({ id: schema.skill.id });
+		const [legacyVersion] = await db
+			.insert(schema.skillVersion)
+			.values({
+				skillId: legacy.id,
+				skillName: "legacy",
+				number: 1,
+				description: "old",
+				disableModelInvocation: false,
+			})
+			.returning({ id: schema.skillVersion.id });
+		await db.insert(schema.skillFile).values({
+			versionId: legacyVersion.id,
+			path: "SKILL.md",
+			sha256: sha256(legacyMd),
+			size: legacyMd.length,
+		});
+		await db
+			.update(schema.skill)
+			.set({ currentVersionId: legacyVersion.id })
+			.where(sql`name = 'legacy'`);
+		objects.set(
+			`skills/legacy/${sha256(legacyMd)}`,
+			new TextEncoder().encode(legacyMd),
+		);
+		expect(text(await skillFiles(legacyVersion.id))).toEqual({
+			"SKILL.md": legacyMd,
+		});
+		const fresh = createSkills(db, store);
+		try {
+			expect((await fresh.current()).legacy).toMatchObject({
+				id: legacy.id,
+				description: "old",
+			});
+		} finally {
+			await fresh.close();
+		}
+	});
+
+	it("reads a version's files by Skill ID, version and path, and never another Skill's version", async () => {
+		await skills.upload(skillZip("pdf", "v1", { "a.py": "print(1)" }), false);
+		await skills.upload(skillZip("doc", "d", { "b.py": "print(2)" }), false);
+		const list = await skills.list();
+		const pdf = list.find((s) => s.name === "pdf");
+		const doc = list.find((s) => s.name === "doc");
+		expect(pdf).toBeTruthy();
+		expect(doc).toBeTruthy();
+		const pdfId = pdf?.id ?? "";
+		const pdfVersion = pdf?.currentVersionId ?? 0;
+		const docVersion = doc?.currentVersionId ?? 0;
+		expect(
+			text(await filesOf(db, store, pdfId, pdfVersion, "SKILL.md")),
+		).toEqual({
+			"SKILL.md": "---\nname: pdf\ndescription: v1\n---\nBody\n",
+		});
+		expect(text(await filesOf(db, store, pdfId, pdfVersion))).toEqual({
+			"SKILL.md": "---\nname: pdf\ndescription: v1\n---\nBody\n",
+			"a.py": "print(1)",
+		});
+		await expect(filesOf(db, store, pdfId, docVersion)).rejects.toThrow(
+			/does not belong/,
+		);
+		await expect(
+			filesOf(db, store, pdfId, pdfVersion, "missing"),
+		).resolves.toEqual([]);
+	});
+
+	it("gives a Skill recreated under the same name a new ID and never its old versions or files", async () => {
+		await skills.upload(skillZip("pdf", "old", { "a.py": "old" }), false);
+		const [old] = await skills.list();
+		const oldKeys = [...objects.keys()];
+		deletes.fail = true;
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		await skills.delete("pdf");
+		logged.mockRestore();
+		deletes.fail = false;
+		expect(oldKeys.some((k) => objects.has(k))).toBe(true);
+
+		expect(
+			await skills.upload(skillZip("pdf", "new", { "a.py": "new" }), false),
+		).toEqual({
+			errors: {},
+			name: "pdf",
+		});
+		const [recreated] = await skills.list();
+		expect(recreated.id).not.toBe(old.id);
+		expect(recreated.versions).toHaveLength(1);
+		expect(await currentFiles("pdf")).toEqual({
+			"SKILL.md": "---\nname: pdf\ndescription: new\n---\nBody\n",
+			"a.py": "new",
+		});
+		const newKeys = [...objects.keys()].filter((k) => !oldKeys.includes(k));
+		expect(newKeys.length).toBeGreaterThan(0);
+		for (const key of newKeys)
+			expect(key.startsWith(`skills/_${recreated.id}/`)).toBe(true);
+		await expect(
+			skills.setCurrent("pdf", old.currentVersionId ?? 0),
+		).rejects.toThrow(/not found/);
+		await expect(
+			skills.edit("pdf", old.currentVersionId ?? 0, [
+				{ path: "SKILL.md", text: "---\nname: pdf\ndescription: x\n---\n" },
+			]),
+		).rejects.toThrow(/not found/);
+	});
+
 	it("keeps an upload's files in object storage, under the Skill by their bytes, and only their index in Postgres", async () => {
 		const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
 		const md = "---\nname: pdf\ndescription: d\n---\n";
@@ -310,10 +438,11 @@ describe.skipIf(!url)("@orqestra/skills writes (Postgres)", () => {
 			]),
 			false,
 		);
+		const [pdf] = await skills.list();
 		expect(new Map(objects)).toEqual(
 			new Map([
-				[`skills/pdf/${sha256(md)}`, new TextEncoder().encode(md)],
-				[`skills/pdf/${sha256(png)}`, new Uint8Array(png)],
+				[`skills/_${pdf.id}/${sha256(md)}`, new TextEncoder().encode(md)],
+				[`skills/_${pdf.id}/${sha256(png)}`, new Uint8Array(png)],
 			]),
 		);
 		const rows = await db
@@ -367,11 +496,13 @@ describe.skipIf(!url)("@orqestra/skills writes (Postgres)", () => {
 	it("deletes a deleted Skill's files, leaving another Skill's with the same bytes, though its name starts the same", async () => {
 		await skills.upload(skillZip("pdf", "d", { "a.py": "print(1)" }), false);
 		await skills.upload(skillZip("pdf-2", "d", { "a.py": "print(1)" }), false);
+		const pdf2Id =
+			(await skills.list()).find((s) => s.name === "pdf-2")?.id ?? "";
 		await skills.delete("pdf");
 		expect([...objects.keys()].sort()).toEqual(
 			[
-				`skills/pdf-2/${sha256("print(1)")}`,
-				`skills/pdf-2/${sha256("---\nname: pdf-2\ndescription: d\n---\nBody\n")}`,
+				`skills/_${pdf2Id}/${sha256("print(1)")}`,
+				`skills/_${pdf2Id}/${sha256("---\nname: pdf-2\ndescription: d\n---\nBody\n")}`,
 			].sort(),
 		);
 		expect(await currentFiles("pdf-2")).toEqual({
@@ -383,9 +514,10 @@ describe.skipIf(!url)("@orqestra/skills writes (Postgres)", () => {
 		expect(objects.size).toBe(2);
 	});
 
-	it("deletes a Skill though object storage fails partway, and its name takes every file of a new upload", async () => {
+	it("deletes a Skill though object storage fails partway, leaving its old file apart from a new upload of its name", async () => {
 		const files = { "a.py": "print(1)" };
 		await skills.upload(skillZip("pdf", "d", files), false);
+		const [old] = await skills.list();
 		deletes.fail = true;
 		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 		await skills.delete("pdf");
@@ -395,12 +527,16 @@ describe.skipIf(!url)("@orqestra/skills writes (Postgres)", () => {
 		expect(objects.size).toBe(1);
 		deletes.fail = false;
 		await skills.upload(skillZip("pdf", "d", files), false);
+		const [recreated] = await skills.list();
+		expect(recreated.id).not.toBe(old.id);
 		expect(await currentFiles("pdf")).toEqual({
 			"SKILL.md": "---\nname: pdf\ndescription: d\n---\nBody\n",
 			"a.py": "print(1)",
 		});
 		await skills.delete("pdf");
-		expect(objects.size).toBe(0);
+		expect([...objects.keys()]).toEqual([
+			expect.stringMatching(`^skills/_${old.id}/`),
+		]);
 	});
 
 	it("lets a Run reading a Skill being deleted find all its files, or no version", async () => {
@@ -652,12 +788,16 @@ describe.skipIf(!url)("@orqestra/skills writes (Postgres)", () => {
 	describe("the backfill of files from before object storage", () => {
 		/** A Skill as saved before: its files' bytes in Postgres, without sha256 or size; resolves to its version ids. */
 		async function saved(name: string, versions: Record<string, string>[]) {
-			await db.insert(schema.skill).values({ name });
+			const [created] = await db
+				.insert(schema.skill)
+				.values({ name })
+				.returning({ id: schema.skill.id });
 			const ids: number[] = [];
 			for (const [i, files] of versions.entries()) {
 				const [{ id }] = await db
 					.insert(schema.skillVersion)
 					.values({
+						skillId: created.id,
 						skillName: name,
 						number: i + 1,
 						description: "d",

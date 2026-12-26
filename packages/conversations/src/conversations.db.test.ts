@@ -86,8 +86,14 @@ const config = {
 	defaultAgent: fauxAgent,
 	// `gone` is listed by `skilled` but disabled or deleted, so it is missing here
 	skills: {
-		pdf: { versionId: 1, description: "PDFs", disableModelInvocation: false },
+		pdf: {
+			id: "pdf-id",
+			versionId: 1,
+			description: "PDFs",
+			disableModelInvocation: false,
+		},
 		manual: {
+			id: "manual-id",
 			versionId: 2,
 			description: "By hand",
 			disableModelInvocation: true,

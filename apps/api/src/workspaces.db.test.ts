@@ -1129,11 +1129,13 @@ describe.skipIf(!url)("Workspaces through the api", () => {
 				models: [],
 				skills: {
 					pdf: {
+						id: "pdf-id",
 						versionId: 1,
 						description: "PDFs",
 						disableModelInvocation: false,
 					},
 					doc: {
+						id: "doc-id",
 						versionId: 2,
 						description: "Docs",
 						disableModelInvocation: false,

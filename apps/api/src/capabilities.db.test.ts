@@ -198,6 +198,23 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			});
 			expect((await config.agents.list()).availableSkills).toEqual(["pdf"]);
 		});
+
+		it("gives a Skill its stable ID and reads its files by ID, version and path", async () => {
+			await config.skills.upload(
+				skillZip("pdf", "d", { "a.py": "print(1)" }),
+				false,
+			);
+			const [pdf] = await config.skills.list();
+			const versionId = pdf.currentVersionId ?? 0;
+			expect((await config.current()).skills.pdf).toMatchObject({
+				id: pdf.id,
+				versionId,
+			});
+			const files = await config.skillFiles(pdf.id, versionId, "SKILL.md");
+			expect(
+				files.map((f) => [f.path, new TextDecoder().decode(f.content)]),
+			).toEqual([["SKILL.md", "---\nname: pdf\ndescription: d\n---\nBody\n"]]);
+		});
 	});
 
 	describe("Limits", () => {
