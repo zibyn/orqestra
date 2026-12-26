@@ -10,9 +10,10 @@ Orqestra 是一个自托管平台：登录的 User 与 AI Agent 对话，身份�
 - **Agent**：Admin 在控制台定义 Agent（指令、Skill，以及可选的 Tool 收窄；Tool 默认是所有已启用的能力），User 选一个开始对话。
 - **Subagent**：Agent 可以把任务交给后台运行的 Subagent，完成后结果自动交回。
 - **Provider 与 Model**：内置 pi 的 Provider 目录，填 API Key 即可启用；密钥在数据库中加密保存。
-- **Tool**：Search / Scrape（Tavily、Firecrawl、DeepSeek）、MCP Server。
+- **Tool**：Search / Scrape（Tavily、Firecrawl、DeepSeek）、平台 MCP Server，以及普通用户在「我的工具」添加的个人远程 MCP Server。
 - **Integration**：Admin 把 Orqestra 作为应用安装到 Linear、GitHub、飞书、企微或邮箱；在那里指派 issue、在文档评论里 @、在群里 @ 或写信给它，就会开一个 Conversation，Run 的回复、提问或失败回到原处。共享位置只发固定状态和私有链接，不发 Agent 正文。
-- **Skill**：遵循 Agent Skills 标准，脚本在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行。
+- **Skill**：遵循 Agent Skills 标准，平台 Skill 由 Admin 管理，普通用户可在「我的工具」上传自己的个人 Skill；脚本在 [orrery](https://github.com/zibyn/orrery) 的 Sandbox 里执行，个人 Skill 的脚本只在独立且无出站的临时 Sandbox 中运行。
+- **我的工具**：普通用户管理自己的 Skill、远程 MCP Server 和操作授权；个人工具只在本人主动发起的普通个人对话中、按智能体的个人工具开关取交集使用，写入、外发、删除或风险不明的已选操作每次调用由本人在对话内确认一次。
 - **Workspace**：User 与 Agent 的协作空间：Issue 带评论，Issue 的 Run 共享 Workspace 的持久 Sandbox，User 还可以有私有的工作空间对话，见 [Workspace 与协作](#workspace-与协作)。
 - **配置热加载**：控制台保存后 api 与 worker 自动重新加载，无需重启。
 
@@ -74,6 +75,7 @@ Compose 启动八个服务：`postgres`、`rustfs`（存放 Attachment 与 Skill
 3. **执行迁移。** 运行 `pnpm db:migrate`（或在 Compose 中执行 `migrate` 服务）。迁移入口会在执行前判断是否空库：空库的通用助手（General）开启个人工具来源；无法证明是新装时保守关闭。已有 Agent Definition 的旧 `tools` / `skills` 转为 `toolPolicy`，平台技能名称转为稳定 ID；Workspace 的技能子集也按稳定 ID 保存。未解析的旧技能名称不会保留授权，之后同名重建的技能不会自动继承。迁移不改写历史迁移、旧消息、技能版本归属和文件字节。升级后旧格式不再被读取或写入：Agent Definition 的 `tools` / `skills` 字段、`skill_version.skill_name` 及旧按名外键与写入触发器、旧定义兼容投影均已移除；旧消息中的技能展开仍可读取，既有技能对象前缀保持不变。
 4. **启动并核对。** 启动新 api、worker 与 web，核对 Agent 编辑页的范围摘要、Workspace 技能子集和历史技能文件。升级后的既有 General 及所有旧 Agent 默认不允许个人工具；Admin 可在 `/console/agents` 一次选择需要开启的智能体。重复执行迁移不会覆盖管理员之后的修改。
 5. **失败时恢复。** 定义或配置冲突（例如同一 Agent 同时含旧字段与新 `toolPolicy`）会让迁移整体回滚并报错，不会删除冲突数据；修正数据或按第 1 步从隔离备份恢复：`pg_restore --clean --if-exists -d "$DATABASE_URL" orqestra-before-personal-tools.dump`（或在新的空库恢复后切换连接）。不要只回滚部分表。
+6. **隔离演练。** `scripts/acceptance/personal-tools/run-upgrade-drill.ts` 在 `TEST_DATABASE_URL` 所在服务器的临时库上复现空库新装、旧样本（迁移 0091）升级、带同名与失效引用、重复启动、`pg_dump`/`pg_restore` 恢复到另一临时库，以及 `pnpm db:migrate` 和构建出的 `migrate` 镜像两条路径；脚本只创建并回收临时库，不连接正式库，也不打印连接串。
 
 从单人协作之前的版本（数据库迁移 0076 及以前）升级到多人协作版本前：
 
@@ -160,9 +162,18 @@ Admin 在 `/console/providers` 里从目录（pi 内置的 Provider 列表）选
 
 Agent 可以调用 Search（搜索网页）和 Scrape（读取一个网页，返回 Markdown）两个 Tool，由外部的 Search Provider（Tavily、Firecrawl、DeepSeek）提供。Admin 在 `/console/search` 添加 Search Provider 并填写 API Key（与 Provider 一样加密保存、只写不读）和 `baseUrl`（默认填好官方地址；自部署的 Firecrawl 或经过反向代理时改成自己的地址），再分别为 Search 和 Scrape 选一个。没有可用 Search Provider 的 Tool 不可用，Agent 照常运行但不带它。
 
+### 个人技能与「我的工具」
+
+普通用户在侧栏「我的工具」（`/connections`）管理自己的 Skill 和远程 MCP Server。个人 Skill 沿用 ZIP 校验、版本、当前版本回滚、停用和删除；名称只在本人自己的 Skill 中唯一，可与平台或其他用户的 Skill 同名，列表按「个人」与「平台」区分来源。
+
+- 新上传的个人 Skill 默认「允许按需加载」；用户可改为「仅手动」，当前版本声明 `disable-model-invocation: true` 时强制仅手动并说明原因。仅手动项不会进入模型的自动候选，只在输入框通过 `/skill:<name>` 显式调用；个人与平台同名时要求在候选中选择来源，提交稳定 ID 由服务端复核。
+- 个人 Skill 正文和引用文件不预写到会话或 Workspace 的共享 Sandbox；模型在 Run 内通过 `load_skill` 按稳定 ID 和本次选中的版本读取正文与包内相对路径，引用文件与正文固定同一版本。活动只在实际加载后记录来源、版本和结果；停用、删除或授权收窄在下次加载前复核。
+- 个人 Skill 的脚本由用户单独开关，且需要 Admin 在 `/console/sandbox` 配置 Script Template；缺少 Sandbox 或 Script Template 时明确显示脚本不可用，正文和引用仍可加载。
+- 个人工具只在本人主动发起的普通个人对话中可用，并与智能体定义里的「允许在个人对话中使用对话者的个人工具」开关求交。无痕对话、Workspace 与共享 Sandbox、Issue 执行、共享或私有 Integration Session、定时任务、后台唤醒和 Subagent 默认都不带个人工具；切换 Sponsor 也不改变这一点。新安装的通用助手默认开启该开关，从旧版本升级的既有 Agent 默认关闭，Admin 可在 `/console/agents` 一次为所选智能体启用。管理员的智能体配置只保存是否允许个人来源，不列举任何个人工具或凭据。
+
 ### 个人 MCP Server 与出站策略
 
-普通用户在「我的工具」可以添加自己的远程 MCP Server（仅 HTTPS、个人密钥或后续的 OAuth），服务端生成不可变 ID，密钥加密保存、只写不回显；个人记录不进入平台目录、全局快照、Admin 接口或其他用户。探测只调用 `tools/list`（分页取全，重复游标、页数/操作数/结果体积超限或超时都按离线处理，不会把残缺列表当成全部），并限制每人的探测频率与并发数。
+普通用户在「我的工具」可以添加自己的远程 MCP Server（仅 HTTPS），使用个人密钥或本人 OAuth 连接；服务端生成不可变 ID，密钥与令牌加密保存、只写不回显；个人记录不进入平台目录、全局快照、Admin 接口或其他用户。探测只调用 `tools/list`（分页取全，重复游标、页数/操作数/结果体积超限或超时都按离线处理，不会把残缺列表当成全部），并限制每人的探测频率与并发数。OAuth 复用 `/api/connections/callback`，由服务端按本人和不可变服务 ID 校验；断开只影响本人的连接并令本地授权立即失效，远端撤销失败时明确提示。更换地址、密钥、账号或服务配置后，旧的操作选择和待确认请求失效，需重新授权；新增或定义变更的操作只暂停发生变化的那一项并展示差异。
 
 所有个人服务的请求都经过受控出站传输，部署时无需额外环境变量，但网络需满足：
 
@@ -175,7 +186,7 @@ Agent 可以调用 Search（搜索网页）和 Scrape（读取一个网页，返
 
 #### 个人 MCP 的可信查询策略
 
-普通用户只能选择服务列出的原始操作；服务自身声明的 `readOnlyHint`、`idempotentHint`、操作名里的 `get`/`search`，以及用户在名称或说明中自称「只读」都不能作为免确认依据。一个操作只有同时满足**用户已选择**与部署方在 `ORQESTRA_PERSONAL_MCP_POLICY` 中的可信规则，才会自动执行；其他已选操作显示「待确认」，在一次性确认功能上线前不会注册给模型或执行。规则必须按服务 URL（归一化后精确匹配）与原始操作名命中，并可约束参数；OAuth 服务也可以用可信授权服务实际授予的只读 scope 作为依据。未出现在策略中的服务、操作或参数一律待确认，`mode: "forbidden"` 永远禁止。
+普通用户只能选择服务列出的原始操作；服务自身声明的 `readOnlyHint`、`idempotentHint`、操作名里的 `get`/`search`，以及用户在名称或说明中自称「只读」都不能作为免确认依据。一个操作只有同时满足**用户已选择**与部署方在 `ORQESTRA_PERSONAL_MCP_POLICY` 中的可信规则，才会自动执行；其他已选操作在模型请求调用时生成一次性确认，由本人在对话中查看服务、目标、原始操作和规范化参数后选择「仅允许这一次」或「拒绝」。确认绑定本人、对话、Run、工具调用、服务配置与账号版本及参数摘要，过期、停止、停用、断开、撤销或配置/参数变化都会关闭请求，最多派发一次；拒绝或失效时外部业务请求为零，已派发但结果未知时提示先核查而不自动重试。未选或 `mode: "forbidden"` 的操作永远不提供，也不能通过确认提权。规则必须按服务 URL（归一化后精确匹配）与原始操作名命中，并可约束参数；OAuth 服务也可以用可信授权服务实际授予的只读 scope 作为依据。未出现在策略中的服务、操作或参数一律需要逐次确认。
 
 示例（放在 `.env` / `.env.local`，api 与 worker 使用同一份）：
 
