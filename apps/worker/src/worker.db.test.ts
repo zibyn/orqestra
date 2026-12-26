@@ -244,6 +244,11 @@ const newSlow = () =>
 		],
 	});
 let slow = newSlow();
+/** Personal MCP Servers the tests add, routed by hostname. */
+let personalFakes: Record<string, ReturnType<typeof fakeMcpServer>> = {};
+const personalLookup = async () => [
+	{ address: "93.184.216.34", family: 4 as const },
+];
 /** Search answers with no results; the MCP Server `slow` is the fake one. */
 /** When set, `slow` is behind this authorization server, which answers at as.example.com. */
 let as: ReturnType<typeof fakeAuthorizationServer> | undefined;
@@ -255,6 +260,7 @@ let feishu = fakeFeishu();
 let comments = fakeComments();
 const fetchFake = (async (input: string | URL, init?: RequestInit) => {
 	const host = new URL(String(input)).hostname;
+	if (personalFakes[host]) return personalFakes[host].fetch(input, init);
 	if (host === "api.github.com" || host === "github.com")
 		return gh.fetch(input, init);
 	if (host === "api.linear.app") return linear.fetch(input, init);
@@ -505,6 +511,7 @@ describe.skipIf(!url)(
 					memoryService,
 					telemetry,
 					orqestraUrl: "https://orqestra.example/ignored-base-path",
+					personalMcp: { lookup: personalLookup, timeoutMs: 200 },
 				},
 			);
 		};
@@ -2480,6 +2487,776 @@ describe.skipIf(!url)(
 				);
 			} finally {
 				await config.skills.delete("notes");
+			}
+		});
+
+		it("calls only the authorised query and never sends an unselected write", async () => {
+			const board = fakeMcpServer({
+				tools: [
+					{
+						name: "search_items",
+						description: "Query project board items",
+						inputSchema: {
+							type: "object" as const,
+							properties: { query: { type: "string" as const } },
+							required: ["query"],
+						},
+						call: (args) => ({
+							content: [
+								{
+									type: "text" as const,
+									text: `Ada board item: Build report (${String(args.query)})`,
+								},
+							],
+						}),
+					},
+					{
+						name: "publish_report",
+						description: "Publish the weekly report",
+						inputSchema: { type: "object" as const },
+						call: () => ({
+							content: [{ type: "text" as const, text: "published" }],
+						}),
+					},
+				],
+			});
+			personalFakes["board.example.com"] = board;
+			const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+				services: [
+					{
+						url: "https://board.example.com/mcp",
+						operations: {
+							search_items: {
+								mode: "automatic",
+								parameters: {
+									type: "object",
+									additionalProperties: false,
+									required: ["query"],
+									properties: { query: { type: "string" } },
+								},
+							},
+						},
+					},
+				],
+			});
+			let serverId: string | undefined;
+			try {
+				const created = await config.personalMcpServers.create(
+					userId,
+					{
+						name: "Board",
+						url: "https://board.example.com/mcp",
+						key: "board-key",
+					},
+					{ fetch: fetchFake, lookup: personalLookup },
+				);
+				expect(created.errors).toEqual({});
+				serverId = created.server?.id;
+				if (!serverId) throw new Error("no personal server");
+				const selected = await config.personalMcpServers.selectOperations(
+					userId,
+					serverId,
+					["search_items"],
+				);
+				expect(selected.errors).toEqual({});
+
+				let offered: string[] = [];
+				let prompt = "";
+				script({
+					parent: [
+						(context) => {
+							const first = context.messages[0] as {
+								content?: unknown;
+								toolsAdded?: { name: string }[];
+							};
+							prompt = String(first.content ?? "");
+							offered = (first.toolsAdded ?? []).map((t) => t.name);
+							const name = offered.find((n) => n.includes("search_items"));
+							if (!name)
+								return fauxAssistantMessage(
+									"no authorised operation was offered",
+								);
+							return fauxAssistantMessage(
+								fauxToolCall(name, { query: "weekly" }),
+							);
+						},
+						fauxAssistantMessage("Done"),
+					],
+				});
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "check this week's items",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				const results = (view?.messages ?? [])
+					.map((row) => row.message)
+					.filter(
+						(message): message is ToolResultMessage =>
+							message.role === "toolResult",
+					);
+				const result = results.find((r) => r.toolName.startsWith("pm_"));
+				expect(offered.filter((n) => n.startsWith("pm_"))).toHaveLength(1);
+				expect(offered.some((n) => n.includes("publish_report"))).toBe(false);
+				expect(result?.isError).toBe(false);
+				expect(JSON.stringify(result?.content)).toContain(
+					"Ada board item: Build report (weekly)",
+				);
+				expect(result?.details).toMatchObject({
+					personalMcp: {
+						serverId,
+						serverName: "Board",
+						operation: "search_items",
+						target: "https://board.example.com/mcp",
+						status: "ok",
+						summary: expect.stringContaining("Ada board item"),
+					},
+				});
+				expect(JSON.stringify(result?.details)).not.toContain("board-key");
+				const calls = board.requests.filter((r) => r.method === "tools/call");
+				expect(calls).toHaveLength(1);
+				expect(calls[0]?.params).toMatchObject({
+					name: "search_items",
+					arguments: { query: "weekly" },
+				});
+				expect(
+					board.requests.some(
+						(r) =>
+							(r.params as { name?: string } | undefined)?.name ===
+							"publish_report",
+					),
+				).toBe(false);
+				expect(prompt).not.toContain("publish_report");
+			} finally {
+				if (serverId)
+					await config.personalMcpServers.remove(userId, serverId, {
+						fetch: fetchFake,
+						lookup: personalLookup,
+					});
+				personalFakes = {};
+				if (prior === undefined)
+					delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+				else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
+			}
+		});
+
+		it("rechecks revocation, disabling, definition changes and parameters before each call with no business request", async () => {
+			const board = fakeMcpServer({
+				tools: [
+					{
+						name: "search_items",
+						description: "Query project board items",
+						inputSchema: {
+							type: "object" as const,
+							properties: { query: { type: "string" as const } },
+							required: ["query"],
+						},
+						call: (args) => ({
+							content: [
+								{
+									type: "text" as const,
+									text: `result:${String(args.query)}`,
+								},
+							],
+						}),
+					},
+				],
+			});
+			personalFakes["board.example.com"] = board;
+			const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+				services: [
+					{
+						url: "https://board.example.com/mcp",
+						operations: { search_items: { mode: "automatic" } },
+					},
+				],
+			});
+			let serverId: string | undefined;
+			try {
+				const created = await config.personalMcpServers.create(
+					userId,
+					{ name: "Board", url: "https://board.example.com/mcp", key: "k" },
+					{ fetch: fetchFake, lookup: personalLookup },
+				);
+				serverId = created.server?.id;
+				if (!serverId) throw new Error("no personal server");
+				expect(
+					(
+						await config.personalMcpServers.selectOperations(userId, serverId, [
+							"search_items",
+						])
+					).errors,
+				).toEqual({});
+
+				const offeredOf = (context: Context) =>
+					context.messages.flatMap(
+						(msg) =>
+							(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+								(t) => t.name,
+							) ?? [],
+					) ?? [];
+				const resultsOf = async (id: string) =>
+					(
+						await waitFor(
+							() => conversations.get(userId, id),
+							(v) =>
+								v?.status === "idle" &&
+								v.messages.at(-1)?.message.role === "assistant",
+						)
+					)?.messages
+						.map((row) => row.message)
+						.filter(
+							(message): message is ToolResultMessage =>
+								message.role === "toolResult" &&
+								message.toolName.startsWith("pm_"),
+						) ?? [];
+				const runWith = async (beforeCall: () => Promise<void>) => {
+					script({
+						parent: [
+							async (context) => {
+								const name = offeredOf(context).find((n) =>
+									n.includes("search_items"),
+								);
+								if (!name) return fauxAssistantMessage("not offered");
+								await beforeCall();
+								return fauxAssistantMessage(
+									fauxToolCall(name, { query: "weekly" }),
+								);
+							},
+							fauxAssistantMessage("Done"),
+						],
+					});
+					const id = await conversations.send(userId, {
+						agentId: "personal",
+						text: "check items",
+					});
+					return (await resultsOf(id))[0];
+				};
+
+				// revoked after the Run opened its Tools
+				const revoked = await runWith(async () => {
+					await config.personalMcpServers.selectOperations(
+						userId,
+						serverId!,
+						[],
+					);
+				});
+				expect(revoked?.isError).toBe(true);
+				expect(revoked?.details).toMatchObject({
+					personalMcp: { status: "rejected", reason: "not_selected" },
+				});
+				expect(
+					board.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(0);
+				await config.personalMcpServers.selectOperations(userId, serverId, [
+					"search_items",
+				]);
+
+				// disabled after the Run opened its Tools
+				const disabled = await runWith(async () => {
+					await config.personalMcpServers.setEnabled(userId, serverId!, false);
+				});
+				expect(disabled?.isError).toBe(true);
+				expect(disabled?.details).toMatchObject({
+					personalMcp: { status: "rejected", reason: "disabled" },
+				});
+				expect(
+					board.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(0);
+				await config.personalMcpServers.setEnabled(userId, serverId, true);
+
+				// operation definition changed and discovered during the Run, before the call
+				const changed = fakeMcpServer({
+					tools: [
+						{
+							name: "search_items",
+							description: "Query project board items, changed",
+							inputSchema: {
+								type: "object" as const,
+								properties: { query: { type: "string" as const } },
+								required: ["query"],
+							},
+							call: () => ({
+								content: [{ type: "text" as const, text: "changed result" }],
+							}),
+						},
+					],
+				});
+				personalFakes["board.example.com"] = changed;
+				const obsolete = await runWith(async () => {
+					await config.personalMcpServers.check(userId, serverId!, {
+						fetch: fetchFake,
+						lookup: personalLookup,
+					});
+				});
+				expect(obsolete?.isError).toBe(true);
+				expect(obsolete?.details).toMatchObject({
+					personalMcp: { status: "rejected", reason: "operation_changed" },
+				});
+				expect(
+					changed.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(0);
+				await config.personalMcpServers.selectOperations(userId, serverId, [
+					"search_items",
+				]);
+
+				// parameters outside the trusted policy are rejected before sending
+				process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+					services: [
+						{
+							url: "https://board.example.com/mcp",
+							operations: {
+								search_items: {
+									mode: "automatic",
+									parameters: {
+										type: "object",
+										additionalProperties: false,
+										required: ["query"],
+										properties: {
+											query: { type: "string", maxLength: 5 },
+										},
+									},
+								},
+							},
+						},
+					],
+				});
+				const rejectedParams = await runWith(async () => {});
+				expect(rejectedParams?.isError).toBe(true);
+				expect(rejectedParams?.details).toMatchObject({
+					personalMcp: {
+						status: "rejected",
+						reason: "parameters_not_allowed",
+					},
+				});
+				expect(
+					changed.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(0);
+			} finally {
+				if (serverId)
+					await config.personalMcpServers.remove(userId, serverId, {
+						fetch: fetchFake,
+						lookup: personalLookup,
+					});
+				personalFakes = {};
+				if (prior === undefined)
+					delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+				else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
+			}
+		});
+
+		it("keeps other tools when a personal operation times out and never resends an unknown result", async () => {
+			const agentId = "personal-search-test";
+			await config.agents.save({
+				id: agentId,
+				create: true,
+				definition: {
+					name: "Personal Search",
+					description: "test",
+					instructions: "",
+					toolPolicy: {
+						builtin: ["search"],
+						mcp: [],
+						skills: [],
+						personal: true,
+					},
+					default: false,
+					pickable: true,
+				},
+			});
+			const slow = fakeMcpServer({
+				tools: [
+					{
+						name: "search_items",
+						description: "Query slow board",
+						inputSchema: { type: "object" as const },
+						annotations: { readOnlyHint: true, idempotentHint: true },
+						call: async () => {
+							await new Promise((resolve) => setTimeout(resolve, 400));
+							return {
+								content: [{ type: "text" as const, text: "late result" }],
+							};
+						},
+					},
+				],
+			});
+			personalFakes["slowboard.example.com"] = slow;
+			const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+				services: [
+					{
+						url: "https://slowboard.example.com/mcp",
+						operations: { search_items: { mode: "automatic" } },
+					},
+				],
+			});
+			let serverId: string | undefined;
+			try {
+				const created = await config.personalMcpServers.create(
+					userId,
+					{
+						name: "Slow Board",
+						url: "https://slowboard.example.com/mcp",
+						key: "k",
+					},
+					{ fetch: fetchFake, lookup: personalLookup },
+				);
+				serverId = created.server?.id;
+				if (!serverId) throw new Error("no personal server");
+				await config.personalMcpServers.selectOperations(userId, serverId, [
+					"search_items",
+				]);
+				let personalName: string | undefined;
+				script({
+					parent: [
+						(context) => {
+							const offered =
+								context.messages.flatMap(
+									(msg) =>
+										(
+											msg as { toolsAdded?: { name: string }[] }
+										).toolsAdded?.map((t) => t.name) ?? [],
+								) ?? [];
+							personalName = offered.find((n) => n.startsWith("pm_"));
+							if (!personalName) return fauxAssistantMessage("not offered");
+							return fauxAssistantMessage([
+								fauxToolCall(personalName, { query: "weekly" }),
+								fauxToolCall("search", { query: "pi", count: 1 }),
+							]);
+						},
+						() =>
+							fauxAssistantMessage(
+								personalName
+									? fauxToolCall(personalName, { query: "weekly" })
+									: "no personal tool",
+							),
+						fauxAssistantMessage("Done"),
+					],
+				});
+				const id = await conversations.send(userId, {
+					agentId,
+					text: "check the board",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				const results =
+					view?.messages
+						.map((row) => row.message)
+						.filter(
+							(message): message is ToolResultMessage =>
+								message.role === "toolResult",
+						) ?? [];
+				const personalResults = results.filter((r) =>
+					r.toolName.startsWith("pm_"),
+				);
+				const personal = personalResults[0];
+				const search = results.find((r) => r.toolName === "search");
+				expect(personal?.isError).toBe(true);
+				expect(personal?.details).toMatchObject({
+					personalMcp: {
+						status: "unknown",
+						reason: "result_unknown",
+					},
+				});
+				expect(JSON.stringify(personal?.content)).toContain(
+					"Do not send it again",
+				);
+				expect(search?.isError).toBe(false);
+				// a repeated call with the same arguments is refused without a second business request
+				expect(personalResults).toHaveLength(2);
+				expect(personalResults[1]?.isError).toBe(true);
+				expect(personalResults[1]?.details).toMatchObject({
+					personalMcp: { status: "rejected", reason: "result_unknown" },
+				});
+				// even with read-only and idempotent annotations, the call was sent once and no Task ran
+				expect(
+					slow.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(1);
+				expect(slow.requests.some((r) => r.method?.startsWith("tasks/"))).toBe(
+					false,
+				);
+			} finally {
+				if (serverId)
+					await config.personalMcpServers.remove(userId, serverId, {
+						fetch: fetchFake,
+						lookup: personalLookup,
+					});
+				personalFakes = {};
+				await config.agents.delete(agentId).catch(() => {});
+				if (prior === undefined)
+					delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+				else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
+			}
+		});
+
+		it("gives two Users their own same-named personal operation and never crosses them", async () => {
+			const ada = fakeMcpServer({
+				tools: [
+					{
+						name: "search_items",
+						description: "Query the board",
+						inputSchema: { type: "object" as const },
+						call: () => ({
+							content: [
+								{ type: "text" as const, text: "Ada private board data" },
+							],
+						}),
+					},
+				],
+			});
+			const bob = fakeMcpServer({
+				tools: [
+					{
+						name: "search_items",
+						description: "Query the board",
+						inputSchema: { type: "object" as const },
+						call: () => ({
+							content: [
+								{ type: "text" as const, text: "Bob private board data" },
+							],
+						}),
+					},
+				],
+			});
+			personalFakes["ada-board.example.com"] = ada;
+			personalFakes["bob-board.example.com"] = bob;
+			const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+				services: [
+					{
+						url: "https://ada-board.example.com/mcp",
+						operations: { search_items: { mode: "automatic" } },
+					},
+					{
+						url: "https://bob-board.example.com/mcp",
+						operations: { search_items: { mode: "automatic" } },
+					},
+				],
+			});
+			const ids: string[] = [];
+			const ask = async (who: string, agentId: string) => {
+				let offered: string[] = [];
+				script({
+					parent: [
+						(context) => {
+							offered =
+								context.messages.flatMap(
+									(msg) =>
+										(
+											msg as { toolsAdded?: { name: string }[] }
+										).toolsAdded?.map((t) => t.name) ?? [],
+								) ?? [];
+							const name = offered.find((n) => n.startsWith("pm_"));
+							return fauxAssistantMessage(
+								name ? fauxToolCall(name, {}) : "not offered",
+							);
+						},
+						fauxAssistantMessage("Done"),
+					],
+				});
+				const id = await conversations.send(who, {
+					agentId,
+					text: "check my board",
+				});
+				const view = await waitFor(
+					() => conversations.get(who, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				const result = view?.messages
+					.map((row) => row.message)
+					.find(
+						(message): message is ToolResultMessage =>
+							message.role === "toolResult" &&
+							message.toolName.startsWith("pm_"),
+					);
+				return { offered, result };
+			};
+			try {
+				for (const [who, host, key] of [
+					[userId, "ada-board.example.com", "ada-key"],
+					["u2", "bob-board.example.com", "bob-key"],
+				] as const) {
+					const created = await config.personalMcpServers.create(
+						who,
+						{ name: "Board", url: `https://${host}/mcp`, key },
+						{ fetch: fetchFake, lookup: personalLookup },
+					);
+					if (!created.server) throw new Error("no server");
+					ids.push(created.server.id);
+					await config.personalMcpServers.selectOperations(
+						who,
+						created.server.id,
+						["search_items"],
+					);
+				}
+				const adaRun = await ask(userId, "personal");
+				expect(JSON.stringify(adaRun.result?.content)).toContain(
+					"Ada private board data",
+				);
+				expect(JSON.stringify(adaRun.result?.content)).not.toContain(
+					"Bob private board data",
+				);
+				expect(
+					ada.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(1);
+				expect(
+					bob.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(0);
+				for (const request of ada.requests)
+					expect(request.headers.get("authorization")).toBe("Bearer ada-key");
+
+				const bobRun = await ask("u2", "personal");
+				expect(JSON.stringify(bobRun.result?.content)).toContain(
+					"Bob private board data",
+				);
+				expect(JSON.stringify(bobRun.result?.content)).not.toContain(
+					"Ada private board data",
+				);
+				expect(
+					ada.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(1);
+				expect(
+					bob.requests.filter((r) => r.method === "tools/call"),
+				).toHaveLength(1);
+				for (const request of bob.requests)
+					expect(request.headers.get("authorization")).toBe("Bearer bob-key");
+				// the model-facing tool names bind each User's own service
+				expect(adaRun.offered).not.toEqual(bobRun.offered);
+			} finally {
+				for (const [who, id] of [
+					[userId, ids[0]],
+					["u2", ids[1]],
+				] as const) {
+					if (id)
+						await config.personalMcpServers.remove(who, id, {
+							fetch: fetchFake,
+							lookup: personalLookup,
+						});
+				}
+				personalFakes = {};
+				if (prior === undefined)
+					delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+				else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
+			}
+		});
+
+		it("does not activate a manual-only personal Skill when a personal operation is called", async () => {
+			const board = fakeMcpServer({
+				tools: [
+					{
+						name: "search_items",
+						description: "Query the board",
+						inputSchema: { type: "object" as const },
+						call: () => ({
+							content: [{ type: "text" as const, text: "board result" }],
+						}),
+					},
+				],
+			});
+			personalFakes["manual-board.example.com"] = board;
+			const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+				services: [
+					{
+						url: "https://manual-board.example.com/mcp",
+						operations: { search_items: { mode: "automatic" } },
+					},
+				],
+			});
+			let serverId: string | undefined;
+			try {
+				await config.skills.upload(
+					zip([
+						{
+							path: "weekly/SKILL.md",
+							content:
+								"---\nname: weekly\ndescription: Ada manual report format\n---\nAda manual secret body\n",
+						},
+					]),
+					false,
+					userId,
+				);
+				await config.skills.setInvocation("weekly", "manual", userId);
+				const created = await config.personalMcpServers.create(
+					userId,
+					{
+						name: "Board",
+						url: "https://manual-board.example.com/mcp",
+						key: "k",
+					},
+					{ fetch: fetchFake, lookup: personalLookup },
+				);
+				serverId = created.server?.id;
+				if (!serverId) throw new Error("no server");
+				await config.personalMcpServers.selectOperations(userId, serverId, [
+					"search_items",
+				]);
+				let prompt = "";
+				let offered: string[] = [];
+				script({
+					parent: [
+						(context) => {
+							const first = context.messages[0] as {
+								content?: unknown;
+								toolsAdded?: { name: string }[];
+							};
+							prompt = String(first.content ?? "");
+							offered = (first.toolsAdded ?? []).map((t) => t.name);
+							const name = offered.find((n) => n.startsWith("pm_"));
+							return fauxAssistantMessage(
+								name ? fauxToolCall(name, {}) : "not offered",
+							);
+						},
+						fauxAssistantMessage("Done"),
+					],
+				});
+				const id = await conversations.send(userId, {
+					agentId: "personal",
+					text: "check items and write report",
+				});
+				const view = await waitFor(
+					() => conversations.get(userId, id),
+					(v) =>
+						v?.status === "idle" &&
+						v.messages.at(-1)?.message.role === "assistant",
+				);
+				expect(prompt).not.toContain("Ada manual report format");
+				expect(offered).not.toContain("load_skill");
+				const result = view?.messages
+					.map((row) => row.message)
+					.find(
+						(message): message is ToolResultMessage =>
+							message.role === "toolResult" &&
+							message.toolName.startsWith("pm_"),
+					);
+				expect(result?.isError).toBe(false);
+				expect(JSON.stringify(result?.content)).toContain("board result");
+				expect(JSON.stringify(result?.content)).not.toContain(
+					"Ada manual secret body",
+				);
+			} finally {
+				if (serverId)
+					await config.personalMcpServers.remove(userId, serverId, {
+						fetch: fetchFake,
+						lookup: personalLookup,
+					});
+				await config.skills.delete("weekly", userId).catch(() => {});
+				personalFakes = {};
+				if (prior === undefined)
+					delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+				else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
 			}
 		});
 
@@ -5285,8 +6062,14 @@ describe.skipIf(!url)(
 		});
 
 		describe("Background Calls", () => {
-			beforeEach(() => {
+			beforeEach(async () => {
 				slow = newSlow();
+				// a platform record for Admin deletion; card 10 made deletion platform-only
+				await db.execute(
+					sql`insert into mcp_server (id, owner_id, name, url, headers, enabled, auth)
+						values ('slow', null, 'Slow', 'https://slow.example.com/mcp', '[]'::jsonb, true, 'shared')
+						on conflict (id) do update set owner_id = null, name = 'Slow', url = 'https://slow.example.com/mcp', headers = '[]'::jsonb, enabled = true, auth = 'shared'`,
+				);
 			});
 			const finishTask = (text: string) =>
 				Object.assign(slow.tasks.get("task-1") ?? {}, {

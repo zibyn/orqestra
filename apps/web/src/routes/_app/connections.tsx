@@ -29,9 +29,9 @@ import {
 	type McpFormClient,
 	McpServerForm,
 	PersonalMcpConnectionBadge,
+	PersonalMcpOperations,
 	type PersonalMcpServer,
 	PersonalMcpStatusBadge,
-	PersonalMcpTools,
 } from "#/components/McpForms";
 import { PageFrame } from "#/components/PageFrame";
 import { Picker } from "#/components/Picker";
@@ -317,6 +317,14 @@ function ConnectionsPage() {
 			setSkillBusy(undefined);
 		}
 	}
+
+	const selectMcpOperations = (
+		server: PersonalMcpServer,
+		operations: string[],
+	) =>
+		actMcp(`mcp-ops-${server.id}`, () =>
+			ok(personalMcpApi()({ id: server.id }).operations.put({ operations })),
+		);
 
 	async function actMcp(key: string, action: () => Promise<unknown>) {
 		setMcpBusy(key);
@@ -786,16 +794,21 @@ function ConnectionsPage() {
 											status={server.connection.status}
 										/>
 									)}
-									{server.auth === "oauth" && (
-										<>
-											<Badge variant="outline">
-												{m.connections_mcp_selected_none()}
-											</Badge>
+									{server.operations.every(
+										(operation) => !operation.selected,
+									) && (
+										<Badge variant="outline">
+											{m.connections_mcp_selected_none()}
+										</Badge>
+									)}
+									{server.operations.some((operation) => operation.selected) &&
+										!server.operations.some(
+											(operation) => operation.state === "automatic",
+										) && (
 											<Badge variant="outline">
 												{m.connections_mcp_auto_off()}
 											</Badge>
-										</>
-									)}
+										)}
 								</>
 							}
 							description={
@@ -898,12 +911,18 @@ function ConnectionsPage() {
 								</>
 							}
 						>
-							{server.tools.length > 0 && (
+							{server.operations.length > 0 && (
 								<div className="rounded-md border p-2">
 									<p className="mb-1 font-medium text-muted-foreground text-xs">
 										{m.connections_mcp_tools_heading()}
 									</p>
-									<PersonalMcpTools tools={server.tools} />
+									<PersonalMcpOperations
+										server={server}
+										busy={mcpBusy === `mcp-ops-${server.id}`}
+										onSelect={(operations) =>
+											void selectMcpOperations(server, operations)
+										}
+									/>
 								</div>
 							)}
 							{server.status === "connected" && server.tools.length === 0 && (

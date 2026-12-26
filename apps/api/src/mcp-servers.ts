@@ -113,6 +113,19 @@ export const personalMcpServerRoutes = (
 			},
 		)
 		.put(
+			"/:id/operations",
+			async ({ user, params, body }) =>
+				personalSaved(
+					await personal.selectOperations(user.id, params.id, body.operations),
+				),
+			{
+				params: z.object({ id: z.string().min(1) }),
+				body: z.object({
+					operations: z.array(z.string().min(1).max(500)).max(500),
+				}),
+			},
+		)
+		.put(
 			"/:id/enabled",
 			async ({ user, params, body, status }) => {
 				if (!(await personal.setEnabled(user.id, params.id, body.enabled)))

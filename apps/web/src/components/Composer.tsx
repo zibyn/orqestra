@@ -274,8 +274,73 @@ export function Composer({
 			preview.builtin.length +
 			preview.unavailable.builtin.length +
 			preview.mcp.length +
-			preview.unavailable.mcp.length ===
+			preview.unavailable.mcp.length +
+			preview.personalMcp.length ===
 			0;
+	const personalServerReason = (server: ToolPreview["personalMcp"][number]) => {
+		switch (server.state) {
+			case "disabled":
+				return m.tool_preview_disabled();
+			case "needs_reconnect":
+				return m.tool_preview_needs_reconnect();
+			case "offline":
+				return m.tool_preview_offline();
+			case "needs_key":
+				return m.tool_preview_needs_key();
+			case "oauth_required":
+				return m.tool_preview_oauth_required();
+			case "auth_failed":
+				return m.tool_preview_auth_failed();
+			case "unchecked":
+				return server.reason === "needs_recheck"
+					? m.tool_preview_needs_recheck()
+					: m.tool_preview_unchecked();
+			case "no_operations":
+				return server.reason === "no_tools"
+					? m.tool_preview_no_tools()
+					: server.reason === "needs_authorization"
+						? m.tool_preview_needs_authorization()
+						: server.reason === "forbidden"
+							? m.tool_preview_forbidden()
+							: m.tool_preview_none_selected();
+			default:
+				return "";
+		}
+	};
+	const personalOperationState = (
+		state: ToolPreview["personalMcp"][number]["operations"][number]["state"],
+	) =>
+		state === "automatic"
+			? m.tool_preview_auto()
+			: state === "pending_confirmation"
+				? m.tool_preview_pending_confirmation()
+				: state === "needs_authorization"
+					? m.tool_preview_needs_authorization()
+					: state === "forbidden"
+						? m.tool_preview_forbidden()
+						: m.tool_preview_auto();
+	const personalOperationReason = (reason?: string) => {
+		switch (reason) {
+			case "operation_changed":
+				return m.connections_mcp_reason_operation_changed();
+			case "config_changed":
+				return m.connections_mcp_reason_config_changed();
+			case "account_changed":
+				return m.connections_mcp_reason_account_changed();
+			case "parameters_not_allowed":
+				return m.connections_mcp_reason_parameters_not_allowed();
+			case "read_only_scope_missing":
+				return m.connections_mcp_reason_read_only_scope_missing();
+			case "unknown_operation":
+				return m.connections_mcp_reason_unknown_operation();
+			case "unknown_service":
+				return m.connections_mcp_reason_unknown_service();
+			case "policy_forbidden":
+				return m.connections_mcp_reason_policy_forbidden();
+			default:
+				return "";
+		}
+	};
 
 	return (
 		<div className="mx-auto w-full max-w-3xl px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -693,6 +758,83 @@ export function Composer({
 														</span>
 													</li>
 												))}
+											</ul>
+										</section>
+									)}
+									{preview.personalMcp.length > 0 && (
+										<section>
+											<h4 className="mb-1 font-medium text-muted-foreground text-xs">
+												{m.tool_preview_personal_mcp()}
+											</h4>
+											<ul className="flex flex-col gap-1">
+												{preview.personalMcp.map((server) => {
+													const shown =
+														server.state === "available" ||
+														server.state === "no_operations"
+															? server.operations.filter(
+																	(operation) =>
+																		operation.state === "automatic" ||
+																		operation.state ===
+																			"pending_confirmation" ||
+																		operation.state === "needs_authorization" ||
+																		operation.state === "forbidden",
+																)
+															: [];
+													const reason = personalServerReason(server);
+													return (
+														<li
+															key={server.id}
+															className="flex flex-col gap-0.5"
+														>
+															<div className="flex items-center justify-between gap-2 px-2 py-1 text-sm">
+																<span className="truncate">{server.name}</span>
+																{reason && (
+																	<span className="shrink-0 text-muted-foreground text-xs">
+																		{reason}
+																	</span>
+																)}
+															</div>
+															{shown.length > 0 && (
+																<ul className="flex flex-col gap-0.5 pl-4">
+																	{shown.map((operation) => (
+																		<li
+																			key={operation.name}
+																			className="flex flex-col px-2 py-0.5 text-xs"
+																		>
+																			<span className="flex items-center justify-between gap-2">
+																				<span className="truncate font-mono">
+																					{operation.name}
+																				</span>
+																				<span className="shrink-0 text-muted-foreground">
+																					{personalOperationState(
+																						operation.state,
+																					)}
+																				</span>
+																			</span>
+																			{(operation.description ||
+																				personalOperationReason(
+																					operation.reason,
+																				)) && (
+																				<span className="text-muted-foreground">
+																					{operation.description}
+																					{operation.description &&
+																					personalOperationReason(
+																						operation.reason,
+																					)
+																						? " · "
+																						: ""}
+																					{personalOperationReason(
+																						operation.reason,
+																					)}
+																				</span>
+																			)}
+																		</li>
+																	))}
+																</ul>
+															)}
+														</li>
+													);
+												})}
 											</ul>
 										</section>
 									)}

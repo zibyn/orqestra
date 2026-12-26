@@ -42,6 +42,7 @@ export async function startAgentWorker(
 		captureContent,
 		orqestraUrl,
 		sessionGit,
+		personalMcp,
 		...options
 	}: Parameters<ReturnType<typeof createConversations>["serveRuns"]>[1] &
 		Omit<Deps, "capabilities"> & {
@@ -77,6 +78,7 @@ export async function startAgentWorker(
 		fetch,
 		connections,
 		memoryService,
+		personalMcp,
 	});
 	// one governor per process: every Run's Tool calls share each Provider's pace, its bucket in Postgres shared with the other workers
 	const governor = new ToolGovernor({

@@ -329,9 +329,16 @@ async function reply(
 	const shared = run.integration?.shared === true;
 	// the Run's evaluated usable items, chosen after its identity and scenario were fixed
 	const toolScope = run.toolScope ?? effectiveToolScope(config, turn.agent);
+	const personalMcp =
+		run.personalTools &&
+		run.scenario === "personal" &&
+		turn.agent.toolPolicy.personal
+			? run.personalMcp
+			: undefined;
 	const toolbox = await openToolbox(config, toolScope.tools, {
 		signal,
 		governor,
+		personalMcp,
 		// a Subagent's and a Firing's Conversation are their top-level Conversation's User's
 		...(shared ? {} : { userId: run.userId, connections: run.connections }),
 		backgroundCall:

@@ -34,10 +34,14 @@ import {
 import type { ObjectStore } from "@orqestra/db/store";
 import type { SandboxClient } from "@orqestra/integrations";
 import {
+	type AddressResolver,
 	type BackgroundCallStart,
 	type ConnectionStore,
 	connectionStatus,
 	type McpAccess,
+	type PersonalMcpPolicy,
+	type PersonalMcpRun,
+	type PersonalMcpServers,
 } from "@orqestra/mcp";
 import { type MemoryService, memoryOn, type RunMemory } from "@orqestra/memory";
 import {
@@ -534,6 +538,8 @@ export type RunHandle = {
 	personalTools: boolean;
 	/** The owner's personal Skills the model may load on demand; only in an allowed personal Run with a Sandbox Provider. */
 	personalSkills?: PersonalSkillsRun;
+	/** The owner's admitted Personal MCP operations; only in an allowed personal Run. */
+	personalMcp?: PersonalMcpRun;
 	/** The usable platform items and constrained reads evaluated at Run start; omitted by in-memory test Runs. */
 	toolScope?: ToolScope;
 	/** The pending Question this Run published most recently, so the end Attention can point at it. */
@@ -699,6 +705,14 @@ export type RunDeps = {
 	mcp: McpAccess;
 	/** Where the Users' Memories are kept; without it, Runs have no memory. */
 	memoryService?: MemoryService;
+	/** The owner's Personal MCP Servers, when the Run may use Personal Tools. */
+	personalMcpServers?: Pick<PersonalMcpServers, "run">;
+	/** How Personal MCP calls are checked and made; omitted reads ORQESTRA_PERSONAL_MCP_POLICY. */
+	personalMcpOptions?: {
+		lookup?: AddressResolver;
+		timeoutMs?: number;
+		policy?: PersonalMcpPolicy;
+	};
 	/** Deletes a Workspace already marked `deleting`: its Conversations, Files, objects, Sandbox and rows, keeping Usage. */
 	purgeWorkspace: (workspaceId: string) => Promise<void>;
 };
@@ -1932,6 +1946,8 @@ async function open(
 		skillFiles,
 		mcp,
 		memoryService,
+		personalMcpServers,
+		personalMcpOptions,
 		limit,
 	}: RunDeps & { limit: (streamSimple: StreamSimple) => StreamSimple },
 	cfg: Snapshots,
@@ -2191,6 +2207,18 @@ async function open(
 	});
 	const personalTools =
 		scenario === "personal" && turn.agent.toolPolicy?.personal === true;
+	const personalMcp =
+		personalTools && personalMcpServers
+			? await personalMcpServers.run(
+					runUserId,
+					{
+						fetch: mcp.fetch,
+						lookup: personalMcpOptions?.lookup,
+						timeoutMs: personalMcpOptions?.timeoutMs,
+					},
+					personalMcpOptions?.policy,
+				)
+			: undefined;
 	// the Worker receives only usable items and can read only the chosen Skill versions
 	const oauth = await oauthConnectionStates(cfg, mcp.connections, runUserId);
 	const toolScope = effectiveToolScope(cfg, turn.agent, { oauth });
@@ -2295,6 +2323,7 @@ async function open(
 		scenario,
 		personalTools,
 		personalSkills,
+		personalMcp,
 		toolScope,
 		turn,
 		get pendingQuestion() {

@@ -23,7 +23,9 @@ export type SaveError =
 				| "managed"
 				| "url_invalid"
 				| "url_forbidden"
-				| "rate_limited";
+				| "rate_limited"
+				| "operations_invalid"
+				| "not_connected";
 	  }
 	| SkillError
 	| {

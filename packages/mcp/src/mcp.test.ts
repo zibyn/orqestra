@@ -1,10 +1,17 @@
 import type { SerializedTaskReference } from "@modelcontextprotocol/ext-tasks/client";
 import { describe, expect, it, vi } from "vitest";
 import {
+	callPersonalMcpOperation,
 	controlledFetch,
 	isPublicAddress,
 	type McpServices,
 	openMcpTools,
+	parsePersonalMcpPolicy,
+	personalMcpToolName,
+	personalMcpTools,
+	personalOperationAccess,
+	personalOperationDigest,
+	personalParametersMatch,
 	personalUrlProblem,
 	probePersonalMcpServer,
 } from "./index.ts";
@@ -1157,5 +1164,287 @@ describe("personal MCP discovery", () => {
 		);
 		expect(result.status).toBe("offline");
 		expect(JSON.stringify(result)).not.toContain("very-secret");
+	});
+});
+
+describe("personal MCP trusted policy and operation identifiers", () => {
+	const lookup = async () => [{ address: "93.184.216.34", family: 4 as const }];
+	const tool = {
+		name: "search_items",
+		description: "Query items",
+		inputSchema: {
+			type: "object",
+			properties: { query: { type: "string" }, limit: { type: "integer" } },
+			required: ["query"],
+			additionalProperties: false,
+		},
+	};
+
+	it("hashes a stable operation digest over description and parameter structure", () => {
+		const same = personalOperationDigest({
+			description: tool.description,
+			inputSchema: {
+				required: ["query"],
+				properties: { limit: { type: "integer" }, query: { type: "string" } },
+				additionalProperties: false,
+				type: "object",
+			},
+		});
+		expect(same).toBe(personalOperationDigest(tool));
+		expect(
+			personalOperationDigest({ ...tool, description: "Query items v2" }),
+		).not.toBe(same);
+		expect(
+			personalOperationDigest({
+				...tool,
+				inputSchema: { ...tool.inputSchema, required: ["query", "limit"] },
+			}),
+		).not.toBe(same);
+	});
+
+	it("defaults unknown services and operations to pending confirmation and never reads annotations", () => {
+		const policy = parsePersonalMcpPolicy(
+			JSON.stringify({
+				services: [
+					{
+						url: "https://board.example.com/mcp",
+						operations: {
+							search_items: {
+								mode: "automatic",
+								parameters: {
+									type: "object",
+									required: ["query"],
+									additionalProperties: false,
+									properties: { query: { type: "string", maxLength: 50 } },
+								},
+							},
+							delete_item: { mode: "forbidden" },
+							list_scoped: { mode: "automatic", readOnlyScope: "read" },
+						},
+					},
+				],
+			}),
+		);
+		// service annotations claiming read-only do not change any decision
+		const annotated = {
+			...tool,
+			annotations: { readOnlyHint: true, idempotentHint: true },
+		};
+		expect(
+			personalOperationAccess({
+				url: "https://other.example.com/mcp",
+				policy,
+				tool: annotated,
+			}),
+		).toEqual({
+			decision: "pending_confirmation",
+			reason: "unknown_service",
+		});
+		expect(
+			personalOperationAccess({
+				url: "https://board.example.com/mcp/",
+				policy,
+				tool: { ...annotated, name: "publish_report" },
+			}),
+		).toEqual({
+			decision: "pending_confirmation",
+			reason: "unknown_operation",
+		});
+		expect(
+			personalOperationAccess({
+				url: "https://board.example.com/mcp",
+				policy,
+				tool: annotated,
+			}),
+		).toEqual({ decision: "automatic" });
+		// parameter constraints are checked against the actual arguments
+		expect(
+			personalOperationAccess({
+				url: "https://board.example.com/mcp",
+				policy,
+				tool: annotated,
+				args: { query: "weekly", extra: true },
+				checkArgs: true,
+			}),
+		).toEqual({
+			decision: "pending_confirmation",
+			reason: "parameters_not_allowed",
+		});
+		expect(
+			personalOperationAccess({
+				url: "https://board.example.com/mcp",
+				policy,
+				tool: annotated,
+				args: { query: "weekly" },
+				checkArgs: true,
+			}),
+		).toEqual({ decision: "automatic" });
+		expect(
+			personalOperationAccess({
+				url: "https://board.example.com/mcp",
+				policy,
+				tool: { ...annotated, name: "delete_item" },
+			}),
+		).toEqual({ decision: "forbidden", reason: "policy_forbidden" });
+		expect(
+			personalOperationAccess({
+				url: "https://board.example.com/mcp",
+				policy,
+				tool: { ...annotated, name: "list_scoped" },
+				grantedScope: "profile",
+			}),
+		).toEqual({
+			decision: "pending_confirmation",
+			reason: "read_only_scope_missing",
+		});
+		expect(
+			personalOperationAccess({
+				url: "https://board.example.com/mcp",
+				policy,
+				tool: { ...annotated, name: "list_scoped" },
+				grantedScope: "profile read",
+			}),
+		).toEqual({ decision: "automatic" });
+		expect(
+			personalParametersMatch({ type: "object", required: ["x"] }, {}),
+		).toBe(false);
+	});
+
+	it("names operations uniquely across services, sanitization and truncation and keeps calls bound", async () => {
+		const names = [
+			personalMcpToolName("pm-a", "search_items"),
+			personalMcpToolName("pm-b", "search_items"),
+			personalMcpToolName("pm-a", "a.b"),
+			personalMcpToolName("pm-a", "a_b"),
+			personalMcpToolName("pm-a", `${"very_long_operation_".repeat(10)}tail`),
+		];
+		expect(new Set(names).size).toBe(names.length);
+		for (const name of names) {
+			expect(name).toMatch(/^[A-Za-z0-9_-]+$/);
+			expect(name.length).toBeLessThanOrEqual(64);
+		}
+		const calls: { serverId: string; operation: string }[] = [];
+		const run = {
+			operations: [
+				{
+					serverId: "pm-a",
+					serverName: "A",
+					url: "https://a.example.com/mcp",
+					operation: "a.b",
+					title: "A dot",
+					description: "Runs a.b",
+					inputSchema: { type: "object" },
+				},
+				{
+					serverId: "pm-b",
+					serverName: "B",
+					url: "https://b.example.com/mcp",
+					operation: "a_b",
+					title: "B underscore",
+					description: "Runs a_b",
+					inputSchema: { type: "object" },
+				},
+			],
+			call: async ({
+				serverId,
+				operation,
+			}: {
+				serverId: string;
+				operation: string;
+				args: Record<string, unknown>;
+			}) => {
+				calls.push({ serverId, operation });
+				return {
+					content: [
+						{ type: "text" as const, text: `${serverId}:${operation}` },
+					],
+					details: {
+						personalMcp: {
+							serverId,
+							serverName: serverId,
+							operation,
+							target: "",
+							status: "ok" as const,
+						},
+					},
+				};
+			},
+		};
+		const tools = personalMcpTools(run);
+		expect(tools.map((t) => t.name)).toHaveLength(2);
+		for (const t of tools) {
+			expect(t.idempotent).toBe(false);
+			expect(t.personalMcp).toBe(true);
+		}
+		await tools[0].execute("1", {}, new AbortController().signal);
+		await tools[1].execute("2", {}, new AbortController().signal);
+		expect(calls).toEqual([
+			{ serverId: "pm-a", operation: "a.b" },
+			{ serverId: "pm-b", operation: "a_b" },
+		]);
+	});
+
+	it("calls a personal operation once over the controlled path and reports a timeout as unknown", async () => {
+		const fake = fakeMcpServer({
+			tools: [
+				{
+					name: "echo",
+					inputSchema: { type: "object" },
+					annotations: { readOnlyHint: true, idempotentHint: true },
+					call: (args) => ({
+						content: [
+							{ type: "text" as const, text: `echo:${String(args.value)}` },
+						],
+					}),
+				},
+			],
+		});
+		const ok = await callPersonalMcpOperation({
+			url: "https://mcp.example.com/mcp",
+			credential: "secret-key",
+			operation: "echo",
+			args: { value: "hi" },
+			fetch: fake.fetch,
+			lookup,
+		});
+		expect(ok.status).toBe("ok");
+		if (ok.status !== "ok") throw new Error("no result");
+		expect(JSON.stringify(ok.result.content)).toContain("echo:hi");
+		expect(fake.requests.filter((r) => r.method === "tools/call")).toHaveLength(
+			1,
+		);
+		expect(fake.requests.some((r) => r.method?.startsWith("tasks/"))).toBe(
+			false,
+		);
+		for (const request of fake.requests)
+			expect(request.headers.get("authorization")).toBe("Bearer secret-key");
+
+		const slow = fakeMcpServer({
+			tools: [
+				{
+					name: "slow",
+					inputSchema: { type: "object" },
+					annotations: { readOnlyHint: true, idempotentHint: true },
+					call: async () => {
+						await new Promise((resolve) => setTimeout(resolve, 150));
+						return { content: [{ type: "text" as const, text: "late" }] };
+					},
+				},
+			],
+		});
+		const timed = await callPersonalMcpOperation({
+			url: "https://mcp.example.com/mcp",
+			credential: "secret-key",
+			operation: "slow",
+			args: {},
+			timeoutMs: 30,
+			fetch: slow.fetch,
+			lookup,
+		});
+		expect(timed.status).toBe("unknown");
+		// the idempotent annotation did not cause a second business call
+		expect(slow.requests.filter((r) => r.method === "tools/call")).toHaveLength(
+			1,
+		);
 	});
 });

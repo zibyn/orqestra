@@ -117,6 +117,7 @@ Compose 启动八个服务：`postgres`、`rustfs`（存放 Attachment 与 Skill
 | `OTEL_EXPORTER_OTLP_HEADERS` | 否 | 发往 OTLP 后端时带的请求头，如 `Authorization=Basic%20...` |
 | `OTEL_SERVICE_NAME` | 否 | 追踪里的服务名，默认 `orqestra-worker` |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` | 否 | 设为 `true`、`SPAN_ONLY` 或 `SPAN_AND_EVENT` 时追踪带上消息、Memory、Tool 参数与结果和错误原文，见[输出 Run 追踪](#输出-run-追踪)；默认不带 |
+| `ORQESTRA_PERSONAL_MCP_POLICY` | 否 | 个人 MCP 的可信自动查询策略（JSON），不填时没有任何操作可免确认自动执行；见[个人 MCP 的可信查询策略](#个人-mcp-的可信查询策略) |
 
 ## 本地开发
 
@@ -171,6 +172,43 @@ Agent 可以调用 Search（搜索网页）和 Scrape（读取一个网页，返
 - 响应体有大小上限（默认 2 MiB），探测整体超时 15 秒、最多 20 页/200 个操作/512 KiB 目录。
 
 如果部署在会拦截 DNS 或强制经由 HTTP 代理的网络上，受控传输不会使用系统代理，需为 api/worker 放通到目标服务的直接 HTTPS 出站，或由部署方另行提供等价的外出网关。更换 `ORQESTRA_ENCRYPTION_KEY` 后已保存的个人密钥无法解密，需要用户重新填写。
+
+#### 个人 MCP 的可信查询策略
+
+普通用户只能选择服务列出的原始操作；服务自身声明的 `readOnlyHint`、`idempotentHint`、操作名里的 `get`/`search`，以及用户在名称或说明中自称「只读」都不能作为免确认依据。一个操作只有同时满足**用户已选择**与部署方在 `ORQESTRA_PERSONAL_MCP_POLICY` 中的可信规则，才会自动执行；其他已选操作显示「待确认」，在一次性确认功能上线前不会注册给模型或执行。规则必须按服务 URL（归一化后精确匹配）与原始操作名命中，并可约束参数；OAuth 服务也可以用可信授权服务实际授予的只读 scope 作为依据。未出现在策略中的服务、操作或参数一律待确认，`mode: "forbidden"` 永远禁止。
+
+示例（放在 `.env` / `.env.local`，api 与 worker 使用同一份）：
+
+```json
+{
+  "services": [
+    {
+      "url": "https://board.example.com/mcp",
+      "operations": {
+        "search_tasks": {
+          "mode": "automatic",
+          "parameters": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["query"],
+            "properties": {
+              "query": { "type": "string", "minLength": 1, "maxLength": 200 },
+              "status": { "type": "string", "enum": ["open", "done"] }
+            }
+          }
+        },
+        "publish_report": { "mode": "forbidden" },
+        "list_tasks": {
+          "mode": "automatic",
+          "readOnlyScope": "read"
+        }
+      }
+    }
+  ]
+}
+```
+
+受控查询样本：用户选择 `search_tasks` 后，模型调用 `{"query":"本周完成","status":"done"}` 命中上面的服务、操作与参数约束，只会向 `https://board.example.com/mcp` 发送一次 `search_tasks`；带额外字段（如 `{"query":"本周完成","admin":true}`）或超长 `query` 的调用会在发出前被拒绝为待确认，业务请求数为零。`list_tasks` 只有 OAuth Connection 实际授予的 scope 包含 `read` 时才自动执行。评估多个参数约束或检查策略时，可先用受控测试服务 `fakeMcpServer`（见 `packages/mcp/src/fake-mcp.ts`）验证请求次数为零。策略中 `parameters` 支持 JSON Schema 子集：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`minLength`/`maxLength`、`pattern`、`minimum`/`maximum`、`minItems`/`maxItems`、`minProperties`/`maxProperties`。
 
 ### 配置 Sandbox Provider（orrery）
 

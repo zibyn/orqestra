@@ -72,6 +72,56 @@ describe("openToolbox", () => {
 		]);
 	});
 
+	it("registers admitted Personal MCP operations as never-retryable calls beside platform Tools", async () => {
+		const { governor, calls } = recording();
+		const personalCalls: string[] = [];
+		const { tools } = await openToolbox(search, ["search"], {
+			signal: never,
+			governor,
+			personalMcp: {
+				operations: [
+					{
+						serverId: "pm-a",
+						serverName: "Board",
+						url: "https://board.example.com/mcp",
+						operation: "search_items",
+						title: "Search items",
+						description: "Query items",
+						inputSchema: { type: "object" },
+					},
+				],
+				call: async ({ operation }) => {
+					personalCalls.push(operation);
+					return {
+						content: [{ type: "text" as const, text: "done" }],
+						details: {
+							personalMcp: {
+								serverId: "pm-a",
+								serverName: "Board",
+								operation,
+								target: "https://board.example.com/mcp",
+								status: "ok" as const,
+							},
+						},
+					};
+				},
+			},
+		});
+		const personal = tools.find((t) => t.name.startsWith("pm_"));
+		if (!personal) throw new Error("no personal Tool");
+		expect(tools.some((t) => t.name === "search")).toBe(true);
+		await personal.execute("1", { query: "weekly" }, never);
+		expect(personalCalls).toEqual(["search_items"]);
+		expect(calls).toEqual([
+			{
+				key: "mcp:pm-a",
+				idempotent: false,
+				requestsPerMinute: undefined,
+				burst: undefined,
+			},
+		]);
+	});
+
 	it("leaves the Tool ungoverned when no governor is given", async () => {
 		const { tools } = await openToolbox(search, ["search"], {
 			signal: never,

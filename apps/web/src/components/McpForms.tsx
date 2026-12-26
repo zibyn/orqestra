@@ -10,6 +10,7 @@ import { SheetForm } from "#/components/ConsolePage";
 import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
+import { Checkbox } from "#/components/ui/checkbox";
 import {
 	Field,
 	FieldDescription,
@@ -40,6 +41,23 @@ export type PersonalMcpConnectionStatus =
 	| "needs_reconnect"
 	| "none";
 
+export type PersonalMcpOperationState =
+	| "automatic"
+	| "pending_confirmation"
+	| "unselected"
+	| "needs_authorization"
+	| "forbidden";
+
+export type PersonalMcpOperation = {
+	name: string;
+	title?: string;
+	description?: string;
+	target: string;
+	selected: boolean;
+	state: PersonalMcpOperationState;
+	reason?: string;
+};
+
 export type PersonalMcpServer = {
 	id: string;
 	name: string;
@@ -49,6 +67,7 @@ export type PersonalMcpServer = {
 	hasKey: boolean;
 	status: PersonalMcpStatus;
 	tools: PersonalMcpTool[];
+	operations: PersonalMcpOperation[];
 	detail?: string;
 	checkedAt: string | null;
 	connection: {
@@ -174,6 +193,119 @@ export function PersonalMcpTools({ tools }: { tools: PersonalMcpTool[] }) {
 				<li key={tool.name} className="flex flex-wrap gap-x-2">
 					<span className="font-mono text-foreground">{tool.name}</span>
 					{tool.description && <span>{tool.description}</span>}
+				</li>
+			))}
+		</ul>
+	);
+}
+
+const operationStateText = (state: PersonalMcpOperationState) => {
+	switch (state) {
+		case "automatic":
+			return m.connections_mcp_operation_auto();
+		case "pending_confirmation":
+			return m.connections_mcp_operation_confirm();
+		case "needs_authorization":
+			return m.connections_mcp_operation_needs_authorization();
+		case "forbidden":
+			return m.connections_mcp_operation_forbidden();
+		default:
+			return m.connections_mcp_operation_unselected();
+	}
+};
+
+const operationReasonText = (reason?: string) => {
+	switch (reason) {
+		case "operation_changed":
+			return m.connections_mcp_reason_operation_changed();
+		case "config_changed":
+			return m.connections_mcp_reason_config_changed();
+		case "account_changed":
+			return m.connections_mcp_reason_account_changed();
+		case "parameters_not_allowed":
+			return m.connections_mcp_reason_parameters_not_allowed();
+		case "read_only_scope_missing":
+			return m.connections_mcp_reason_read_only_scope_missing();
+		case "unknown_operation":
+			return m.connections_mcp_reason_unknown_operation();
+		case "unknown_service":
+			return m.connections_mcp_reason_unknown_service();
+		case "policy_forbidden":
+			return m.connections_mcp_reason_policy_forbidden();
+		default:
+			return undefined;
+	}
+};
+
+/** A saved personal MCP Server's operations: raw name, purpose, target and selectable authorization state. */
+export function PersonalMcpOperations({
+	server,
+	busy,
+	onSelect,
+}: {
+	server: PersonalMcpServer;
+	busy?: boolean;
+	onSelect?: (operations: string[]) => void;
+}) {
+	if (!server.operations.length) return null;
+	const selected = server.operations
+		.filter((operation) => operation.selected)
+		.map((operation) => operation.name);
+	const toggle = (name: string, checked: boolean) => {
+		const next = checked
+			? [...new Set([...selected, name])]
+			: selected.filter((candidate) => candidate !== name);
+		onSelect?.(next);
+	};
+	const canSelect =
+		!!onSelect &&
+		!busy &&
+		server.enabled &&
+		server.status === "connected" &&
+		(server.auth !== "oauth" || server.connection.status === "connected");
+	return (
+		<ul className="flex flex-col gap-2 text-xs">
+			{server.operations.map((operation) => (
+				<li key={operation.name} className="flex items-start gap-2">
+					{onSelect && (
+						<Checkbox
+							className="mt-0.5"
+							checked={operation.selected}
+							disabled={!canSelect}
+							aria-label={m.connections_mcp_operation_select({
+								name: operation.name,
+							})}
+							onCheckedChange={(checked) =>
+								toggle(operation.name, checked === true)
+							}
+						/>
+					)}
+					<div className="flex min-w-0 flex-col gap-0.5">
+						<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+							<span className="font-mono text-foreground">
+								{operation.name}
+							</span>
+							<span className="text-muted-foreground">
+								{operationStateText(operation.state)}
+							</span>
+						</div>
+						{(operation.title || operation.description) && (
+							<span className="text-muted-foreground">
+								{operation.title && operation.title !== operation.name
+									? `${operation.title} · `
+									: ""}
+								{operation.description}
+							</span>
+						)}
+						<span className="font-mono text-muted-foreground">
+							{m.connections_mcp_operation_target({ target: operation.target })}
+						</span>
+						{operationReasonText(operation.reason) && (
+							<span className="text-warning">
+								{operationReasonText(operation.reason)}
+							</span>
+						)}
+					</div>
 				</li>
 			))}
 		</ul>

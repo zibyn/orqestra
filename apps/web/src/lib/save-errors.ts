@@ -47,6 +47,8 @@ const texts: {
 	url_invalid: () => m.save_url_invalid(),
 	url_forbidden: () => m.save_url_forbidden(),
 	rate_limited: () => m.save_rate_limited(),
+	operations_invalid: () => m.save_operations_invalid(),
+	not_connected: () => m.save_not_connected(),
 };
 
 /** A field error of a /console save, in the User's language. */

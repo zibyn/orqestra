@@ -51,10 +51,13 @@ import {
 import type { ObjectStore } from "@orqestra/db/store";
 import { orrery as orreryClient } from "@orqestra/integrations/orrery";
 import {
+	type AddressResolver,
 	type ConnectionStore,
 	deleteMcpServer,
 	type Fetch,
 	type McpServersLive,
+	type PersonalMcpPolicy,
+	type PersonalMcpServers,
 	revokeConnections,
 } from "@orqestra/mcp";
 import {
@@ -629,6 +632,8 @@ export interface ConversationCapabilities {
 	skillFiles: (versionId: number, path?: string) => Promise<SkillFile[]>;
 	mcpServers: Pick<McpServersLive, "write">;
 	agents: { forget: (ref: { tool: `mcp:${string}` }) => Promise<unknown> };
+	/** The signed-in Users' personal MCP Servers: previews and the admitted operations of a Run. */
+	personalMcpServers?: Pick<PersonalMcpServers, "preview" | "run">;
 }
 
 /** Every platform Skill, enabled or not, with its current version's description; personal Skills never enter this list. */
@@ -717,6 +722,7 @@ export function createConversations({
 	fetch,
 	connections,
 	memoryService,
+	personalMcp,
 }: {
 	/**
 	 * The capabilities' live configuration. `current` is read per call: a Run keeps the config it started with, the next one
@@ -735,8 +741,20 @@ export function createConversations({
 	connections?: ConnectionStore;
 	/** Where the Users' Memories are kept, from MEMORY_URL and MEMORY_SECRET; without it memory is unavailable: Runs have none, nothing is undone. */
 	memoryService?: MemoryService;
+	/** How Personal MCP operations are checked and called; omitted reads ORQESTRA_PERSONAL_MCP_POLICY. */
+	personalMcp?: {
+		lookup?: AddressResolver;
+		timeoutMs?: number;
+		policy?: PersonalMcpPolicy;
+	};
 }) {
-	const { current: config, skillFiles, mcpServers, agents } = capabilities;
+	const {
+		current: config,
+		skillFiles,
+		mcpServers,
+		agents,
+		personalMcpServers,
+	} = capabilities;
 	const mcp = { fetch, connections };
 	/**
 	 * The User's text, with the current SKILL.md of the Skill it invokes as `/skill:name` put in, so later versions
@@ -3944,6 +3962,8 @@ export function createConversations({
 					skillFiles,
 					mcp,
 					memoryService,
+					personalMcpServers,
+					personalMcpOptions: personalMcp,
 					purgeWorkspace,
 				},
 				handler,
@@ -4158,10 +4178,15 @@ export function createConversations({
 				personalContext && turn.agent.toolPolicy.personal
 					? await personalSkillCatalog(db, userId)
 					: [];
+			const personalMcpPreview =
+				personalContext && turn.agent.toolPolicy.personal && personalMcpServers
+					? await personalMcpServers.preview(userId, personalMcp?.policy)
+					: [];
 			const preview = toolPreview(cfg, turn.agent, {
 				allowedSkillIds,
 				skillCatalog: [...catalogById.values()],
 				personalSkills,
+				personalMcp: personalMcpPreview,
 				oauth,
 				personalContext,
 			});

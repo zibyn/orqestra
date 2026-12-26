@@ -1907,6 +1907,10 @@ export type PersonalMcpDiscovery = {
 	tools: PersonalMcpTool[];
 	/** A short reason, never a credential. */
 	detail?: string;
+	/** The personal service configuration this listing came from. */
+	configKey?: string;
+	/** The OAuth account this listing was read as; empty for a personal key. */
+	accountKey?: string;
 };
 
 // MCP Servers: platform ones an Admin configured (ownerId null), or a User's own personal ones (ownerId = their Polaris `sub`).
@@ -2011,6 +2015,38 @@ export const mcpConnection = pgTable(
 			.notNull(),
 	},
 	(table) => [primaryKey({ columns: [table.userId, table.mcpServerId] })],
+);
+
+// A User's selection of one operation of one personal MCP Server, bound to the account, service configuration and
+// operation definition it was approved against. A changed definition, account or configuration waits for re-approval.
+export const personalMcpGrant = pgTable(
+	"personal_mcp_grant",
+	{
+		// the owner's Polaris `sub`
+		userId: text("user_id").notNull(),
+		mcpServerId: text("mcp_server_id")
+			.notNull()
+			.references(() => mcpServer.id, { onDelete: "cascade" }),
+		// the raw operation name the server listed
+		operation: text("operation").notNull(),
+		// stable digest of the operation's description and parameter structure when selected
+		definitionDigest: text("definition_digest").notNull(),
+		// personalConfigKey of the server when selected
+		configKey: text("config_key").notNull(),
+		// the OAuth account key when selected; empty for a personal key
+		accountKey: text("account_key").default("").notNull(),
+		selectedAt: timestamp("selected_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.$onUpdate(() => new Date())
+			.notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.userId, table.mcpServerId, table.operation] }),
+		index("personal_mcp_grant_server_idx").on(table.mcpServerId),
+	],
 );
 
 // A Connection being made: the authorization a User started and its callback has not come back from yet; used once

@@ -4,7 +4,13 @@ import {
 	providerKey,
 	type ToolGovernor,
 } from "@orqestra/integrations/governor";
-import { type McpServices, type McpTool, openMcpTools } from "@orqestra/mcp";
+import {
+	type McpServices,
+	type McpTool,
+	openMcpTools,
+	type PersonalMcpRun,
+	personalMcpTools,
+} from "@orqestra/mcp";
 import { builtinTools, type ToolServices } from "@orqestra/tools";
 import type { ToolRef } from "@orqestra/tools/shared";
 
@@ -75,14 +81,20 @@ export async function openToolbox(
 	services: ToolServices & McpServices,
 	allowed: readonly ToolRef[],
 	options: Parameters<typeof openMcpTools>[2] &
-		Parameters<typeof builtinTools>[2] & { governor?: ToolGovernor },
+		Parameters<typeof builtinTools>[2] & {
+			governor?: ToolGovernor;
+			personalMcp?: PersonalMcpRun;
+		},
 ): Promise<{
 	/** An MCP Server's Tools say which server they are from. */
 	tools: (AgentTool | McpTool)[];
 	close: () => Promise<unknown>;
 }> {
-	const { files, pollMs, governor, ...mcp } = options;
+	const { files, pollMs, governor, personalMcp, ...mcp } = options;
 	const { tools, close } = await openMcpTools(services, allowed, mcp);
+	const personal = personalMcp
+		? personalMcpTools(personalMcp).map((t) => governed(t, services, governor))
+		: [];
 	// MCP Tool names are `<server>__<tool>`, so none is a built-in Tool's
 	return {
 		tools: [
@@ -91,6 +103,7 @@ export async function openToolbox(
 				files,
 				pollMs,
 			}).map((t) => governed(t, services, governor)),
+			...personal,
 			...tools.map((t) => governed(t, services, governor)),
 		],
 		close,

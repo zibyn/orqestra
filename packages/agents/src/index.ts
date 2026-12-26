@@ -1,6 +1,10 @@
 // No database at import: what resolves Agent Definitions and Turns, for any process (createAgents is in ./live)
 
-import type { McpServices, McpSnapshot } from "@orqestra/mcp";
+import type {
+	McpServices,
+	McpSnapshot,
+	PersonalMcpPreviewServer,
+} from "@orqestra/mcp";
 import {
 	defaultModelOf,
 	type Models,
@@ -378,6 +382,8 @@ export interface ToolPreviewOptions extends ToolScopeOptions {
 	personalSkills?: readonly ToolPreviewSkillEntry[];
 	/** Whether the conversation's scenario permits the User's Personal Tools. */
 	personalContext?: boolean;
+	/** The signed-in User's personal MCP Servers with selections and decisions, when the scenario and Agent allow them. */
+	personalMcp?: readonly PersonalMcpPreviewServer[];
 }
 
 /** What a conversation can use now: usable candidates and selected items unavailable, with a reason. */
@@ -391,6 +397,8 @@ export interface ToolPreview {
 		mcp: (ToolPreviewMcp & { reason: ToolUnavailableReason })[];
 		skills: (ToolPreviewSkill & { reason: ToolUnavailableReason })[];
 	};
+	/** Personal MCP Servers and operations, never probed remotely. */
+	personalMcp: PersonalMcpPreviewServer[];
 }
 
 /**
@@ -576,5 +584,9 @@ export function toolPreview(
 			mcp: unavailableMcp,
 			skills: [...unavailableSkills, ...unavailablePersonalSkills],
 		},
+		personalMcp:
+			options.personalContext && policy.personal
+				? [...(options.personalMcp ?? [])]
+				: [],
 	};
 }

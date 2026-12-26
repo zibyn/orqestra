@@ -7,6 +7,7 @@ import {
 	mcpServer,
 	type PersonalMcpDiscovery,
 	type PersonalMcpTool,
+	personalMcpGrant,
 } from "@orqestra/db/schema";
 import {
 	decryptSecret,
@@ -16,7 +17,7 @@ import {
 } from "@orqestra/db/secret";
 import { mcpServerKey } from "@orqestra/integrations/governor";
 import { clearRateLimit } from "@orqestra/integrations/postgres-pacer";
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, eq, isNull, ne, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import {
 	clearConnections,
@@ -26,7 +27,12 @@ import {
 } from "./connections.ts";
 import type { FixedAuthorization, GitHost, McpServer } from "./index.ts";
 import {
+	callPersonalMcpOperation,
 	type McpTestResult,
+	type PersonalMcpActivity,
+	type PersonalMcpOperation,
+	type PersonalMcpRun,
+	personalResultSummary,
 	probeMcpServer,
 	probePersonalMcpServer,
 } from "./mcp.ts";
@@ -35,6 +41,13 @@ import {
 	type OrqestraReach,
 	personalConnectionToken,
 } from "./oauth.ts";
+import {
+	canonicalJson,
+	loadPersonalMcpPolicy,
+	type PersonalMcpPolicy,
+	personalOperationAccess,
+	personalOperationDigest,
+} from "./policy.ts";
 import { controlledFetch, personalUrlProblem } from "./transport.ts";
 
 /** NOTIFY channel, no payload: an MCP Server changed, reload them (web -> web and worker). */
@@ -479,6 +492,49 @@ export const mcpServerAdmin = ({
 
 export type PersonalMcpStatus = PersonalMcpDiscovery["status"] | "unchecked";
 
+export type PersonalMcpOperationState =
+	| "automatic"
+	| "pending_confirmation"
+	| "unselected"
+	| "needs_authorization"
+	| "forbidden";
+
+/** One operation as the User sees it in their service detail and the conversation preview. */
+export type PersonalMcpOperationView = {
+	/** The raw operation name on the MCP Server. */
+	name: string;
+	title?: string;
+	description?: string;
+	/** The address every call of this operation is sent to. */
+	target: string;
+	inputSchema?: unknown;
+	selected: boolean;
+	state: PersonalMcpOperationState;
+	reason?: string;
+};
+
+export type PersonalMcpServerState =
+	| "available"
+	| "no_operations"
+	| "needs_reconnect"
+	| "disabled"
+	| "offline"
+	| "needs_key"
+	| "oauth_required"
+	| "auth_failed"
+	| "unchecked";
+
+/** A personal MCP Server as the conversation preview shows it; never probes the remote service. */
+export type PersonalMcpPreviewServer = {
+	id: string;
+	name: string;
+	url: string;
+	enabled: boolean;
+	state: PersonalMcpServerState;
+	reason?: string;
+	operations: PersonalMcpOperationView[];
+};
+
 /** What a User sees of their own personal MCP Server; never its key. */
 export type PersonalMcpServerView = {
 	id: string;
@@ -489,6 +545,8 @@ export type PersonalMcpServerView = {
 	hasKey: boolean;
 	status: PersonalMcpStatus;
 	tools: PersonalMcpTool[];
+	/** Every discovered operation with its selection, decision and reason. */
+	operations: PersonalMcpOperationView[];
 	detail?: string;
 	checkedAt: string | null;
 	/** The signed-in User's own OAuth Connection to it, apart from the operations it offers. */
@@ -500,7 +558,14 @@ export type PersonalMcpServerView = {
 
 export type PersonalMcpSaveErrors = Record<
 	string,
-	| { code: "url_invalid" | "url_forbidden" | "rate_limited" }
+	| {
+			code:
+				| "url_invalid"
+				| "url_forbidden"
+				| "rate_limited"
+				| "operations_invalid"
+				| "not_connected";
+	  }
 	| { code: "id_invalid" | "not_found" | "server_disabled" }
 >;
 
@@ -552,6 +617,145 @@ export const personalConfigKey = (
 		.update(JSON.stringify([row.url, row.auth, row.credential ?? null]))
 		.digest("hex");
 
+type PersonalMcpConnectionContext = {
+	status: "connected" | "needs_reconnect";
+	connectedAt: Date;
+	accountKey: string;
+	configKey: string | null;
+	scope: string | null;
+};
+
+type PersonalMcpGrantRow = typeof personalMcpGrant.$inferSelect;
+
+type EvaluatedPersonalMcp = {
+	operations: PersonalMcpOperationView[];
+	state: PersonalMcpServerState;
+	reason?: string;
+};
+
+const resolvedPolicy = (policy?: PersonalMcpPolicy): PersonalMcpPolicy =>
+	policy ?? loadPersonalMcpPolicy();
+
+/**
+ * Evaluates a personal MCP Server's operations for its owner: selection, bound account/config identity and current
+ * operation digest, then the platform's trusted decision. Only local data and policy are read; no remote probe runs.
+ */
+function evaluatePersonalMcp(
+	row: typeof mcpServer.$inferSelect,
+	policy: PersonalMcpPolicy,
+	grants: readonly PersonalMcpGrantRow[],
+	connection: PersonalMcpConnectionContext | undefined,
+): EvaluatedPersonalMcp {
+	const configKey = personalConfigKey(row);
+	const accountKey = row.auth === "oauth" ? (connection?.accountKey ?? "") : "";
+	const grantByOperation = new Map(
+		grants.map((grant) => [grant.operation, grant]),
+	);
+	const discovery = row.discovery;
+	const tools = discovery?.tools ?? [];
+	const operations: PersonalMcpOperationView[] = tools.map((tool) => {
+		const grant = grantByOperation.get(tool.name);
+		const base = {
+			name: tool.name,
+			...(tool.title !== undefined && { title: tool.title }),
+			...(tool.description !== undefined && {
+				description: tool.description,
+			}),
+			target: row.url,
+			...(tool.inputSchema !== undefined && { inputSchema: tool.inputSchema }),
+			selected: !!grant,
+		};
+		if (!grant) return { ...base, state: "unselected" as const };
+		if (grant.configKey !== configKey)
+			return {
+				...base,
+				state: "needs_authorization" as const,
+				reason: "config_changed",
+			};
+		if (grant.accountKey !== accountKey)
+			return {
+				...base,
+				state: "needs_authorization" as const,
+				reason: "account_changed",
+			};
+		if (grant.definitionDigest !== personalOperationDigest(tool))
+			return {
+				...base,
+				state: "needs_authorization" as const,
+				reason: "operation_changed",
+			};
+		const access = personalOperationAccess({
+			url: row.url,
+			policy,
+			tool,
+			grantedScope: connection?.scope ?? null,
+		});
+		if (access.decision === "automatic")
+			return { ...base, state: "automatic" as const };
+		if (access.decision === "forbidden")
+			return { ...base, state: "forbidden" as const, reason: access.reason };
+		return {
+			...base,
+			state: "pending_confirmation" as const,
+			reason: access.reason,
+		};
+	});
+
+	if (!row.enabled)
+		return { operations, state: "disabled", reason: "disabled" };
+	if (row.auth === "oauth") {
+		if (
+			!connection ||
+			connection.status !== "connected" ||
+			connection.configKey !== configKey
+		)
+			return {
+				operations,
+				state: "needs_reconnect",
+				reason: "needs_reconnect",
+			};
+	}
+	const status = discovery?.status ?? "unchecked";
+	if (!discovery?.configKey) {
+		return { operations, state: "unchecked", reason: "needs_recheck" };
+	}
+	if (discovery.configKey !== configKey)
+		return {
+			operations,
+			state: row.auth === "oauth" ? "needs_reconnect" : "unchecked",
+			reason: "needs_recheck",
+		};
+	if (row.auth === "oauth" && discovery.accountKey !== connection?.accountKey)
+		return { operations, state: "needs_reconnect", reason: "account_changed" };
+	if (status !== "connected") {
+		const state: PersonalMcpServerState =
+			status === "offline" ||
+			status === "auth_failed" ||
+			status === "needs_key" ||
+			status === "oauth_required"
+				? status
+				: "unchecked";
+		return { operations, state, reason: state };
+	}
+	const usable = operations.filter(
+		(operation) =>
+			operation.state === "automatic" ||
+			operation.state === "pending_confirmation",
+	);
+	if (usable.length) return { operations, state: "available" };
+	if (!tools.length)
+		return { operations, state: "no_operations", reason: "no_tools" };
+	if (operations.some((operation) => operation.state === "needs_authorization"))
+		return {
+			operations,
+			state: "no_operations",
+			reason: "needs_authorization",
+		};
+	if (operations.some((operation) => operation.state === "forbidden"))
+		return { operations, state: "no_operations", reason: "forbidden" };
+	return { operations, state: "no_operations", reason: "none_selected" };
+}
+
 const personalView = (
 	row: Pick<
 		typeof mcpServer.$inferSelect,
@@ -564,7 +768,8 @@ const personalView = (
 		| "discovery"
 		| "checkedAt"
 	>,
-	connection?: { status: "connected" | "needs_reconnect"; connectedAt: Date },
+	connection: PersonalMcpConnectionContext | undefined,
+	operations: PersonalMcpOperationView[],
 ): PersonalMcpServerView => {
 	const discovery = row.discovery;
 	return {
@@ -576,6 +781,7 @@ const personalView = (
 		hasKey: !!row.credential && secretReadable(row.credential),
 		status: discovery?.status ?? "unchecked",
 		tools: discovery?.tools ?? [],
+		operations,
 		...(discovery?.detail !== undefined && { detail: discovery.detail }),
 		checkedAt: row.checkedAt?.toISOString() ?? null,
 		connection: connection
@@ -646,7 +852,7 @@ export function createPersonalMcpServers(from: Db) {
 	async function connectionFor(
 		ownerId: string,
 		row: typeof mcpServer.$inferSelect,
-	) {
+	): Promise<PersonalMcpConnectionContext | undefined> {
 		if (row.auth !== "oauth") return undefined;
 		const connection = await from.query.mcpConnection.findFirst({
 			where: and(
@@ -662,12 +868,77 @@ export function createPersonalMcpServers(from: Db) {
 				tokens: decryptSecret(connection.tokens),
 			}),
 			connectedAt: connection.connectedAt,
+			accountKey: connection.accountKey,
+			configKey: connection.configKey,
+			scope: connection.scope,
 		};
 	}
 
-	async function viewFor(ownerId: string, row: typeof mcpServer.$inferSelect) {
-		return personalView(row, await connectionFor(ownerId, row));
+	async function grantsFor(ownerId: string, serverId?: string) {
+		return from
+			.select()
+			.from(personalMcpGrant)
+			.where(
+				serverId
+					? and(
+							eq(personalMcpGrant.userId, ownerId),
+							eq(personalMcpGrant.mcpServerId, serverId),
+						)
+					: eq(personalMcpGrant.userId, ownerId),
+			);
 	}
+
+	async function viewFor(
+		ownerId: string,
+		row: typeof mcpServer.$inferSelect,
+		policy: PersonalMcpPolicy = resolvedPolicy(),
+		preloaded?: {
+			connection?: PersonalMcpConnectionContext;
+			grants?: readonly PersonalMcpGrantRow[];
+		},
+	) {
+		const connection =
+			"connection" in (preloaded ?? {})
+				? preloaded?.connection
+				: await connectionFor(ownerId, row);
+		const grants = preloaded?.grants ?? (await grantsFor(ownerId, row.id));
+		const evaluated = evaluatePersonalMcp(row, policy, grants, connection);
+		return personalView(row, connection, evaluated.operations);
+	}
+
+	/** Drops selections for operations no longer in a complete connected listing. */
+	async function pruneGrants(
+		ownerId: string,
+		serverId: string,
+		discovery: PersonalMcpDiscovery,
+	) {
+		if (discovery.status !== "connected") return;
+		const names = discovery.tools.map((tool) => tool.name);
+		await from
+			.delete(personalMcpGrant)
+			.where(
+				names.length
+					? and(
+							eq(personalMcpGrant.userId, ownerId),
+							eq(personalMcpGrant.mcpServerId, serverId),
+							notInArray(personalMcpGrant.operation, names),
+						)
+					: and(
+							eq(personalMcpGrant.userId, ownerId),
+							eq(personalMcpGrant.mcpServerId, serverId),
+						),
+			);
+	}
+
+	const discoveryWithIdentity = (
+		discovery: PersonalMcpDiscovery,
+		row: Pick<typeof mcpServer.$inferSelect, "url" | "auth" | "credential">,
+		accountKey: string,
+	): PersonalMcpDiscovery => ({
+		...discovery,
+		configKey: personalConfigKey(row),
+		accountKey,
+	});
 
 	/** Lists an OAuth personal server's operations with the User's Connection token; undefined when no usable token. */
 	async function oauthDiscovery(
@@ -755,13 +1026,32 @@ export function createPersonalMcpServers(from: Db) {
 
 	return {
 		/** Every personal MCP Server of this owner, newest last; never a key. */
-		async list(ownerId: string): Promise<PersonalMcpServerView[]> {
-			const rows = await from
-				.select()
-				.from(mcpServer)
-				.where(eq(mcpServer.ownerId, ownerId))
-				.orderBy(mcpServer.createdAt);
-			return Promise.all(rows.map((row) => viewFor(ownerId, row)));
+		async list(
+			ownerId: string,
+			policy?: PersonalMcpPolicy,
+		): Promise<PersonalMcpServerView[]> {
+			const resolved = resolvedPolicy(policy);
+			const [rows, grants] = await Promise.all([
+				from
+					.select()
+					.from(mcpServer)
+					.where(eq(mcpServer.ownerId, ownerId))
+					.orderBy(mcpServer.createdAt),
+				grantsFor(ownerId),
+			]);
+			const byServer = new Map<string, PersonalMcpGrantRow[]>();
+			for (const grant of grants) {
+				const list = byServer.get(grant.mcpServerId) ?? [];
+				list.push(grant);
+				byServer.set(grant.mcpServerId, list);
+			}
+			return Promise.all(
+				rows.map((row) =>
+					viewFor(ownerId, row, resolved, {
+						grants: byServer.get(row.id) ?? [],
+					}),
+				),
+			);
 		},
 
 		/** Looks up a personal MCP Server owned by this User for OAuth, by its immutable id. */
@@ -789,10 +1079,17 @@ export function createPersonalMcpServers(from: Db) {
 			if (!stored || stored.auth !== "oauth") return;
 			const result = await oauthDiscovery(ownerId, stored, reach);
 			if (!result || "errors" in result) return;
+			const connection = await connectionFor(ownerId, stored);
+			const discovery = discoveryWithIdentity(
+				result.discovery,
+				stored,
+				connection?.accountKey ?? "",
+			);
 			await from
 				.update(mcpServer)
-				.set({ discovery: result.discovery, checkedAt: new Date() })
+				.set({ discovery, checkedAt: new Date() })
 				.where(and(owned(ownerId, id), eq(mcpServer.auth, "oauth")));
+			await pruneGrants(ownerId, id, discovery);
 		},
 
 		/** The platform MCP directory as ordinary Users see it; always platform-owned. */
@@ -856,6 +1153,11 @@ export function createPersonalMcpServers(from: Db) {
 			const credential = key ? (sealSecret(key) ?? null) : null;
 			const auth: "shared" | "oauth" =
 				probed.discovery.status === "oauth_required" ? "oauth" : "shared";
+			const discovery = discoveryWithIdentity(
+				probed.discovery,
+				{ url: input.url, auth, credential },
+				"",
+			);
 			await from.insert(mcpServer).values({
 				id,
 				ownerId,
@@ -865,22 +1167,15 @@ export function createPersonalMcpServers(from: Db) {
 				headers: [],
 				auth,
 				enabled: true,
-				discovery: probed.discovery,
+				discovery,
 				checkedAt,
 			});
-			return {
-				errors: {},
-				server: personalView({
-					id,
-					name,
-					url: input.url,
-					enabled: true,
-					auth,
-					credential,
-					discovery: probed.discovery,
-					checkedAt,
-				}),
-			};
+			const current = await from.query.mcpServer.findFirst({
+				where: owned(ownerId, id),
+			});
+			return current
+				? { errors: {}, server: await viewFor(ownerId, current) }
+				: { errors: { id: { code: "not_found" } } };
 		},
 
 		/**
@@ -939,10 +1234,25 @@ export function createPersonalMcpServers(from: Db) {
 			const checkedAt = discovery ? new Date() : null;
 			const auth: "shared" | "oauth" =
 				discovery?.status === "oauth_required" ? "oauth" : "shared";
-			// clear every old authorization before the new configuration takes effect
+			const nextDiscovery = discovery
+				? discoveryWithIdentity(
+						discovery,
+						{ url: nextUrl, auth, credential: nextCredential },
+						"",
+					)
+				: null;
+			// clear every old authorization and operation selection before the new configuration takes effect
 			const cleared = await from.transaction(async (tx) => {
 				const cleared = await clearConnections(tx, id, null);
 				await clearRateLimit(tx, mcpServerKey(id));
+				await tx
+					.delete(personalMcpGrant)
+					.where(
+						and(
+							eq(personalMcpGrant.userId, ownerId),
+							eq(personalMcpGrant.mcpServerId, id),
+						),
+					);
 				await tx
 					.update(mcpServer)
 					.set({
@@ -950,7 +1260,7 @@ export function createPersonalMcpServers(from: Db) {
 						url: nextUrl,
 						credential: nextCredential,
 						auth,
-						discovery,
+						discovery: nextDiscovery,
 						checkedAt,
 					})
 					.where(owned(ownerId, id));
@@ -993,13 +1303,21 @@ export function createPersonalMcpServers(from: Db) {
 					if (result && "errors" in result) return result;
 					if (result) {
 						const checkedAt = new Date();
+						const connection = await connectionFor(ownerId, stored);
+						const discovery = discoveryWithIdentity(
+							result.discovery,
+							stored,
+							connection?.accountKey ?? "",
+						);
 						const [updated] = await from
 							.update(mcpServer)
-							.set({ discovery: result.discovery, checkedAt })
+							.set({ discovery, checkedAt })
 							.where(and(owned(ownerId, id), eq(mcpServer.auth, "oauth")))
 							.returning();
-						if (updated)
+						if (updated) {
+							await pruneGrants(ownerId, id, discovery);
 							return { errors: {}, server: await viewFor(ownerId, updated) };
+						}
 					}
 				}
 				const probedOAuth = await probe(ownerId, { url: stored.url }, reach);
@@ -1010,27 +1328,33 @@ export function createPersonalMcpServers(from: Db) {
 						? "oauth"
 						: "shared";
 				const checkedAt = new Date();
-				if (nextAuth !== stored.auth) {
-					const cleared = await from.transaction(async (tx) => {
-						const cleared = await clearConnections(tx, id, null);
-						await tx
-							.update(mcpServer)
-							.set({
-								discovery: probedOAuth.discovery,
-								checkedAt,
-								auth: nextAuth,
-							})
-							.where(owned(ownerId, id));
-						return cleared;
+				const discovery = discoveryWithIdentity(
+					probedOAuth.discovery,
+					{ ...stored, auth: nextAuth },
+					"",
+				);
+				const cleared = await from.transaction(async (tx) => {
+					const cleared =
+						nextAuth !== stored.auth
+							? await clearConnections(tx, id, null)
+							: [];
+					await tx
+						.update(mcpServer)
+						.set({
+							discovery,
+							checkedAt,
+							auth: nextAuth,
+						})
+						.where(owned(ownerId, id));
+					return cleared;
+				});
+				if (cleared.length)
+					await revokeConnections(cleared, {
+						fetch: controlledFetch({
+							fetch: reach.fetch,
+							lookup: reach.lookup,
+						}),
 					});
-					if (cleared.length)
-						await revokeConnections(cleared, {
-							fetch: controlledFetch({
-								fetch: reach.fetch,
-								lookup: reach.lookup,
-							}),
-						});
-				}
 				const current = await from.query.mcpServer.findFirst({
 					where: owned(ownerId, id),
 				});
@@ -1048,24 +1372,555 @@ export function createPersonalMcpServers(from: Db) {
 			);
 			if ("errors" in probed) return { errors: probed.errors };
 			const checkedAt = new Date();
+			const nextAuth: "shared" | "oauth" =
+				probed.discovery.status === "oauth_required" ? "oauth" : "shared";
+			const discovery = discoveryWithIdentity(
+				probed.discovery,
+				{ ...stored, auth: nextAuth },
+				"",
+			);
 			const [updated] = await from
 				.update(mcpServer)
 				.set({
-					discovery: probed.discovery,
+					discovery,
 					checkedAt,
-					auth:
-						probed.discovery.status === "oauth_required" ? "oauth" : "shared",
+					auth: nextAuth,
 				})
 				.where(and(owned(ownerId, id), eq(mcpServer.enabled, true)))
 				.returning();
-			if (updated)
+			if (updated) {
+				await pruneGrants(ownerId, id, discovery);
 				return { errors: {}, server: await viewFor(ownerId, updated) };
+			}
 			const current = await from.query.mcpServer.findFirst({
 				where: owned(ownerId, id),
 			});
 			return current
 				? { errors: {}, server: await viewFor(ownerId, current) }
 				: { errors: { id: { code: "not_found" } } };
+		},
+
+		/** The owner's personal MCP Servers as the conversation preview shows them; reads local state only. */
+		async preview(
+			ownerId: string,
+			policy?: PersonalMcpPolicy,
+		): Promise<PersonalMcpPreviewServer[]> {
+			const resolved = resolvedPolicy(policy);
+			const [rows, grants] = await Promise.all([
+				from
+					.select()
+					.from(mcpServer)
+					.where(eq(mcpServer.ownerId, ownerId))
+					.orderBy(mcpServer.createdAt),
+				grantsFor(ownerId),
+			]);
+			const byServer = new Map<string, PersonalMcpGrantRow[]>();
+			for (const grant of grants) {
+				const list = byServer.get(grant.mcpServerId) ?? [];
+				list.push(grant);
+				byServer.set(grant.mcpServerId, list);
+			}
+			return Promise.all(
+				rows.map(async (row) => {
+					const connection = await connectionFor(ownerId, row);
+					const evaluated = evaluatePersonalMcp(
+						row,
+						resolved,
+						byServer.get(row.id) ?? [],
+						connection,
+					);
+					return {
+						id: row.id,
+						name: row.name,
+						url: row.url,
+						enabled: row.enabled,
+						state: evaluated.state,
+						...(evaluated.reason !== undefined && {
+							reason: evaluated.reason,
+						}),
+						operations: evaluated.operations,
+					};
+				}),
+			);
+		},
+
+		/**
+		 * Replaces the owner's selected operation names for a server. New and changed definitions are recorded with
+		 * their current digest, account and configuration identity; unselected ones are removed.
+		 */
+		async selectOperations(
+			ownerId: string,
+			id: string,
+			operations: readonly string[],
+			policy?: PersonalMcpPolicy,
+		): Promise<{
+			errors: PersonalMcpSaveErrors;
+			server?: PersonalMcpServerView;
+		}> {
+			const resolved = resolvedPolicy(policy);
+			const stored = await from.query.mcpServer.findFirst({
+				where: owned(ownerId, id),
+			});
+			if (!stored) return { errors: { id: { code: "not_found" } } };
+			if (!stored.enabled)
+				return { errors: { id: { code: "server_disabled" } } };
+			const connection = await connectionFor(ownerId, stored);
+			if (
+				stored.auth === "oauth" &&
+				(!connection || connection.status !== "connected")
+			)
+				return { errors: { operations: { code: "not_connected" } } };
+			const configKey = personalConfigKey(stored);
+			const accountKey =
+				stored.auth === "oauth" ? (connection?.accountKey ?? "") : "";
+			const discovery = stored.discovery;
+			if (
+				!discovery ||
+				discovery.status !== "connected" ||
+				discovery.configKey !== configKey ||
+				(stored.auth === "oauth" && discovery.accountKey !== accountKey)
+			)
+				return {
+					errors: {
+						operations: {
+							code:
+								stored.auth === "oauth"
+									? "not_connected"
+									: "operations_invalid",
+						},
+					},
+				};
+			const requested = [...new Set(operations)];
+			const byName = new Map(discovery.tools.map((tool) => [tool.name, tool]));
+			for (const name of requested)
+				if (!byName.has(name))
+					return { errors: { operations: { code: "operations_invalid" } } };
+			const existing = await grantsFor(ownerId, id);
+			const existingByName = new Map(
+				existing.map((grant) => [grant.operation, grant]),
+			);
+			await from.transaction(async (tx) => {
+				const where = and(
+					eq(personalMcpGrant.userId, ownerId),
+					eq(personalMcpGrant.mcpServerId, id),
+				);
+				if (requested.length)
+					await tx
+						.delete(personalMcpGrant)
+						.where(
+							and(where, notInArray(personalMcpGrant.operation, requested)),
+						);
+				else await tx.delete(personalMcpGrant).where(where);
+				const now = new Date();
+				for (const name of requested) {
+					const tool = byName.get(name);
+					if (!tool) continue;
+					const digest = personalOperationDigest(tool);
+					const previous = existingByName.get(name);
+					if (
+						previous &&
+						previous.definitionDigest === digest &&
+						previous.configKey === configKey &&
+						previous.accountKey === accountKey
+					)
+						continue;
+					await tx
+						.insert(personalMcpGrant)
+						.values({
+							userId: ownerId,
+							mcpServerId: id,
+							operation: name,
+							definitionDigest: digest,
+							configKey,
+							accountKey,
+							selectedAt: now,
+							updatedAt: now,
+						})
+						.onConflictDoUpdate({
+							target: [
+								personalMcpGrant.userId,
+								personalMcpGrant.mcpServerId,
+								personalMcpGrant.operation,
+							],
+							set: {
+								definitionDigest: digest,
+								configKey,
+								accountKey,
+								selectedAt: now,
+								updatedAt: now,
+							},
+						});
+				}
+			});
+			const current = await from.query.mcpServer.findFirst({
+				where: owned(ownerId, id),
+			});
+			return current
+				? {
+						errors: {},
+						server: await viewFor(ownerId, current, resolved),
+					}
+				: { errors: { id: { code: "not_found" } } };
+		},
+
+		/**
+		 * The admitted Personal MCP operations of an allowed personal Run and the rechecking caller they bind to. Only
+		 * selected operations the trusted policy permits automatically are returned; every call rechecks the owner,
+		 * server state, discovery, selection, identity, policy and arguments before reading a credential or sending.
+		 */
+		async run(
+			ownerId: string,
+			reach: Pick<OrqestraReach, "fetch" | "lookup"> & { timeoutMs?: number },
+			policy?: PersonalMcpPolicy,
+		): Promise<PersonalMcpRun | undefined> {
+			const resolved = resolvedPolicy(policy);
+			const [rows, grants] = await Promise.all([
+				from.select().from(mcpServer).where(eq(mcpServer.ownerId, ownerId)),
+				grantsFor(ownerId),
+			]);
+			const byServer = new Map<string, PersonalMcpGrantRow[]>();
+			for (const grant of grants) {
+				const list = byServer.get(grant.mcpServerId) ?? [];
+				list.push(grant);
+				byServer.set(grant.mcpServerId, list);
+			}
+			const descriptors: PersonalMcpOperation[] = [];
+			const known = new Map<string, { serverName: string; url: string }>();
+			for (const row of rows) {
+				const connection = await connectionFor(ownerId, row);
+				const evaluated = evaluatePersonalMcp(
+					row,
+					resolved,
+					byServer.get(row.id) ?? [],
+					connection,
+				);
+				if (evaluated.state !== "available") continue;
+				const toolsByName = new Map(
+					(row.discovery?.tools ?? []).map((tool) => [tool.name, tool]),
+				);
+				for (const view of evaluated.operations) {
+					if (view.state !== "automatic") continue;
+					const tool = toolsByName.get(view.name);
+					if (!tool) continue;
+					descriptors.push({
+						serverId: row.id,
+						serverName: row.name,
+						url: row.url,
+						operation: tool.name,
+						title: tool.title ?? tool.name,
+						description: tool.description ?? "",
+						inputSchema: tool.inputSchema ?? { type: "object" },
+					});
+					known.set(`${row.id}\0${tool.name}`, {
+						serverName: row.name,
+						url: row.url,
+					});
+				}
+			}
+			if (!descriptors.length) return undefined;
+			// calls whose result was unknown are never resent in this Run, even with identical arguments
+			const unknownCalls = new Set<string>();
+			const activity = (
+				serverId: string,
+				serverName: string,
+				target: string,
+				operation: string,
+				status: PersonalMcpActivity["status"],
+				extra?: { summary?: string; reason?: string },
+			) => ({
+				serverId,
+				serverName,
+				operation,
+				target,
+				status,
+				...(extra?.summary !== undefined && { summary: extra.summary }),
+				...(extra?.reason !== undefined && { reason: extra.reason }),
+			});
+			const refuse = (
+				serverId: string,
+				operation: string,
+				status: PersonalMcpActivity["status"],
+				reason: string,
+				message: string,
+			) => {
+				const meta = known.get(`${serverId}\0${operation}`);
+				return {
+					content: [{ type: "text" as const, text: message }],
+					details: {
+						personalMcp: activity(
+							serverId,
+							meta?.serverName ?? serverId,
+							meta?.url ?? "",
+							operation,
+							status,
+							{ reason },
+						),
+					},
+					isError: true,
+				};
+			};
+			return {
+				operations: descriptors,
+				async call({ serverId, operation, args, signal }) {
+					const meta = known.get(`${serverId}\0${operation}`);
+					if (!meta)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"not_admitted",
+							"This operation is not available in this Run.",
+						);
+					const callKey = `${serverId}\0${operation}\0${canonicalJson(args ?? {})}`;
+					if (unknownCalls.has(callKey))
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"result_unknown",
+							"The earlier call's result is unknown; it is not sent again. Check the service's state first.",
+						);
+					const [row] = await from
+						.select()
+						.from(mcpServer)
+						.where(
+							and(eq(mcpServer.id, serverId), eq(mcpServer.ownerId, ownerId)),
+						)
+						.limit(1);
+					if (!row)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"not_found",
+							"This service is no longer available.",
+						);
+					if (!row.enabled)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"disabled",
+							"This service is disabled.",
+						);
+					const configKey = personalConfigKey(row);
+					const discovery = row.discovery;
+					if (
+						!discovery ||
+						discovery.status !== "connected" ||
+						discovery.configKey !== configKey
+					)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"not_available",
+							"This service's operations need to be checked again.",
+						);
+					const tool = discovery.tools.find((t) => t.name === operation);
+					if (!tool)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"operation_unavailable",
+							"This operation is no longer offered by the service.",
+						);
+					const digest = personalOperationDigest(tool);
+					let accountKey = "";
+					let grantedScope: string | null = null;
+					if (row.auth === "oauth") {
+						const connection = await from.query.mcpConnection.findFirst({
+							where: and(
+								eq(mcpConnection.userId, ownerId),
+								eq(mcpConnection.mcpServerId, serverId),
+							),
+						});
+						if (!connection)
+							return refuse(
+								serverId,
+								operation,
+								"rejected",
+								"needs_reconnect",
+								"Reconnect your account to this service.",
+							);
+						const status = connectionStatus({
+							status: connection.status,
+							tokens: decryptSecret(connection.tokens),
+						});
+						if (status !== "connected" || connection.configKey !== configKey)
+							return refuse(
+								serverId,
+								operation,
+								"rejected",
+								"needs_reconnect",
+								"Reconnect your account to this service.",
+							);
+						if ((discovery.accountKey ?? "") !== connection.accountKey)
+							return refuse(
+								serverId,
+								operation,
+								"rejected",
+								"account_changed",
+								"This service was discovered for another account.",
+							);
+						accountKey = connection.accountKey;
+						grantedScope = connection.scope;
+					} else if (discovery.accountKey && discovery.accountKey !== "") {
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"account_changed",
+							"This service was discovered for another account.",
+						);
+					}
+					const [grant] = await from
+						.select()
+						.from(personalMcpGrant)
+						.where(
+							and(
+								eq(personalMcpGrant.userId, ownerId),
+								eq(personalMcpGrant.mcpServerId, serverId),
+								eq(personalMcpGrant.operation, operation),
+							),
+						)
+						.limit(1);
+					if (!grant)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"not_selected",
+							"This operation was not selected.",
+						);
+					if (grant.configKey !== configKey)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"config_changed",
+							"This service configuration changed; select its operations again.",
+						);
+					if (grant.accountKey !== accountKey)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"account_changed",
+							"This service's account changed; select its operations again.",
+						);
+					if (grant.definitionDigest !== digest)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"operation_changed",
+							"This operation changed; select it again.",
+						);
+					const access = personalOperationAccess({
+						url: row.url,
+						policy: resolved,
+						tool,
+						grantedScope,
+						args,
+						checkArgs: true,
+					});
+					if (access.decision === "forbidden")
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							access.reason,
+							"This operation is not permitted by policy.",
+						);
+					if (access.decision !== "automatic")
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							access.reason,
+							"This operation needs confirmation before it can run.",
+						);
+					let credential: string | undefined;
+					if (row.auth === "oauth") {
+						try {
+							credential = await personalConnectionToken(
+								connectionStore,
+								ownerId,
+								serverId,
+								{
+									url: row.url,
+									marginMs: 0,
+									fetch: reach.fetch,
+									lookup: reach.lookup,
+								},
+							);
+						} catch (error) {
+							console.error(
+								`Refreshing the personal Connection of ${ownerId} to MCP Server "${serverId}" failed`,
+								error,
+							);
+						}
+					} else {
+						credential = row.credential
+							? decryptSecret(row.credential)
+							: undefined;
+					}
+					if (!credential)
+						return refuse(
+							serverId,
+							operation,
+							"rejected",
+							"credential_unavailable",
+							"This service has no usable credential.",
+						);
+					const outcome = await callPersonalMcpOperation({
+						url: row.url,
+						credential,
+						operation,
+						args,
+						signal,
+						timeoutMs: reach.timeoutMs,
+						fetch: reach.fetch,
+						lookup: reach.lookup,
+					});
+					if (outcome.status === "ok") {
+						const isError = outcome.result.isError === true;
+						return {
+							content: outcome.result.content,
+							details: {
+								personalMcp: activity(
+									serverId,
+									row.name,
+									row.url,
+									operation,
+									isError ? "error" : "ok",
+									{ summary: personalResultSummary(outcome.result.content) },
+								),
+							},
+							isError,
+						};
+					}
+					if (outcome.status === "unknown") {
+						unknownCalls.add(callKey);
+						return refuse(
+							serverId,
+							operation,
+							"unknown",
+							"result_unknown",
+							outcome.message,
+						);
+					}
+					return refuse(
+						serverId,
+						operation,
+						"error",
+						outcome.reason ?? "failed",
+						outcome.message,
+					);
+				},
+			};
 		},
 
 		/** `false` when no such server belongs to this owner. */

@@ -78,6 +78,7 @@ export function memoryRun({
 	connections,
 	toolScope,
 	personalSkills,
+	personalMcp,
 	scenario: givenScenario,
 }: {
 	transcript: Transcript;
@@ -126,6 +127,8 @@ export function memoryRun({
 	toolScope?: RunHandle["toolScope"];
 	/** The Run's personal Skill access, as a real Run receives it; none by default. */
 	personalSkills?: RunHandle["personalSkills"];
+	/** The Run's admitted Personal MCP operations, as a real Run receives them; none by default. */
+	personalMcp?: RunHandle["personalMcp"];
 	/** Overrides the scenario derived from the Run's context. */
 	scenario?: ToolScenario;
 }) {
@@ -174,6 +177,7 @@ export function memoryRun({
 		personalTools:
 			scenario === "personal" && turn.agent?.toolPolicy?.personal === true,
 		personalSkills,
+		personalMcp,
 		toolScope,
 		turn,
 		transcript,

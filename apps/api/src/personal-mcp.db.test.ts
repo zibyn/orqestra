@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { fauxProvider } from "@earendil-works/pi-ai";
 import { createConversations } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import { memoryStore } from "@orqestra/db/store";
@@ -81,6 +82,34 @@ const call = async (
 		text,
 		body: text ? JSON.parse(text) : undefined,
 	};
+};
+
+const previewFaux = fauxProvider({
+	provider: "faux",
+	models: [{ id: "faux-1" }],
+});
+
+/** A tool-preview request against the test capabilities with an enabled Model. */
+const previewCall = async (
+	who: keyof typeof users,
+	query: string,
+	current: Parameters<typeof createConversations>[0]["capabilities"]["current"],
+) => {
+	const conversations = createConversations({
+		store: memoryStore().store,
+		capabilities: { ...config, current },
+		fetch: dispatch,
+	});
+	const response = await createApp({
+		config,
+		session: async () => ({ user: users[who], cookies: [] }),
+		auth: () => new Response(null, { status: 404 }),
+		conversations,
+		fetch: dispatch,
+		lookup,
+	}).handle(new Request(`http://localhost/api/tool-preview?${query}`));
+	const text = await response.text();
+	return { status: response.status, body: text ? JSON.parse(text) : undefined };
 };
 
 describe.skipIf(!url)("personal MCP Servers through the api", () => {
@@ -1308,5 +1337,376 @@ describe.skipIf(!url)("personal MCP Servers through the api", () => {
 		).toMatchObject([
 			{ id: personal.body.server.id, name: "Mine", enabled: true },
 		]);
+	});
+	it("lists operations with purpose and target, binds selections to the definition digest and pauses only changed items", async () => {
+		const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+		process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+			services: [
+				{
+					url: "https://mcp.example.com/mcp",
+					operations: {
+						search_items: { mode: "automatic" },
+					},
+				},
+			],
+		});
+		const queryTool = {
+			name: "search_items",
+			description: "Query project board items",
+			inputSchema: {
+				type: "object" as const,
+				properties: { query: { type: "string" as const } },
+				required: ["query"],
+			},
+		};
+		const publishTool = {
+			name: "publish_report",
+			description: "Publish the weekly report",
+			inputSchema: { type: "object" as const },
+		};
+		try {
+			// the query is on the second listing page and still selectable
+			fake = fakeMcpServer({
+				pages: [[publishTool], [queryTool]],
+			});
+			const created = await add("a", {
+				name: "Board",
+				url: "https://mcp.example.com/mcp",
+				key: "board-key",
+			});
+			expect(created.status).toBe(200);
+			const id = created.body.server.id;
+			const listed = await call("a", "GET", "/personal-mcp-servers");
+			const operations = listed.body[0].operations as {
+				name: string;
+				[key: string]: unknown;
+			}[];
+			expect(operations).toHaveLength(2);
+			expect(operations.find((o) => o.name === "search_items")).toEqual({
+				name: "search_items",
+				description: "Query project board items",
+				target: "https://mcp.example.com/mcp",
+				inputSchema: queryTool.inputSchema,
+				selected: false,
+				state: "unselected",
+			});
+			expect(operations.find((o) => o.name === "publish_report")).toEqual({
+				name: "publish_report",
+				description: "Publish the weekly report",
+				target: "https://mcp.example.com/mcp",
+				inputSchema: publishTool.inputSchema,
+				selected: false,
+				state: "unselected",
+			});
+			expect(JSON.stringify(listed.body)).not.toContain("board-key");
+
+			const selected = await call(
+				"a",
+				"PUT",
+				`/personal-mcp-servers/${id}/operations`,
+				{ operations: ["search_items", "publish_report"] },
+			);
+			expect(selected.status).toBe(200);
+			const selectedOps = selected.body.server.operations as {
+				name: string;
+				[key: string]: unknown;
+			}[];
+			expect(selectedOps.find((o) => o.name === "search_items")).toMatchObject({
+				selected: true,
+				state: "automatic",
+			});
+			expect(
+				selectedOps.find((o) => o.name === "publish_report"),
+			).toMatchObject({
+				selected: true,
+				state: "pending_confirmation",
+				reason: "unknown_operation",
+			});
+			// an operation the service never listed is refused
+			const invalid = await call(
+				"a",
+				"PUT",
+				`/personal-mcp-servers/${id}/operations`,
+				{ operations: ["not_listed"] },
+			);
+			expect(invalid.status).toBe(422);
+			expect(invalid.body.errors.operations.code).toBe("operations_invalid");
+			// other Users cannot select operations
+			expect(
+				(
+					await call("b", "PUT", `/personal-mcp-servers/${id}/operations`, {
+						operations: ["search_items"],
+					})
+				).status,
+			).toBe(404);
+
+			// only the query definition changed: it waits for reauthorization while the unchanged write keeps its selection
+			fake = fakeMcpServer({
+				tools: [
+					{ ...queryTool, description: "Query board items, now v2" },
+					publishTool,
+				],
+			});
+			const checked = await call(
+				"a",
+				"POST",
+				`/personal-mcp-servers/${id}/check`,
+			);
+			expect(checked.status).toBe(200);
+			const checkedOps = checked.body.server.operations as {
+				name: string;
+				[key: string]: unknown;
+			}[];
+			expect(checkedOps.find((o) => o.name === "search_items")).toMatchObject({
+				selected: true,
+				state: "needs_authorization",
+				reason: "operation_changed",
+			});
+			expect(checkedOps.find((o) => o.name === "publish_report")).toMatchObject(
+				{
+					selected: true,
+					state: "pending_confirmation",
+				},
+			);
+			const reselected = await call(
+				"a",
+				"PUT",
+				`/personal-mcp-servers/${id}/operations`,
+				{ operations: ["search_items", "publish_report"] },
+			);
+			expect(
+				(reselected.body.server.operations as { name: string }[]).find(
+					(o) => o.name === "search_items",
+				),
+			).toMatchObject({
+				name: "search_items",
+				state: "automatic",
+			});
+
+			// a new service key invalidates every old selection
+			const rekeyed = await call("a", "PUT", `/personal-mcp-servers/${id}`, {
+				key: "another-key",
+			});
+			expect(rekeyed.status).toBe(200);
+			expect(
+				rekeyed.body.server.operations.every(
+					(operation: { selected: boolean }) => !operation.selected,
+				),
+			).toBe(true);
+		} finally {
+			if (prior === undefined) delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
+		}
+	});
+
+	it("previews automatic, pending, disabled and no-available operation states with reasons without probing", async () => {
+		const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+		process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+			services: [
+				{
+					url: "https://mcp.example.com/mcp",
+					operations: { search_docs: { mode: "automatic" } },
+				},
+			],
+		});
+		try {
+			await config.agents.save({
+				id: "general",
+				create: false,
+				definition: {
+					name: "General",
+					description: "d",
+					instructions: "",
+					toolPolicy: {
+						builtin: [],
+						mcp: [],
+						skills: [],
+						personal: true,
+					},
+					default: true,
+				},
+			});
+			fake = fakeMcpServer({
+				tools: [
+					docsTool,
+					{
+						name: "publish_report",
+						description: "Publish the weekly report",
+						inputSchema: { type: "object" as const },
+					},
+				],
+			});
+			const created = await add("a", {
+				name: "Board",
+				url: "https://mcp.example.com/mcp",
+				key: "board-key",
+			});
+			const id = created.body.server.id;
+			await call("a", "PUT", `/personal-mcp-servers/${id}/operations`, {
+				operations: ["search_docs", "publish_report"],
+			});
+			const probes = fake.requests.length;
+			const base = await config.current();
+			const current = async () => ({
+				...base,
+				models: previewFaux.models,
+				defaultModel: previewFaux.models[0],
+			});
+			const preview = await previewCall("a", "agentId=general", current);
+			expect(preview.status).toBe(200);
+			expect(preview.body.personalMcp).toEqual([
+				expect.objectContaining({
+					id,
+					name: "Board",
+					state: "available",
+					operations: [
+						expect.objectContaining({
+							name: "search_docs",
+							target: "https://mcp.example.com/mcp",
+							state: "automatic",
+						}),
+						expect.objectContaining({
+							name: "publish_report",
+							state: "pending_confirmation",
+						}),
+					],
+				}),
+			]);
+			expect(fake.requests.length).toBe(probes);
+
+			// no selection: no available operations, with the reason
+			await call("a", "PUT", `/personal-mcp-servers/${id}/operations`, {
+				operations: [],
+			});
+			const none = await previewCall("a", "agentId=general", current);
+			expect(none.body.personalMcp[0]).toMatchObject({
+				state: "no_operations",
+				reason: "none_selected",
+			});
+
+			// disabled
+			await call("a", "PUT", `/personal-mcp-servers/${id}/enabled`, {
+				enabled: false,
+			});
+			const disabled = await previewCall("a", "agentId=general", current);
+			expect(disabled.body.personalMcp[0]).toMatchObject({
+				state: "disabled",
+				reason: "disabled",
+			});
+			// inapplicable scenario: incognito previews no personal items and probes nothing
+			const before = fake.requests.length;
+			const incognito = await previewCall(
+				"a",
+				"agentId=general&incognito=true",
+				current,
+			);
+			expect(incognito.body).toMatchObject({
+				personal: false,
+				personalMcp: [],
+			});
+			expect(fake.requests.length).toBe(before);
+		} finally {
+			if (prior === undefined) delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
+		}
+	});
+
+	it("invalidates selections when the OAuth account changes and needs reconnect when disconnected", async () => {
+		const prior = process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+		process.env.ORQESTRA_PERSONAL_MCP_POLICY = JSON.stringify({
+			services: [
+				{
+					url: "https://oauth.example.com/mcp",
+					operations: { search_docs: { mode: "automatic" } },
+				},
+			],
+		});
+		try {
+			const as = oauthFake();
+			as.account = "ada";
+			const created = await add("a", {
+				name: "OAuth",
+				url: "https://oauth.example.com/mcp",
+			});
+			const id = created.body.server.id;
+			const connect = async () => {
+				const started = await call("a", "POST", `/connections/${id}`);
+				expect(started.status).toBe(200);
+				const back = await call(
+					"a",
+					"GET",
+					`/connections/callback?${as.authorize(started.body.url)}`,
+				);
+				expect(back.location).toBe(`/connections?connected=${id}`);
+			};
+			await connect();
+			const selected = await call(
+				"a",
+				"PUT",
+				`/personal-mcp-servers/${id}/operations`,
+				{ operations: ["search_docs"] },
+			);
+			expect(selected.body.server.operations[0]).toMatchObject({
+				name: "search_docs",
+				selected: true,
+				state: "automatic",
+			});
+
+			// disconnected: preview needs reconnect
+			await call("a", "DELETE", `/connections/${id}`);
+			await config.agents.save({
+				id: "general",
+				create: false,
+				definition: {
+					name: "General",
+					description: "d",
+					instructions: "",
+					toolPolicy: { builtin: [], mcp: [], skills: [], personal: true },
+					default: true,
+				},
+			});
+			const base = await config.current();
+			const current = async () => ({
+				...base,
+				models: previewFaux.models,
+				defaultModel: previewFaux.models[0],
+			});
+			const disconnected = await previewCall("a", "agentId=general", current);
+			expect(disconnected.body.personalMcp[0]).toMatchObject({
+				state: "needs_reconnect",
+				reason: "needs_reconnect",
+			});
+
+			// reconnecting the same account keeps the selection valid
+			await connect();
+			const same = await call("a", "GET", "/personal-mcp-servers");
+			expect(same.body[0].operations[0]).toMatchObject({
+				name: "search_docs",
+				selected: true,
+				state: "automatic",
+			});
+
+			// a different account invalidates the old selection
+			await connectionStore.lockConnection("u-a", id, (_, change) =>
+				change({ status: "needs_reconnect" }),
+			);
+			as.account = "bob";
+			await connect();
+			const changed = await call("a", "GET", "/personal-mcp-servers");
+			expect(changed.body[0].operations[0]).toMatchObject({
+				name: "search_docs",
+				selected: true,
+				state: "needs_authorization",
+				reason: "account_changed",
+			});
+			const preview = await previewCall("a", "agentId=general", current);
+			expect(preview.body.personalMcp[0]).toMatchObject({
+				state: "no_operations",
+				reason: "needs_authorization",
+			});
+		} finally {
+			if (prior === undefined) delete process.env.ORQESTRA_PERSONAL_MCP_POLICY;
+			else process.env.ORQESTRA_PERSONAL_MCP_POLICY = prior;
+		}
 	});
 });

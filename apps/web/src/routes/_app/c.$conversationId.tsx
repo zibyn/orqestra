@@ -948,6 +948,37 @@ function ToolCallView({
 						| undefined
 				)?.skill
 			: undefined;
+	const personalMcp = (
+		result?.details as
+			| {
+					personalMcp?: {
+						serverName?: string;
+						operation?: string;
+						target?: string;
+						status?: string;
+						summary?: string;
+					};
+			  }
+			| undefined
+	)?.personalMcp;
+	const personalMcpDescription = () => {
+		const name = personalMcp?.serverName ?? "";
+		const operation = personalMcp?.operation ?? "";
+		switch (personalMcp?.status) {
+			case "ok":
+				return m.personal_mcp_called({ server: name, operation });
+			case "rejected":
+				return m.personal_mcp_rejected({ server: name, operation });
+			case "unknown":
+				return m.personal_mcp_unknown({ server: name, operation });
+			case "error":
+				return m.personal_mcp_failed({ server: name, operation });
+			default:
+				return personalMcp?.target
+					? m.personal_mcp_target({ target: personalMcp.target })
+					: "";
+		}
+	};
 	const scriptRun =
 		call.name === "run_skill_script"
 			? (result?.details as
@@ -983,20 +1014,22 @@ function ToolCallView({
 					: Object.values(call.arguments).map(String).join(" · ");
 		}
 	};
-	const description = background
-		? backgroundCallLabels[background.status]()
-		: call.name === "load_skill"
-			? skillLoad
-				? m.skill_loaded({
-						name: skillLoad.name ?? "",
-						version: skillLoad.version ?? 0,
-					})
-				: result?.isError
-					? m.skill_load_failed()
-					: Object.values(call.arguments).map(String).join(" · ")
-			: call.name === "run_skill_script"
-				? scriptDescription()
-				: Object.values(call.arguments).map(String).join(" · ");
+	const description = personalMcp
+		? personalMcpDescription()
+		: background
+			? backgroundCallLabels[background.status]()
+			: call.name === "load_skill"
+				? skillLoad
+					? m.skill_loaded({
+							name: skillLoad.name ?? "",
+							version: skillLoad.version ?? 0,
+						})
+					: result?.isError
+						? m.skill_load_failed()
+						: Object.values(call.arguments).map(String).join(" · ")
+				: call.name === "run_skill_script"
+					? scriptDescription()
+					: Object.values(call.arguments).map(String).join(" · ");
 	const line = (
 		<TraceLine
 			status={
@@ -1011,11 +1044,13 @@ function ToolCallView({
 				{pending ? <Spinner className="text-signal" /> : <WrenchIcon />}
 			</TraceIcon>
 			<TraceTitle>
-				{call.name === "load_skill"
-					? m.skill_load_tool()
-					: call.name === "run_skill_script"
-						? m.skill_script_tool()
-						: call.name}
+				{personalMcp
+					? m.personal_mcp_tool()
+					: call.name === "load_skill"
+						? m.skill_load_tool()
+						: call.name === "run_skill_script"
+							? m.skill_script_tool()
+							: call.name}
 			</TraceTitle>
 			<TraceDescription className="min-w-0 shrink truncate">
 				{description}

@@ -2989,6 +2989,112 @@ describe("runAgent with Personal Skills", () => {
 		expect(calls).toEqual([]);
 	});
 
+	const personalMcpRun = {
+		operations: [
+			{
+				serverId: "pm-a",
+				serverName: "Board",
+				url: "https://board.example.com/mcp",
+				operation: "search_items",
+				title: "Search items",
+				description: "Query items",
+				inputSchema: { type: "object" },
+			},
+		],
+		call: async () => ({
+			content: [{ type: "text" as const, text: "board result" }],
+			details: {
+				personalMcp: {
+					serverId: "pm-a",
+					serverName: "Board",
+					operation: "search_items",
+					target: "https://board.example.com/mcp",
+					status: "ok" as const,
+				},
+			},
+		}),
+	};
+	const allOfferedOf = (c?: Context) =>
+		c?.messages.flatMap(
+			(msg) =>
+				(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+					(t) => t.name,
+				) ?? [],
+		) ?? [];
+
+	it("offers admitted Personal MCP operations only in an allowed personal Run and never in other scenarios", async () => {
+		let personalContext: Context | undefined;
+		script([
+			(c) => {
+				personalContext = c;
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const allowed = memoryRun({
+			transcript: transcript(user("check my board")),
+			turn: resolveTurn(cfg(), "personal") as Turn,
+			memoryOff: true,
+			personalMcp: personalMcpRun,
+		});
+		await runAgent(allowed.run, { config: cfg(), openToolbox });
+		expect(
+			allOfferedOf(personalContext).filter((n) => n.startsWith("pm_")),
+		).toHaveLength(1);
+
+		const scenarios: [string, Record<string, unknown>][] = [
+			["incognito", { incognito: true }],
+			["scheduled", { scenario: "scheduled" as const, scheduledTaskId: "t" }],
+			["background", { scenario: "background" as const, unattended: true }],
+			["subagent", { scenario: "subagent" as const, isSubagent: true }],
+			[
+				"integration",
+				{
+					scenario: "integration" as const,
+					integration: {
+						kind: "github" as const,
+						sessionId: "s",
+						shared: true,
+					},
+				},
+			],
+			[
+				"workspace",
+				{
+					scenario: "workspace" as const,
+					workspace: {
+						id: "w",
+						name: "W",
+						brief: "",
+						guidance: "",
+						canWrite: false,
+						readBrief: async () => "",
+						updateBrief: async () => "",
+					},
+				},
+			],
+		];
+		for (const [_name, options] of scenarios) {
+			let context: Context | undefined;
+			script([
+				(c) => {
+					context = c;
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			const m = memoryRun({
+				transcript: transcript(user("hi")),
+				turn: resolveTurn(cfg(), "personal") as Turn,
+				memoryOff: true,
+				personalMcp: personalMcpRun,
+				...(options as Partial<Parameters<typeof memoryRun>[0]>),
+			});
+			await runAgent(m.run, { config: cfg(), openToolbox });
+			expect(allOfferedOf(context).filter((n) => n.startsWith("pm_"))).toEqual(
+				[],
+			);
+		}
+	});
+
 	it.each([
 		["incognito", { incognito: true }],
 		[

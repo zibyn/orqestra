@@ -62,6 +62,7 @@ const agent = (id: string): AgentDefinition => ({
 const general = agent("general");
 const coder = agent("coder");
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+let personalMcpDirectoryReads = 0;
 /** The real Conversations, Runs able to use the Agents `agents`. */
 const conversationsWith = (agents: AgentDefinition[]) =>
 	createConversations({
@@ -79,6 +80,16 @@ const conversationsWith = (agents: AgentDefinition[]) =>
 			skillFiles: async () => [],
 			mcpServers: { write: async () => [] as never },
 			agents: { forget: async () => {} },
+			personalMcpServers: {
+				run: async () => {
+					personalMcpDirectoryReads++;
+					return undefined;
+				},
+				preview: async () => {
+					personalMcpDirectoryReads++;
+					return [];
+				},
+			},
 		},
 		store: memoryStore().store,
 	});
@@ -131,6 +142,7 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 		);
 		await db.delete(agentRow).where(eq(agentRow.id, "coder"));
 		linear = fakeLinear();
+		personalMcpDirectoryReads = 0;
 	};
 	beforeEach(async () => {
 		await reset();
@@ -195,6 +207,25 @@ describe.skipIf(!url)("Linear Agent Session events", () => {
 		);
 		// an external event never creates a local Issue
 		expect(await db.select().from(issueTable)).toEqual([]);
+	});
+
+	it("previews no Personal MCP items and reads no personal directory for an Integration Session, even when the Agent allows Personal Tools", async () => {
+		const personalAgent = {
+			...general,
+			toolPolicy: { ...general.toolPolicy, personal: true },
+		};
+		const personalConversations = conversationsWith([personalAgent, coder]);
+		await deliver(agentSessionEvent(), personalConversations);
+		const [opened] = await conversationsOf("u1");
+		const preview = await personalConversations.toolPreview("u1", {
+			conversationId: opened.id,
+		});
+		expect(preview).toMatchObject({
+			scenario: "integration",
+			personal: false,
+			personalMcp: [],
+		});
+		expect(personalMcpDirectoryReads).toBe(0);
 	});
 
 	it("opens none when no User linked the creator's Linear account, whatever their email, and asks them to connect it", async () => {
