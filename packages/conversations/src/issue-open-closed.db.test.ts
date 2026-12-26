@@ -12,7 +12,7 @@ const { and, eq, sql } = await import("drizzle-orm");
 const runs = await import("./runs.ts");
 const timers = await import("./timers.ts");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
-const { noMcpServerDeletes } = await import("./testing.ts");
+const { commentToAgents, noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const {
 	addAgentMember,
@@ -113,9 +113,11 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "initial",
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "initial",
 			instruction: "Check the pricing",
 			agentIds: ["plain", "other"],
 		});
@@ -172,7 +174,7 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 		).toBe(true);
 		expect(runStarts).toBe(startsAfterClose);
 
-		// an @agent comment and a handoff cannot trigger execution
+		// an @agent comment cannot trigger execution
 		await expect(
 			conversations.sendIssueComment("user", "ada", workspaceId, issue.id, {
 				text: "@plain please look",
@@ -180,17 +182,25 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 			}),
 		).rejects.toMatchObject({ field: "status", code: "issue_closed" });
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
-				submissionId: "after-close",
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "after-close",
 				instruction: "More work",
 				agentIds: ["plain"],
 			}),
 		).rejects.toMatchObject({ field: "status", code: "issue_closed" });
+		const closedBefore = await createIssue("user", "owner", workspaceId, {
+			title: "Closed before it starts",
+			status: "closed",
+		});
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
+				issueId: closedBefore.id,
 				submissionId: "new-closed",
-				issue: { title: "Closed before it starts", status: "closed" },
 				instruction: "Start anyway",
 				agentIds: ["plain"],
 			}),
@@ -283,9 +293,11 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 			});
 			await run.finish().catch(() => {});
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "active",
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "active",
 			instruction: "Work",
 			agentIds: ["plain"],
 		});
@@ -392,7 +404,7 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 		).toBe("idle");
 	}, 20_000);
 
-	it("serializes closing with a new handoff on the same Issue", async () => {
+	it("serializes closing with a new comment mentioning an Agent on the same Issue", async () => {
 		const workspaceId = await workspace();
 		stopWorker = await conversations.serveRuns(async (run) => {
 			await new Promise<void>((resolve) => {
@@ -411,18 +423,18 @@ describe.skipIf(!url)("Issue open/closed collaboration (Postgres)", () => {
 				(value) => ({ ok: true as const, value }),
 				(error) => ({ ok: false as const, error }),
 			);
-			const handoff = conversations
-				.handoff("user", "owner", workspaceId, {
-					submissionId: `race-${i}`,
-					issueId: issue.id,
-					instruction: "Go",
-					agentIds: ["plain"],
-				})
-				.then(
-					(value) => ({ ok: true as const, value }),
-					(error) => ({ ok: false as const, error }),
-				);
-			const [closed, handed] = await Promise.all([close, handoff]);
+			const commented = commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
+				issueId: issue.id,
+				submissionId: `race-${i}`,
+				instruction: "Go",
+				agentIds: ["plain"],
+			}).then(
+				(value) => ({ ok: true as const, value }),
+				(error) => ({ ok: false as const, error }),
+			);
+			const [closed, handed] = await Promise.all([close, commented]);
 			const roots = await db
 				.select({ id: schema.conversation.id })
 				.from(schema.conversation)

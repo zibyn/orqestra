@@ -10,7 +10,7 @@ const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { and, eq, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
-const { noMcpServerDeletes } = await import("./testing.ts");
+const { commentToAgents, noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const { memoryOrrery } = await import("@orqestra/integrations/testing");
 const {
@@ -100,7 +100,7 @@ async function waitFor<T>(read: () => Promise<T>, ok: (v: T) => boolean) {
 	throw new Error("timed out");
 }
 
-describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
+describe.skipIf(!url)("Issue comments mentioning Agents (Postgres)", () => {
 	let stopWorker: (() => Promise<void>) | undefined;
 
 	beforeEach(async () => {
@@ -113,7 +113,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		stopWorker = undefined;
 	});
 
-	it("hands one instruction to two Agents at once, keeps both execution roots, and retries without duplicates", async () => {
+	it("wakes two mentioned Agents from one comment, keeps both execution roots, and retries without duplicates", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Pricing draft",
@@ -136,17 +136,14 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			await run.finish();
 		});
 		const input = {
-			submissionId: "submit-two-agents",
+			actorId: "ada",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "submit-two-agents",
 			instruction: "Check the pricing model and report back",
 			agentIds: ["plain", "other"],
 		};
-		const first = await conversations.handoff(
-			"user",
-			"ada",
-			workspaceId,
-			input,
-		);
+		const first = await commentToAgents(conversations, input);
 		expect(first.executions.map((e) => e.agentId).sort()).toEqual([
 			"other",
 			"plain",
@@ -177,12 +174,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		]);
 		expect(finished.executions.every((e) => e.status === "idle")).toBe(true);
 
-		const retried = await conversations.handoff(
-			"user",
-			"ada",
-			workspaceId,
-			input,
-		);
+		const retried = await commentToAgents(conversations, input);
 		expect(retried).toEqual(first);
 		expect(
 			(
@@ -210,11 +202,13 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		expect(roots).toHaveLength(2);
 		expect(seen).toHaveLength(2);
 
-		// a later instruction to only one Agent leaves the other's root and adds one delivery
+		// a later comment mentioning only one Agent leaves the other's root and adds one delivery
 		seen.length = 0;
-		const second = await conversations.handoff("user", "ada", workspaceId, {
-			submissionId: "submit-only-other",
+		const second = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "submit-only-other",
 			instruction: "Now check the footnotes too",
 			agentIds: ["other"],
 		});
@@ -237,7 +231,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		});
 	}, 20_000);
 
-	it("creates a new Issue and starts all targets in one handoff, while adding a Participant alone starts nothing", async () => {
+	it("shares into a new Issue and wakes all mentioned targets from one comment, while adding a Participant alone starts nothing", async () => {
 		const workspaceId = await workspace();
 		let runs = 0;
 		stopWorker = await conversations.serveRuns(async (run) => {
@@ -245,27 +239,37 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const created = await conversations.handoff("user", "ada", workspaceId, {
-			submissionId: "new-issue-handoff",
+		const issueInput = {
+			submissionId: "new-issue-share",
 			issue: {
-				title: "Fresh handoff",
+				title: "Fresh work",
 				body: "Draft body",
-				participantIds: [{ actorKind: "user", actorId: "viewer" }],
+				participantIds: [{ actorKind: "user" as const, actorId: "viewer" }],
 			},
+			links: [{ url: "https://example.com/fresh", title: "Fresh" }],
+		};
+		const shared = await conversations.shareIssueMaterial(
+			"ada",
+			workspaceId,
+			issueInput,
+		);
+		const issue = { id: shared.issueId };
+		expect(runs).toBe(0);
+		const commentInput = {
+			actorId: "ada",
+			workspaceId,
+			issueId: issue.id,
+			submissionId: "new-issue-comment",
 			instruction: "Start on this",
 			agentIds: ["plain", "other"],
-		});
-		expect(created.issueId).toEqual(expect.any(String));
+		};
+		const created = await commentToAgents(conversations, commentInput);
+		expect(created.issueId).toBe(issue.id);
 		expect(created.executions).toHaveLength(2);
 		expect(created.commentId).toEqual(expect.any(Number));
-		const detail = await getIssue(
-			"user",
-			"owner",
-			workspaceId,
-			created.issueId,
-		);
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
 		expect(detail.issue).toMatchObject({
-			title: "Fresh handoff",
+			title: "Fresh work",
 			body: "Draft body",
 		});
 		expect(detail.participants.map((p) => [p.actorKind, p.actorId])).toEqual(
@@ -284,29 +288,48 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			(await listAttention("viewer", { reason: "assigned" })).items.map(
 				(item) => item.subjectId,
 			),
-		).toContain(created.issueId);
+		).toContain(issue.id);
 		await waitFor(
 			() =>
-				conversations.listIssueComments(
-					"user",
-					"owner",
-					workspaceId,
-					created.issueId,
-				),
+				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
 			(page) =>
 				page.comments.filter((c) => c.authorKind === "agent").length === 2,
 		);
 		expect(runs).toBe(2);
 
-		// retrying the same submission returns the same Issue and starts nothing new
+		// retrying the same submission returns the same comment and starts nothing new
 		runs = 0;
-		const retried = await conversations.handoff("user", "ada", workspaceId, {
-			submissionId: "new-issue-handoff",
-			issue: { title: "Duplicate title that must not be created" },
+		const retried = await commentToAgents(conversations, {
+			...commentInput,
 			instruction: "Different instruction on retry",
 			agentIds: ["plain"],
 		});
 		expect(retried).toEqual(created);
+		expect(runs).toBe(0);
+		const comments = (
+			await conversations.listIssueComments(
+				"user",
+				"owner",
+				workspaceId,
+				issue.id,
+			)
+		).comments.filter((c) => c.authorKind === "user");
+		expect(comments.map((c) => c.text)).toEqual([
+			"Start on this",
+			"Links:\n- https://example.com/fresh",
+		]);
+		const retriedShare = await conversations.shareIssueMaterial(
+			"ada",
+			workspaceId,
+			{
+				...issueInput,
+				issue: {
+					...issueInput.issue,
+					title: "Duplicate title that must not be created",
+				},
+			},
+		);
+		expect(retriedShare).toEqual(shared);
 		expect(runs).toBe(0);
 		expect(
 			await db
@@ -344,13 +367,15 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			await run.finish();
 		});
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
-				submissionId: "bad-target",
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "bad-target",
 				instruction: "must not start",
 				agentIds: ["plain", "missing-agent"],
 			}),
-		).rejects.toMatchObject({ field: "agentIds", code: "agent_not_pickable" });
+		).rejects.toMatchObject({ field: "agentId", code: "agent_not_pickable" });
 		expect(
 			await conversations.listIssueComments(
 				"user",
@@ -369,32 +394,21 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		expect(runs).toBe(0);
 
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
-				submissionId: "bad-new-target",
-				issue: { title: "Must not exist" },
-				instruction: "must not start",
-				agentIds: ["plain", "missing-agent"],
-			}),
-		).rejects.toMatchObject({ code: "agent_not_pickable" });
-		expect(
-			await db
-				.select({ id: schema.issue.id })
-				.from(schema.issue)
-				.where(eq(schema.issue.workspaceId, workspaceId)),
-		).toHaveLength(1);
-
-		await expect(
-			conversations.handoff("user", "viewer", workspaceId, {
-				submissionId: "viewer",
+			commentToAgents(conversations, {
+				actorId: "viewer",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "viewer",
 				instruction: "no",
 				agentIds: ["plain"],
 			}),
 		).rejects.toMatchObject({ code: "forbidden" });
 		await expect(
-			conversations.handoff("user", "stranger", workspaceId, {
-				submissionId: "stranger",
+			commentToAgents(conversations, {
+				actorId: "stranger",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "stranger",
 				instruction: "no",
 				agentIds: ["plain"],
 			}),
@@ -416,13 +430,15 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			role: "viewer",
 		});
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
-				submissionId: "viewer-sponsor",
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "viewer-sponsor",
 				instruction: "no",
 				agentIds: ["plain", "other"],
 			}),
-		).rejects.toMatchObject({ code: "agent_offline" });
+		).rejects.toMatchObject({ field: "agentId", code: "agent_offline" });
 		await updateMemberRole("owner", workspaceId, {
 			actorKind: "user",
 			actorId: "bob",
@@ -433,20 +449,27 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			.set({ spendingLimit: { mode: "limited", usd: 0 } })
 			.where(eq(schema.user.id, "bob"));
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
-				submissionId: "no-budget",
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "no-budget",
 				instruction: "no",
 				agentIds: ["plain", "other"],
 			}),
-		).rejects.toMatchObject({ code: "spending_limit_reached" });
+		).rejects.toMatchObject({
+			field: "agentId",
+			code: "spending_limit_reached",
+		});
 		expect(runs).toBe(0);
 
 		await archiveWorkspace("owner", workspaceId);
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
-				submissionId: "archived",
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "archived",
 				instruction: "no",
 				agentIds: ["plain"],
 			}),
@@ -461,7 +484,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			.values({
 				userId: "ada",
 				actorId: "ada",
-				title: "Private handoff notes",
+				title: "Private notes",
 			})
 			.returning({ id: schema.conversation.id });
 		const [sourceMessage] = await db
@@ -571,9 +594,9 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Materials",
 		});
-		const prompts: string[] = [];
+		let runs = 0;
 		stopWorker = await conversations.serveRuns(async (run) => {
-			prompts.push(promptOf(run));
+			runs++;
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
@@ -609,22 +632,18 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		];
 		for (const bad of badCases) {
 			await expect(
-				conversations.handoff("user", "ada", workspaceId, {
+				conversations.shareIssueMaterial("ada", workspaceId, {
 					submissionId: `bad-${JSON.stringify(bad.input)}`,
 					issueId: issue.id,
-					instruction: "no",
-					agentIds: ["plain"],
 					...bad.input,
 				}),
 			).rejects.toMatchObject({ code: bad.code });
 		}
-		expect(prompts).toEqual([]);
+		expect(runs).toBe(0);
 
-		const result = await conversations.handoff("user", "ada", workspaceId, {
+		const result = await conversations.shareIssueMaterial("ada", workspaceId, {
 			submissionId: "materials",
 			issueId: issue.id,
-			instruction: "Use the selected materials",
-			agentIds: ["plain"],
 			fileIds: [personalFileId, sharedFileId],
 			snippets: [
 				{
@@ -635,25 +654,25 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			],
 			links: [{ url: "https://example.com/ref", title: "Reference" }],
 		});
-		const page = await waitFor(
-			() =>
-				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
-			(p) => p.comments.some((c) => c.authorKind === "agent"),
+		expect(runs).toBe(0);
+		const page = await conversations.listIssueComments(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
 		);
+		expect(page.executions).toEqual([]);
 		const instruction = page.comments.find(
-			(c) =>
-				c.authorKind === "user" &&
-				c.text.includes("Use the selected materials"),
+			(c) => c.authorKind === "user" && c.id === result.commentId,
 		);
 		expect(instruction?.text).toContain("SELECTED pricing paragraph.");
 		expect(instruction?.text).not.toContain("UNSELECTED");
 		expect(instruction?.text).not.toContain("outro");
+		expect(instruction?.text).toContain("https://example.com/ref");
 		expect(instruction?.attachments.map((a) => a.name).sort()).toEqual([
 			"notes.txt",
 			"shared.txt",
 		]);
-		expect(prompts[0]).toContain("SELECTED pricing paragraph.");
-		expect(prompts[0]).not.toContain("UNSELECTED");
 		const copies = await db
 			.select()
 			.from(schema.libraryFile)
@@ -671,7 +690,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			listed?.files.find((file) => file.name === "notes.txt"),
 		).toMatchObject({ name: "notes.txt", conversation: null });
 		expect(JSON.stringify(listed)).not.toContain(personal[0].id);
-		expect(JSON.stringify(listed)).not.toContain("Private handoff notes");
+		expect(JSON.stringify(listed)).not.toContain("Private notes");
 		expect(
 			await db
 				.select({ id: schema.libraryFile.id })
@@ -710,81 +729,11 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		).toContain("SELECTED pricing paragraph.");
 	}, 20_000);
 
-	it("accepts only restricted Sandbox file paths of the target Workspace", async () => {
+	it("dedupes concurrent submissions with the same id into one comment, one instruction and one delivery each", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
-			title: "Sandbox material",
+			title: "Concurrent comment",
 		});
-		const o = memoryOrrery();
-		const sandbox = await o.client.createSandbox({ cpu: 1, memory: 1 });
-		await o.client.getSandbox(sandbox.id, { waitFor: "ready" });
-		const encoder = new TextEncoder();
-		await o.client.writeFile(
-			sandbox.id,
-			"out/data.csv",
-			encoder.encode("a,b\n1,2\n"),
-		);
-		await db
-			.update(schema.workspace)
-			.set({ sandboxId: sandbox.id })
-			.where(eq(schema.workspace.id, workspaceId));
-		const sandboxed = createConversations({
-			capabilities: {
-				...noMcpServerDeletes,
-				current: async () => ({
-					...config,
-					sandboxProvider: { url: "http://o", token: "t", cpu: 1, memory: 1 },
-				}),
-				skillFiles: async () => [],
-			},
-			store: storage.store,
-			orrery: () => o.client,
-		});
-		const prompts: string[] = [];
-		stopWorker = await sandboxed.serveRuns(async (run) => {
-			prompts.push(promptOf(run));
-			await run.save(fauxAssistantMessage("ok"));
-			await run.finish();
-		});
-		for (const [path, code] of [
-			["/etc/passwd", "invalid_path"],
-			["/workspace/../etc/passwd", "invalid_path"],
-			["../etc/passwd", "invalid_path"],
-			["/workspace/missing.txt", "not_found"],
-		] as const) {
-			await expect(
-				sandboxed.handoff("user", "ada", workspaceId, {
-					submissionId: `bad-path-${path}`,
-					issueId: issue.id,
-					instruction: "no",
-					agentIds: ["plain"],
-					sandboxPaths: [path],
-				}),
-			).rejects.toMatchObject({ field: "sandboxPaths", code });
-		}
-		expect(prompts).toEqual([]);
-		const result = await sandboxed.handoff("user", "ada", workspaceId, {
-			submissionId: "sandbox-path",
-			issueId: issue.id,
-			instruction: "Use the CSV",
-			agentIds: ["plain", "other"],
-			sandboxPaths: ["/workspace/out/data.csv"],
-		});
-		await waitFor(
-			() => sandboxed.listIssueComments("user", "owner", workspaceId, issue.id),
-			(page) =>
-				page.comments.filter((c) => c.authorKind === "agent").length === 2,
-		);
-		expect(prompts).toHaveLength(2);
-		for (const prompt of prompts) {
-			expect(prompt).toContain("/workspace/out/data.csv");
-			expect(prompt).not.toContain("/etc/passwd");
-		}
-		expect(result.executions).toHaveLength(2);
-	}, 20_000);
-
-	it("dedupes concurrent submissions with the same id into one Issue, one instruction and one delivery each", async () => {
-		const workspaceId = await workspace();
 		let runs = 0;
 		stopWorker = await conversations.serveRuns(async (run) => {
 			runs++;
@@ -792,29 +741,30 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			await run.finish();
 		});
 		const input = {
+			actorId: "ada",
+			workspaceId,
+			issueId: issue.id,
 			submissionId: "same-submission",
-			issue: { title: "Concurrent handoff", status: "open" as const },
 			instruction: "Start together",
 			agentIds: ["plain", "other"],
 		};
 		const [first, second] = await Promise.all([
-			conversations.handoff("user", "ada", workspaceId, input),
-			conversations.handoff("user", "ada", workspaceId, input),
+			commentToAgents(conversations, input),
+			commentToAgents(conversations, input),
 		]);
 		expect(second).toEqual(first);
-		const issueId = first.issueId;
 		expect(
 			await db
 				.select({ id: schema.issue.id })
 				.from(schema.issue)
 				.where(eq(schema.issue.workspaceId, workspaceId)),
 		).toHaveLength(1);
-		const detail = await getIssue("user", "owner", workspaceId, issueId);
+		const detail = await getIssue("user", "owner", workspaceId, issue.id);
 		expect(detail.issue.status).toBe("open");
 		expect(detail.executions).toHaveLength(2);
 		const page = await waitFor(
 			() =>
-				conversations.listIssueComments("user", "owner", workspaceId, issueId),
+				conversations.listIssueComments("user", "owner", workspaceId, issue.id),
 			(page) =>
 				page.comments.filter((c) => c.authorKind === "agent").length === 2,
 		);
@@ -824,7 +774,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		expect(runs).toBe(2);
 	}, 20_000);
 
-	it("replays a committed handoff by waking Runs and retrying Attachments into the Sandbox", async () => {
+	it("retries Attachments into the Sandbox after a failed write and starts the Agent once", async () => {
 		const workspaceId = await workspace();
 		const personal = await db
 			.insert(schema.conversation)
@@ -832,7 +782,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			.returning({ id: schema.conversation.id });
 		const fileId = crypto.randomUUID();
 		const key = `files/${fileId}`;
-		await storage.store.put(key, new Blob(["handoff material"]).stream());
+		await storage.store.put(key, new Blob(["comment material"]).stream());
 		await db.insert(schema.libraryFile).values({
 			id: fileId,
 			userId: "owner",
@@ -843,6 +793,9 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			origin: "upload",
 			scope: "library",
 			sourceConversationId: personal[0].id,
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Replay comment",
 		});
 		const memory = memoryOrrery();
 		let writes = 0;
@@ -881,32 +834,44 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			await run.save(fauxAssistantMessage("started"));
 			await run.finish();
 		});
+		const shared = await sandboxed.shareIssueMaterial("owner", workspaceId, {
+			submissionId: "replay-material",
+			issueId: issue.id,
+			fileIds: [fileId],
+		});
 		const input = {
+			actorId: "owner",
+			workspaceId,
+			issueId: issue.id,
 			submissionId: "replay-after-commit",
-			issue: { title: "Replay commit" },
 			instruction: "Start with notes",
 			agentIds: ["plain"],
-			fileIds: [fileId],
+			attachments: ["notes.txt"],
 		};
-		await expect(
-			sandboxed.handoff("user", "owner", workspaceId, input),
-		).rejects.toThrow("sandbox write failed");
+		await expect(commentToAgents(sandboxed, input)).rejects.toThrow(
+			"sandbox write failed",
+		);
 		expect(writes).toBe(1);
 		expect(prompts).toEqual([]);
+		expect(
+			(
+				await sandboxed.listIssueComments(
+					"user",
+					"owner",
+					workspaceId,
+					issue.id,
+				)
+			).comments.filter((c) => c.text.includes("Start with notes")),
+		).toHaveLength(0);
 
-		const replayed = await sandboxed.handoff(
-			"user",
-			"owner",
-			workspaceId,
-			input,
-		);
+		const replayed = await commentToAgents(sandboxed, input);
 		expect(writes).toBe(2);
 		await waitFor(
 			() => Promise.resolve(prompts),
 			(value) => value.length === 1,
 		);
 		expect(prompts[0]).toContain(
-			`/workspace/uploads/${replayed.commentConversationId}/notes.txt`,
+			`/workspace/uploads/${shared.commentConversationId}/notes.txt`,
 		);
 		expect(
 			await db
@@ -914,7 +879,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 				.from(schema.issue)
 				.where(eq(schema.issue.workspaceId, workspaceId)),
 		).toHaveLength(1);
-		const page = await conversations.listIssueComments(
+		const page = await sandboxed.listIssueComments(
 			"user",
 			"owner",
 			workspaceId,
@@ -946,9 +911,11 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			await run.save(fauxAssistantMessage(`ok ${run.agentMember?.id}`));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "revocable-pair",
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "revocable-pair",
 			instruction: "Both start",
 			agentIds: ["plain", "other"],
 		});
@@ -977,17 +944,21 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			.where(eq(schema.conversation.id, otherRoot?.conversationId as string));
 		expect(row.revokedAt).not.toBeNull();
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
-				submissionId: "revoked-target",
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "revoked-target",
 				instruction: "no",
 				agentIds: ["other"],
 			}),
 		).rejects.toMatchObject({ code: "agent_offline" });
 		seen.length = 0;
-		const again = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "still-valid",
+		const again = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "still-valid",
 			instruction: "Keep going",
 			agentIds: ["plain"],
 		});
@@ -1008,7 +979,7 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 		expect(seen).toEqual(["plain"]);
 	}, 20_000);
 
-	it("delivers an @ text only to named recipients while effective mentions stay explicit", async () => {
+	it("wakes only explicitly mentioned Agents, not @ text in the comment, and records the mentions", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Mentions",
@@ -1019,13 +990,14 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		await conversations.handoff("user", "ada", workspaceId, {
-			submissionId: "mention-only",
+		await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "mention-only",
 			instruction:
 				'@other should not be woken here, "> @other" neither, only plain',
 			agentIds: ["plain"],
-			mentions: [{ actorKind: "agent", actorId: "other" }],
 		});
 		await waitFor(
 			() =>
@@ -1040,6 +1012,12 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			issue.id,
 		);
 		expect(page.executions.map((e) => e.agentId)).toEqual(["plain"]);
+		const instruction = page.comments.find(
+			(c) => c.authorKind === "user" && c.text.includes("@other"),
+		);
+		expect(instruction?.mentions).toEqual([
+			{ actorKind: "agent", actorId: "plain" },
+		]);
 	}, 20_000);
 
 	it("answers only the Agent whose Question was replied to by source id", async () => {
@@ -1077,9 +1055,11 @@ describe.skipIf(!url)("Issue handoffs (Postgres)", () => {
 			);
 			await run.finish(undefined, { question: true });
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
-			submissionId: "two-questions",
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "two-questions",
 			instruction: "Both ask a question",
 			agentIds: ["plain", "other"],
 		});

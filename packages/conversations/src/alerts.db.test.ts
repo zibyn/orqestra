@@ -43,7 +43,7 @@ if (url) process.env.DATABASE_URL = url;
 const { db } = await import("@orqestra/db");
 const { sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
-const { noMcpServerDeletes } = await import("./testing.ts");
+const { commentToAgents, noMcpServerDeletes } = await import("./testing.ts");
 const { AGENT_RUNS_QUEUE, runQueue } = await import("./runs.ts");
 const { addAgentMember, createIssue, createWorkspace } = await import(
 	"@orqestra/workspaces"
@@ -185,9 +185,11 @@ describe.skipIf(!url)("Alerts (Postgres)", { timeout: 20_000 }, () => {
 		const issue = await createIssue("user", ada, workspaceId, {
 			title: "Discuss",
 		});
-		await conversations.handoff("user", ada, workspaceId, {
-			submissionId: "alert-issue-run",
+		await commentToAgents(conversations, {
+			actorId: ada,
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "alert-issue-run",
 			instruction: "@faux go",
 			agentIds: ["faux"],
 		});
