@@ -10,7 +10,7 @@ import {
 import { SKILL_ZIP_MAX_BYTES } from "@orqestra/skills/shared";
 import { Elysia, status } from "elysia";
 import { z } from "zod";
-import { adminOnly } from "./admin.ts";
+import { adminOnly, signedInOnly } from "./admin.ts";
 import type { SignedIn } from "./app.ts";
 import { saved } from "./saved.ts";
 
@@ -110,6 +110,79 @@ export const skills = (
 			"/:name",
 			async ({ params }) => {
 				await agents.deleteSkill(params.name);
+			},
+			{ params: nameParams },
+		);
+
+/** A signed-in User's own Skills: the same lifecycle as platform Skills, always within their owner. */
+export const personalSkills = (signedIn: SignedIn, skills: Skills) =>
+	new Elysia({ prefix: "/personal-skills" })
+		.use(signedIn)
+		.derive(signedInOnly)
+		.onError(({ error, status }) => {
+			if (error instanceof SkillNotFound)
+				return status(404, {
+					errors: { [error.field]: { code: "not_found" } },
+				});
+		})
+		.get("", ({ user }) => skills.list(user.id))
+		// The platform catalog, read-only, for the aggregate My Tools page; always platform-owned.
+		.get("/platform", () => skills.list())
+		.post(
+			"",
+			async ({ request, query, user }) => {
+				if (Number(request.headers.get("content-length")) > SKILL_ZIP_MAX_BYTES)
+					return tooLarge();
+				if (!request.body)
+					return status(422, {
+						errors: { file: { code: "skill_zip_invalid" } },
+					});
+				const zip = await readAtMost(
+					request.body as unknown as ReadableStream<Uint8Array>,
+					SKILL_ZIP_MAX_BYTES,
+				);
+				if (!zip) return tooLarge();
+				return saved(
+					await skills.upload(zip, query.replace === "true", user.id),
+				);
+			},
+			{ parse: "none", query: z.object({ replace: z.string().optional() }) },
+		)
+		.put(
+			"/:name",
+			async ({ params, body, user }) =>
+				saved(await skills.create(params.name, body.description, user.id)),
+			{ params: nameParams, body: skillCreateInput.omit({ name: true }) },
+		)
+		.get(
+			"/versions/:id/files",
+			({ params, user }) => skills.files(params.id, user.id),
+			{ params: z.object({ id: z.coerce.number().int() }) },
+		)
+		.post(
+			"/:name/versions",
+			async ({ params, body, user }) =>
+				saved(await skills.edit(params.name, body.base, body.files, user.id)),
+			{ params: nameParams, body: skillEditInput.omit({ name: true }) },
+		)
+		.put(
+			"/:name/current",
+			async ({ params, body, user }) => {
+				await skills.setCurrent(params.name, body.versionId, user.id);
+			},
+			{ params: nameParams, body: skillCurrentInput.omit({ name: true }) },
+		)
+		.put(
+			"/:name/enabled",
+			async ({ params, body, user }) => {
+				await skills.setEnabled(params.name, body.enabled, user.id);
+			},
+			{ params: nameParams, body: skillEnabledInput.omit({ name: true }) },
+		)
+		.delete(
+			"/:name",
+			async ({ params, user }) => {
+				await skills.delete(params.name, user.id);
 			},
 			{ params: nameParams },
 		);

@@ -27,7 +27,7 @@ import { sandboxProvider } from "./sandbox-provider.ts";
 import { scheduledTaskRoutes } from "./scheduled-tasks.ts";
 import { searchRoutes } from "./search.ts";
 import { searchProviders } from "./search-providers.ts";
-import { skills } from "./skills.ts";
+import { personalSkills, skills } from "./skills.ts";
 import { usageRoutes } from "./usage.ts";
 import { users } from "./users.ts";
 import { workspaceFileRoutes } from "./workspace-files.ts";
@@ -120,6 +120,7 @@ export function createApp({
 				.use(integrationWebhooks(sources))
 				.use(user)
 				.use(skills(user, config.skills, config.agents))
+				.use(personalSkills(user, config.skills))
 				.use(conversationRoutes(user, conversations))
 				.use(agentRuns(user, conversations, config.agents))
 				.use(workspaceRoutes(user, conversations))

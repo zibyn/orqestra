@@ -9,7 +9,7 @@ import {
 	WrenchIcon,
 	XIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	PromptInput,
 	PromptInputFooter,
@@ -50,8 +50,9 @@ import {
 	PopoverTitle,
 	PopoverTrigger,
 } from "#/components/ui/popover";
-import { useToolPreview } from "#/hooks/use-tool-preview";
+import { type ToolPreview, useToolPreview } from "#/hooks/use-tool-preview";
 import { type Api, api, ok } from "#/lib/api";
+import { rememberToolsReturn } from "#/lib/tools-return";
 import { tooLarge, UploadError } from "#/lib/uploads";
 import { resetDate } from "#/lib/usage";
 import { m } from "#/paraglide/messages";
@@ -128,12 +129,21 @@ export function Composer({
 		message: Required<Choice> & {
 			text: string;
 			files: File[];
+			skillId?: string;
 			references?: { issueIds?: string[]; fileIds?: string[] };
 		},
 	) => Promise<unknown>;
 	onStop: () => void;
 }) {
+	const draftKey = conversationId
+		? `orqestra-draft:${conversationId}`
+		: `orqestra-draft:new:${agentId}`;
 	const [text, setText] = useState("");
+	const [draftLoaded, setDraftLoaded] = useState(false);
+	const [selectedSkill, setSelectedSkill] = useState<{
+		id: string;
+		name: string;
+	}>();
 	const [files, setFiles] = useState<File[]>([]);
 	const [selected, setSelected] = useState<{
 		issueIds: string[];
@@ -166,6 +176,25 @@ export function Composer({
 		incognito,
 	});
 	const preview = toolPreview.data;
+	// the draft survives a trip to My Tools and back
+	useEffect(() => {
+		try {
+			const saved = sessionStorage.getItem(draftKey);
+			if (saved) setText(saved);
+		} catch {
+			// unavailable: just start empty
+		}
+		setDraftLoaded(true);
+	}, [draftKey]);
+	useEffect(() => {
+		if (!draftLoaded) return;
+		try {
+			if (text) sessionStorage.setItem(draftKey, text);
+			else sessionStorage.removeItem(draftKey);
+		} catch {
+			// unavailable: nothing to keep
+		}
+	}, [draftKey, text, draftLoaded]);
 	const reasonText = (reason: string) =>
 		reason === "no_sandbox"
 			? m.tool_preview_no_sandbox()
@@ -186,9 +215,10 @@ export function Composer({
 				);
 	const [dismissed, setDismissed] = useState(false);
 	const showSkills = matches.length > 0 && !dismissed;
-	const pick = (name: string) => {
-		const next = `/skill:${name} `;
+	const pick = (skill: ToolPreview["skills"][number]) => {
+		const next = `/skill:${skill.name} `;
 		setText(next);
+		setSelectedSkill({ id: skill.id, name: skill.name });
 		setDismissed(false);
 		// focus within the tap so a touch keyboard reopens, then put the caret after the new text
 		textarea.current?.focus();
@@ -196,6 +226,10 @@ export function Composer({
 			textarea.current?.setSelectionRange(next.length, next.length);
 		});
 	};
+	const sourceText = (source: string) =>
+		source === "personal"
+			? m.tool_preview_source_personal()
+			: m.tool_preview_source_platform();
 	const issueTitles = new Map(
 		references?.workspaces.flatMap((workspace) =>
 			workspace.issues.map((issue) => [issue.id, issue.title] as const),
@@ -261,13 +295,30 @@ export function Composer({
 					if (!text.trim() || sending || usedUp) return;
 					// pi would refuse it as sent; say why here instead
 					const skill = invokedSkill(text);
+					let skillId: string | undefined;
 					if (skill) {
-						const usable = preview
-							? preview.skills.some((s) => s.name === skill.name)
-							: agent.skills.some((s) => s.name === skill.name);
-						if (!usable) {
-							setError(m.skill_not_usable({ name: skill.name }));
-							return;
+						const named = (preview?.skills ?? []).filter(
+							(s) => s.name === skill.name,
+						);
+						if (preview) {
+							const chosen =
+								selectedSkill &&
+								named.find(
+									(s) =>
+										s.id === selectedSkill.id && s.name === selectedSkill.name,
+								);
+							if (!chosen && named.length === 0) {
+								setError(m.skill_not_usable({ name: skill.name }));
+								return;
+							}
+							if (!chosen && named.length > 1) {
+								setError(m.skill_ambiguous({ name: skill.name }));
+								return;
+							}
+							skillId = chosen?.id ?? named[0]?.id;
+						} else if (agent.skills.some((s) => s.name === skill.name)) {
+							// the preview is still loading; the server confirms the choice
+							skillId = undefined;
 						}
 					}
 					setSending(true);
@@ -278,6 +329,7 @@ export function Composer({
 							model: model.ref,
 							thinking,
 							files,
+							...(skillId ? { skillId } : {}),
 							...(chips.length
 								? {
 										references: {
@@ -288,10 +340,27 @@ export function Composer({
 								: {}),
 						});
 						setText("");
+						setSelectedSkill(undefined);
 						setFiles([]);
 						setSelected({ issueIds: [], fileIds: [] });
 					} catch (e) {
-						setError(e instanceof UploadError ? e.message : m.request_failed());
+						const code = (
+							e as {
+								value?: {
+									errors?: Record<string, { code?: string }>;
+								};
+							}
+						)?.value?.errors?.text?.code;
+						const name = invokedSkill(text)?.name ?? "";
+						setError(
+							e instanceof UploadError
+								? e.message
+								: code === "skill_ambiguous"
+									? m.skill_ambiguous({ name })
+									: code === "skill_unavailable"
+										? m.skill_not_usable({ name })
+										: m.request_failed(),
+						);
 						// refused maybe for the limit, used up since it was last read
 						void spending.refetch();
 					} finally {
@@ -331,16 +400,16 @@ export function Composer({
 										<CommandGroup>
 											{matches.map((s) => (
 												<CommandItem
-													key={s.name}
-													value={s.name}
+													key={s.id}
+													value={`${s.name}-${s.id}`}
 													className="pointer-coarse:py-2.5"
 													onMouseDown={(e) => e.preventDefault()}
-													onSelect={() => pick(s.name)}
+													onSelect={() => pick(s)}
 												>
 													<span className="flex min-w-0 flex-col items-start">
 														<span className="font-medium">/skill:{s.name}</span>
 														<span className="line-clamp-1 text-muted-foreground text-xs">
-															{s.description}
+															{sourceText(s.source)} · {s.description}
 														</span>
 													</span>
 												</CommandItem>
@@ -358,7 +427,13 @@ export function Composer({
 					placeholder={m.composer_placeholder()}
 					value={text}
 					onChange={(e) => {
-						setText(e.target.value);
+						const value = e.target.value;
+						setText(value);
+						if (
+							selectedSkill &&
+							invokedSkill(value)?.name !== selectedSkill.name
+						)
+							setSelectedSkill(undefined);
 						setDismissed(false);
 					}}
 					onKeyDown={(e) => {
@@ -513,13 +588,20 @@ export function Composer({
 											</h4>
 											<ul className="flex flex-col gap-0.5">
 												{preview.skills.map((s) => (
-													<li key={s.id}>
+													<li key={`${s.source}-${s.id}`}>
 														<button
 															type="button"
 															className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-muted"
-															onClick={() => pick(s.name)}
+															onClick={() => pick(s)}
 														>
-															<span className="truncate">/skill:{s.name}</span>
+															<span className="flex min-w-0 flex-col items-start">
+																<span className="truncate">
+																	/skill:{s.name}
+																</span>
+																<span className="text-muted-foreground text-xs">
+																	{sourceText(s.source)}
+																</span>
+															</span>
 															<span className="shrink-0 text-muted-foreground text-xs">
 																{modeText(s.invocation)}
 															</span>
@@ -528,10 +610,13 @@ export function Composer({
 												))}
 												{preview.unavailable.skills.map((s) => (
 													<li
-														key={s.id}
+														key={`${s.source}-${s.id}-off`}
 														className="flex items-center justify-between gap-2 px-2 py-1 text-muted-foreground text-xs"
 													>
-														<span className="truncate">{s.name}</span>
+														<span className="flex min-w-0 flex-col">
+															<span className="truncate">{s.name}</span>
+															<span>{sourceText(s.source)}</span>
+														</span>
 														<span className="shrink-0">
 															{reasonText(s.reason)}
 														</span>
@@ -619,6 +704,18 @@ export function Composer({
 											),
 										})}
 									</p>
+									<Link
+										to="/connections"
+										search={conversationId ? { conversationId } : {}}
+										className="text-link text-xs underline"
+										onClick={() =>
+											rememberToolsReturn(
+												conversationId ? { conversationId } : { new: true },
+											)
+										}
+									>
+										{m.tool_preview_manage()}
+									</Link>
 								</div>
 							)}
 						</PopoverContent>

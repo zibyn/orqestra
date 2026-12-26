@@ -642,6 +642,29 @@ async function platformSkillCatalog(tx: Db | Tx) {
 		.orderBy(skill.name);
 }
 
+/** The owner's own Skills with their current version; personal Skills never enter the platform snapshot. */
+async function personalSkillCatalog(tx: Db | Tx, ownerId: string) {
+	return tx
+		.select({
+			id: skill.id,
+			name: skill.name,
+			enabled: skill.enabled,
+			versionId: skillVersion.id,
+			description: skillVersion.description,
+			disableModelInvocation: skillVersion.disableModelInvocation,
+		})
+		.from(skill)
+		.innerJoin(
+			skillVersion,
+			and(
+				eq(skill.currentVersionId, skillVersion.id),
+				eq(skillVersion.skillId, skill.id),
+			),
+		)
+		.where(eq(skill.ownerId, ownerId))
+		.orderBy(skill.name);
+}
+
 /**
  * Refuses Workspace Skill IDs outside the platform Skills the Agent Definition selects. Runs inside the Workspace
  * config write's transaction, so a concurrent Definition change cannot leave an out-of-range subset stored.
@@ -708,29 +731,68 @@ export function createConversations({
 }) {
 	const { current: config, skillFiles, mcpServers, agents } = capabilities;
 	const mcp = { fetch, connections };
-	/** The User's text, with the current SKILL.md of the Skill it invokes as `/skill:name` put in, so later versions leave it as sent. */
+	/**
+	 * The User's text, with the current SKILL.md of the Skill it invokes as `/skill:name` put in, so later versions
+	 * leave it as sent. The caller is checked here: personal Skills are only for their owner in a personal Conversation
+	 * the Agent allows Personal Tools in, and a stable ID must name a candidate the server already resolved.
+	 */
 	async function expandSkill(
 		cfg: Snapshots,
 		agent: Pick<AgentDefinition, "id" | "toolPolicy">,
 		text: string,
-		scope?: { userId: string; workspaceId: string },
+		context: {
+			userId?: string;
+			workspaceId?: string;
+			/** Set only when this send may use the signed-in User's Personal Tools. */
+			personalUserId?: string;
+			/** Disambiguates same-named platform and personal candidates. */
+			skillId?: string;
+		} = {},
 	) {
 		const invoked = invokedSkill(text);
 		if (!invoked) return text;
-		if (scope)
+		if (context.workspaceId && context.userId)
 			agent = await workspaceScopedAgent(
-				scope.userId,
-				scope.workspaceId,
+				context.userId,
+				context.workspaceId,
 				agent,
 				cfg,
 			);
 		const { name, args } = invoked;
-		const skill = effectiveToolScope(cfg, agent).skills.find(
-			(s) => s.name === name,
+		const platform = effectiveToolScope(cfg, agent)
+			.skills.filter((s) => s.name === name)
+			.map((s) => ({
+				kind: "platform" as const,
+				id: s.id,
+				versionId: s.versionId,
+			}));
+		const personal =
+			context.personalUserId && cfg.sandboxProvider && agent.toolPolicy.personal
+				? (await personalSkillCatalog(db, context.personalUserId))
+						.filter((s) => s.enabled && s.name === name)
+						.map((s) => ({
+							kind: "personal" as const,
+							id: s.id,
+							versionId: s.versionId,
+						}))
+				: [];
+		const matches = [...platform, ...(personal ?? [])].filter((s) =>
+			context.skillId ? s.id === context.skillId : true,
 		);
-		const md = skill
-			? (await skillFiles(skill.versionId, "SKILL.md"))[0]
-			: undefined;
+		if (matches.length === 0)
+			throw new ConversationError(
+				"This Skill is unavailable",
+				"text",
+				"skill_unavailable",
+			);
+		if (matches.length > 1)
+			throw new ConversationError(
+				"More than one Skill has this name; choose the source",
+				"text",
+				"skill_ambiguous",
+			);
+		const chosen = matches[0];
+		const md = (await skillFiles(chosen.versionId, "SKILL.md"))[0];
 		if (!md)
 			throw new ConversationError(
 				"This Skill is unavailable",
@@ -1353,6 +1415,8 @@ export function createConversations({
 		wakeAgent?: boolean;
 		/** Starts an Incognito Conversation; an existing one keeps what it started as. */
 		incognito?: boolean;
+		/** The stable ID of the Skill a `/skill:name` names when the User chose its source. */
+		skillId?: string;
 		/** Sent on the User's behalf from elsewhere: its Runs are Unattended Runs until the User's next message here. */
 		origin?: InputOrigin;
 		/**
@@ -4069,9 +4133,14 @@ export function createConversations({
 				mcp.connections,
 				previewUserId,
 			);
+			const personalSkills =
+				personalContext && turn.agent.toolPolicy.personal
+					? await personalSkillCatalog(db, userId)
+					: [];
 			const preview = toolPreview(cfg, turn.agent, {
 				allowedSkillIds,
 				skillCatalog: [...catalogById.values()],
+				personalSkills,
 				oauth,
 				personalContext,
 			});
@@ -4400,14 +4469,42 @@ export function createConversations({
 				input.references,
 				quotedText,
 			);
-			const content = await expandSkill(
-				cfg,
-				turn.agent,
-				input.text,
-				existing?.workspaceId
-					? { userId, workspaceId: existing.workspaceId }
-					: undefined,
-			);
+			let personalUserId: string | undefined;
+			if (
+				turn.agent.toolPolicy.personal &&
+				cfg.sandboxProvider &&
+				!existing?.workspaceId
+			) {
+				const root = existing
+					? existing.rootId === existing.id
+						? existing
+						: ((await db.query.conversation.findFirst({
+								where: eq(conversation.id, existing.rootId),
+							})) ?? existing)
+					: undefined;
+				const session = root
+					? await db.query.integrationSession.findFirst({
+							where: eq(integrationSession.conversationId, root.id),
+							columns: { kind: true },
+						})
+					: undefined;
+				const scenario = toolScenario({
+					isSubagent: false,
+					workspace: !!root?.workspaceId,
+					integration: !!(session || input.session),
+					scheduled: !!root?.scheduledTaskId,
+					incognito: !!(root?.incognito ?? input.incognito),
+					unattended: false,
+					nonUserTrigger: !!input.origin,
+				});
+				if (scenario === "personal") personalUserId = userId;
+			}
+			const content = await expandSkill(cfg, turn.agent, input.text, {
+				userId,
+				workspaceId: existing?.workspaceId ?? undefined,
+				personalUserId,
+				skillId: input.skillId,
+			});
 			const attached = await sendAttachments(
 				{ store, orrery },
 				existing?.id,

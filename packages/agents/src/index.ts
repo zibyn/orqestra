@@ -333,12 +333,12 @@ export type ToolUnavailableReason =
 
 export type ToolInvocation = "automatic" | "manual";
 
-/** A platform Skill in a conversation's Tool preview. */
+/** A Skill in a conversation's Tool preview, from the platform or the signed-in User's own Tools. */
 export interface ToolPreviewSkill {
 	id: string;
 	name: string;
 	description: string;
-	source: "platform";
+	source: "platform" | "personal";
 	invocation: ToolInvocation;
 }
 
@@ -369,6 +369,8 @@ export interface ToolPreviewOptions extends ToolScopeOptions {
 	allowedSkillIds?: readonly string[] | null;
 	/** Every platform Skill, enabled or not, for disabled/restricted diagnostics; defaults to the enabled snapshot. */
 	skillCatalog?: readonly ToolPreviewSkillEntry[];
+	/** The signed-in User's own Skills, when the scenario and Agent allow Personal Tools. */
+	personalSkills?: readonly ToolPreviewSkillEntry[];
 	/** Whether the conversation's scenario permits the User's Personal Tools. */
 	personalContext?: boolean;
 }
@@ -530,6 +532,32 @@ export function toolPreview(
 			},
 		];
 	});
+	const personalCatalog =
+		options.personalContext && policy.personal
+			? (options.personalSkills ?? [])
+			: [];
+	const personalSkills: ToolPreviewSkill[] = [];
+	const unavailablePersonalSkills: (ToolPreviewSkill & {
+		reason: ToolUnavailableReason;
+	})[] = [];
+	for (const entry of personalCatalog) {
+		const usable = entry.enabled !== false && !!platform.sandboxProvider;
+		const item: ToolPreviewSkill = {
+			id: entry.id,
+			name: entry.name,
+			description: entry.description,
+			source: "personal",
+			// Personal Skills are explicit-only in this release.
+			invocation: "manual",
+		};
+		if (usable) personalSkills.push(item);
+		else
+			unavailablePersonalSkills.push({
+				...item,
+				reason: entry.enabled === false ? "disabled" : "no_sandbox",
+			});
+	}
+	skills.push(...personalSkills);
 
 	return {
 		personal: policy.personal && !!options.personalContext,
@@ -539,7 +567,7 @@ export function toolPreview(
 		unavailable: {
 			builtin: unavailableBuiltin,
 			mcp: unavailableMcp,
-			skills: unavailableSkills,
+			skills: [...unavailableSkills, ...unavailablePersonalSkills],
 		},
 	};
 }

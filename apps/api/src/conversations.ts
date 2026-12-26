@@ -122,6 +122,8 @@ export const conversationRoutes = (
 					// names the uploads route answered
 					attachments: z.array(z.string()).max(20).optional(),
 					incognito: z.boolean().optional(),
+					/** The stable ID of the Skill a `/skill:name` names, when its source was chosen. */
+					skillId: z.uuid().optional(),
 					/** The Issues and Files a personal Conversation's message references. */
 					references: z
 						.object({

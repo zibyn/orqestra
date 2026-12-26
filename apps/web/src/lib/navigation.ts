@@ -131,7 +131,7 @@ export function navigationActions(): NavigationAction[] {
 		{
 			id: "go-connections",
 			label: m.connections_page(),
-			keywords: "connections",
+			keywords: "connections my tools personal skills",
 			route: "/connections",
 		},
 		{

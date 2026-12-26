@@ -310,7 +310,10 @@ async function addVersion(
 	store: ObjectStore,
 	{ name, description, disableModelInvocation, files }: SkillFiles,
 	replace: boolean,
+	ownerId: string | null = null,
 ): Promise<SkillErrors> {
+	const owned = () =>
+		ownerId === null ? isNull(skill.ownerId) : eq(skill.ownerId, ownerId);
 	let target: StoredSkill | undefined;
 	for (;;) {
 		const [existing] = await tx
@@ -320,7 +323,7 @@ async function addVersion(
 				objectPrefix: skill.objectPrefix,
 			})
 			.from(skill)
-			.where(and(eq(skill.name, name), isNull(skill.ownerId)));
+			.where(and(eq(skill.name, name), owned()));
 		if (existing) {
 			if (!replace) return { name: { code: "skill_exists" } };
 			// two saves cannot take the same number, nor write the Skill's objects at once
@@ -341,7 +344,7 @@ async function addVersion(
 		const id = randomUUID();
 		const [inserted] = await tx
 			.insert(skill)
-			.values({ id, name, objectPrefix: newPrefix(id) })
+			.values({ id, name, ownerId, objectPrefix: newPrefix(id) })
 			.onConflictDoNothing()
 			.returning({
 				id: skill.id,
@@ -394,6 +397,27 @@ function asText(content: Uint8Array) {
 	}
 }
 
+/** A version's files only when the version belongs to a Skill of `ownerId` (platform when null). */
+async function ownedVersionFiles(
+	db: Db,
+	store: ObjectStore,
+	versionId: number,
+	ownerId: string | null,
+): Promise<SkillFile[]> {
+	const [row] = await db
+		.select({ id: skillVersion.id })
+		.from(skillVersion)
+		.innerJoin(skill, eq(skillVersion.skillId, skill.id))
+		.where(
+			and(
+				eq(skillVersion.id, versionId),
+				ownerId === null ? isNull(skill.ownerId) : eq(skill.ownerId, ownerId),
+			),
+		);
+	if (!row) throw new SkillNotFound("versionId");
+	return skillFiles(db, store, versionId);
+}
+
 /**
  * The Skills: `current()` for Runs, and what Admins edit in /console. Loaded on the first `current()`;
  * every write reloads it here and in every other process once committed. Callers check that the User is an Admin.
@@ -407,13 +431,16 @@ export function createSkills(db: Db, store: ObjectStore) {
 	return {
 		...skills,
 
-		/** Every Skill with its versions, newest first; `description` is the current version's. */
-		async list() {
+		/** Every Skill of the owner (platform when omitted) with its versions, newest first; `description` is the current version's. */
+		async list(ownerId?: string) {
+			const scope = ownerId ?? null;
 			const [skills, versions] = await Promise.all([
 				db
 					.select()
 					.from(skill)
-					.where(isNull(skill.ownerId))
+					.where(
+						scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
+					)
 					.orderBy(skill.name),
 				db
 					.select({
@@ -421,9 +448,14 @@ export function createSkills(db: Db, store: ObjectStore) {
 						skillId: skillVersion.skillId,
 						number: skillVersion.number,
 						description: skillVersion.description,
+						disableModelInvocation: skillVersion.disableModelInvocation,
 						createdAt: skillVersion.createdAt,
 					})
 					.from(skillVersion)
+					.innerJoin(skill, eq(skillVersion.skillId, skill.id))
+					.where(
+						scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
+					)
 					.orderBy(desc(skillVersion.number)),
 			]);
 			return skills.map((s) => {
@@ -440,16 +472,17 @@ export function createSkills(db: Db, store: ObjectStore) {
 			});
 		},
 
-		/** Adds the zip as a new current version; one whose name exists needs `replace`. `name` is set once the zip is valid. */
+		/** Adds the zip as a new current version; one whose name exists for the owner needs `replace`. `name` is set once the zip is valid. */
 		async upload(
 			zip: Uint8Array,
 			replace: boolean,
+			ownerId?: string,
 		): Promise<{ errors: SkillErrors; name?: string }> {
 			const parsed = parseSkillZip(zip);
 			if ("error" in parsed) return { errors: { file: parsed.error } };
 			const { name } = parsed.skill;
 			const errors = await write((tx) =>
-				addVersion(tx, store, parsed.skill, replace),
+				addVersion(tx, store, parsed.skill, replace, ownerId ?? null),
 			);
 			return { errors, name };
 		},
@@ -458,6 +491,7 @@ export function createSkills(db: Db, store: ObjectStore) {
 		async create(
 			name: string,
 			description: string,
+			ownerId?: string,
 		): Promise<{ errors: SkillErrors }> {
 			// checked before it goes into the YAML, where a line break could add keys
 			if (!skillName.test(name))
@@ -478,32 +512,41 @@ export function createSkills(db: Db, store: ObjectStore) {
 				};
 			return {
 				errors: await write((tx) =>
-					addVersion(tx, store, checked.skill, false),
+					addVersion(tx, store, checked.skill, false, ownerId ?? null),
 				),
 			};
 		},
 
-		/** A version's files for the console editor: `text` only for those that are UTF-8 text, the rest can only be kept or dropped. */
-		files: async (versionId: number) =>
-			(await skillFiles(db, store, versionId)).map(({ path, content }) => {
-				const text = asText(content);
-				return {
-					path,
-					size: content.length,
-					...(text !== undefined && { text }),
-				};
-			}),
+		/** A version's files for the editor: `text` only for those that are UTF-8 text, the rest can only be kept or dropped. */
+		files: async (versionId: number, ownerId?: string) =>
+			(await ownedVersionFiles(db, store, versionId, ownerId ?? null)).map(
+				({ path, content }) => {
+					const text = asText(content);
+					return {
+						path,
+						size: content.length,
+						...(text !== undefined && { text }),
+					};
+				},
+			),
 
 		/** Saves the Skill's files as a new current version: those with `text` as written, those without kept as they are in version `base`. */
 		async edit(
 			name: string,
 			base: number,
 			files: { path: string; text?: string }[],
+			ownerId?: string,
 		): Promise<{ errors: SkillErrors }> {
+			const scope = ownerId ?? null;
 			const [target] = await db
 				.select({ id: skill.id })
 				.from(skill)
-				.where(and(eq(skill.name, name), isNull(skill.ownerId)));
+				.where(
+					and(
+						eq(skill.name, name),
+						scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
+					),
+				);
 			const [version] = target
 				? await db
 						.select({ id: skillVersion.id })
@@ -536,16 +579,24 @@ export function createSkills(db: Db, store: ObjectStore) {
 			const checked = checkSkill(contents, name);
 			if ("error" in checked) return { errors: { file: checked.error } };
 			return {
-				errors: await write((tx) => addVersion(tx, store, checked.skill, true)),
+				errors: await write((tx) =>
+					addVersion(tx, store, checked.skill, true, scope),
+				),
 			};
 		},
 
-		async setEnabled(name: string, enabled: boolean) {
+		async setEnabled(name: string, enabled: boolean, ownerId?: string) {
+			const scope = ownerId ?? null;
 			await write(async (tx) => {
 				const [found] = await tx
 					.select({ id: skill.id })
 					.from(skill)
-					.where(and(eq(skill.name, name), isNull(skill.ownerId)));
+					.where(
+						and(
+							eq(skill.name, name),
+							scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
+						),
+					);
 				if (!found) throw new SkillNotFound("name");
 				await lockSkill(tx, found.id);
 				const updated = await tx
@@ -558,12 +609,18 @@ export function createSkills(db: Db, store: ObjectStore) {
 		},
 
 		/** Agents use this version from their next Run on; it must be one of the Skill's. */
-		async setCurrent(name: string, versionId: number) {
+		async setCurrent(name: string, versionId: number, ownerId?: string) {
+			const scope = ownerId ?? null;
 			await write(async (tx) => {
 				const [found] = await tx
 					.select({ id: skill.id })
 					.from(skill)
-					.where(and(eq(skill.name, name), isNull(skill.ownerId)));
+					.where(
+						and(
+							eq(skill.name, name),
+							scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
+						),
+					);
 				if (!found) throw new SkillNotFound("versionId");
 				await lockSkill(tx, found.id);
 				const [target] = await tx
@@ -586,7 +643,8 @@ export function createSkills(db: Db, store: ObjectStore) {
 		},
 
 		/** Also deletes its versions and their files; Agent Definitions that name it are left to their owner. */
-		async delete(name: string) {
+		async delete(name: string, ownerId?: string) {
+			const scope = ownerId ?? null;
 			let target: StoredSkill | undefined;
 			await write(async (tx) => {
 				const [found] = await tx
@@ -596,7 +654,12 @@ export function createSkills(db: Db, store: ObjectStore) {
 						objectPrefix: skill.objectPrefix,
 					})
 					.from(skill)
-					.where(and(eq(skill.name, name), isNull(skill.ownerId)));
+					.where(
+						and(
+							eq(skill.name, name),
+							scope === null ? isNull(skill.ownerId) : eq(skill.ownerId, scope),
+						),
+					);
 				if (!found) return;
 				await lockSkill(tx, found.id);
 				const [locked] = await tx

@@ -331,6 +331,7 @@ function ConversationView() {
 		model?: string;
 		thinking?: Choice["thinking"];
 		files?: File[];
+		skillId?: string;
 		references?: { issueIds?: string[]; fileIds?: string[] };
 	}) => {
 		const attachments = await uploadFiles(conversation.id, files);
