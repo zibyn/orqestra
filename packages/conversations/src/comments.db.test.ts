@@ -10,7 +10,7 @@ const { db } = await import("@orqestra/db");
 const schema = await import("@orqestra/db/schema");
 const { and, eq, isNull, sql } = await import("drizzle-orm");
 const { createConversations, DEFAULT_LIMITS } = await import("./index.ts");
-const { noMcpServerDeletes } = await import("./testing.ts");
+const { commentToAgents, noMcpServerDeletes } = await import("./testing.ts");
 const { memoryStore } = await import("@orqestra/db/store");
 const {
 	addAgentMember,
@@ -534,9 +534,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "archived-start",
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "archived-start",
 			instruction: "Start",
 			agentIds: ["plain"],
 		});
@@ -580,9 +582,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			}),
 		).rejects.toMatchObject({ code: "archived" });
 		await expect(
-			conversations.handoff("user", "owner", workspaceId, {
-				submissionId: "archived-again",
+			commentToAgents(conversations, {
+				actorId: "owner",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "archived-again",
 				instruction: "no",
 				agentIds: ["plain"],
 			}),
@@ -673,9 +677,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			issue.id,
 			{ text: "before" },
 		);
-		const first = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "separate-first",
+		const first = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "separate-first",
 			instruction: "first agent",
 			agentIds: ["plain"],
 		});
@@ -701,10 +707,12 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			}),
 		]);
 
-		// handing to another Agent keeps the first execution root and existing comments
-		const second = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "separate-second",
+		// mentioning another Agent keeps the first execution root and existing comments
+		const second = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "separate-second",
 			instruction: "second agent",
 			agentIds: ["other"],
 		});
@@ -769,17 +777,21 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 
 		// a non-Member is refused, and so is a non-pickable Agent
 		await expect(
-			conversations.handoff("user", "ada", workspaceId, {
-				submissionId: "stranger",
+			commentToAgents(conversations, {
+				actorId: "ada",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "stranger",
 				instruction: "no",
 				agentIds: ["stranger"],
 			}),
 		).rejects.toMatchObject({ code: "agent_not_pickable" });
 		await expect(
-			conversations.handoff("user", "ada", workspaceId, {
-				submissionId: "retired",
+			commentToAgents(conversations, {
+				actorId: "ada",
+				workspaceId,
 				issueId: issue.id,
+				submissionId: "retired",
 				instruction: "no",
 				agentIds: ["retired"],
 			}),
@@ -797,9 +809,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			await run.save(fauxAssistantMessage("reply"));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "wake-on-mention",
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "wake-on-mention",
 			instruction: "Start",
 			agentIds: ["plain"],
 		});
@@ -872,9 +886,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			await run.save(fauxAssistantMessage("done"));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "ada", workspaceId, {
-			submissionId: "reply-target-running",
+		const handed = await commentToAgents(conversations, {
+			actorId: "ada",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "reply-target-running",
 			instruction: "@plain go",
 			agentIds: ["plain"],
 		});
@@ -921,7 +937,7 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		).toHaveLength(1);
 	}, 15_000);
 
-	it("publishes the handoff instruction and starts its Agent", async () => {
+	it("publishes the comment instruction and starts its Agent", async () => {
 		const workspaceId = await workspace();
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Start work",
@@ -932,9 +948,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			await run.save(fauxAssistantMessage("on it"));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "start-work",
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "start-work",
 			instruction: "Start work",
 			agentIds: ["plain"],
 		});
@@ -1120,9 +1138,11 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
-		const handed = await conversations.handoff("user", "owner", workspaceId, {
-			submissionId: "revoke-root",
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
 			issueId: issue.id,
+			submissionId: "revoke-root",
 			instruction: "Work",
 			agentIds: ["plain"],
 		});
