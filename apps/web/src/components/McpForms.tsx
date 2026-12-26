@@ -35,16 +35,26 @@ export type PersonalMcpTool = {
 	description?: string;
 };
 
+export type PersonalMcpConnectionStatus =
+	| "connected"
+	| "needs_reconnect"
+	| "none";
+
 export type PersonalMcpServer = {
 	id: string;
 	name: string;
 	url: string;
 	enabled: boolean;
+	auth: "shared" | "oauth";
 	hasKey: boolean;
 	status: PersonalMcpStatus;
 	tools: PersonalMcpTool[];
 	detail?: string;
 	checkedAt: string | null;
+	connection: {
+		status: PersonalMcpConnectionStatus;
+		connectedAt: string | null;
+	};
 };
 
 export type McpCheckResult = {
@@ -123,6 +133,34 @@ export function PersonalMcpStatusBadge({
 		<Badge variant="secondary">
 			<CircleDashedIcon />
 			{mcpStatusLabel(status)}
+		</Badge>
+	);
+}
+
+/** The User's own account connection to a personal OAuth MCP Server, separate from its operations. */
+export function PersonalMcpConnectionBadge({
+	status,
+}: {
+	status: PersonalMcpConnectionStatus;
+}) {
+	if (status === "connected")
+		return (
+			<Badge variant="outline">
+				<CheckCircle2Icon />
+				{m.connections_mcp_account_connected()}
+			</Badge>
+		);
+	if (status === "needs_reconnect")
+		return (
+			<Badge variant="destructive">
+				<TriangleAlertIcon />
+				{m.connections_mcp_account_needs_reconnect()}
+			</Badge>
+		);
+	return (
+		<Badge variant="secondary">
+			<CircleDashedIcon />
+			{m.connections_mcp_account_none()}
 		</Badge>
 	);
 }

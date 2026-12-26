@@ -1994,6 +1994,10 @@ export const mcpConnection = pgTable(
 		tokens: text("tokens").notNull(),
 		// the authorization server that issued them
 		issuer: text("issuer").notNull(),
+		// who authorized: stable across token refreshes, replaced by a new authorization for another account
+		accountKey: text("account_key").notNull().default(""),
+		// the personal service configuration these tokens were authorized under; null for platform servers
+		configKey: text("config_key"),
 		// as granted; null: the authorization server did not say
 		scope: text("scope"),
 		status: text("status")
@@ -2021,6 +2025,8 @@ export const mcpPendingAuthorization = pgTable(
 			.references(() => mcpServer.id, { onDelete: "cascade" }),
 		// the authorization server it was sent to, which the callback's `iss` must name (RFC 9207)
 		issuer: text("issuer").notNull(),
+		// the service configuration the authorization was started under; a callback after it changes is refused
+		configKey: text("config_key"),
 		// PKCE verifier, the Client used and the discovery as one JSON, encrypted with ORQESTRA_ENCRYPTION_KEY
 		secret: text("secret").notNull(),
 		createdAt: timestamp("created_at", { withTimezone: true })

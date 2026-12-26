@@ -1236,5 +1236,12 @@
   "connections_mcp_new_hint": "先检查服务地址，再按需填写个人密钥。",
   "connections_mcp_edit_title": "编辑 MCP Server",
   "connections_mcp_enabled": "启用",
-  "connections_mcp_delete_confirm": "删除 {name}？它的密钥和已发现的操作都会被移除，只影响你自己的工具。"
+  "connections_mcp_delete_confirm": "删除 {name}？它的密钥和已发现的操作都会被移除，只影响你自己的工具。",
+  "connections_mcp_account_connected": "账号已连接",
+  "connections_mcp_account_needs_reconnect": "需要重新连接账号",
+  "connections_mcp_account_none": "账号未连接",
+  "connections_mcp_selected_none": "尚未选择操作",
+  "connections_mcp_auto_off": "未允许自动调用",
+  "connections_mcp_disconnect_confirm": "断开你在 {name} 的账号连接？本地访问会立即失效。",
+  "connections_revoke_failed": "本地已断开，但服务未确认撤销授权。如有需要，请到服务中一并撤销。"
 }

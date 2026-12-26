@@ -147,6 +147,7 @@ export {
 	connectionStore,
 	type DeletedConnection,
 	deleteConnection,
+	deletePersonalConnection,
 	revokeConnections,
 } from "./connections.ts";
 export {
@@ -181,6 +182,7 @@ export {
 	type OrqestraReach,
 	PENDING_TTL_MS,
 	type PendingAuthorization,
+	personalConnectionToken,
 	REVOKE_TIMEOUT_MS,
 	revokeConnection,
 	type StartConnectionError,
@@ -203,6 +205,7 @@ export {
 	type PersonalMcpServers,
 	type PersonalMcpServerView,
 	type PersonalMcpStatus,
+	personalConfigKey,
 	personalMcpServerCheckInput,
 	personalMcpServerEditInput,
 	personalMcpServerEnabledInput,

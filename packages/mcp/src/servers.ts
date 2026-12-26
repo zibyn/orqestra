@@ -1,11 +1,9 @@
 // MCP Servers as Admins edit them in /console/mcp, and as they are loaded for Runs. Header values and Client secrets only go in.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { type Db, db, type Tx } from "@orqestra/db";
 import { live } from "@orqestra/db/live";
 import {
 	mcpConnection,
-	mcpPendingAuthorization,
-	mcpRegisteredClient,
 	mcpServer,
 	type PersonalMcpDiscovery,
 	type PersonalMcpTool,
@@ -23,6 +21,7 @@ import { z } from "zod";
 import {
 	clearConnections,
 	connectedUsers,
+	connectionStore,
 	revokeConnections,
 } from "./connections.ts";
 import type { FixedAuthorization, GitHost, McpServer } from "./index.ts";
@@ -31,8 +30,12 @@ import {
 	probeMcpServer,
 	probePersonalMcpServer,
 } from "./mcp.ts";
-import type { OrqestraReach } from "./oauth.ts";
-import { personalUrlProblem } from "./transport.ts";
+import {
+	connectionStatus,
+	type OrqestraReach,
+	personalConnectionToken,
+} from "./oauth.ts";
+import { controlledFetch, personalUrlProblem } from "./transport.ts";
 
 /** NOTIFY channel, no payload: an MCP Server changed, reload them (web -> web and worker). */
 const MCP_CHANNEL = "mcp_changed";
@@ -482,11 +485,17 @@ export type PersonalMcpServerView = {
 	name: string;
 	url: string;
 	enabled: boolean;
+	auth: "shared" | "oauth";
 	hasKey: boolean;
 	status: PersonalMcpStatus;
 	tools: PersonalMcpTool[];
 	detail?: string;
 	checkedAt: string | null;
+	/** The signed-in User's own OAuth Connection to it, apart from the operations it offers. */
+	connection: {
+		status: "connected" | "needs_reconnect" | "none";
+		connectedAt: string | null;
+	};
 };
 
 export type PersonalMcpSaveErrors = Record<
@@ -535,11 +544,27 @@ const blockedProblem = (discovery: PersonalMcpDiscovery) =>
 
 const PERSONAL_PROBE_DEFAULTS = { maxProbesPerMinute: 120, maxConcurrent: 2 };
 
+/** A personal MCP Server's authorization configuration identity: it changes with its address, auth mode or key. */
+export const personalConfigKey = (
+	row: Pick<typeof mcpServer.$inferSelect, "url" | "auth" | "credential">,
+) =>
+	createHash("sha256")
+		.update(JSON.stringify([row.url, row.auth, row.credential ?? null]))
+		.digest("hex");
+
 const personalView = (
 	row: Pick<
 		typeof mcpServer.$inferSelect,
-		"id" | "name" | "url" | "enabled" | "credential" | "discovery" | "checkedAt"
+		| "id"
+		| "name"
+		| "url"
+		| "enabled"
+		| "auth"
+		| "credential"
+		| "discovery"
+		| "checkedAt"
 	>,
+	connection?: { status: "connected" | "needs_reconnect"; connectedAt: Date },
 ): PersonalMcpServerView => {
 	const discovery = row.discovery;
 	return {
@@ -547,11 +572,18 @@ const personalView = (
 		name: row.name,
 		url: row.url,
 		enabled: row.enabled,
+		auth: row.auth,
 		hasKey: !!row.credential && secretReadable(row.credential),
 		status: discovery?.status ?? "unchecked",
 		tools: discovery?.tools ?? [],
 		...(discovery?.detail !== undefined && { detail: discovery.detail }),
 		checkedAt: row.checkedAt?.toISOString() ?? null,
+		connection: connection
+			? {
+					status: connection.status,
+					connectedAt: connection.connectedAt.toISOString(),
+				}
+			: { status: "none", connectedAt: null },
 	};
 };
 
@@ -611,6 +643,116 @@ export function createPersonalMcpServers(from: Db) {
 	const owned = (ownerId: string, id: string) =>
 		and(eq(mcpServer.id, id), eq(mcpServer.ownerId, ownerId));
 
+	async function connectionFor(
+		ownerId: string,
+		row: typeof mcpServer.$inferSelect,
+	) {
+		if (row.auth !== "oauth") return undefined;
+		const connection = await from.query.mcpConnection.findFirst({
+			where: and(
+				eq(mcpConnection.userId, ownerId),
+				eq(mcpConnection.mcpServerId, row.id),
+			),
+		});
+		if (!connection || connection.configKey !== personalConfigKey(row))
+			return undefined;
+		return {
+			status: connectionStatus({
+				status: connection.status,
+				tokens: decryptSecret(connection.tokens),
+			}),
+			connectedAt: connection.connectedAt,
+		};
+	}
+
+	async function viewFor(ownerId: string, row: typeof mcpServer.$inferSelect) {
+		return personalView(row, await connectionFor(ownerId, row));
+	}
+
+	/** Lists an OAuth personal server's operations with the User's Connection token; undefined when no usable token. */
+	async function oauthDiscovery(
+		ownerId: string,
+		stored: Pick<typeof mcpServer.$inferSelect, "id" | "url">,
+		reach: PersonalMcpReach,
+	): Promise<
+		| { discovery: PersonalMcpDiscovery }
+		| { errors: PersonalMcpSaveErrors }
+		| undefined
+	> {
+		let token: string | undefined;
+		try {
+			token = await personalConnectionToken(
+				connectionStore,
+				ownerId,
+				stored.id,
+				{
+					url: stored.url,
+					marginMs: 0,
+					fetch: reach.fetch,
+					lookup: reach.lookup,
+				},
+			);
+		} catch (error) {
+			console.error(
+				`Refreshing the personal Connection of ${ownerId} to MCP Server "${stored.id}" failed`,
+				error,
+			);
+			return undefined;
+		}
+		if (!token) return undefined;
+		let probed = await probe(ownerId, { url: stored.url, key: token }, reach);
+		if ("errors" in probed) return probed;
+		if (probed.discovery.status === "auth_failed") {
+			// like a 401 to an MCP request: refresh once before declaring the Connection refused
+			let refreshed: string | undefined;
+			try {
+				refreshed = await personalConnectionToken(
+					connectionStore,
+					ownerId,
+					stored.id,
+					{
+						url: stored.url,
+						marginMs: 0,
+						fetch: reach.fetch,
+						lookup: reach.lookup,
+						forceRefreshToken: token,
+					},
+				);
+			} catch (error) {
+				console.error(
+					`Refreshing the personal Connection of ${ownerId} to MCP Server "${stored.id}" failed`,
+					error,
+				);
+			}
+			if (refreshed && refreshed !== token) {
+				token = refreshed;
+				probed = await probe(ownerId, { url: stored.url, key: token }, reach);
+				if ("errors" in probed) return probed;
+			}
+		}
+		if (probed.discovery.status === "auth_failed") {
+			await connectionStore.lockConnection(
+				ownerId,
+				stored.id,
+				async (current, change) => {
+					if (
+						current?.status === "connected" &&
+						current.tokens?.access_token === token
+					)
+						await change({ status: "needs_reconnect" });
+				},
+			);
+			return {
+				discovery: {
+					status: "auth_failed",
+					tools: [],
+					detail: "The service refused this connection.",
+				},
+			};
+		}
+		return { discovery: probed.discovery };
+	}
+
 	return {
 		/** Every personal MCP Server of this owner, newest last; never a key. */
 		async list(ownerId: string): Promise<PersonalMcpServerView[]> {
@@ -619,7 +761,38 @@ export function createPersonalMcpServers(from: Db) {
 				.from(mcpServer)
 				.where(eq(mcpServer.ownerId, ownerId))
 				.orderBy(mcpServer.createdAt);
-			return rows.map(personalView);
+			return Promise.all(rows.map((row) => viewFor(ownerId, row)));
+		},
+
+		/** Looks up a personal MCP Server owned by this User for OAuth, by its immutable id. */
+		async oauthServer(ownerId: string, id: string) {
+			const row = await from.query.mcpServer.findFirst({
+				where: owned(ownerId, id),
+			});
+			return (
+				row && {
+					id: row.id,
+					name: row.name,
+					url: row.url,
+					auth: row.auth,
+					enabled: row.enabled,
+					configKey: personalConfigKey(row),
+				}
+			);
+		},
+
+		/** Reads the Tools this User's Connection actually sees and records them on the personal server. */
+		async syncOAuth(ownerId: string, id: string, reach: PersonalMcpReach) {
+			const stored = await from.query.mcpServer.findFirst({
+				where: owned(ownerId, id),
+			});
+			if (!stored || stored.auth !== "oauth") return;
+			const result = await oauthDiscovery(ownerId, stored, reach);
+			if (!result || "errors" in result) return;
+			await from
+				.update(mcpServer)
+				.set({ discovery: result.discovery, checkedAt: new Date() })
+				.where(and(owned(ownerId, id), eq(mcpServer.auth, "oauth")));
 		},
 
 		/** The platform MCP directory as ordinary Users see it; always platform-owned. */
@@ -702,6 +875,7 @@ export function createPersonalMcpServers(from: Db) {
 					name,
 					url: input.url,
 					enabled: true,
+					auth,
 					credential,
 					discovery: probed.discovery,
 					checkedAt,
@@ -740,7 +914,7 @@ export function createPersonalMcpServers(from: Db) {
 					await from.update(mcpServer).set({ name }).where(owned(ownerId, id));
 				return {
 					errors: {},
-					server: personalView({ ...stored, name }),
+					server: await viewFor(ownerId, { ...stored, name }),
 				};
 			}
 			const nextUrl = url ?? stored.url;
@@ -766,14 +940,8 @@ export function createPersonalMcpServers(from: Db) {
 			const auth: "shared" | "oauth" =
 				discovery?.status === "oauth_required" ? "oauth" : "shared";
 			// clear every old authorization before the new configuration takes effect
-			await from.transaction(async (tx) => {
-				await tx.delete(mcpConnection).where(eq(mcpConnection.mcpServerId, id));
-				await tx
-					.delete(mcpPendingAuthorization)
-					.where(eq(mcpPendingAuthorization.mcpServerId, id));
-				await tx
-					.delete(mcpRegisteredClient)
-					.where(eq(mcpRegisteredClient.mcpServerId, id));
+			const cleared = await from.transaction(async (tx) => {
+				const cleared = await clearConnections(tx, id, null);
 				await clearRateLimit(tx, mcpServerKey(id));
 				await tx
 					.update(mcpServer)
@@ -786,12 +954,20 @@ export function createPersonalMcpServers(from: Db) {
 						checkedAt,
 					})
 					.where(owned(ownerId, id));
+				return cleared;
 			});
+			if (cleared.length)
+				await revokeConnections(cleared, {
+					fetch: controlledFetch({
+						fetch: reach.fetch,
+						lookup: reach.lookup,
+					}),
+				});
 			const current = await from.query.mcpServer.findFirst({
 				where: owned(ownerId, id),
 			});
 			return current
-				? { errors: {}, server: personalView(current) }
+				? { errors: {}, server: await viewFor(ownerId, current) }
 				: { errors: { id: { code: "not_found" } } };
 		},
 
@@ -810,6 +986,58 @@ export function createPersonalMcpServers(from: Db) {
 			if (!stored) return { errors: { id: { code: "not_found" } } };
 			if (!stored.enabled)
 				return { errors: { id: { code: "server_disabled" } } };
+			if (stored.auth === "oauth") {
+				const connected = await connectionFor(ownerId, stored);
+				if (connected?.status === "connected") {
+					const result = await oauthDiscovery(ownerId, stored, reach);
+					if (result && "errors" in result) return result;
+					if (result) {
+						const checkedAt = new Date();
+						const [updated] = await from
+							.update(mcpServer)
+							.set({ discovery: result.discovery, checkedAt })
+							.where(and(owned(ownerId, id), eq(mcpServer.auth, "oauth")))
+							.returning();
+						if (updated)
+							return { errors: {}, server: await viewFor(ownerId, updated) };
+					}
+				}
+				const probedOAuth = await probe(ownerId, { url: stored.url }, reach);
+				if ("errors" in probedOAuth) return probedOAuth;
+				const nextAuth =
+					probedOAuth.discovery.status === "oauth_required" ||
+					probedOAuth.discovery.status === "offline"
+						? "oauth"
+						: "shared";
+				const checkedAt = new Date();
+				if (nextAuth !== stored.auth) {
+					const cleared = await from.transaction(async (tx) => {
+						const cleared = await clearConnections(tx, id, null);
+						await tx
+							.update(mcpServer)
+							.set({
+								discovery: probedOAuth.discovery,
+								checkedAt,
+								auth: nextAuth,
+							})
+							.where(owned(ownerId, id));
+						return cleared;
+					});
+					if (cleared.length)
+						await revokeConnections(cleared, {
+							fetch: controlledFetch({
+								fetch: reach.fetch,
+								lookup: reach.lookup,
+							}),
+						});
+				}
+				const current = await from.query.mcpServer.findFirst({
+					where: owned(ownerId, id),
+				});
+				return current
+					? { errors: {}, server: await viewFor(ownerId, current) }
+					: { errors: { id: { code: "not_found" } } };
+			}
 			const key = stored.credential
 				? decryptSecret(stored.credential)
 				: undefined;
@@ -830,12 +1058,13 @@ export function createPersonalMcpServers(from: Db) {
 				})
 				.where(and(owned(ownerId, id), eq(mcpServer.enabled, true)))
 				.returning();
-			if (updated) return { errors: {}, server: personalView(updated) };
+			if (updated)
+				return { errors: {}, server: await viewFor(ownerId, updated) };
 			const current = await from.query.mcpServer.findFirst({
 				where: owned(ownerId, id),
 			});
 			return current
-				? { errors: {}, server: personalView(current) }
+				? { errors: {}, server: await viewFor(ownerId, current) }
 				: { errors: { id: { code: "not_found" } } };
 		},
 
@@ -850,16 +1079,26 @@ export function createPersonalMcpServers(from: Db) {
 		},
 
 		/** `false` when no such server belongs to this owner. */
-		async remove(ownerId: string, id: string) {
-			return from.transaction(async (tx) => {
-				const deleted = await tx
-					.delete(mcpServer)
-					.where(owned(ownerId, id))
-					.returning({ id: mcpServer.id });
-				if (!deleted.length) return false;
+		async remove(ownerId: string, id: string, reach: PersonalMcpReach = {}) {
+			const cleared = await from.transaction(async (tx) => {
+				const server = await tx.query.mcpServer.findFirst({
+					where: owned(ownerId, id),
+				});
+				if (!server) return undefined;
+				const cleared = await clearConnections(tx, id, null);
+				await tx.delete(mcpServer).where(owned(ownerId, id));
 				await clearRateLimit(tx, mcpServerKey(id));
-				return true;
+				return cleared;
 			});
+			if (!cleared) return false;
+			if (cleared.length)
+				await revokeConnections(cleared, {
+					fetch: controlledFetch({
+						fetch: reach.fetch,
+						lookup: reach.lookup,
+					}),
+				});
+			return true;
 		},
 	};
 }

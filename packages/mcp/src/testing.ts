@@ -23,6 +23,7 @@ export function memoryConnections() {
 		saveConnection: async (userId, serverId, c) => {
 			connections.set(`${userId} ${serverId}`, {
 				...c,
+				accountKey: c.accountKey ?? crypto.randomUUID(),
 				scope: c.scope ?? null,
 				status: "connected",
 				connectedAt: new Date(),

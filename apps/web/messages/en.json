@@ -1236,5 +1236,12 @@
   "connections_mcp_new_hint": "Check the Server URL first, then enter a personal key if needed.",
   "connections_mcp_edit_title": "Edit MCP Server",
   "connections_mcp_enabled": "Enabled",
-  "connections_mcp_delete_confirm": "Delete {name}? Its key and discovered operations are removed; only your own Tools are affected."
+  "connections_mcp_delete_confirm": "Delete {name}? Its key and discovered operations are removed; only your own Tools are affected.",
+  "connections_mcp_account_connected": "Account connected",
+  "connections_mcp_account_needs_reconnect": "Reconnect needed",
+  "connections_mcp_account_none": "Account not connected",
+  "connections_mcp_selected_none": "No operations selected",
+  "connections_mcp_auto_off": "Auto-call off",
+  "connections_mcp_disconnect_confirm": "Disconnect your account from {name}? Local access is removed immediately.",
+  "connections_revoke_failed": "Disconnected locally, but the service did not confirm revoking access. Disconnect it in the service too if needed."
 }

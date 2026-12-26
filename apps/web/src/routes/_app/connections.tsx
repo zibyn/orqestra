@@ -28,6 +28,7 @@ import {
 	type McpCheckResult,
 	type McpFormClient,
 	McpServerForm,
+	PersonalMcpConnectionBadge,
 	type PersonalMcpServer,
 	PersonalMcpStatusBadge,
 	PersonalMcpTools,
@@ -445,7 +446,17 @@ function ConnectionsPage() {
 			await router.invalidate();
 			await queryClient.invalidateQueries({ queryKey: ["tool-preview"] });
 		} catch (e) {
-			setError(errorText(e));
+			// a personal Connection may be gone locally although the service did not confirm revocation
+			const code = (
+				e as {
+					value?: { errors?: { serverId?: { code?: string } } };
+				}
+			)?.value?.errors?.serverId?.code;
+			setError(
+				code === "revoke_failed" ? m.connections_revoke_failed() : errorText(e),
+			);
+			await router.invalidate();
+			await queryClient.invalidateQueries({ queryKey: ["tool-preview"] });
 		} finally {
 			setBusy(undefined);
 		}
@@ -770,6 +781,21 @@ function ConnectionsPage() {
 										status={server.status}
 										tools={server.tools.length}
 									/>
+									{server.auth === "oauth" && (
+										<PersonalMcpConnectionBadge
+											status={server.connection.status}
+										/>
+									)}
+									{server.auth === "oauth" && (
+										<>
+											<Badge variant="outline">
+												{m.connections_mcp_selected_none()}
+											</Badge>
+											<Badge variant="outline">
+												{m.connections_mcp_auto_off()}
+											</Badge>
+										</>
+									)}
 								</>
 							}
 							description={
@@ -782,6 +808,14 @@ function ConnectionsPage() {
 											})}
 										</span>
 									)}
+									{server.auth === "oauth" &&
+										server.connection.status === "needs_reconnect" && (
+											<span className="mt-1 block text-muted-foreground text-xs">
+												{m.connections_reconnect_hint({
+													server: server.name,
+												})}
+											</span>
+										)}
 									{server.detail && (
 										<span className="mt-1 block text-muted-foreground text-xs">
 											{server.detail}
@@ -805,6 +839,37 @@ function ConnectionsPage() {
 											)
 										}
 									/>
+									{server.auth === "oauth" &&
+										server.connection.status !== "connected" && (
+											<Button
+												size="sm"
+												disabled={!!busy || !server.enabled}
+												onClick={() => void connect(server.id)}
+											>
+												<ExternalLinkIcon data-icon="inline-start" />
+												{server.connection.status === "needs_reconnect"
+													? m.connections_reconnect()
+													: m.connections_connect()}
+											</Button>
+										)}
+									{server.auth === "oauth" &&
+										server.connection.status !== "none" && (
+											<Button
+												size="sm"
+												variant="ghost"
+												disabled={!!busy}
+												onClick={() =>
+													askDisconnect(
+														server.id,
+														m.connections_mcp_disconnect_confirm({
+															name: server.name,
+														}),
+													)
+												}
+											>
+												{m.connections_disconnect()}
+											</Button>
+										)}
 									<Button
 										size="sm"
 										variant="outline"

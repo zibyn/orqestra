@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createConversations } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import { memoryStore } from "@orqestra/db/store";
+import { connectionStore, personalConnectionToken } from "@orqestra/mcp";
 import { fakeAuthorizationServer, fakeMcpServer } from "@orqestra/mcp/testing";
 import { sql } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
@@ -76,6 +77,7 @@ const call = async (
 	const text = await response.text();
 	return {
 		status: response.status,
+		location: response.headers.get("location"),
 		text,
 		body: text ? JSON.parse(text) : undefined,
 	};
@@ -117,6 +119,479 @@ describe.skipIf(!url)("personal MCP Servers through the api", () => {
 		body: Record<string, unknown>,
 		options?: Parameters<typeof call>[4],
 	) => call(who, "POST", "/personal-mcp-servers", body, options);
+
+	const oauthFake = () => {
+		const as = fakeAuthorizationServer({
+			resource: "https://oauth.example.com/mcp",
+		});
+		const mcp = as.guard(fakeMcpServer({ tools: [docsTool] }).fetch);
+		customFetch = (input, init) =>
+			new URL(input).hostname === "oauth.example.com"
+				? mcp(input, init)
+				: as.fetch(input, init);
+		return as;
+	};
+
+	it("connects the owner through OAuth and reads the operations this account can see", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const started = await call("a", "POST", `/connections/${id}`);
+		expect(started.status).toBe(200);
+		const back = await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+		);
+		expect(back.status).toBe(302);
+		expect(back.location).toBe(`/connections?connected=${id}`);
+		const [server] = (await call("a", "GET", "/personal-mcp-servers")).body;
+		expect(server).toMatchObject({
+			id,
+			auth: "oauth",
+			status: "connected",
+			connection: { status: "connected" },
+		});
+		expect(server.connection.connectedAt).toBeTruthy();
+		expect(server.tools.map((t: { name: string }) => t.name)).toEqual([
+			"search_docs",
+		]);
+		expect(JSON.stringify(server)).not.toMatch(/access-|refresh-/);
+		// still not a platform connection or in the global snapshot
+		expect((await call("a", "GET", "/connections")).body).toEqual([]);
+		expect(await call("b", "GET", "/connections")).toMatchObject({ body: [] });
+		const snapshot = await config.current();
+		expect(snapshot.mcpServers).toEqual({});
+		expect(snapshot.allMcpServers).toEqual({});
+	});
+
+	it("refreshes an expired personal OAuth token and keeps the same account", async () => {
+		const as = oauthFake();
+		as.account = "ada";
+		as.expiresIn = 0;
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const started = await call("a", "POST", `/connections/${id}`);
+		await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+		);
+		const before = await connectionStore.connection("u-a", id);
+		expect(before?.accountKey).toBeTruthy();
+		expect(before?.configKey).toBeTruthy();
+		const refreshed = as.refreshed;
+		as.accessTokens.clear();
+		const checked = await call(
+			"a",
+			"POST",
+			`/personal-mcp-servers/${id}/check`,
+		);
+		expect(checked.status).toBe(200);
+		expect(as.refreshed).toBe(refreshed + 1);
+		expect(checked.body.server).toMatchObject({
+			connection: { status: "connected" },
+			status: "connected",
+		});
+		expect(
+			checked.body.server.tools.map((t: { name: string }) => t.name),
+		).toEqual(["search_docs"]);
+		const after = await connectionStore.connection("u-a", id);
+		expect(after?.tokens?.access_token).not.toBe(before?.tokens?.access_token);
+		expect(after?.accountKey).toBe(before?.accountKey);
+		expect(after?.configKey).toBe(before?.configKey);
+	});
+
+	it("refreshes once when the access token is refused before marking the connection needing reconnect", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const started = await call("a", "POST", `/connections/${id}`);
+		await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+		);
+		as.accessTokens.clear();
+		const checked = await call(
+			"a",
+			"POST",
+			`/personal-mcp-servers/${id}/check`,
+		);
+		expect(checked.status).toBe(200);
+		expect(as.refreshed).toBe(1);
+		expect(checked.body.server).toMatchObject({
+			status: "connected",
+			connection: { status: "connected" },
+		});
+		expect(
+			checked.body.server.tools.map((t: { name: string }) => t.name),
+		).toEqual(["search_docs"]);
+	});
+
+	it("marks a refused personal OAuth connection needing reconnect and reconnects it", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const connect = async () => {
+			const started = await call("a", "POST", `/connections/${id}`);
+			expect(started.status).toBe(200);
+			const back = await call(
+				"a",
+				"GET",
+				`/connections/callback?${as.authorize(started.body.url)}`,
+			);
+			expect(back.location).toBe(`/connections?connected=${id}`);
+		};
+		await connect();
+		as.accessTokens.clear();
+		as.refreshTokens.clear();
+		const checked = await call(
+			"a",
+			"POST",
+			`/personal-mcp-servers/${id}/check`,
+		);
+		expect(checked.status).toBe(200);
+		expect(checked.body.server.connection.status).toBe("needs_reconnect");
+		await connect();
+		const [server] = (await call("a", "GET", "/personal-mcp-servers")).body;
+		expect(server).toMatchObject({
+			auth: "oauth",
+			status: "connected",
+			connection: { status: "connected" },
+		});
+		expect(server.tools.map((t: { name: string }) => t.name)).toEqual([
+			"search_docs",
+		]);
+	});
+
+	it("refuses a personal OAuth callback after its server configuration changed", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const started = await call("a", "POST", `/connections/${id}`);
+		expect(started.status).toBe(200);
+		// the configuration changed after the authorization started, even without the pending row being swept
+		await db.execute(
+			sql`update mcp_server set url = 'https://moved.example.com/mcp' where id = ${id}`,
+		);
+		const back = await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+		);
+		expect(back.status).toBe(302);
+		expect(back.location).toBe("/connections?error=state_invalid");
+		expect(await connectionStore.connection("u-a", id)).toBeUndefined();
+	});
+
+	it("refuses an expired or consumed personal OAuth callback", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const first = await call("a", "POST", `/connections/${id}`);
+		const query = as.authorize(first.body.url);
+		await db.execute(
+			sql`update mcp_pending_authorization set created_at = now() - interval '1 hour'`,
+		);
+		const expired = await call("a", "GET", `/connections/callback?${query}`);
+		expect(expired.location).toBe("/connections?error=state_invalid");
+		expect(await connectionStore.connection("u-a", id)).toBeUndefined();
+
+		const second = await call("a", "POST", `/connections/${id}`);
+		const used = as.authorize(second.body.url);
+		const ok = await call("a", "GET", `/connections/callback?${used}`);
+		expect(ok.location).toBe(`/connections?connected=${id}`);
+		const replay = await call("a", "GET", `/connections/callback?${used}`);
+		expect(replay.location).toBe("/connections?error=state_invalid");
+	});
+
+	it("uses the controlled outbound path for personal OAuth discovery, token exchange, refresh and revocation", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const routed = customFetch;
+		if (!routed) throw new Error("the OAuth server is not set up");
+		let calls = 0;
+		customFetch = (input, init) => {
+			calls++;
+			return routed(input, init);
+		};
+		const privateLookup = async () => [
+			{ address: "10.0.0.7", family: 4 as const },
+		];
+
+		const blockedStart = await call(
+			"a",
+			"POST",
+			`/connections/${id}`,
+			undefined,
+			{ lookup: privateLookup },
+		);
+		expect(blockedStart.status).toBe(502);
+		expect(blockedStart.body.errors.serverId.code).toBe("oauth_unavailable");
+		expect(calls).toBe(0);
+
+		const started = await call("a", "POST", `/connections/${id}`);
+		expect(started.status).toBe(200);
+		calls = 0;
+		const blockedBack = await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+			undefined,
+			{ lookup: privateLookup },
+		);
+		expect(blockedBack.location).toBe("/connections?error=failed");
+		expect(calls).toBe(0);
+		expect(await connectionStore.connection("u-a", id)).toBeUndefined();
+
+		as.expiresIn = 0;
+		const second = await call("a", "POST", `/connections/${id}`);
+		const back = await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(second.body.url)}`,
+		);
+		expect(back.location).toBe(`/connections?connected=${id}`);
+		calls = 0;
+		// an expired token's refresh is refused before reaching the network
+		const checked = await call(
+			"a",
+			"POST",
+			`/personal-mcp-servers/${id}/check`,
+			undefined,
+			{ lookup: privateLookup },
+		);
+		expect(checked.status).toBe(200);
+		expect(calls).toBe(0);
+
+		// revocation is refused before reaching the network too, and is not reported as success
+		const revokeBlocked = await call(
+			"a",
+			"DELETE",
+			`/connections/${id}`,
+			undefined,
+			{ lookup: privateLookup },
+		);
+		expect(revokeBlocked.status).toBe(502);
+		expect(revokeBlocked.body.errors.serverId.code).toBe("revoke_failed");
+		expect(calls).toBe(0);
+		expect(
+			(await call("a", "GET", "/personal-mcp-servers")).body[0].connection
+				.status,
+		).toBe("none");
+	});
+
+	it("disconnects only the owner's personal OAuth connection and reports a failed revocation", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const started = await call("a", "POST", `/connections/${id}`);
+		await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+		);
+		// another User cannot disconnect it
+		expect((await call("b", "DELETE", `/connections/${id}`)).status).toBe(404);
+		expect(
+			(await call("a", "GET", "/personal-mcp-servers")).body[0].connection
+				.status,
+		).toBe("connected");
+
+		// a failed remote revocation still deletes the local connection, but does not claim success
+		as.revocation = "fails";
+		const failed = await call("a", "DELETE", `/connections/${id}`);
+		expect(failed.status).toBe(502);
+		expect(failed.body.errors.serverId.code).toBe("revoke_failed");
+		expect(await connectionStore.connection("u-a", id)).toBeUndefined();
+		expect(
+			(await call("a", "GET", "/personal-mcp-servers")).body[0].connection
+				.status,
+		).toBe("none");
+
+		const again = await call("a", "POST", `/connections/${id}`);
+		await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(again.body.url)}`,
+		);
+		as.revocation = "ok";
+		const ok = await call("a", "DELETE", `/connections/${id}`);
+		expect(ok.status).toBe(200);
+		expect(as.revoked).toEqual([
+			expect.objectContaining({
+				token: expect.stringMatching(/^refresh-/),
+				hint: "refresh_token",
+			}),
+		]);
+	});
+
+	it("revokes the newest tokens when the owner disconnects during a refresh", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const started = await call("a", "POST", `/connections/${id}`);
+		await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+		);
+		let answered = () => {};
+		let release = () => {};
+		const refreshAnswered = new Promise<void>((r) => {
+			answered = r;
+		});
+		const releaseRefresh = new Promise<void>((r) => {
+			release = r;
+		});
+		const routed = customFetch;
+		if (!routed) throw new Error("the OAuth server is not set up");
+		customFetch = async (input, init) => {
+			const response = await routed(input, init);
+			if (String(init?.body).includes("grant_type=refresh_token")) {
+				answered();
+				await releaseRefresh;
+			}
+			return response;
+		};
+		const run = personalConnectionToken(connectionStore, "u-a", id, {
+			url: "https://oauth.example.com/mcp",
+			marginMs: 2 * 3600_000,
+			fetch: dispatch,
+			lookup,
+		});
+		await refreshAnswered;
+		const ending = call("a", "DELETE", `/connections/${id}`);
+		for (let i = 0; i < 100; i++) {
+			const { rows } = await db.execute(
+				sql`select 1 from pg_locks where locktype = 'advisory' and not granted`,
+			);
+			if (rows.length) break;
+			await Bun.sleep(10);
+		}
+		release();
+		expect(await run).toMatch(/^access-/);
+		expect((await ending).status).toBe(200);
+		expect(await connectionStore.connection("u-a", id)).toBeUndefined();
+		const latest = [...as.refreshTokens.keys()];
+		expect(latest).toHaveLength(1);
+		expect(as.revoked).toEqual([
+			expect.objectContaining({
+				token: latest[0],
+				hint: "refresh_token",
+			}),
+		]);
+	});
+
+	it("keeps the account identity on the same account and replaces it for another account", async () => {
+		const as = oauthFake();
+		as.account = "ada";
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const connect = async () => {
+			const started = await call("a", "POST", `/connections/${id}`);
+			expect(started.status).toBe(200);
+			await call(
+				"a",
+				"GET",
+				`/connections/callback?${as.authorize(started.body.url)}`,
+			);
+		};
+		const reconnect = async () => {
+			await connectionStore.lockConnection("u-a", id, (_, change) =>
+				change({ status: "needs_reconnect" }),
+			);
+			await connect();
+			return (await connectionStore.connection("u-a", id))?.accountKey;
+		};
+		await connect();
+		const first = (await connectionStore.connection("u-a", id))?.accountKey;
+		expect(first).toBeTruthy();
+		expect(await reconnect()).toBe(first);
+		as.account = "bob";
+		expect(await reconnect()).not.toBe(first);
+	});
+
+	it("revokes a personal OAuth connection when its server is deleted", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		const id = created.body.server.id;
+		const started = await call("a", "POST", `/connections/${id}`);
+		await call(
+			"a",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+		);
+		expect(
+			(await call("a", "DELETE", `/personal-mcp-servers/${id}`)).status,
+		).toBe(200);
+		expect(await connectionStore.connection("u-a", id)).toBeUndefined();
+		expect(as.revoked).toEqual([
+			expect.objectContaining({
+				token: expect.stringMatching(/^refresh-/),
+				hint: "refresh_token",
+			}),
+		]);
+	});
+
+	it("rejects an OAuth callback completed by another User", async () => {
+		const as = oauthFake();
+		const created = await add("a", {
+			name: "OAuth",
+			url: "https://oauth.example.com/mcp",
+		});
+		expect(created.body.server.status).toBe("oauth_required");
+		const id = created.body.server.id;
+		const started = await call("a", "POST", `/connections/${id}`);
+		expect(started.status).toBe(200);
+		const startedUrl = new URL(started.body.url);
+		expect(startedUrl.origin).toBe(as.issuer);
+
+		const back = await call(
+			"b",
+			"GET",
+			`/connections/callback?${as.authorize(started.body.url)}`,
+		);
+		expect(back.status).toBe(302);
+		expect(back.location).toBe("/connections?error=state_invalid");
+		expect((await call("b", "GET", "/personal-mcp-servers")).body).toEqual([]);
+		await expect(config.personalMcpServers.list("u-b")).resolves.toEqual([]);
+	});
 
 	it("allows only the owning User to discover a personal MCP Server", async () => {
 		const key = "secret-of-ada";

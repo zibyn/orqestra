@@ -102,6 +102,12 @@ export function createApp({
 		lookup,
 		personalMcpLimits,
 	};
+	// deleting a personal MCP Server revokes its OAuth Connections through the same reach as its routes
+	const personalMcpServers = {
+		...config.personalMcpServers,
+		remove: (ownerId: string, id: string) =>
+			config.personalMcpServers.remove(ownerId, id, reach),
+	};
 	return new Elysia()
 		.all("/auth/*", ({ request }) => auth(request))
 		.group("/api", (api) =>
@@ -143,11 +149,12 @@ export function createApp({
 				.use(providers(user, config.models))
 				.use(searchProviders(user, config.tools))
 				.use(mcpServers(user, config.mcpServers, conversations, reach))
-				.use(personalMcpServerRoutes(user, config.personalMcpServers, reach))
+				.use(personalMcpServerRoutes(user, personalMcpServers, reach))
 				.use(
 					connectionRoutes(user, config.mcpServers, config.agents, {
 						...reach,
 						sources,
+						personal: personalMcpServers,
 					}),
 				)
 				.use(
