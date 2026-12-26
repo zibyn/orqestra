@@ -833,6 +833,151 @@ describe.skipIf(!url)("Issue review and resume (Postgres)", () => {
 		);
 	}, 30_000);
 
+	it("keeps recorded results of dropped ordinary and Subagent Tool calls across Retry", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Recorded write results",
+		});
+		const tries: {
+			recovery: RunHandle["recovery"];
+		}[] = [];
+		let runs = 0;
+		let subagentDone!: () => void;
+		const subagentDoneP = new Promise<void>((resolve) => {
+			subagentDone = resolve;
+		});
+		let a = "";
+		try {
+			stopWorker = await conversations.serveRuns(async (run) => {
+				if (run.isSubagent) {
+					await run.save(
+						fauxAssistantMessage(
+							[
+								{
+									type: "toolCall",
+									id: "sub-write",
+									name: "mcp_write",
+									arguments: { target: "outlook" },
+								},
+							],
+							{ stopReason: "toolUse" },
+						),
+					);
+					await run.save({
+						role: "toolResult",
+						toolCallId: "sub-write",
+						toolName: "mcp_write",
+						content: [{ type: "text", text: "subagent recorded write 7" }],
+						isError: false,
+						timestamp: Date.now(),
+					});
+					await run.save(fauxAssistantMessage("Subagent finished the write"));
+					await run.finish();
+					subagentDone();
+					return;
+				}
+				runs++;
+				if (runs === 1) {
+					await run.save(
+						fauxAssistantMessage(
+							[
+								{
+									type: "toolCall",
+									id: "root-write",
+									name: "mcp_write",
+									arguments: { target: "crm" },
+								},
+							],
+							{ stopReason: "toolUse" },
+						),
+					);
+					await run.save({
+						role: "toolResult",
+						toolCallId: "root-write",
+						toolName: "mcp_write",
+						content: [{ type: "text", text: "root recorded write 42" }],
+						isError: false,
+						timestamp: Date.now(),
+					});
+					await run.subagents?.start("call-sub", [
+						{ brief: "do an external write", title: "Write" },
+					]);
+					await subagentDoneP;
+					throw new Error("failed after recorded writes");
+				}
+				tries.push({ recovery: run.recovery });
+				await run.save(fauxAssistantMessage("Recovered with recorded results"));
+				await run.finish();
+			});
+			const started = await conversations.sendIssueComment(
+				"user",
+				"owner",
+				workspaceId,
+				issue.id,
+				{
+					submissionId: "recorded-retry",
+					text: "Do the writes",
+					mentions: [{ actorKind: "agent", actorId: "plain" }],
+				},
+			);
+			a = started.targets[0].conversationId;
+			await waitFor(
+				() => conversations.get("owner", a),
+				(view) => view?.status === "failed" && runs === 1,
+			);
+			await conversations.retry("owner", a);
+			await waitFor(
+				() =>
+					conversations.listIssueComments(
+						"user",
+						"viewer",
+						workspaceId,
+						issue.id,
+					),
+				(page) =>
+					page.comments.some(
+						(c) => c.text === "Recovered with recorded results",
+					),
+			);
+			expect(tries).toHaveLength(1);
+			const { recovery } = tries[0];
+			expect(recovery.recordedActions).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						toolCallId: "root-write",
+						toolName: "mcp_write",
+						messageId: expect.any(Number),
+						isError: false,
+						result: expect.stringContaining("root recorded write 42"),
+					}),
+					expect.objectContaining({
+						toolCallId: "sub-write",
+						toolName: "mcp_write",
+						messageId: expect.any(Number),
+						isError: false,
+						result: expect.stringContaining("subagent recorded write 7"),
+					}),
+				]),
+			);
+			expect(recovery.recordedActions).toHaveLength(2);
+			expect(
+				recovery.gaps.some(
+					(gap) =>
+						gap.kind === "unknown_action" &&
+						(gap.toolCallId === "root-write" || gap.toolCallId === "sub-write"),
+				),
+			).toBe(false);
+		} finally {
+			subagentDone();
+			await stopWorker?.();
+			stopWorker = undefined;
+		}
+		await waitFor(
+			() => conversations.get("owner", a),
+			(view) => view?.status === "idle",
+		);
+	}, 30_000);
+
 	async function askOne(
 		workspaceId: string,
 		issueTitle: string,

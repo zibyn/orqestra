@@ -631,6 +631,20 @@
       "when": 1798265469216,
       "tag": "0089_young_gressill",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1798270566518,
+      "tag": "0090_chunky_prowler",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1798270718454,
+      "tag": "0091_sour_juggernaut",
+      "breakpoints": true
     }
   ]
 }

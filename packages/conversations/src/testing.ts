@@ -153,6 +153,7 @@ export function memoryRun({
 			subagents: [],
 			backgroundCalls: [],
 			deliveries: [],
+			recordedActions: [],
 			gaps: [],
 		},
 		titled,

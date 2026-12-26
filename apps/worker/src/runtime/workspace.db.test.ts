@@ -1280,41 +1280,67 @@ describeDb("Workspace Runs (Postgres)", () => {
 				deliveryKey: `delivery-${String(i).padStart(2, "0")}`,
 				links: [],
 			});
-		const tools = issueTools(
-			{
-				workspaceId: context.workspaceId,
-				agentId: "plain",
-				role: "editor",
-				conversationId: context.thread.id,
-			},
-			conversations,
-			context.issue.id,
-		);
-		const read = tools.find((tool) => tool.name === "issue_read");
-		if (!read) throw new Error("The issue_read Tool is missing");
-		const readPage = async (args: Record<string, unknown> = {}) =>
-			JSON.parse(
-				(
-					(await read.execute("call", args as never)).content as {
-						text: string;
-					}[]
-				)[0].text,
-			) as {
-				issue: { id: string; body: string; bodyVersion: number };
-				links: { id: string }[];
-				linksTotal: number;
-				linksNext?: string;
-				activity: { id: number }[];
-				activityTotal: number;
-				activityNext?: string;
-				questions: { id: string }[];
-				questionsTotal: number;
-				questionsNext?: string;
-				deliverables: Record<string, unknown>[];
-				deliverablesTotal: number;
-				deliverablesNext?: string;
-			};
-		const page = await readPage();
+		type ReadPage = {
+			issue: { id: string; body: string; bodyVersion: number };
+			links: { id: string }[];
+			linksTotal: number;
+			linksNext?: string;
+			activity: { id: number }[];
+			activityTotal: number;
+			activityNext?: string;
+			questions: { id: string }[];
+			questionsTotal: number;
+			questionsNext?: string;
+			deliverables: Record<string, unknown>[];
+			deliverablesTotal: number;
+			deliverablesNext?: string;
+		};
+		const requests: Context[] = [];
+		const toolResult = (request: Context, id: string) =>
+			request.messages.find(
+				(message): message is ToolResultMessage =>
+					message.role === "toolResult" && message.toolCallId === id,
+			);
+		const resultText = (result: ToolResultMessage | undefined) =>
+			result?.content
+				.map((part) => (part.type === "text" ? part.text : ""))
+				.join("") ?? "";
+		const route = (request: Context) => {
+			requests.push(request);
+			if (requests.length === 1)
+				return fauxAssistantMessage([
+					fauxToolCall("issue_read", {}, { id: "first-page" }),
+				]);
+			if (requests.length === 2) {
+				const first = JSON.parse(
+					resultText(toolResult(request, "first-page")),
+				) as ReadPage;
+				const raw = (value: string | undefined) => {
+					if (value === undefined) throw new Error("missing next offset");
+					return value;
+				};
+				return fauxAssistantMessage([
+					fauxToolCall(
+						"issue_read",
+						{
+							deliverablesOffset: raw(first.deliverablesNext),
+							activityOffset: raw(first.activityNext),
+							linksOffset: raw(first.linksNext),
+							questionsOffset: raw(first.questionsNext),
+						},
+						{ id: "next-pages" },
+					),
+				]);
+			}
+			return fauxAssistantMessage("paged");
+		};
+		faux.setResponses(Array.from({ length: 5 }, () => route));
+		const m = runOf(context);
+		await runAgent(m.run, { ...deps, issueOps: conversations });
+		expect(requests).toHaveLength(3);
+		const page = JSON.parse(
+			resultText(toolResult(requests[1], "first-page")),
+		) as ReadPage;
 		expect(page.issue).toMatchObject({
 			id: context.issue.id,
 			body: "",
@@ -1333,25 +1359,17 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(page.deliverablesTotal).toBe(25);
 		expect(page.deliverablesNext).toBeTruthy();
 		expect(JSON.stringify(page.deliverables)).not.toContain('"text"');
-
-		const moreDeliverables = await readPage({
-			deliverablesOffset: Number(page.deliverablesNext),
-		});
-		expect(moreDeliverables.deliverables).toHaveLength(5);
-		expect(moreDeliverables.deliverablesNext).toBeUndefined();
-		const olderActivity = await readPage({
-			activityOffset: Number(page.activityNext),
-		});
-		expect(olderActivity.activity.length).toBeGreaterThan(0);
-		expect(olderActivity.activityNext).toBeUndefined();
-		const olderLinks = await readPage({ linksOffset: Number(page.linksNext) });
-		expect(olderLinks.links).toHaveLength(5);
-		expect(olderLinks.linksNext).toBeUndefined();
-		const olderQuestions = await readPage({
-			questionsOffset: Number(page.questionsNext),
-		});
-		expect(olderQuestions.questions).toHaveLength(5);
-		expect(olderQuestions.questionsNext).toBeUndefined();
+		const nextResult = toolResult(requests[2], "next-pages");
+		expect(nextResult?.isError).toBe(false);
+		const more = JSON.parse(resultText(nextResult)) as ReadPage;
+		expect(more.deliverables).toHaveLength(5);
+		expect(more.deliverablesNext).toBeUndefined();
+		expect(more.activity.length).toBeGreaterThan(0);
+		expect(more.activityNext).toBeUndefined();
+		expect(more.links).toHaveLength(5);
+		expect(more.linksNext).toBeUndefined();
+		expect(more.questions).toHaveLength(5);
+		expect(more.questionsNext).toBeUndefined();
 	});
 
 	it("starts a later Agent from a direct @ mention without preloading the body or comments, and lets it read the current Issue, old decision and attachment on demand", async () => {
@@ -2449,6 +2467,94 @@ describeDb("Workspace Runs (Postgres)", () => {
 		expect(rest).not.toContain("SOURCE-QUESTION-MARKER");
 		expect(rest).not.toContain("ASK-ROUND-MARKER");
 		expect(system).not.toContain("ASK-ROUND-MARKER");
+	}, 20_000);
+
+	it("renders recorded Tool results in a retried Run's recovery facts instead of unknown results", async () => {
+		const context = await workspace();
+		let runs = 0;
+		let retryRequest: Context | undefined;
+		const route = (request: Context) => {
+			if (
+				!retryRequest &&
+				JSON.stringify(request.messages[0]).includes("<recovery>")
+			)
+				retryRequest = request;
+			return fauxAssistantMessage("done");
+		};
+		faux.setResponses(Array.from({ length: 8 }, () => route));
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs++;
+			if (runs === 1) {
+				await run.save(
+					fauxAssistantMessage(
+						[
+							fauxToolCall(
+								"mcp_write",
+								{ target: "crm" },
+								{ id: "prompt-write" },
+							),
+						],
+						{ stopReason: "toolUse" },
+					),
+				);
+				await run.save({
+					role: "toolResult",
+					toolCallId: "prompt-write",
+					toolName: "mcp_write",
+					content: [{ type: "text", text: "PROMPT-RECORDED-WRITE" }],
+					isError: false,
+					timestamp: Date.now(),
+				});
+				throw new Error("failed after recorded write");
+			}
+			await runAgent(run, {
+				config: config as never,
+				openToolbox: (async () => ({
+					tools: [],
+					close: async () => {},
+				})) as never,
+				issueOps: conversations,
+			});
+		});
+		const started = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			context.workspaceId,
+			context.issue.id,
+			{
+				submissionId: "worker-recorded",
+				text: "Do the write",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		const id = started.targets[0].conversationId;
+		await waitFor(
+			() => conversations.get("owner", id),
+			(view) => view?.status === "failed" && runs === 1,
+		);
+		await conversations.retry("owner", id);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					context.workspaceId,
+					context.issue.id,
+				),
+			(page) => page.comments.some((comment) => comment.text === "done"),
+		);
+		await waitFor(
+			() => conversations.get("owner", id),
+			(view) => view?.status === "idle",
+		);
+		if (!retryRequest) throw new Error("retry request missing");
+		const system = JSON.stringify(retryRequest.messages[0]);
+		expect(system).toContain("<recovery>");
+		expect(system).toContain("mcp_write");
+		expect(system).toContain("prompt-write");
+		expect(system).toContain("PROMPT-RECORDED-WRITE");
+		expect(system).toContain("do not blindly redo");
+		expect(system).not.toContain("Unknown result");
 	}, 20_000);
 
 	it("keeps identity, Workspace conventions, workdir, tools and ordered inputs in one Issue Run without an invitation placeholder, and keeps tool results, queued and last-step inputs continuous", async () => {

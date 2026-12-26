@@ -916,7 +916,11 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			.where(eq(schema.message.conversationId, a1));
 		await db
 			.update(schema.conversation)
-			.set({ inputRoundId: null, inputUnknowns: null })
+			.set({
+				inputRoundId: null,
+				inputUnknowns: null,
+				inputRecordedActions: null,
+			})
 			.where(eq(schema.conversation.id, a1));
 		await conversations.retry("owner", a1);
 		await waitFor(() => captured.get(a1), Boolean);
@@ -980,7 +984,11 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			.where(eq(schema.message.conversationId, a2));
 		await db
 			.update(schema.conversation)
-			.set({ inputRoundId: null, inputUnknowns: null })
+			.set({
+				inputRoundId: null,
+				inputUnknowns: null,
+				inputRecordedActions: null,
+			})
 			.where(eq(schema.conversation.id, a2));
 		await conversations.answerIssueQuestion(
 			"owner",
@@ -2082,6 +2090,122 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		expect(page.questions).toEqual([]);
 		expect(page.executions[0]?.awaitingReply).toBe(false);
 	}, 15_000);
+
+	it("leaves old round Subagents, finished Background Calls and old Deliverables out of recovery", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Old round facts",
+		});
+		const recoveries: RunHandle["recovery"][] = [];
+		let runs = 0;
+		stopWorker = await conversations.serveRuns(async (run) => {
+			runs++;
+			if (runs === 1) {
+				await run.save(fauxAssistantMessage("first round done"));
+				await run.finish();
+				return;
+			}
+			recoveries.push(run.recovery);
+			await run.save(fauxAssistantMessage("second round done"));
+			await run.finish();
+		});
+		const started = await conversations.sendIssueComment(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{
+				submissionId: "old-round-start",
+				text: "Start the old round",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		const executionId = started.targets[0].conversationId;
+		await waitFor(
+			() => conversations.get("owner", executionId),
+			(view) =>
+				view?.status === "idle" &&
+				view.messages.some(
+					(m) =>
+						m.message.role === "assistant" &&
+						JSON.stringify(m.message).includes("first round done"),
+				),
+		);
+		const view = await conversations.get("owner", executionId);
+		const oldMessageId = view?.messages[0]?.id;
+		if (oldMessageId === undefined)
+			throw new Error("the old round's message is missing");
+		const oldAt = new Date(Date.now() - 60_000);
+		const [oldSubagent] = await db
+			.insert(schema.conversation)
+			.values({
+				userId: "owner",
+				actorId: "owner",
+				workspaceId,
+				parentId: executionId,
+				agentId: "plain",
+				title: "Old Subagent",
+				createdAt: oldAt,
+			})
+			.returning({ id: schema.conversation.id });
+		await db.insert(schema.subagent).values({
+			conversationId: oldSubagent.id,
+			toolCallId: "old-subagent-call",
+			number: 1,
+			brief: "old work",
+			outcome: "completed",
+			result: "old subagent result",
+			createdAt: oldAt,
+		});
+		await db.insert(schema.backgroundCall).values({
+			conversationId: executionId,
+			toolCallId: "old-background-call",
+			mcpServerId: "slow",
+			toolName: "crunch",
+			reference: {},
+			status: "completed",
+			jobId: "old-background-job",
+			messageId: oldMessageId,
+			startedAt: oldAt,
+		});
+		await db.insert(schema.issueDeliverable).values({
+			workspaceId,
+			issueId: issue.id,
+			agentId: "plain",
+			conversationId: executionId,
+			sourceMessageId: oldMessageId,
+			deliveryKey: "old-delivery",
+			links: [],
+			createdAt: oldAt,
+		});
+		await conversations.sendIssueComment(
+			"user",
+			"owner",
+			workspaceId,
+			issue.id,
+			{
+				submissionId: "new-round-start",
+				text: "Report the current round",
+				mentions: [{ actorKind: "agent", actorId: "plain" }],
+			},
+		);
+		await waitFor(
+			() =>
+				conversations.listIssueComments(
+					"user",
+					"viewer",
+					workspaceId,
+					issue.id,
+				),
+			(page) => page.comments.some((c) => c.text === "second round done"),
+		);
+		expect(recoveries).toHaveLength(1);
+		const recovery = recoveries[0];
+		expect(recovery.roundId).toBeTruthy();
+		expect(recovery.subagents).toEqual([]);
+		expect(recovery.backgroundCalls).toEqual([]);
+		expect(recovery.deliveries).toEqual([]);
+	}, 20_000);
 
 	it("fences a stopped round's late cancellation result from the next human instruction's round", async () => {
 		const workspaceId = await workspace();

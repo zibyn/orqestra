@@ -1,6 +1,6 @@
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { AgentDefinition } from "@orqestra/agents";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunHandle, Snapshots } from "./index.ts";
 
 // Needs a migrated, throwaway Postgres: TEST_DATABASE_URL is wiped before every test
@@ -962,6 +962,151 @@ describe.skipIf(!url)("Issue comments (Postgres)", () => {
 		});
 		expect(seen).toHaveLength(1);
 	}, 15_000);
+
+	it("does not load Deliverable public messages on a bounded comment page that excludes them", async () => {
+		const workspaceId = await workspace();
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "Bounded deliverables",
+		});
+		const sharedId = await conversations.ensureIssueConversation(
+			"ada",
+			workspaceId,
+			issue.id,
+		);
+		const [publicMessage] = await db
+			.insert(schema.message)
+			.values({
+				conversationId: sharedId,
+				authorKind: "agent",
+				authorId: "other",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "large deliverable body" }],
+					stopReason: "stop",
+					timestamp: Date.now(),
+				},
+				model: "faux/faux-1",
+				thinkingLevel: "off",
+			})
+			.returning();
+		await db.insert(schema.issueDeliverable).values({
+			workspaceId,
+			issueId: issue.id,
+			agentId: "other",
+			conversationId: sharedId,
+			publicMessageId: publicMessage.id,
+			deliveryKey: "delivery-old",
+			links: [],
+		});
+		for (let i = 1; i <= 25; i++)
+			await conversations.sendIssueComment(
+				"user",
+				"ada",
+				workspaceId,
+				issue.id,
+				{ text: `newer-${String(i).padStart(2, "0")}` },
+			);
+
+		const original = db.$client.query.bind(db.$client);
+		const queries: { text: string; params: unknown[] }[] = [];
+		const spy = vi.spyOn(db.$client, "query").mockImplementation(((
+			config: unknown,
+			params?: unknown[],
+		) => {
+			queries.push({
+				text:
+					typeof config === "string"
+						? config
+						: ((config as { text?: string }).text ?? ""),
+				params: Array.isArray(params) ? params : [],
+			});
+			return (original as (...args: unknown[]) => unknown)(config, params);
+		}) as never);
+		try {
+			const bounded = await conversations.listIssueComments(
+				"user",
+				"viewer",
+				workspaceId,
+				issue.id,
+				{ boundedDeliverables: true, limit: 20 },
+			);
+			expect(bounded.comments).toHaveLength(20);
+			expect(bounded.comments.some((c) => c.id === publicMessage.id)).toBe(
+				false,
+			);
+			expect(bounded.deliverables).toHaveLength(1);
+			expect(bounded.deliverables[0]).toMatchObject({
+				text: "",
+				attachments: [],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+		expect(
+			queries.filter(
+				(q) =>
+					q.text.includes('from "message"') &&
+					q.params.includes(publicMessage.id),
+			),
+		).toEqual([]);
+	});
+
+	it("keeps comment submission ids idempotent per Issue", async () => {
+		const workspaceId = await workspace();
+		const issueA = await createIssue("user", "owner", workspaceId, {
+			title: "First Issue",
+		});
+		const issueB = await createIssue("user", "owner", workspaceId, {
+			title: "Second Issue",
+		});
+		const first = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issueA.id,
+			{ submissionId: "shared-draft", text: "on A" },
+		);
+		const second = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issueB.id,
+			{ submissionId: "shared-draft", text: "on B" },
+		);
+		expect(second.id).not.toBe(first.id);
+		expect(second.conversationId).not.toBe(first.conversationId);
+
+		const replayA = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issueA.id,
+			{ submissionId: "shared-draft", text: "on A" },
+		);
+		expect(replayA).toEqual(first);
+		const replayB = await conversations.sendIssueComment(
+			"user",
+			"ada",
+			workspaceId,
+			issueB.id,
+			{ submissionId: "shared-draft", text: "on B" },
+		);
+		expect(replayB).toEqual(second);
+		const pageA = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			workspaceId,
+			issueA.id,
+		);
+		expect(pageA.comments.map((c) => c.text)).toEqual(["on A"]);
+		const pageB = await conversations.listIssueComments(
+			"user",
+			"viewer",
+			workspaceId,
+			issueB.id,
+		);
+		expect(pageB.comments.map((c) => c.text)).toEqual(["on B"]);
+	});
 
 	it("revokes an Agent Member's execution roots for good, keeping its history", async () => {
 		const workspaceId = await workspace();
