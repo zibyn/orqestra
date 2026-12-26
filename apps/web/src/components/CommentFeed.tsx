@@ -441,6 +441,7 @@ export function IssueTimeline({
 	workspaceId,
 	issueId,
 	page,
+	anchorComments,
 	activity,
 	members,
 	currentUserId,
@@ -454,6 +455,8 @@ export function IssueTimeline({
 	workspaceId: string;
 	issueId: string;
 	page: CommentPage;
+	/** Comments fetched by exact id for a deep link beyond the loaded newest page. */
+	anchorComments?: Comment[];
 	activity: IssueEvent[];
 	members: WorkspaceMember[];
 	currentUserId: string;
@@ -499,7 +502,14 @@ export function IssueTimeline({
 	const hasQuestionPanel = questions.some(
 		(question) => question.status === "pending",
 	);
-	const feedComments = comments.filter((comment) => !comment.deliverable);
+	const allComments = useMemo(
+		() =>
+			anchorComments?.length
+				? mergeCommentPages(comments, anchorComments)
+				: comments,
+		[comments, anchorComments],
+	);
+	const feedComments = allComments.filter((comment) => !comment.deliverable);
 	const threads = groupComments(feedComments);
 	const threadById = new Map(
 		threads.map((thread) => [thread.comment.id, thread]),
@@ -508,8 +518,8 @@ export function IssueTimeline({
 		threads.map((thread) => thread.comment),
 		activity,
 	);
-	const states = questionStates(comments, page.executions, questions);
-	const questionComments = comments.filter(
+	const states = questionStates(allComments, page.executions, questions);
+	const questionComments = allComments.filter(
 		(comment) => commentActivity(comment).question,
 	);
 	const anchorQuestionId =
@@ -848,7 +858,7 @@ export function IssueTimeline({
 					issueId={issueId}
 					owner={draftOwner}
 					page={page}
-					comments={comments}
+					comments={allComments}
 					members={members}
 					replyToId={replyToId}
 					onCancelReply={() => setReplyToId(undefined)}

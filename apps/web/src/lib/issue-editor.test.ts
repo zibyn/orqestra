@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-	appendBodyCitation,
 	clearIssueEditorSession,
 	clearIssueEditorWorkspace,
 	dropOtherUserEditorSessions,
@@ -113,18 +112,6 @@ describe("editorDraft", () => {
 			},
 		};
 		expect(editorDraft(detail)).toEqual({ ...saved, status: "closed" });
-	});
-});
-
-describe("appendBodyCitation", () => {
-	it("appends the chosen conclusion to the existing body with a blank line", () => {
-		expect(appendBodyCitation("Existing text\n", "> Decision")).toBe(
-			"Existing text\n\n> Decision",
-		);
-	});
-
-	it("writes only the citation into an empty body", () => {
-		expect(appendBodyCitation("   ", "> Decision")).toBe("> Decision");
 	});
 });
 
