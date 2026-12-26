@@ -58,6 +58,7 @@ import {
 	switchedComposerDraft,
 	writeComposerDraft,
 } from "#/lib/composer-draft";
+import { toolPreviewTimes } from "#/lib/tool-preview";
 import { rememberToolsReturn } from "#/lib/tools-return";
 import { tooLarge, UploadError } from "#/lib/uploads";
 import { resetDate } from "#/lib/usage";
@@ -185,6 +186,14 @@ export function Composer({
 		incognito,
 	});
 	const preview = toolPreview.data;
+	const previewTimes = preview
+		? toolPreviewTimes(preview, (iso) =>
+				new Date(iso).toLocaleString(getLocale(), {
+					dateStyle: "short",
+					timeStyle: "short",
+				}),
+			)
+		: undefined;
 	// the draft survives a trip to My Tools and back; switching User or Agent loads only that draft
 	useEffect(() => {
 		const { loadedKey, text: saved } = switchedComposerDraft(draftKey);
@@ -781,13 +790,25 @@ export function Composer({
 																)
 															: [];
 													const reason = personalServerReason(server);
+													const checked = previewTimes?.servers.get(server.id);
 													return (
 														<li
 															key={server.id}
 															className="flex flex-col gap-0.5"
 														>
-															<div className="flex items-center justify-between gap-2 px-2 py-1 text-sm">
-																<span className="truncate">{server.name}</span>
+															<div className="flex items-start justify-between gap-2 px-2 py-1 text-sm">
+																<span className="flex min-w-0 flex-col">
+																	<span className="truncate">
+																		{server.name}
+																	</span>
+																	<span className="text-muted-foreground text-xs">
+																		{checked
+																			? m.connections_mcp_checked({
+																					date: checked,
+																				})
+																			: m.tool_preview_unchecked()}
+																	</span>
+																</span>
 																{reason && (
 																	<span className="shrink-0 text-muted-foreground text-xs">
 																		{reason}
@@ -838,14 +859,13 @@ export function Composer({
 											</ul>
 										</section>
 									)}
-									<p className="text-muted-foreground text-xs">
-										{m.tool_preview_checked({
-											time: new Date(preview.checkedAt).toLocaleTimeString(
-												getLocale(),
-												{ hour: "2-digit", minute: "2-digit" },
-											),
-										})}
-									</p>
+									{previewTimes && (
+										<p className="text-muted-foreground text-xs">
+											{m.tool_preview_generated({
+												time: previewTimes.generated,
+											})}
+										</p>
+									)}
 									<Link
 										to="/connections"
 										search={conversationId ? { conversationId } : {}}

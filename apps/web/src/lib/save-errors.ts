@@ -1,7 +1,8 @@
 import type { SaveError, SaveErrors } from "@orqestra/api";
 import { m } from "#/paraglide/messages";
 
-type Code = SaveError["code"];
+// `revoke_failed` comes from the 502 of a personal MCP save or delete whose local change already applied.
+type Code = SaveError["code"] | "revoke_failed";
 const texts: {
 	[C in Code]: (error: SaveError & { code: C }) => string;
 } = {
@@ -49,12 +50,19 @@ const texts: {
 	rate_limited: () => m.save_rate_limited(),
 	operations_invalid: () => m.save_operations_invalid(),
 	not_connected: () => m.save_not_connected(),
+	revoke_failed: () => m.save_revoke_failed(),
 };
 
 /** A field error of a /console save, in the User's language. */
-export const saveErrorText = (error: SaveError): string =>
+export const saveErrorText = (
+	error: SaveError | { code: "revoke_failed" },
+): string =>
 	// the map is keyed by code, so its entry takes this error
-	(texts[error.code] as (error: SaveError) => string)(error);
+	(
+		texts[error.code] as (
+			error: SaveError | { code: "revoke_failed" },
+		) => string
+	)(error);
 
 /** Every field error of a save, translated, by field. */
 export const saveErrorTexts = (errors: SaveErrors) =>
@@ -80,10 +88,25 @@ export async function saved<T extends { errors: SaveErrors }>(
 	return data as T;
 }
 
+const fieldErrors = (value: unknown) => {
+	const body = (value as { value?: unknown } | null)?.value ?? value;
+	return (body as { errors?: SaveErrors } | null)?.errors;
+};
+
+/** Whether an api error or save result says a local change applied but the service did not confirm revoking access. */
+export function isRevokeFailed(error: unknown) {
+	const errors = fieldErrors(error);
+	return (
+		!!errors &&
+		Object.values(errors).some(
+			(field) => (field as { code?: unknown }).code === "revoke_failed",
+		)
+	);
+}
+
 /** What to show for a failed request: the first field error of an api error's body, when it has a known code. */
 export function errorText(error: unknown) {
-	const errors = (error as { value?: { errors?: SaveErrors } } | null)?.value
-		?.errors;
+	const errors = fieldErrors(error);
 	const first = errors && Object.values(errors)[0];
 	if (first)
 		return first.code in texts ? saveErrorText(first) : m.request_failed();

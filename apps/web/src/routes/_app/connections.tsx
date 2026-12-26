@@ -65,7 +65,13 @@ import {
 } from "#/components/ui/table";
 import { useTimeZone } from "#/hooks/use-time-zone";
 import { api, ok } from "#/lib/api";
-import { errorText, firstError, saved } from "#/lib/save-errors";
+import { personalSkillReadiness } from "#/lib/personal-skill-readiness";
+import {
+	errorText,
+	firstError,
+	isRevokeFailed,
+	saved,
+} from "#/lib/save-errors";
 import { clearToolsReturn, readToolsReturn } from "#/lib/tools-return";
 import { m } from "#/paraglide/messages";
 import { getLocale } from "#/paraglide/runtime";
@@ -334,6 +340,8 @@ function ConnectionsPage() {
 			await refreshTools();
 		} catch (e) {
 			setError(errorText(e));
+			// a delete or check may have applied locally although the service did not confirm revocation
+			if (isRevokeFailed(e)) await refreshTools();
 		} finally {
 			setMcpBusy(undefined);
 		}
@@ -499,6 +507,9 @@ function ConnectionsPage() {
 		(s) =>
 			s.name === (skillSheet?.kind !== "new" ? skillSheet?.name : undefined),
 	);
+	const sandboxNotReady = personalSkills.some(
+		(s) => personalSkillReadiness(s).sandboxNotReady,
+	);
 
 	return (
 		<PageFrame
@@ -626,6 +637,14 @@ function ConnectionsPage() {
 				<h2 className="font-semibold text-sm">
 					{m.connections_skills_section()}
 				</h2>
+				{sandboxNotReady && (
+					<Alert>
+						<TriangleAlertIcon />
+						<AlertDescription>
+							{m.connections_skill_sandbox_not_ready()}
+						</AlertDescription>
+					</Alert>
+				)}
 				<ItemList
 					empty={{
 						icon: BookOpenIcon,
@@ -635,6 +654,7 @@ function ConnectionsPage() {
 				>
 					{personalSkills.map((s) => {
 						const current = s.versions.find((v) => v.id === s.currentVersionId);
+						const readiness = personalSkillReadiness(s, current);
 						return (
 							<Item
 								key={s.id}
@@ -676,6 +696,11 @@ function ConnectionsPage() {
 												})}
 											</span>
 										)}
+										{readiness.scriptsUnavailable && (
+											<span className="mt-1 block text-warning text-xs">
+												{m.connections_skill_scripts_unavailable()}
+											</span>
+										)}
 									</>
 								}
 								actions={
@@ -700,7 +725,7 @@ function ConnectionsPage() {
 											<Switch
 												aria-label={m.connections_skill_scripts_toggle()}
 												checked={s.scriptsEnabled}
-												disabled={!!skillBusy}
+												disabled={!!skillBusy || readiness.scriptsUnavailable}
 												onCheckedChange={(scripts) =>
 													actSkill(`skill-scripts-${s.name}`, () =>
 														ok(

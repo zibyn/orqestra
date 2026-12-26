@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { m } from "#/paraglide/messages";
-import { errorText } from "./save-errors";
+import { errorText, isRevokeFailed } from "./save-errors";
 
 /** An error as Eden throws it for a refused api call. */
 const eden = (status: number, errors: unknown) =>
@@ -24,5 +24,17 @@ describe("errorText", () => {
 
 	it("shows a plain Error's message", () => {
 		expect(errorText(new Error("Offline"))).toBe("Offline");
+	});
+
+	it("explains a local save or delete whose remote revocation was not confirmed", () => {
+		const revokeFailed = eden(502, { server: { code: "revoke_failed" } });
+		expect(errorText(revokeFailed)).toBe(m.save_revoke_failed());
+		expect(isRevokeFailed(revokeFailed)).toBe(true);
+		expect(
+			isRevokeFailed({ errors: { server: { code: "revoke_failed" } } }),
+		).toBe(true);
+		expect(isRevokeFailed(eden(422, { server: { code: "not_found" } }))).toBe(
+			false,
+		);
 	});
 });

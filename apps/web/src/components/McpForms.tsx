@@ -1,4 +1,5 @@
 import type { SaveErrors } from "@orqestra/api";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import {
 	CheckCircle2Icon,
@@ -19,7 +20,7 @@ import {
 } from "#/components/ui/field";
 import { Input } from "#/components/ui/input";
 import { Spinner } from "#/components/ui/spinner";
-import { errorText, firstError } from "#/lib/save-errors";
+import { errorText, firstError, isRevokeFailed } from "#/lib/save-errors";
 import { m } from "#/paraglide/messages";
 
 export type PersonalMcpStatus =
@@ -326,6 +327,7 @@ export function McpServerForm({
 	onDone: () => void;
 }) {
 	const router = useRouter();
+	const queryClient = useQueryClient();
 	const [name, setName] = useState(existing?.name ?? "");
 	const [url, setUrl] = useState(existing?.url ?? "");
 	const [key, setKey] = useState("");
@@ -410,6 +412,11 @@ export function McpServerForm({
 			await router.invalidate();
 		} catch (e) {
 			setError(errorText(e));
+			// the edit applied locally although the service did not confirm revoking the old authorization
+			if (isRevokeFailed(e)) {
+				await router.invalidate();
+				await queryClient.invalidateQueries({ queryKey: ["tool-preview"] });
+			}
 		} finally {
 			setBusy(undefined);
 		}
