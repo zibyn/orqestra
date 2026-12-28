@@ -23,6 +23,15 @@ export {
 } from "@orqestra/workspaces/shared";
 export { askedQuestion, messageAsksQuestion };
 
+/** The personal Skill version a User explicitly chose with /skill: in one message. */
+export type PersonalSkillBinding = {
+	id: string;
+	name: string;
+	versionId: number;
+	version: number;
+	source: "personal";
+};
+
 /** A Spending Limit: none, or so many dollars a calendar month; $0 lets nothing be spent. */
 export const spendingLimit = z.discriminatedUnion("mode", [
 	z.object({ mode: z.literal("unlimited") }),

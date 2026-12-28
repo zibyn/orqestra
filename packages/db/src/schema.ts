@@ -902,6 +902,14 @@ export const message = pgTable(
 		inputBatchKind: text("input_batch_kind").$type<"start" | "append">(),
 		// what Recall searches: a user or assistant message's text, without thinking or Tool calls; null for other messages
 		text: text("text").generatedAlwaysAs(sql`message_text(message)`),
+		// the personal Skill version a User explicitly selected with /skill: in this message; written by the server only
+		skillBinding: jsonb("skill_binding").$type<{
+			id: string;
+			name: string;
+			versionId: number;
+			version: number;
+			source: "personal";
+		} | null>(),
 		// for a published Agent comment: the execution Conversation and message it came from
 		sourceConversationId: uuid("source_conversation_id").references(
 			() => conversation.id,
@@ -1880,15 +1888,48 @@ export const toolService = pgTable("tool_service", {
 	),
 });
 
-// MCP Servers an Admin configured; Agents reach them over Streamable HTTP
+/** One operation a personal MCP Server lists; enough to show it and later authorize it. */
+export type PersonalMcpTool = {
+	name: string;
+	title?: string;
+	description?: string;
+	inputSchema?: unknown;
+};
+
+/** What a personal MCP Server's last check found; tools is always complete when connected. */
+export type PersonalMcpDiscovery = {
+	status:
+		| "connected"
+		| "needs_key"
+		| "oauth_required"
+		| "auth_failed"
+		| "offline";
+	tools: PersonalMcpTool[];
+	/** A short reason, never a credential. */
+	detail?: string;
+	/** The personal service configuration this listing came from. */
+	configKey?: string;
+	/** The OAuth account this listing was read as; empty for a personal key. */
+	accountKey?: string;
+};
+
+// MCP Servers: platform ones an Admin configured (ownerId null), or a User's own personal ones (ownerId = their Polaris `sub`).
+// Agents reach them over Streamable HTTP.
 export const mcpServer = pgTable(
 	"mcp_server",
 	{
-		// slug of the name, or typed by the Admin; never changes (Agent Definitions refer to it)
+		// slug of the name, or typed by the Admin for a platform one; generated and never changed for a personal one
 		id: text("id").primaryKey(),
+		// null: a platform MCP Server; a User's Polaris `sub` for a personal one
+		ownerId: text("owner_id"),
 		name: text("name").notNull(),
-		// http or https; internal addresses allowed
+		// http or https for platform ones; HTTPS only for personal ones
 		url: text("url").notNull(),
+		// for a personal one: its fixed key, encrypted with ORQESTRA_ENCRYPTION_KEY; never sent to the browser
+		credential: text("credential"),
+		// what the last check of a personal one found
+		discovery: jsonb("discovery").$type<PersonalMcpDiscovery>(),
+		checkedAt: timestamp("checked_at", { withTimezone: true }),
 		// each value encrypted with ORQESTRA_ENCRYPTION_KEY; never sent to the browser
 		headers: jsonb("headers")
 			.$type<{ name: string; value: string }[]>()
@@ -1931,9 +1972,15 @@ export const mcpServer = pgTable(
 			.notNull(),
 	},
 	(table) => [
+		index("mcp_server_owner_idx").on(table.ownerId),
 		check(
 			"mcp_server_git_host_whole",
 			sql`(${table.gitHost} is null) = (${table.gitUsername} is null) and (${table.gitHost} is null) = (${table.tokenEnv} is null)`,
+		),
+		// personal records may carry only their fixed key: no Git Host, headers, platform credentials or managed fields
+		check(
+			"mcp_server_personal_only",
+			sql`${table.ownerId} is null or (${table.gitHost} is null and ${table.gitUsername} is null and ${table.tokenEnv} is null and ${table.headers} = '[]'::jsonb and ${table.oauthClientId} is null and ${table.oauthClientSecret} is null and ${table.authorization} is null and ${table.tokenHeader} is null and ${table.integrationKind} is null)`,
 		),
 	],
 );
@@ -1951,6 +1998,10 @@ export const mcpConnection = pgTable(
 		tokens: text("tokens").notNull(),
 		// the authorization server that issued them
 		issuer: text("issuer").notNull(),
+		// who authorized: stable across token refreshes, replaced by a new authorization for another account
+		accountKey: text("account_key").notNull().default(""),
+		// the personal service configuration these tokens were authorized under; null for platform servers
+		configKey: text("config_key"),
 		// as granted; null: the authorization server did not say
 		scope: text("scope"),
 		status: text("status")
@@ -1966,6 +2017,139 @@ export const mcpConnection = pgTable(
 	(table) => [primaryKey({ columns: [table.userId, table.mcpServerId] })],
 );
 
+// A User's selection of one operation of one personal MCP Server, bound to the account, service configuration and
+// operation definition it was approved against. A changed definition, account or configuration waits for re-approval.
+export const personalMcpGrant = pgTable(
+	"personal_mcp_grant",
+	{
+		// the owner's Polaris `sub`
+		userId: text("user_id").notNull(),
+		mcpServerId: text("mcp_server_id")
+			.notNull()
+			.references(() => mcpServer.id, { onDelete: "cascade" }),
+		// the raw operation name the server listed
+		operation: text("operation").notNull(),
+		// stable digest of the operation's description and parameter structure when selected
+		definitionDigest: text("definition_digest").notNull(),
+		// personalConfigKey of the server when selected
+		configKey: text("config_key").notNull(),
+		// the OAuth account key when selected; empty for a personal key
+		accountKey: text("account_key").default("").notNull(),
+		selectedAt: timestamp("selected_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.$onUpdate(() => new Date())
+			.notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.userId, table.mcpServerId, table.operation] }),
+		index("personal_mcp_grant_server_idx").on(table.mcpServerId),
+	],
+);
+
+/** How one one-time Personal MCP call approval stands: awaiting the owner, claimed for dispatch, or closed. */
+export const PERSONAL_MCP_APPROVAL_STATUSES = [
+	"pending",
+	"approved",
+	"dispatching",
+	"done",
+	"failed",
+	"unknown",
+	"denied",
+	"expired",
+	"cancelled",
+] as const;
+export type PersonalMcpApprovalStatus =
+	(typeof PERSONAL_MCP_APPROVAL_STATUSES)[number];
+
+// One explicit, one-time approval request for a Personal MCP call that the trusted policy does not allow automatically.
+// The row binds the owner, Conversation, Run, Tool call, service configuration/account/operation definition and normalized
+// arguments it was requested for; a decision consumes it once, and no credential or authorization header is ever stored.
+export const personalMcpApproval = pgTable(
+	"personal_mcp_approval",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		// the owner's Polaris `sub`; only they may read or decide it
+		userId: text("user_id").notNull(),
+		conversationId: uuid("conversation_id")
+			.notNull()
+			.references(() => conversation.id, { onDelete: "cascade" }),
+		// the BullMQ job id of the Run that waits for this call
+		runId: text("run_id").notNull(),
+		// the Tool call id from the Model within that Run
+		toolCallId: text("tool_call_id").notNull(),
+		// the Personal MCP Server (kept even if the server is later removed)
+		mcpServerId: text("mcp_server_id").notNull(),
+		serverName: text("server_name").notNull(),
+		// the service address the exact call is sent to
+		target: text("target").notNull(),
+		// the raw operation name the server listed
+		operation: text("operation").notNull(),
+		operationTitle: text("operation_title").default("").notNull(),
+		// stable digest of the operation's description and parameter structure when requested
+		definitionDigest: text("definition_digest").notNull(),
+		// the server configuration identity (address, auth mode, personal key hash) when requested
+		configKey: text("config_key").notNull(),
+		// the OAuth account key when requested; empty for a personal key
+		accountKey: text("account_key").default("").notNull(),
+		// normalized business arguments, canonicalized and digest-bound for dispatch
+		arguments: jsonb("arguments").$type<Record<string, unknown>>().notNull(),
+		argumentsDigest: text("arguments_digest").notNull(),
+		// false when the arguments cannot be shown well enough for the owner to judge; approval is then refused
+		approvable: boolean("approvable").default(true).notNull(),
+		status: text("status")
+			.$type<PersonalMcpApprovalStatus>()
+			.default("pending")
+			.notNull(),
+		// who decided (approved or denied), and when
+		decidedBy: text("decided_by"),
+		decidedAt: timestamp("decided_at", { withTimezone: true }),
+		expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+		// why a request closed without a decision, or why a dispatched call failed/was interrupted
+		closeReason: text("close_reason"),
+		// the known result of a dispatched call; null until answered
+		resultOk: boolean("result_ok"),
+		resultSummary: text("result_summary"),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.$onUpdate(() => new Date())
+			.notNull(),
+	},
+	(table) => [
+		uniqueIndex("personal_mcp_approval_call_unique").on(
+			table.conversationId,
+			table.runId,
+			table.toolCallId,
+		),
+		index("personal_mcp_approval_conversation_idx").on(
+			table.conversationId,
+			table.createdAt,
+		),
+		index("personal_mcp_approval_owner_server_idx").on(
+			table.userId,
+			table.mcpServerId,
+		),
+		index("personal_mcp_approval_expiry_idx").on(table.status, table.expiresAt),
+		check(
+			"personal_mcp_approval_status",
+			sql`${table.status} in (${sqlStrings(PERSONAL_MCP_APPROVAL_STATUSES)})`,
+		),
+		check(
+			"personal_mcp_approval_arguments",
+			sql`jsonb_typeof(${table.arguments}) = 'object'`,
+		),
+		check(
+			"personal_mcp_approval_ids",
+			sql`char_length(${table.runId}) > 0 and char_length(${table.toolCallId}) > 0`,
+		),
+	],
+);
+
 // A Connection being made: the authorization a User started and its callback has not come back from yet; used once
 export const mcpPendingAuthorization = pgTable(
 	"mcp_pending_authorization",
@@ -1978,6 +2162,8 @@ export const mcpPendingAuthorization = pgTable(
 			.references(() => mcpServer.id, { onDelete: "cascade" }),
 		// the authorization server it was sent to, which the callback's `iss` must name (RFC 9207)
 		issuer: text("issuer").notNull(),
+		// the service configuration the authorization was started under; a callback after it changes is refused
+		configKey: text("config_key"),
 		// PKCE verifier, the Client used and the discovery as one JSON, encrypted with ORQESTRA_ENCRYPTION_KEY
 		secret: text("secret").notNull(),
 		createdAt: timestamp("created_at", { withTimezone: true })
@@ -2010,6 +2196,8 @@ export const sandboxProvider = pgTable("sandbox_provider", {
 	token: text("token").notNull(),
 	// Template name or TemplateVersion id; null: orrery's default Platform Template
 	template: text("template"),
+	// Template for personal Skill script runs: required for them, always created with egress none; null disables scripts
+	scriptTemplate: text("script_template"),
 	cpu: doublePrecision("cpu").notNull(),
 	// bytes
 	memory: bigint("memory", { mode: "number" }).notNull(),
@@ -2039,29 +2227,52 @@ export const agent = pgTable("agent", {
 	createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-// Skills an Admin uploaded; `name` is the Skill's frontmatter name, which Agent Definitions refer to
-export const skill = pgTable("skill", {
-	name: text("name").primaryKey(),
-	// the version Agents use; set in the transaction that adds the first one
-	currentVersionId: integer("current_version_id").references(
-		(): AnyPgColumn => skillVersion.id,
-	),
-	enabled: boolean("enabled").default(true).notNull(),
-	createdAt: timestamp("created_at").defaultNow().notNull(),
-	updatedAt: timestamp("updated_at")
-		.defaultNow()
-		.$onUpdate(() => new Date())
-		.notNull(),
-});
+// Skills an Admin (platform, owner null) or a User uploaded; `id` is the Skill's immutable identity, while `name` is
+// its frontmatter name, unique within its owner's scope
+export const skill = pgTable(
+	"skill",
+	{
+		id: uuid("id").primaryKey().defaultRandom(),
+		// null: a platform Skill; a User's Polaris `sub` for a personal one
+		ownerId: text("owner_id"),
+		name: text("name").notNull(),
+		// where the Skill's files are kept in object storage, with a trailing slash; null for a Skill written before
+		// stable IDs, whose files stay under `skills/<name>/`
+		objectPrefix: text("object_prefix"),
+		// the version Agents use; set in the transaction that adds the first one
+		currentVersionId: integer("current_version_id").references(
+			(): AnyPgColumn => skillVersion.id,
+		),
+		enabled: boolean("enabled").default(true).notNull(),
+		// the owner's preference for this personal Skill: automatic on-demand loading unless they choose manual-only;
+		// the current version's disable-model-invocation declaration still forces manual
+		invocation: text("invocation")
+			.$type<"automatic" | "manual">()
+			.default("automatic")
+			.notNull(),
+		// the owner's permission for this personal Skill's scripts; false refuses every script run
+		scriptsEnabled: boolean("scripts_enabled").default(true).notNull(),
+		createdAt: timestamp("created_at").defaultNow().notNull(),
+		updatedAt: timestamp("updated_at")
+			.defaultNow()
+			.$onUpdate(() => new Date())
+			.notNull(),
+	},
+	(table) => [
+		unique("skill_owner_name_unique")
+			.on(table.ownerId, table.name)
+			.nullsNotDistinct(),
+	],
+);
 
 // A full snapshot of a Skill per upload or edit, never changed afterwards
 export const skillVersion = pgTable(
 	"skill_version",
 	{
 		id: serial("id").primaryKey(),
-		skillName: text("skill_name")
+		skillId: uuid("skill_id")
 			.notNull()
-			.references(() => skill.name, { onDelete: "cascade" }),
+			.references(() => skill.id, { onDelete: "cascade" }),
 		// 1, 2, ... within the Skill
 		number: integer("number").notNull(),
 		// from SKILL.md's frontmatter
@@ -2069,7 +2280,7 @@ export const skillVersion = pgTable(
 		disableModelInvocation: boolean("disable_model_invocation").notNull(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 	},
-	(table) => [unique().on(table.skillName, table.number)],
+	(table) => [unique().on(table.skillId, table.number)],
 );
 
 export const skillFile = pgTable(
@@ -2080,7 +2291,7 @@ export const skillFile = pgTable(
 			.references(() => skillVersion.id, { onDelete: "cascade" }),
 		// relative to the Skill's folder: SKILL.md, scripts/…
 		path: text("path").notNull(),
-		// hex; the bytes are the object at skills/<Skill name>/<sha256>, which the Skill's versions share.
+		// hex; the bytes are the object at the Skill's prefix + sha256, which the Skill's versions share.
 		// Null only for a file from before, until backfillSkillFiles has moved its content there.
 		sha256: text("sha256"),
 		size: integer("size"),

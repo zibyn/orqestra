@@ -1,9 +1,12 @@
 import type { McpSnapshot } from "@orqestra/mcp";
 import { type ModelSettings, resolveModels } from "@orqestra/models";
+import type { SkillInfo } from "@orqestra/skills";
 import type { ToolServices } from "@orqestra/tools";
 import { describe, expect, it } from "vitest";
 import {
 	availableTools,
+	effectiveToolScope,
+	effectiveTools,
 	resolveAgents,
 	resolveTurn,
 	subagentInstructions,
@@ -15,6 +18,7 @@ type Settings = ModelSettings & {
 	agents: { id: string; definition: unknown }[];
 	tools?: ToolServices["tools"];
 	mcpServers?: McpSnapshot["mcpServers"];
+	skills?: Record<string, SkillInfo>;
 	sandboxProvider?: unknown;
 };
 /** The Models and Agents side by side, as a process's snapshot holds them. */
@@ -22,6 +26,7 @@ const loadConfig = async ({
 	agents,
 	tools = {},
 	mcpServers = {},
+	skills = {},
 	sandboxProvider,
 	...settings
 }: Settings) => {
@@ -31,20 +36,36 @@ const loadConfig = async ({
 		...resolveAgents(agents),
 		tools,
 		mcpServers,
+		skills,
 		sandboxProvider,
 	};
 };
+const turnTools = (
+	config: Awaited<ReturnType<typeof loadConfig>>,
+	id: string | null,
+) => {
+	const turn = resolveTurn(config, id);
+	return turn && effectiveTools(turn.agent.toolPolicy, availableTools(config));
+};
 
+const defaultPolicy = {
+	builtin: "all",
+	mcp: "all",
+	skills: [],
+	personal: false,
+} as const;
 const general = {
 	name: "General",
 	description: "Helps with anything",
 	instructions: "You are a helpful assistant.",
+	toolPolicy: defaultPolicy,
 	default: true,
 };
 const agentWith = (fields: Record<string, unknown>) => ({
 	name: "G",
 	description: "d",
 	instructions: "hi",
+	toolPolicy: defaultPolicy,
 	default: true,
 	...fields,
 });
@@ -77,39 +98,19 @@ describe("loadConfig", () => {
 			instructions: "You are a helpful assistant.",
 			pickable: true,
 			default: true,
-			skills: [],
+			toolPolicy: defaultPolicy,
 		});
 	});
 
 	describe("Tools", () => {
-		it("keeps an Agent's `tools` as written", async () => {
-			const config = await loadConfig(
-				withAgents({ general: agentWith({ tools: ["scrape"] }) }),
-			);
-			expect(config.defaultAgent.tools).toEqual(["scrape"]);
-		});
-
-		it("keeps `mcp:<id>` as written, even for an MCP Server that is not configured", async () => {
-			const config = await loadConfig(
-				withAgents({
-					general: agentWith({ tools: ["search", "mcp:github", "mcp:gone"] }),
-				}),
-			);
-			expect(config.defaultAgent.tools).toEqual([
-				"search",
-				"mcp:github",
-				"mcp:gone",
-			]);
-		});
-
-		it("gives an Agent without `tools` every Tool available to the Run, including an MCP Server enabled since", async () => {
+		it("gives an Agent with the all groups every Tool available to the Run, including an MCP Server enabled since", async () => {
 			const search = {
 				provider: "tavily",
 				apiKey: "k",
 				baseUrl: "https://x",
 			} as const;
 			const before = await loadConfig({ ...deepseek(), tools: { search } });
-			expect(resolveTurn(before, "general")?.agent.tools).toEqual(["search"]);
+			expect(turnTools(before, "general")).toEqual(["search"]);
 
 			// the next Run reads the newer snapshot: the same Conversation picks the MCP Server up
 			const after = await loadConfig({
@@ -123,15 +124,21 @@ describe("loadConfig", () => {
 					},
 				},
 			});
-			expect(resolveTurn(after, "general")?.agent.tools).toEqual([
-				"search",
-				"mcp:github",
-			]);
+			expect(turnTools(after, "general")).toEqual(["search", "mcp:github"]);
 		});
 
-		it("gives an Agent with `tools` only those, even when more are available", async () => {
+		it("gives an Agent with selected Tools only those, even when more are available", async () => {
 			const config = await loadConfig({
-				...withAgents({ general: agentWith({ tools: ["search"] }) }),
+				...withAgents({
+					general: agentWith({
+						toolPolicy: {
+							builtin: ["search"],
+							mcp: [],
+							skills: [],
+							personal: false,
+						},
+					}),
+				}),
 				tools: {
 					search: { provider: "tavily", apiKey: "k", baseUrl: "https://x" },
 					scrape: { provider: "tavily", apiKey: "k", baseUrl: "https://x" },
@@ -144,12 +151,434 @@ describe("loadConfig", () => {
 					},
 				},
 			});
-			expect(resolveTurn(config, "general")?.agent.tools).toEqual(["search"]);
+			expect(turnTools(config, "general")).toEqual(["search"]);
+		});
+
+		it("keeps the all platform groups dynamic and Skills disabled unless selected", async () => {
+			const search = {
+				provider: "tavily",
+				apiKey: "k",
+				baseUrl: "https://x",
+			} as const;
+			const server = (name: string) => ({
+				name,
+				url: `https://${name}.example.com/mcp`,
+				headers: {},
+			});
+			const base = await loadConfig({
+				...withAgents({
+					general: agentWith({}),
+					empty: agentWith({
+						default: false,
+						toolPolicy: {
+							builtin: [],
+							mcp: [],
+							skills: [],
+							personal: false,
+						},
+					}),
+				}),
+				tools: { search },
+				mcpServers: { github: server("github") },
+				sandboxProvider: {},
+			});
+			const pdf = {
+				id: "00000000-0000-4000-8000-000000000001",
+				versionId: 1,
+				description: "pdf things",
+				disableModelInvocation: false,
+			};
+			expect(base.defaultAgent.toolPolicy).toEqual({
+				builtin: "all",
+				mcp: "all",
+				skills: [],
+				personal: false,
+			});
+			expect(base.agents.find((a) => a.id === "empty")?.toolPolicy).toEqual({
+				builtin: [],
+				mcp: [],
+				skills: [],
+				personal: false,
+			});
+			expect(turnTools(base, "general")).toEqual(["search", "mcp:github"]);
+			expect(turnTools(base, "empty")).toEqual([]);
+
+			// a platform MCP Server added later reaches the all group, never the explicit empty group; a new Skill
+			// never enters an empty Skills selection
+			const after = {
+				...base,
+				mcpServers: {
+					github: server("github"),
+					wiki: server("wiki"),
+				},
+				skills: {
+					pdf,
+					doc: { ...pdf, id: "00000000-0000-4000-8000-000000000002" },
+				},
+			};
+			expect(turnTools(after, "general")).toEqual([
+				"search",
+				"mcp:github",
+				"mcp:wiki",
+			]);
+			expect(turnTools(after, "empty")).toEqual([]);
+			expect(turnSkills(after, base.defaultAgent)).toEqual([]);
+			expect(
+				turnSkills(after, base.agents.find((a) => a.id === "empty")!),
+			).toEqual([]);
+		});
+
+		it("keeps the four Tool Policy shapes, and lets a new platform service reach only an all group", async () => {
+			const agents = {
+				general: agentWith({}),
+				empty: agentWith({
+					default: false,
+					toolPolicy: {
+						builtin: [],
+						mcp: [],
+						skills: [],
+						personal: false,
+					},
+				}),
+				one: agentWith({
+					default: false,
+					toolPolicy: {
+						builtin: [],
+						mcp: ["github"],
+						skills: [],
+						personal: false,
+					},
+				}),
+				mixed: agentWith({
+					default: false,
+					toolPolicy: {
+						builtin: ["search"],
+						mcp: ["github"],
+						skills: [],
+						personal: false,
+					},
+				}),
+			};
+			const before = await loadConfig(withAgents(agents));
+			expect(
+				Object.fromEntries(
+					before.agents.map((a) => [a.id, turnTools(before, a.id)]),
+				),
+			).toEqual({
+				general: [],
+				empty: [],
+				one: ["mcp:github"],
+				mixed: ["search", "mcp:github"],
+			});
+
+			const after = await loadConfig({
+				...withAgents(agents),
+				tools: {
+					search: { provider: "tavily", apiKey: "k", baseUrl: "https://x" },
+					scrape: { provider: "tavily", apiKey: "k", baseUrl: "https://x" },
+				},
+				mcpServers: {
+					github: {
+						name: "GitHub",
+						url: "https://mcp.example.com/mcp",
+						headers: {},
+					},
+					wiki: {
+						name: "Wiki",
+						url: "https://wiki.example.com/mcp",
+						headers: {},
+					},
+				},
+			});
+			expect(
+				Object.fromEntries(
+					after.agents.map((a) => [a.id, turnTools(after, a.id)]),
+				),
+			).toEqual({
+				general: ["search", "scrape", "mcp:github", "mcp:wiki"],
+				empty: [],
+				one: ["mcp:github"],
+				mixed: ["search", "mcp:github"],
+			});
+		});
+	});
+
+	describe("Tool Policy", () => {
+		const pdf = {
+			id: "00000000-0000-4000-8000-000000000001",
+			versionId: 1,
+			description: "pdf things",
+			disableModelInvocation: false,
+		};
+		const doc = {
+			id: "00000000-0000-4000-8000-000000000002",
+			versionId: 2,
+			description: "doc things",
+			disableModelInvocation: true,
+		};
+		const manual = {
+			id: "00000000-0000-4000-8000-000000000003",
+			versionId: 1,
+			description: "manual things",
+			disableModelInvocation: true,
+		};
+		const tavily = {
+			provider: "tavily",
+			apiKey: "k",
+			baseUrl: "https://x",
+		} as const;
+		const server = (name: string) => ({
+			name,
+			url: `https://${name}.example.com/mcp`,
+			headers: {},
+		});
+		const base = {
+			tools: { search: tavily, scrape: tavily },
+			mcpServers: { github: server("github"), wiki: server("wiki") },
+			skills: { pdf, doc },
+			sandboxProvider: {},
+		};
+
+		it("derives a Run's Tools and Skills from the all, selected and empty groups", async () => {
+			const config = await loadConfig({
+				...withAgents({
+					general: agentWith({
+						toolPolicy: {
+							builtin: "all",
+							mcp: ["github"],
+							skills: "all",
+							personal: true,
+						},
+					}),
+					narrowed: agentWith({
+						default: false,
+						toolPolicy: {
+							builtin: ["search"],
+							mcp: ["wiki"],
+							skills: [pdf.id],
+							personal: false,
+						},
+					}),
+					none: agentWith({
+						default: false,
+						toolPolicy: {
+							builtin: [],
+							mcp: [],
+							skills: [],
+							personal: false,
+						},
+					}),
+				}),
+				...base,
+			});
+			expect(turnTools(config, "general")).toEqual([
+				"search",
+				"scrape",
+				"mcp:github",
+			]);
+			expect(
+				turnSkills(config, config.agents.find((a) => a.id === "general")!),
+			).toEqual([
+				{ name: "pdf", ...pdf },
+				{ name: "doc", ...doc },
+			]);
+			expect(turnTools(config, "narrowed")).toEqual(["search", "mcp:wiki"]);
+			expect(
+				turnSkills(config, config.agents.find((a) => a.id === "narrowed")!),
+			).toEqual([{ name: "pdf", ...pdf }]);
+			expect(turnTools(config, "none")).toEqual([]);
+			expect(
+				turnSkills(config, config.agents.find((a) => a.id === "none")!),
+			).toEqual([]);
+			expect(config.agents[0]?.toolPolicy.personal).toBe(true);
+		});
+
+		it("keeps a canonical Tool Policy as stored, without legacy projections or missing-name fallback", async () => {
+			const gone = "00000000-0000-4000-8000-000000000009";
+			const config = await loadConfig({
+				...withAgents({
+					general: agentWith({
+						toolPolicy: {
+							builtin: ["search"],
+							mcp: ["github"],
+							skills: [pdf.id, gone],
+							personal: false,
+						},
+					}),
+				}),
+				mcpServers: { github: server("github") },
+				skills: { pdf },
+				sandboxProvider: {},
+			});
+			expect(config.defaultAgent.toolPolicy).toEqual({
+				builtin: ["search"],
+				mcp: ["github"],
+				skills: [pdf.id, gone],
+				personal: false,
+			});
+			expect(config.defaultAgent).not.toHaveProperty("tools");
+			expect(config.defaultAgent).not.toHaveProperty("skills");
+			expect(config.defaultAgent).not.toHaveProperty("missingSkills");
+			expect(
+				effectiveToolScope(config, config.defaultAgent).unavailable.skills,
+			).toEqual([gone]);
+		});
+
+		it("includes platform items added later only in the all groups", async () => {
+			const agents = {
+				general: agentWith({
+					toolPolicy: {
+						builtin: "all",
+						mcp: "all",
+						skills: "all",
+						personal: false,
+					},
+				}),
+				narrowed: agentWith({
+					default: false,
+					toolPolicy: {
+						builtin: ["search"],
+						mcp: ["github"],
+						skills: [pdf.id],
+						personal: false,
+					},
+				}),
+			};
+			const config = await loadConfig({ ...withAgents(agents), ...base });
+			const after = await loadConfig({
+				...withAgents(agents),
+				tools: {
+					...base.tools,
+					parse: { baseUrl: "https://parse", apiKey: "k" },
+				},
+				mcpServers: { ...base.mcpServers, docs: server("docs") },
+				skills: { ...base.skills, manual },
+				sandboxProvider: {},
+			});
+			expect(turnTools(config, "general")).toEqual([
+				"search",
+				"scrape",
+				"mcp:github",
+				"mcp:wiki",
+			]);
+			expect(turnTools(after, "general")).toEqual([
+				"search",
+				"scrape",
+				"parse",
+				"mcp:github",
+				"mcp:wiki",
+				"mcp:docs",
+			]);
+			expect(
+				turnSkills(after, after.agents.find((a) => a.id === "general")!),
+			).toEqual([
+				{ name: "pdf", ...pdf },
+				{ name: "doc", ...doc },
+				{ name: "manual", ...manual },
+			]);
+			expect(turnTools(after, "narrowed")).toEqual(["search", "mcp:github"]);
+			expect(
+				turnSkills(after, after.agents.find((a) => a.id === "narrowed")!),
+			).toEqual([{ name: "pdf", ...pdf }]);
+		});
+
+		it("reports usable items and keeps offline, missing and same-named replacements out", async () => {
+			const goneSkill = "00000000-0000-4000-8000-000000000009";
+			const config = await loadConfig({
+				...withAgents({
+					narrowed: agentWith({
+						default: true,
+						toolPolicy: {
+							builtin: ["parse", "search"],
+							mcp: ["github", "gone"],
+							skills: [pdf.id, goneSkill],
+							personal: true,
+						},
+					}),
+				}),
+				tools: { search: tavily },
+				mcpServers: { github: server("github") },
+				skills: { pdf },
+				sandboxProvider: {},
+			});
+			const narrowed = config.agents.find((a) => a.id === "narrowed")!;
+			expect(effectiveToolScope(config, narrowed)).toEqual({
+				personal: true,
+				builtin: ["search"],
+				mcp: ["github"],
+				tools: ["search", "mcp:github"],
+				skills: [{ name: "pdf", ...pdf }],
+				unavailable: {
+					builtin: ["parse"],
+					mcp: ["gone"],
+					skills: [goneSkill],
+				},
+			});
+			// the same name now belongs to another stable ID: the missing selection is not replaced
+			const replaced = await loadConfig({
+				...withAgents({
+					narrowed: agentWith({
+						default: true,
+						toolPolicy: {
+							builtin: ["search"],
+							mcp: [],
+							skills: [goneSkill],
+							personal: false,
+						},
+					}),
+				}),
+				tools: { search: tavily },
+				mcpServers: {},
+				skills: { pdf: { ...pdf, id: "00000000-0000-4000-8000-000000000010" } },
+				sandboxProvider: {},
+			});
+			const byId = replaced.agents.find((a) => a.id === "narrowed")!;
+			expect(turnSkills(replaced, byId)).toEqual([]);
+			expect(effectiveToolScope(replaced, byId).unavailable.skills).toEqual([
+				goneSkill,
+			]);
+
+			// no Sandbox Provider: selected Skills stay recognized as unavailable
+			const noSandbox = await loadConfig({
+				...withAgents({
+					narrowed: agentWith({
+						default: true,
+						toolPolicy: {
+							builtin: ["search"],
+							mcp: [],
+							skills: [pdf.id],
+							personal: false,
+						},
+					}),
+				}),
+				tools: { search: tavily },
+				mcpServers: {},
+				skills: { pdf },
+			});
+			expect(
+				effectiveToolScope(
+					noSandbox,
+					noSandbox.agents.find((a) => a.id === "narrowed")!,
+				).skills,
+			).toEqual([]);
+			expect(
+				effectiveToolScope(
+					noSandbox,
+					noSandbox.agents.find((a) => a.id === "narrowed")!,
+				).unavailable.skills,
+			).toEqual([pdf.id]);
 		});
 	});
 
 	describe("Skills", () => {
+		const ids: Record<string, string> = {
+			pdf: "00000000-0000-4000-8000-0000000000a1",
+			off: "00000000-0000-4000-8000-0000000000a2",
+			gone: "00000000-0000-4000-8000-0000000000a3",
+			unused: "00000000-0000-4000-8000-0000000000a4",
+		};
 		const skill = (name: string) => ({
+			id: ids[name],
 			versionId: 1,
 			description: `${name} things`,
 			disableModelInvocation: false,
@@ -161,28 +590,34 @@ describe("loadConfig", () => {
 			cpu: 2,
 			memory: 2147483648,
 		};
+		const policyWithSkills = (skills: string[]) => ({
+			...defaultPolicy,
+			skills,
+		});
 		const load = async (sandboxProvider?: Settings["sandboxProvider"]) => ({
 			...(await loadConfig({
 				...withAgents({
-					general: agentWith({ skills: ["pdf", "off", "gone"] }),
+					general: agentWith({
+						toolPolicy: policyWithSkills([ids.pdf, ids.off, ids.gone]),
+					}),
 					template: agentWith({
 						default: false,
 						pickable: false,
-						skills: ["off"],
+						toolPolicy: policyWithSkills([ids.off]),
 					}),
 					plain: agentWith({ default: false }),
 				}),
 				sandboxProvider,
+				// the Skills' snapshot: "off" is disabled
+				skills: { pdf: skill("pdf"), unused: skill("unused") },
 			})),
-			// the Skills' snapshot: "off" is disabled
-			skills: { pdf: skill("pdf"), unused: skill("unused") },
 		});
 
-		it("keeps an Agent's `skills` as written, none when omitted", async () => {
+		it("keeps an Agent's Tool Policy Skills as written", async () => {
 			const config = await load(orrery);
-			expect(config.agents.map((a) => [a.id, a.skills])).toEqual([
-				["general", ["pdf", "off", "gone"]],
-				["template", ["off"]],
+			expect(config.agents.map((a) => [a.id, a.toolPolicy.skills])).toEqual([
+				["general", [ids.pdf, ids.off, ids.gone]],
+				["template", [ids.off]],
 				["plain", []],
 			]);
 		});
@@ -192,6 +627,7 @@ describe("loadConfig", () => {
 			expect(turnSkills(config, config.defaultAgent)).toEqual([
 				{
 					name: "pdf",
+					id: ids.pdf,
 					versionId: 1,
 					description: "pdf things",
 					disableModelInvocation: false,
@@ -204,10 +640,51 @@ describe("loadConfig", () => {
 			expect(turnSkills(config, config.defaultAgent)).toEqual([]);
 		});
 
+		it("offers no Skills when the selection is empty", async () => {
+			const config = {
+				...(await loadConfig({
+					...withAgents({
+						general: agentWith({}),
+						empty: agentWith({ default: false }),
+					}),
+					sandboxProvider: orrery,
+				})),
+				skills: { pdf: skill("pdf") },
+			};
+			expect(config.agents.map((a) => [a.id, a.toolPolicy.skills])).toEqual([
+				["general", []],
+				["empty", []],
+			]);
+			for (const a of config.agents) expect(turnSkills(config, a)).toEqual([]);
+		});
+
+		it("offers a referenced Skill again once it is enabled after being disabled", async () => {
+			const agent = agentWith({
+				toolPolicy: policyWithSkills([ids.pdf]),
+			});
+			const disabled = { skills: {}, sandboxProvider: orrery };
+			expect(turnSkills(disabled, agent)).toEqual([]);
+			const enabled = {
+				skills: { pdf: skill("pdf") },
+				sandboxProvider: orrery,
+			};
+			expect(turnSkills(enabled, agent)).toEqual([
+				{
+					name: "pdf",
+					id: ids.pdf,
+					versionId: 1,
+					description: "pdf things",
+					disableModelInvocation: false,
+				},
+			]);
+		});
+
 		it("gives the general worker no Skill, a Subagent from a template the template's", async () => {
 			const config = await load(orrery);
-			expect(resolveTurn(config, null)?.agent.skills).toEqual([]);
-			expect(resolveTurn(config, "template")?.agent.skills).toEqual(["off"]);
+			expect(resolveTurn(config, null)?.agent.toolPolicy.skills).toEqual([]);
+			expect(resolveTurn(config, "template")?.agent.toolPolicy.skills).toEqual([
+				ids.off,
+			]);
 		});
 	});
 
@@ -261,15 +738,70 @@ describe("loadConfig", () => {
 
 		it("an unknown Tool", () =>
 			fails(
-				{ general: agentWith({ tools: ["search", "browse"] }) },
-				/"general": tools\.1/,
+				{
+					general: agentWith({
+						toolPolicy: {
+							...defaultPolicy,
+							builtin: ["search", "browse"],
+						},
+					}),
+				},
+				/"general": toolPolicy/,
 			));
 
 		it("a malformed MCP Server entry", () =>
 			fails(
-				{ general: agentWith({ tools: ["search", "mcp:Not Valid"] }) },
-				/"general": tools\.1/,
+				{
+					general: agentWith({
+						toolPolicy: {
+							...defaultPolicy,
+							mcp: ["mcp:Not Valid"],
+						},
+					}),
+				},
+				/"general": toolPolicy/,
 			));
+
+		it("a legacy tools or skills definition", async () => {
+			await fails(
+				{ general: agentWith({ tools: ["search"] }) },
+				/"general": tools/,
+			);
+			await fails(
+				{ general: agentWith({ skills: ["pdf"] }) },
+				/"general": skills/,
+			);
+			await fails(
+				{
+					general: agentWith({
+						tools: ["search"],
+						toolPolicy: defaultPolicy,
+					}),
+				},
+				/"general": tools/,
+			);
+		});
+
+		it("a malformed Tool Policy that could widen scope or name personal resources", async () => {
+			const policy = {
+				builtin: "all",
+				mcp: "all",
+				skills: "all",
+				personal: false,
+			};
+			for (const bad of [
+				{ ...policy, skills: ["not-a-uuid"] },
+				{ ...policy, builtin: ["browse"] },
+				{ ...policy, mcp: ["mcp:github"] },
+				{ ...policy, personal: "yes" },
+				{ ...policy, userId: "u1" },
+				{ builtin: "all", mcp: "all", skills: "all" },
+			])
+				await fails(
+					{ general: agentWith({ toolPolicy: bad }) },
+					/"general": toolPolicy/,
+				);
+		});
 	});
 });
 
@@ -325,7 +857,7 @@ describe("resolveTurn", () => {
 		expect(turn?.model.id).toBe("deepseek-v4-pro");
 		// its only instructions are those every Subagent gets
 		expect(turn?.agent.instructions).toBe("");
-		expect(turn?.agent.tools).toEqual(["search", "scrape"]);
+		expect(turnTools(await load(), null)).toEqual(["search", "scrape"]);
 	});
 
 	it("returns nothing once the Agent is removed or no Model is enabled, so the Conversation is read-only", async () => {

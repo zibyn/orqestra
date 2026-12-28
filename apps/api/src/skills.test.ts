@@ -1,13 +1,16 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Conversations } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
+import { skill, skillFile, skillVersion } from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
 import { SKILL_ZIP_MAX_BYTES } from "@orqestra/skills/shared";
 import { zip } from "@orqestra/skills/test-zip";
+import { sql } from "drizzle-orm";
 import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
 
-const config = createCapabilities(db, memoryStore().store);
+const stored = memoryStore();
+const config = createCapabilities(db, stored.store);
 
 const ada: User = { id: "s1", name: "Ada", admin: true };
 const bob: User = { id: "s2", name: "Bob", admin: false };
@@ -89,6 +92,7 @@ describe("/api/skills for anyone but an Admin", () => {
 			expect(state.read).toBe(false);
 			for (const request of [
 				json("GET", ""),
+				json("GET", "/versions/1/files"),
 				json("PUT", "/pdf/enabled", { enabled: false }),
 				json("DELETE", "/pdf"),
 			])
@@ -240,6 +244,171 @@ describe.skipIf(!testDb)("an Admin's Skills (Postgres)", () => {
 				status: 404,
 				body: { errors: { [field]: { code: "not_found" } } },
 			});
+	});
+
+	it("refuses a package after the Admin's session expires, without reading the upload", async () => {
+		await send(upload(skillZip("pdf", "v1")));
+		const [{ currentVersionId: versionId }] = await list();
+		let signedIn = true;
+		const api = createApp({
+			config,
+			session: async () => ({
+				user: signedIn ? ada : null,
+				cookies: [],
+			}),
+			auth: () => new Response(),
+			conversations: {} as Conversations,
+		});
+		// the version's files are readable while the session lasts
+		expect(
+			(await api.handle(json("GET", `/versions/${versionId}/files`))).status,
+		).toBe(200);
+		signedIn = false;
+		for (const request of [
+			json("GET", ""),
+			json("GET", `/versions/${versionId}/files`),
+		]) {
+			const response = await api.handle(request);
+			expect(response.status).toBe(401);
+			expect(await response.json()).toEqual({
+				errors: { session: { code: "unauthorized" } },
+			});
+		}
+		const { stream, state } = body(skillZip("pdf", "v2"));
+		const response = await api.handle(upload(stream, "?replace=true"));
+		expect(response.status).toBe(401);
+		expect(await response.json()).toEqual({
+			errors: { session: { code: "unauthorized" } },
+		});
+		expect(state.read).toBe(false);
+	});
+
+	it("keeps a Skill's ID across edits, uploads and rollback, and gives a recreated name a new ID", async () => {
+		await send(upload(skillZip("pdf", "v1")));
+		const [first] = await list();
+		expect(first.id).toBeTruthy();
+		await send(upload(skillZip("pdf", "v2"), "?replace=true"));
+		const versionId = (await list())[0].currentVersionId ?? 0;
+		await send(
+			json("POST", "/pdf/versions", {
+				base: versionId,
+				files: [
+					{ path: "SKILL.md", text: "---\nname: pdf\ndescription: v3\n---\n" },
+				],
+			}),
+		);
+		const [{ versions }] = await list();
+		await handle(
+			json("PUT", "/pdf/current", { versionId: versions.at(-1)?.id }),
+		);
+		expect((await list())[0]).toMatchObject({
+			id: first.id,
+			description: "v1",
+		});
+		const oldVersionId = versions[0].id;
+
+		await handle(json("DELETE", "/pdf"));
+		await send(upload(skillZip("pdf", "new")));
+		const [recreated] = await list();
+		expect(recreated.id).not.toBe(first.id);
+		expect(recreated.versions.map((v) => v.number)).toEqual([1]);
+		expect(
+			await send(json("PUT", "/pdf/current", { versionId: oldVersionId })),
+		).toEqual({
+			status: 404,
+			body: { errors: { versionId: { code: "not_found" } } },
+		});
+	});
+
+	it("downloads files of a Skill from before object storage and of a new one through the same endpoint", async () => {
+		const md = "---\nname: legacy\ndescription: old\n---\n";
+		const legacySha = "c".repeat(64);
+		stored.objects.set(
+			`skills/legacy/${legacySha}`,
+			new TextEncoder().encode(md),
+		);
+		const [{ id: legacyId }] = await db
+			.insert(skill)
+			.values({ name: "legacy", objectPrefix: "skills/legacy/" })
+			.returning({ id: skill.id });
+		const [{ id: versionId }] = await db
+			.insert(skillVersion)
+			.values({
+				skillId: legacyId,
+				number: 1,
+				description: "old",
+				disableModelInvocation: false,
+			})
+			.returning({ id: skillVersion.id });
+		await db.insert(skillFile).values({
+			versionId,
+			path: "SKILL.md",
+			sha256: legacySha,
+			size: md.length,
+		});
+		const [{ id: oldVersionId }] = await db
+			.insert(skillVersion)
+			.values({
+				skillId: legacyId,
+				number: 2,
+				description: "old bytes",
+				disableModelInvocation: false,
+			})
+			.returning({ id: skillVersion.id });
+		await db.insert(skillFile).values({
+			versionId: oldVersionId,
+			path: "SKILL.md",
+			content: new TextEncoder().encode("old bytes"),
+		});
+		await db
+			.update(skill)
+			.set({ currentVersionId: oldVersionId })
+			.where(sql`name = 'legacy'`);
+
+		expect(
+			(await send(json("GET", `/versions/${versionId}/files`))).body,
+		).toEqual([{ path: "SKILL.md", size: md.length, text: md }]);
+
+		await send(upload(skillZip("pdf", "new")));
+		const currentVersionId = (await list()).find(
+			(s) => s.name === "pdf",
+		)?.currentVersionId;
+		expect(
+			(await send(json("GET", `/versions/${currentVersionId}/files`))).body,
+		).toEqual([
+			{
+				path: "SKILL.md",
+				size: 40,
+				text: "---\nname: pdf\ndescription: new\n---\nBody\n",
+			},
+		]);
+	});
+
+	it("refuses to roll back to or edit from another Skill's version", async () => {
+		await send(upload(skillZip("pdf", "v1")));
+		await send(upload(skillZip("doc", "d")));
+		const listed = await list();
+		const docVersion =
+			listed.find((s) => s.name === "doc")?.versions[0].id ?? 0;
+		expect(
+			await send(json("PUT", "/pdf/current", { versionId: docVersion })),
+		).toEqual({
+			status: 404,
+			body: { errors: { versionId: { code: "not_found" } } },
+		});
+		expect(
+			await send(
+				json("POST", "/pdf/versions", {
+					base: docVersion,
+					files: [
+						{ path: "SKILL.md", text: "---\nname: pdf\ndescription: x\n---\n" },
+					],
+				}),
+			),
+		).toEqual({
+			status: 404,
+			body: { errors: { base: { code: "not_found" } } },
+		});
 	});
 
 	it("creates, disables and deletes a Skill", async () => {

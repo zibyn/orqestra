@@ -14,8 +14,10 @@ import {
 	serveTokenRefresh,
 } from "@orqestra/integrations";
 import { ToolGovernor, toolPolicy } from "@orqestra/integrations/governor";
+import { orrery as orreryClient } from "@orqestra/integrations/orrery";
 import { PostgresPacer } from "@orqestra/integrations/postgres-pacer";
 import { sourceOf, sources } from "@orqestra/integrations/sources";
+import { reclaimScriptSandboxes } from "@orqestra/tools";
 import { type RuntimeDeps, runAgent, titlesSettled } from "./runtime/index.ts";
 import type { SessionGitResolver } from "./runtime/sandbox.ts";
 import { openToolbox } from "./runtime/toolbox.ts";
@@ -40,6 +42,7 @@ export async function startAgentWorker(
 		captureContent,
 		orqestraUrl,
 		sessionGit,
+		personalMcp,
 		...options
 	}: Parameters<ReturnType<typeof createConversations>["serveRuns"]>[1] &
 		Omit<Deps, "capabilities"> & {
@@ -55,6 +58,19 @@ export async function startAgentWorker(
 			orqestraUrl?: string;
 		},
 ) {
+	// Script Sandboxes carry an expiry label: one left by an interrupted worker is deleted on the next start
+	const loaded = await capabilities.current().catch(() => undefined);
+	const provider = loaded?.sandboxProvider;
+	if (provider?.scriptTemplate) {
+		try {
+			await reclaimScriptSandboxes((orrery ?? orreryClient)(provider));
+		} catch (error) {
+			console.error(
+				"Could not reclaim orphaned personal Skill script Sandboxes",
+				error,
+			);
+		}
+	}
 	const conversations = createConversations({
 		capabilities,
 		orrery,
@@ -62,6 +78,7 @@ export async function startAgentWorker(
 		fetch,
 		connections,
 		memoryService,
+		personalMcp,
 	});
 	// one governor per process: every Run's Tool calls share each Provider's pace, its bucket in Postgres shared with the other workers
 	const governor = new ToolGovernor({

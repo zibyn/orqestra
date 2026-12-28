@@ -8,6 +8,7 @@ import type {
 	Frame,
 	Sandbox,
 	SandboxClient,
+	SandboxListQuery,
 	SandboxState,
 } from "../ports.ts";
 
@@ -130,6 +131,27 @@ export function orrery({
 
 		createSandbox: (request: CreateSandbox, o: Opts = {}) =>
 			json<Sandbox>("POST", "/sandboxes", { json: request, ...o }),
+		listSandboxes: async (query: SandboxListQuery = {}, o: Opts = {}) => {
+			const list = await json<{
+				items: (Sandbox & { created_at?: string })[];
+				next_cursor?: string | null;
+			}>("GET", "/sandboxes", {
+				query: {
+					label: query.label,
+					state: query.state,
+					cursor: query.cursor,
+					limit: query.limit,
+				},
+				...o,
+			});
+			return {
+				items: list.items.map(({ created_at, ...sandbox }) => ({
+					...sandbox,
+					...(created_at && { createdAt: created_at }),
+				})),
+				...(list.next_cursor && { nextCursor: list.next_cursor }),
+			};
+		},
 		getSandbox: (sandbox: string, o: Opts & { waitFor?: SandboxState } = {}) =>
 			json<Sandbox>("GET", `/sandboxes/${id(sandbox)}`, {
 				query: { wait_for: o.waitFor },

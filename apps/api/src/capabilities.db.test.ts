@@ -1,5 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { availableTools, turnSkills } from "@orqestra/agents";
+import {
+	availableTools,
+	effectiveToolScope,
+	turnSkills,
+} from "@orqestra/agents";
+import type { ToolPolicy } from "@orqestra/agents/shared";
 import { limitsInput } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
 import { decryptSecret } from "@orqestra/db/secret";
@@ -16,6 +21,12 @@ const general = {
 	name: "General",
 	description: "d",
 	instructions: "",
+	toolPolicy: {
+		builtin: "all" as const,
+		mcp: "all" as const,
+		skills: [] as string[],
+		personal: false,
+	},
 	default: true,
 };
 // nothing listens there, so the connection test fails fast
@@ -198,6 +209,23 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			});
 			expect((await config.agents.list()).availableSkills).toEqual(["pdf"]);
 		});
+
+		it("gives a Skill its stable ID and reads its files by ID, version and path", async () => {
+			await config.skills.upload(
+				skillZip("pdf", "d", { "a.py": "print(1)" }),
+				false,
+			);
+			const [pdf] = await config.skills.list();
+			const versionId = pdf.currentVersionId ?? 0;
+			expect((await config.current()).skills.pdf).toMatchObject({
+				id: pdf.id,
+				versionId,
+			});
+			const files = await config.skillFiles(pdf.id, versionId, "SKILL.md");
+			expect(
+				files.map((f) => [f.path, new TextDecoder().decode(f.content)]),
+			).toEqual([["SKILL.md", "---\nname: pdf\ndescription: d\n---\nBody\n"]]);
+		});
 	});
 
 	describe("Limits", () => {
@@ -304,6 +332,7 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 	it("leaves an MCP Server or Skill an Agent references but that was just deleted unavailable, without failing the load", async () => {
 		await config.mcpServers.save(mcp("docs"));
 		await config.skills.create("pdf", "d");
+		const [pdf] = await config.skills.list();
 		await config.tools.sandboxProvider.save({
 			url: "http://127.0.0.1:9",
 			token: "orr_1_s",
@@ -311,10 +340,16 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 			cpu: 2,
 			memory: 2147483648,
 		});
+		const policy: ToolPolicy = {
+			builtin: [],
+			mcp: ["docs"],
+			skills: [pdf.id],
+			personal: false,
+		};
 		await config.agents.save({
 			id: "general",
 			create: false,
-			definition: { ...general, tools: ["mcp:docs"], skills: ["pdf"] },
+			definition: { ...general, toolPolicy: policy },
 		});
 		// deleted past the Agent Definitions, as another snapshot may still hold them
 		await db.execute(sql`delete from mcp_server where id = 'docs'`);
@@ -322,12 +357,54 @@ describe.skipIf(!url)("Capabilities writes (Postgres)", () => {
 		const fresh = createCapabilities(db, memoryStore().store);
 		try {
 			const loaded = await fresh.current();
-			expect(loaded.defaultAgent).toMatchObject({
-				tools: ["mcp:docs"],
-				skills: ["pdf"],
-			});
+			expect(loaded.defaultAgent.toolPolicy).toEqual(policy);
+			expect(loaded.defaultAgent).not.toHaveProperty("tools");
+			expect(loaded.defaultAgent).not.toHaveProperty("skills");
 			expect(availableTools(loaded)).not.toContain("mcp:docs");
 			expect(turnSkills(loaded, loaded.defaultAgent)).toEqual([]);
+		} finally {
+			await fresh.close();
+		}
+	});
+
+	it("keeps an offline Tool Policy selection by stable ID and never by a later same-named Skill", async () => {
+		await config.mcpServers.save(mcp("docs"));
+		await config.skills.create("pdf", "d");
+		const [pdf] = await config.skills.list();
+		await config.tools.sandboxProvider.save({
+			url: "http://127.0.0.1:9",
+			token: "orr_1_s",
+			template: "",
+			cpu: 2,
+			memory: 2147483648,
+		});
+		const policy: ToolPolicy = {
+			builtin: ["search"],
+			mcp: ["docs"],
+			skills: [pdf.id],
+			personal: false,
+		};
+		await config.agents.save({
+			id: "general",
+			create: false,
+			definition: { ...general, toolPolicy: policy },
+		});
+		await db.execute(sql`delete from mcp_server where id = 'docs'`);
+		await db.execute(sql`delete from skill where name = 'pdf'`);
+		// a new Skill with the same name has a different stable ID
+		await config.skills.create("pdf", "again");
+		const fresh = createCapabilities(db, memoryStore().store);
+		try {
+			const loaded = await fresh.current();
+			expect(loaded.defaultAgent.toolPolicy).toEqual(policy);
+			expect(turnSkills(loaded, loaded.defaultAgent)).toEqual([]);
+			const scope = effectiveToolScope(loaded, loaded.defaultAgent);
+			expect(scope.skills).toEqual([]);
+			expect(scope.unavailable).toEqual({
+				builtin: ["search"],
+				mcp: ["docs"],
+				skills: [pdf.id],
+			});
 		} finally {
 			await fresh.close();
 		}

@@ -1,0 +1,1 @@
+ALTER TABLE "message" ADD COLUMN "skill_binding" jsonb;

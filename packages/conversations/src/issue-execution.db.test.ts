@@ -34,8 +34,7 @@ const agent = (id: string, pickable = true): AgentDefinition => ({
 	instructions: "",
 	default: false,
 	pickable,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 });
 const config = {
 	agents: [agent("plain"), agent("other")],
@@ -48,11 +47,22 @@ const config = {
 	limits: { ...DEFAULT_LIMITS },
 } as unknown as Snapshots;
 
+let personalMcpDirectoryReads = 0;
 const conversations = createConversations({
 	capabilities: {
 		...noMcpServerDeletes,
 		current: async () => config,
 		skillFiles: async () => [],
+		personalMcpServers: {
+			run: async () => {
+				personalMcpDirectoryReads++;
+				return undefined;
+			},
+			preview: async () => {
+				personalMcpDirectoryReads++;
+				return [];
+			},
+		},
 	},
 	store: memoryStore().store,
 });
@@ -114,6 +124,7 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 	let stopWorker: (() => Promise<void>) | undefined;
 
 	beforeEach(async () => {
+		personalMcpDirectoryReads = 0;
 		await db.execute(
 			sql`truncate workspace, conversation, usage, limits, "user" cascade`,
 		);
@@ -189,6 +200,10 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 
 		expect(seenRuns).toHaveLength(1);
 		expect(seenRuns[0].conversationId).toBe(assigned.conversationId);
+		expect(seenRuns[0].scenario).toBe("workspace");
+		expect(seenRuns[0].personalTools).toBe(false);
+		expect(seenRuns[0].personalMcp).toBeUndefined();
+		expect(personalMcpDirectoryReads).toBe(0);
 		const page = await conversations.listIssueComments(
 			"user",
 			"viewer",
@@ -1608,7 +1623,9 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Revocable",
 		});
+		const runsSeen: RunHandle[] = [];
 		stopWorker = await conversations.serveRuns(async (run) => {
+			runsSeen.push(run);
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
 		});
@@ -1700,6 +1717,16 @@ describe.skipIf(!url)("Issue execution separation (Postgres)", () => {
 			() => conversations.get("bob", sponsored.conversationId),
 			(v) => v?.status === "idle" && v.messages.length >= 2,
 		);
+		// the Sponsor's own Tools are never loaded for a Workspace execution
+		const sponsoredRun = runsSeen.find(
+			(run) => run.conversationId === sponsored.conversationId,
+		);
+		expect(sponsoredRun).toMatchObject({
+			scenario: "workspace",
+			personalTools: false,
+		});
+		expect(sponsoredRun?.personalMcp).toBeUndefined();
+		expect(personalMcpDirectoryReads).toBe(0);
 		await updateMemberRole("owner", workspaceId, {
 			actorKind: "user",
 			actorId: "bob",

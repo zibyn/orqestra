@@ -19,7 +19,7 @@ import { integrationRoutes, integrationWebhooks } from "./integrations.ts";
 import { issueRoutes } from "./issues.ts";
 import { libraryRoutes } from "./library.ts";
 import { limits } from "./limits.ts";
-import { mcpServers } from "./mcp-servers.ts";
+import { mcpServers, personalMcpServerRoutes } from "./mcp-servers.ts";
 import { memoryRoutes } from "./memories.ts";
 import { providers } from "./providers.ts";
 import { pushRoutes } from "./push.ts";
@@ -27,7 +27,7 @@ import { sandboxProvider } from "./sandbox-provider.ts";
 import { scheduledTaskRoutes } from "./scheduled-tasks.ts";
 import { searchRoutes } from "./search.ts";
 import { searchProviders } from "./search-providers.ts";
-import { skills } from "./skills.ts";
+import { personalSkills, skills } from "./skills.ts";
 import { usageRoutes } from "./usage.ts";
 import { users } from "./users.ts";
 import { workspaceFileRoutes } from "./workspace-files.ts";
@@ -80,6 +80,8 @@ export function createApp({
 	config,
 	orqestraUrl = "http://localhost",
 	fetch,
+	lookup,
+	personalMcpLimits,
 	sources,
 	memoryService,
 }: {
@@ -94,6 +96,18 @@ export function createApp({
 	// tests that connect no User may leave orqestraUrl out
 } & OrqestraReach) {
 	const user = signedIn(session);
+	const reach = {
+		orqestraUrl: orqestraUrl ?? "http://localhost",
+		fetch,
+		lookup,
+		personalMcpLimits,
+	};
+	// deleting a personal MCP Server revokes its OAuth Connections through the same reach as its routes
+	const personalMcpServers = {
+		...config.personalMcpServers,
+		remove: (ownerId: string, id: string) =>
+			config.personalMcpServers.remove(ownerId, id, reach),
+	};
 	return new Elysia()
 		.all("/auth/*", ({ request }) => auth(request))
 		.group("/api", (api) =>
@@ -120,6 +134,7 @@ export function createApp({
 				.use(integrationWebhooks(sources))
 				.use(user)
 				.use(skills(user, config.skills, config.agents))
+				.use(personalSkills(user, config.skills, config.tools))
 				.use(conversationRoutes(user, conversations))
 				.use(agentRuns(user, conversations, config.agents))
 				.use(workspaceRoutes(user, conversations))
@@ -133,23 +148,18 @@ export function createApp({
 				.use(pushRoutes(user, conversations))
 				.use(providers(user, config.models))
 				.use(searchProviders(user, config.tools))
-				.use(
-					mcpServers(user, config.mcpServers, conversations, {
-						orqestraUrl,
-						fetch,
-					}),
-				)
+				.use(mcpServers(user, config.mcpServers, conversations, reach))
+				.use(personalMcpServerRoutes(user, personalMcpServers, reach))
 				.use(
 					connectionRoutes(user, config.mcpServers, config.agents, {
-						orqestraUrl,
-						fetch,
+						...reach,
 						sources,
+						personal: personalMcpServers,
 					}),
 				)
 				.use(
 					integrationRoutes(user, config.agents, {
-						orqestraUrl,
-						fetch,
+						...reach,
 						sources,
 					}),
 				)

@@ -1,10 +1,15 @@
-import { orrery } from "@orqestra/integrations/orrery";
+import { OrreryError, orrery } from "@orqestra/integrations/orrery";
 import { memoryOrrery } from "@orqestra/integrations/testing";
 import { describe, expect, it } from "vitest";
 import {
 	type ClaimSandbox,
 	readySandbox,
+	reclaimScriptSandboxes,
 	runCommand,
+	runIsolatedScript,
+	SCRIPT_SANDBOX_EXPIRES_KEY,
+	SCRIPT_SANDBOX_KIND_KEY,
+	SCRIPT_SANDBOX_KIND_VALUE,
 	workspacePath,
 } from "./sandbox.ts";
 
@@ -260,5 +265,235 @@ describe("workspacePath", () => {
 			"",
 		])
 			expect(workspacePath(outside)).toBeUndefined();
+	});
+});
+
+describe("isolated personal Skill scripts", () => {
+	const scriptProvider = {
+		...provider,
+		scriptTemplate: "scripts-isolated",
+	};
+	const files = [
+		{ path: "SKILL.md", content: Buffer.from("# Sample\n") },
+		{ path: "scripts/process.py", content: Buffer.from("print('hi')\n") },
+	];
+	const request = { files, script: "scripts/process.py", input: "sample" };
+
+	it("runs the package in a fresh Sandbox with egress none, no credentials and limits, then deletes it", async () => {
+		const o = memoryOrrery({ exec: () => ({ stdout: "done\n" }) });
+		const result = await runIsolatedScript(o.client, scriptProvider, request, {
+			pollMs: 1,
+			timeoutSeconds: 5,
+		});
+		expect(result).toMatchObject({
+			status: "ok",
+			exitCode: 0,
+			stdout: "done\n",
+			stderr: "",
+			truncated: false,
+			cleanup: { deleted: true },
+		});
+		const created = JSON.parse(
+			o.calls
+				.find((c) => c.startsWith("createSandbox "))!
+				.slice("createSandbox ".length),
+		);
+		expect(created).toMatchObject({
+			template: "scripts-isolated",
+			cpu: provider.cpu,
+			memory: provider.memory,
+			egress: { mode: "none" },
+			labels: { [SCRIPT_SANDBOX_KIND_KEY]: SCRIPT_SANDBOX_KIND_VALUE },
+		});
+		const sandboxId = result.cleanup.sandboxId!;
+		expect(created.labels[SCRIPT_SANDBOX_EXPIRES_KEY]).toMatch(/^\d+$/);
+		expect(JSON.stringify(created)).not.toContain("secrets");
+		expect(o.execs.at(-1)).toEqual({
+			argv: ["python3", "scripts/process.py"],
+			cwd: "skill",
+			stdin: "sample",
+			timeout: 5,
+		});
+		expect([...o.files(sandboxId).keys()].sort()).toEqual([
+			"skill/SKILL.md",
+			"skill/scripts/process.py",
+		]);
+		expect(o.state(sandboxId)).toBe("deleted");
+	});
+
+	it("times out a running script, keeps its output and deletes the Sandbox", async () => {
+		const o = memoryOrrery({
+			exec: () => ({ running: true, stdout: "half\n" }),
+		});
+		const result = await runIsolatedScript(o.client, scriptProvider, request, {
+			pollMs: 1,
+			timeoutSeconds: 0.01,
+			graceMs: 0,
+		});
+		expect(result).toMatchObject({
+			status: "timed_out",
+			exitCode: null,
+			stdout: "half\n",
+			cleanup: { deleted: true },
+		});
+		expect(o.state(result.cleanup.sandboxId!)).toBe("deleted");
+		expect(o.calls.some((c) => c.startsWith("cancelExec "))).toBe(true);
+	});
+
+	it("limits output and marks it truncated", async () => {
+		const o = memoryOrrery({
+			exec: () => ({ stdout: "x".repeat(500), stderr: "y".repeat(500) }),
+		});
+		const result = await runIsolatedScript(o.client, scriptProvider, request, {
+			pollMs: 1,
+			maxOutputChars: 100,
+		});
+		expect(result.status).toBe("ok");
+		expect(result.truncated).toBe(true);
+		expect(result.stdout).toHaveLength(100);
+		expect(result.stderr).toHaveLength(100);
+	});
+
+	it("stops on abort, cancels the Exec and deletes with a signal of its own", async () => {
+		const o = memoryOrrery({ exec: () => ({ running: true }) });
+		const stop = new AbortController();
+		let deletedWith: AbortSignal | undefined;
+		let abortedAtDelete: boolean | undefined;
+		const deleteSandbox = o.client.deleteSandbox;
+		const client = {
+			...o.client,
+			deleteSandbox: async (id: string, opts?: { signal?: AbortSignal }) => {
+				deletedWith = opts?.signal;
+				abortedAtDelete = opts?.signal?.aborted;
+				return deleteSandbox(id, opts);
+			},
+		};
+		const ran = runIsolatedScript(
+			client,
+			scriptProvider,
+			{ ...request, signal: stop.signal },
+			{ pollMs: 1 },
+		);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		stop.abort();
+		const result = await ran;
+		expect(result.status).toBe("stopped");
+		expect(result.cleanup.deleted).toBe(true);
+		expect(o.calls.some((c) => c.startsWith("cancelExec "))).toBe(true);
+		expect(o.state(result.cleanup.sandboxId!)).toBe("deleted");
+		expect(deletedWith).toBeInstanceOf(AbortSignal);
+		expect(deletedWith).not.toBe(stop.signal);
+		expect(abortedAtDelete).toBe(false);
+	});
+
+	it("reports a start failure when the Sandbox cannot be created, without an Exec", async () => {
+		const o = memoryOrrery();
+		const client = {
+			...o.client,
+			createSandbox: async () => {
+				throw new OrreryError(422, "unsupported", "no egress_policy Node");
+			},
+		};
+		const result = await runIsolatedScript(client, scriptProvider, request);
+		expect(result).toMatchObject({
+			status: "start_failed",
+			exitCode: null,
+			cleanup: { deleted: true },
+		});
+		expect(result.cleanup.sandboxId).toBeUndefined();
+		expect(o.execs).toHaveLength(0);
+	});
+
+	it("reports a start failure and deletes when egress is not enforced", async () => {
+		const o = memoryOrrery();
+		const client = {
+			...o.client,
+			getSandbox: async (
+				id: string,
+				opts?: Parameters<typeof o.client.getSandbox>[1],
+			) => ({
+				...(await o.client.getSandbox(id, opts)),
+				egress: { mode: "open" as const },
+			}),
+		};
+		const result = await runIsolatedScript(client, scriptProvider, request);
+		expect(result).toMatchObject({
+			status: "start_failed",
+			reason: "egress_not_enforced",
+			cleanup: { deleted: true },
+		});
+		expect(o.state(result.cleanup.sandboxId!)).toBe("deleted");
+		expect(o.execs).toHaveLength(0);
+	});
+
+	it("reports a cleanup failure and leaves an orphan labelled for reclamation", async () => {
+		const o = memoryOrrery({ exec: () => ({ stdout: "ok\n" }) });
+		const deleteSandbox = o.client.deleteSandbox;
+		let failDelete = true;
+		const client = {
+			...o.client,
+			deleteSandbox: async (id: string, opts?: { signal?: AbortSignal }) => {
+				if (failDelete) throw new Error("provider down");
+				return deleteSandbox(id, opts);
+			},
+		};
+		const errors = {
+			error: console.error,
+		};
+		console.error = () => {};
+		let result: Awaited<ReturnType<typeof runIsolatedScript>>;
+		try {
+			result = await runIsolatedScript(client, scriptProvider, request, {
+				pollMs: 1,
+			});
+		} finally {
+			console.error = errors.error;
+		}
+		expect(result).toMatchObject({
+			status: "cleanup_failed",
+			exitCode: 0,
+			stdout: "ok\n",
+			cleanup: { deleted: false },
+		});
+		const sandboxId = result.cleanup.sandboxId!;
+		expect(o.state(sandboxId)).toBe("ready");
+		failDelete = false;
+		expect(
+			await reclaimScriptSandboxes(client, {
+				now: Date.now() + 11 * 60_000,
+			}),
+		).toEqual([sandboxId]);
+		expect(o.state(sandboxId)).toBe("deleted");
+	});
+
+	it("reclaims only expired labelled Sandboxes", async () => {
+		const o = memoryOrrery();
+		const active = await o.client.createSandbox({
+			cpu: 1,
+			memory: 1,
+			labels: {
+				[SCRIPT_SANDBOX_KIND_KEY]: SCRIPT_SANDBOX_KIND_VALUE,
+				[SCRIPT_SANDBOX_EXPIRES_KEY]: String(Date.now() + 60_000),
+			},
+			egress: { mode: "none" },
+		});
+		const expired = await o.client.createSandbox({
+			cpu: 1,
+			memory: 1,
+			labels: {
+				[SCRIPT_SANDBOX_KIND_KEY]: SCRIPT_SANDBOX_KIND_VALUE,
+				[SCRIPT_SANDBOX_EXPIRES_KEY]: String(Date.now() - 1),
+			},
+			egress: { mode: "none" },
+		});
+		const other = await o.client.createSandbox({
+			cpu: 1,
+			memory: 1,
+			labels: { "orqestra.kind": "something-else" },
+		});
+		expect(await reclaimScriptSandboxes(o.client)).toEqual([expired.id]);
+		expect(o.state(expired.id)).toBe("deleted");
+		expect(o.state(active.id)).not.toBe("deleted");
+		expect(o.state(other.id)).not.toBe("deleted");
 	});
 });

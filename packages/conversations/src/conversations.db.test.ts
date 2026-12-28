@@ -65,13 +65,22 @@ const agent = (id: string): AgentDefinition => ({
 	instructions: id === "faux" ? "You are a test." : "",
 	default: false,
 	pickable: true,
-	tools: ["search", "scrape"],
-	skills: [],
+	toolPolicy: {
+		builtin: ["search", "scrape"],
+		mcp: [],
+		skills: [],
+		personal: false,
+	},
 });
 const fauxAgent = agent("faux");
 const skilled = {
 	...agent("skilled"),
-	skills: ["pdf", "manual", "gone"],
+	toolPolicy: {
+		builtin: ["search", "scrape"],
+		mcp: [],
+		skills: ["pdf-id", "manual-id"],
+		personal: false,
+	},
 };
 const config = {
 	agents: [
@@ -84,10 +93,16 @@ const config = {
 	models: faux.models,
 	streamSimple,
 	defaultAgent: fauxAgent,
-	// `gone` is listed by `skilled` but disabled or deleted, so it is missing here
+	// `pdf` and `manual` are what `skilled` selects; other Skills are not offered to it
 	skills: {
-		pdf: { versionId: 1, description: "PDFs", disableModelInvocation: false },
+		pdf: {
+			id: "pdf-id",
+			versionId: 1,
+			description: "PDFs",
+			disableModelInvocation: false,
+		},
 		manual: {
+			id: "manual-id",
 			versionId: 2,
 			description: "By hand",
 			disableModelInvocation: true,
@@ -2512,6 +2527,78 @@ describe.skipIf(!url)(
 			);
 		});
 
+		it("keeps an old message's expanded Skill at its version and expands a later message at the new version", async () => {
+			const original = config.skills;
+			skillMds.set(
+				1,
+				"---\nname: pdf\ndescription: PDFs\n---\n\n# PDF\n\nUse pypdf.\n",
+			);
+			skillMds.set(
+				2,
+				"---\nname: pdf\ndescription: PDFs\n---\n\n# PDF\n\nUse pdfplumber.\n",
+			);
+			try {
+				script({ parent: [say("ok"), say("ok")] });
+				const id = await conversations.send(userId, {
+					agentId: "skilled",
+					text: "/skill:pdf first",
+				});
+				await waitFor(() => get(id), idle(2));
+				// the Admin switches the platform Skill to its next version
+				config.skills = {
+					...original,
+					pdf: { ...original.pdf, versionId: 2 },
+				};
+				await conversations.send(userId, {
+					conversationId: id,
+					text: "/skill:pdf second",
+				});
+				const view = await waitFor(() => get(id), idle(4));
+				expect(view?.messages.map((m) => messageText(m.message))).toEqual([
+					'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\n# PDF\n\nUse pypdf.\n</skill>\n\nfirst',
+					"ok",
+					'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\n# PDF\n\nUse pdfplumber.\n</skill>\n\nsecond',
+					"ok",
+				]);
+			} finally {
+				config.skills = original;
+			}
+		});
+
+		it("offers a disabled Skill to the Agent again once it is re-enabled", async () => {
+			const original = config.skills;
+			try {
+				config.skills = { manual: original.manual };
+				const options = await conversations.agentOptions();
+				expect(options.find((a) => a.id === "skilled")?.skills).toEqual([
+					{ name: "manual", description: "By hand" },
+				]);
+				await expect(
+					conversations.send(userId, {
+						agentId: "skilled",
+						text: "/skill:pdf do it",
+					}),
+				).rejects.toThrow("This Skill is unavailable");
+
+				config.skills = original;
+				skillMds.set(
+					1,
+					"---\nname: pdf\ndescription: PDFs\n---\n\n# PDF\n\nUse pypdf.\n",
+				);
+				script({ parent: [say("ok")] });
+				const id = await conversations.send(userId, {
+					agentId: "skilled",
+					text: "/skill:pdf do it",
+				});
+				const view = await waitFor(() => get(id), idle(2));
+				expect(messageText(view?.messages[0].message)).toBe(
+					'<skill name="pdf" location="/workspace/.skills/pdf/SKILL.md">\nReferences are relative to /workspace/.skills/pdf.\n\n# PDF\n\nUse pypdf.\n</skill>\n\ndo it',
+				);
+			} finally {
+				config.skills = original;
+			}
+		});
+
 		it("lets the User invoke a Skill the Agent may not invoke itself, without further text", async () => {
 			skillMds.set(2, "---\nname: manual\n---\nBy hand.");
 			script({ parent: [say("ok")] });
@@ -2566,7 +2653,16 @@ describe.skipIf(!url)(
 			};
 			cfg.agents = [
 				...before.agents,
-				{ ...agent("inherits"), tools: undefined, pickable: false },
+				{
+					...agent("inherits"),
+					toolPolicy: {
+						builtin: "all",
+						mcp: "all",
+						skills: [],
+						personal: false,
+					},
+					pickable: false,
+				},
 			];
 			cfg.tools = { search: {}, scrape: {} };
 			cfg.mcpServers = { github: { name: "GitHub" } };
@@ -2644,6 +2740,184 @@ describe.skipIf(!url)(
 					(await conversations.list(userId)).map((c) => [c.id, c.incognito]),
 				),
 			).toEqual({ [id]: true, [started]: true, [plain]: false });
+		});
+
+		it("evaluates Personal Tools from the root Conversation and input source, delivering only usable items", async () => {
+			const original = config.agents;
+			config.agents = original.map((a) => ({
+				...a,
+				toolPolicy: {
+					builtin: "all" as const,
+					mcp: "all" as const,
+					skills: "all" as const,
+					personal: true,
+				},
+			}));
+			const seen: {
+				scenario: string;
+				personalTools: boolean;
+				tools: string[];
+				skills: string[];
+			}[] = [];
+			override = async (run) => {
+				seen.push({
+					scenario: run.scenario,
+					personalTools: run.personalTools,
+					tools: run.toolScope?.tools ?? [],
+					skills: run.toolScope?.skills.map((s) => s.name) ?? [],
+				});
+				await run.save(fauxAssistantMessage("ok"));
+				await run.finish();
+			};
+			try {
+				const direct = await send("hi");
+				await waitFor(() => get(direct), idle(2));
+				const incognito = await conversations.send(userId, {
+					agentId: "faux",
+					text: "hi",
+					incognito: true,
+				});
+				await waitFor(() => get(incognito), idle(2));
+				await conversations.send(userId, {
+					conversationId: direct,
+					text: "tick",
+					origin: "timer",
+				});
+				await waitFor(
+					() => get(direct),
+					(v) => v?.status === "idle" && v.messages.length >= 4,
+				);
+				const integrated = await conversations.send(userId, {
+					agentId: "faux",
+					text: "hi",
+					origin: "linear",
+					session: {
+						kind: "linear",
+						id: `session-${crypto.randomUUID()}`,
+						shared: false,
+					},
+				});
+				await waitFor(() => get(integrated), idle(2));
+				expect(seen).toEqual([
+					{
+						scenario: "personal",
+						personalTools: true,
+						tools: [],
+						skills: ["pdf", "manual"],
+					},
+					{
+						scenario: "incognito",
+						personalTools: false,
+						tools: [],
+						skills: ["pdf", "manual"],
+					},
+					{
+						scenario: "background",
+						personalTools: false,
+						tools: [],
+						skills: ["pdf", "manual"],
+					},
+					{
+						scenario: "integration",
+						personalTools: false,
+						tools: [],
+						skills: ["pdf", "manual"],
+					},
+				]);
+			} finally {
+				config.agents = original;
+			}
+		});
+
+		it("withholds Personal Tools from a Subagent in a personal Conversation's tree", async () => {
+			const original = config.agents;
+			config.agents = original.map((a) => ({
+				...a,
+				toolPolicy: {
+					builtin: "all" as const,
+					mcp: "all" as const,
+					skills: "all" as const,
+					personal: true,
+				},
+			}));
+			const seen: {
+				sub: boolean;
+				scenario: string;
+				personalTools: boolean;
+			}[] = [];
+			script({
+				parent: [
+					({ run }) => {
+						seen.push({
+							sub: run.isSubagent,
+							scenario: run.scenario,
+							personalTools: run.personalTools,
+						});
+						return [start("look")];
+					},
+					say("started"),
+					({ run }) => {
+						seen.push({
+							sub: run.isSubagent,
+							scenario: run.scenario,
+							personalTools: run.personalTools,
+						});
+						return "noted";
+					},
+					({ run }) => {
+						seen.push({
+							sub: run.isSubagent,
+							scenario: run.scenario,
+							personalTools: run.personalTools,
+						});
+						return "done";
+					},
+				],
+				sub: [
+					({ run }) => {
+						seen.push({
+							sub: run.isSubagent,
+							scenario: run.scenario,
+							personalTools: run.personalTools,
+						});
+						return "sub";
+					},
+				],
+			});
+			try {
+				const id = await send("hi");
+				await waitFor(
+					() => get(id),
+					(v) =>
+						v?.status === "idle" &&
+						seen.some((s) => s.sub) &&
+						seen.some((s) => !s.sub) &&
+						seen.length >= 3,
+				);
+				const parent = seen.filter((s) => !s.sub);
+				const sub = seen.filter((s) => s.sub);
+				expect(parent[0]).toEqual({
+					sub: false,
+					scenario: "personal",
+					personalTools: true,
+				});
+				// a later Run woken by the Subagent's Notification is a background trigger
+				for (const run of parent.slice(1))
+					expect(run).toEqual({
+						sub: false,
+						scenario: "background",
+						personalTools: false,
+					});
+				expect(sub.length).toBeGreaterThan(0);
+				for (const run of sub)
+					expect(run).toEqual({
+						sub: true,
+						scenario: "subagent",
+						personalTools: false,
+					});
+			} finally {
+				config.agents = original;
+			}
 		});
 
 		describe("Unattended Runs", () => {

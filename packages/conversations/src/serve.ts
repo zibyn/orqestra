@@ -1,5 +1,12 @@
 import type { Message } from "@earendil-works/pi-ai";
-import { resolveTurn, subagentInstructions } from "@orqestra/agents";
+import {
+	effectiveToolScope,
+	resolveTurn,
+	restrictSkillSelection,
+	subagentInstructions,
+	type ToolConnectionState,
+	type ToolScope,
+} from "@orqestra/agents";
 import { db, type Tx } from "@orqestra/db";
 import {
 	attachment,
@@ -16,6 +23,8 @@ import {
 	issueQuestion,
 	link,
 	message,
+	skill,
+	skillVersion,
 	subagent,
 	timer,
 	type UsagePurpose,
@@ -24,10 +33,17 @@ import {
 } from "@orqestra/db/schema";
 import type { ObjectStore } from "@orqestra/db/store";
 import type { SandboxClient } from "@orqestra/integrations";
-import type {
-	BackgroundCallStart,
-	ConnectionStore,
-	McpAccess,
+import {
+	type AddressResolver,
+	type BackgroundCallStart,
+	type ConnectionStore,
+	closeConversationApprovals,
+	connectionStatus,
+	expirePersonalMcpApprovals,
+	type McpAccess,
+	type PersonalMcpPolicy,
+	type PersonalMcpRun,
+	type PersonalMcpServers,
 } from "@orqestra/mcp";
 import { type MemoryService, memoryOn, type RunMemory } from "@orqestra/memory";
 import {
@@ -35,8 +51,9 @@ import {
 	type StreamSimple,
 	type ThinkingLevel,
 } from "@orqestra/models";
+import { skillInstructions } from "@orqestra/skills";
 import type { SkillFile } from "@orqestra/skills/shared";
-import type { SandboxProvider } from "@orqestra/tools";
+import { runIsolatedScript, type SandboxProvider } from "@orqestra/tools";
 import {
 	deletingWorkspaces,
 	getIssue,
@@ -104,6 +121,7 @@ import {
 	wakeAfter,
 } from "./runs.ts";
 import { ensureSandbox } from "./sandbox.ts";
+import type { PersonalSkillBinding } from "./shared.ts";
 import {
 	type AgentMessageMetadata,
 	agentMessageOf,
@@ -160,6 +178,79 @@ export type RunWorkspace = {
 };
 
 export type Turn = NonNullable<ReturnType<typeof resolveTurn>>;
+
+/**
+ * Who is acting in what situation for Personal Tools: only a User-initiated top-level personal Conversation (not
+ * Incognito) gets the speaker's own Tools. A Workspace, Integration, Scheduled Task, background trigger or Subagent
+ * keeps its existing platform-only meaning.
+ */
+export type ToolScenario =
+	| "personal"
+	| "incognito"
+	| "workspace"
+	| "integration"
+	| "scheduled"
+	| "background"
+	| "subagent";
+
+export interface ToolScenarioContext {
+	/** The Conversation is a Subagent's. */
+	isSubagent: boolean;
+	/** The root Conversation belongs to a Workspace (or is an Issue's). */
+	workspace: boolean;
+	/** The root Conversation is an Integration Session's. */
+	integration: boolean;
+	/** A Scheduled Task's Firing started the root Conversation. */
+	scheduled: boolean;
+	incognito: boolean;
+	/** The root Conversation is Unattended. */
+	unattended: boolean;
+	/** The input that woke this Run came from a system, Agent or external source rather than the User's own message. */
+	nonUserTrigger: boolean;
+}
+
+export function toolScenario(context: ToolScenarioContext): ToolScenario {
+	if (context.isSubagent) return "subagent";
+	if (context.workspace) return "workspace";
+	if (context.integration) return "integration";
+	if (context.scheduled) return "scheduled";
+	if (context.incognito) return "incognito";
+	if (context.unattended || context.nonUserTrigger) return "background";
+	return "personal";
+}
+
+/**
+ * The per-User OAuth Connections of an MCP snapshot, read locally without probing any server; a server whose
+ * Connection cannot be read is treated as needing reconnection.
+ */
+export async function oauthConnectionStates(
+	platform: Pick<Snapshots, "mcpServers">,
+	connections: ConnectionStore | undefined,
+	userId: string,
+): Promise<(serverId: string) => ToolConnectionState> {
+	const states: Record<string, ToolConnectionState> = {};
+	await Promise.all(
+		Object.entries(platform.mcpServers)
+			.filter(([, server]) => server.auth === "oauth")
+			.map(async ([id]) => {
+				if (!connections) {
+					states[id] = "none";
+					return;
+				}
+				try {
+					const connection = await connections.connection(userId, id);
+					states[id] = connection ? connectionStatus(connection) : "none";
+				} catch (error) {
+					console.error(
+						`Reading the Connection of ${userId} to MCP Server "${id}" failed`,
+						error,
+					);
+					states[id] = "needs_reconnect";
+				}
+			}),
+	);
+	return (serverId) => states[serverId] ?? "none";
+}
 /**
  * What a Run's Agent was shown of its User's Memory, kept in the Conversation for the next Runs to start from: a `snapshot` (the Memory
  * Overview and Index) or the `changes` since the one before, at the Memory Service's rev `rev`. No Recall finds it, and no User sees it as said.
@@ -315,6 +406,73 @@ const publicCommentAttachments = (value: unknown) => {
 	return Array.isArray(attachments) ? attachments : [];
 };
 
+/** A personal Skill the model may load on demand in this Run: only its stable reference, source, name and description. */
+export type PersonalSkillCandidate = {
+	id: string;
+	name: string;
+	description: string;
+	source: "personal";
+};
+
+/** A personal Skill version loaded in this Run: the selected version, bound for every read of the package. */
+export type PersonalSkillSelection = {
+	id: string;
+	name: string;
+	source: "personal";
+	versionId: number;
+	version: number;
+};
+
+export type PersonalSkillLoad = {
+	skill: PersonalSkillSelection;
+	kind: "body" | "reference";
+	/** Package-relative path when reading a reference file. */
+	path?: string;
+	content: string;
+};
+
+/** A personal Skill script run in an isolated temporary Sandbox, with its cleanup evidence. */
+export type PersonalScriptResult = {
+	skill: PersonalSkillSelection;
+	script: string;
+	status:
+		| "ok"
+		| "failed"
+		| "timed_out"
+		| "stopped"
+		| "start_failed"
+		| "cleanup_failed";
+	exitCode: number | null;
+	cause: string;
+	stdout: string;
+	stderr: string;
+	truncated: boolean;
+	/** Stable failure reason code, never Provider details or credentials. */
+	reason?: string;
+	cleanup: { sandboxId?: string; deleted: boolean };
+};
+
+/** The personal Skill access of one Run, rechecking the owner and version before every load or script run. */
+export type PersonalSkillsRun = {
+	candidates: PersonalSkillCandidate[];
+	/** Personal Skills the User explicitly selected with /skill: in this Run's message, pinned to that version. */
+	explicit: { id: string; name: string }[];
+	/** Loads the selected Skill's body, or one reference at a package-relative path. */
+	load(request: { skillId: string; path?: string }): Promise<PersonalSkillLoad>;
+	/** Runs a selected version's script in a fresh isolated temporary Sandbox; absent when no isolation is configured. */
+	runScript?: (request: {
+		skillId: string;
+		script: string;
+		input?: string;
+		signal?: AbortSignal;
+	}) => Promise<PersonalScriptResult>;
+};
+
+type PersonalScriptEnvironment = {
+	provider: SandboxProvider & { scriptTemplate: string };
+	client: SandboxClient;
+};
+
 /** One Run, as its handler sees it: what to reply to, and every way to save or show the reply. */
 export type RunHandle = {
 	conversationId: string;
@@ -376,6 +534,16 @@ export type RunHandle = {
 	unattended: boolean;
 	/** The Agent, Model and thinking level replying; a Subagent without instructions of its own gets the general worker's. */
 	turn: Turn;
+	/** The root Conversation and input source situation of this Run, decided before candidates are fetched. */
+	scenario: ToolScenario;
+	/** Whether this Run may use the signed-in User's Personal Tools. */
+	personalTools: boolean;
+	/** The owner's personal Skills the model may load on demand; only in an allowed personal Run with a Sandbox Provider. */
+	personalSkills?: PersonalSkillsRun;
+	/** The owner's admitted Personal MCP operations; only in an allowed personal Run. */
+	personalMcp?: PersonalMcpRun;
+	/** The usable platform items and constrained reads evaluated at Run start; omitted by in-memory test Runs. */
+	toolScope?: ToolScope;
 	/** The pending Question this Run published most recently, so the end Attention can point at it. */
 	pendingQuestion?: {
 		id: string;
@@ -539,6 +707,16 @@ export type RunDeps = {
 	mcp: McpAccess;
 	/** Where the Users' Memories are kept; without it, Runs have no memory. */
 	memoryService?: MemoryService;
+	/** The owner's Personal MCP Servers, when the Run may use Personal Tools. */
+	personalMcpServers?: Pick<PersonalMcpServers, "run">;
+	/** How Personal MCP calls are checked and made; omitted reads ORQESTRA_PERSONAL_MCP_POLICY. */
+	personalMcpOptions?: {
+		lookup?: AddressResolver;
+		timeoutMs?: number;
+		approvalTimeoutMs?: number;
+		approvalPollMs?: number;
+		policy?: PersonalMcpPolicy;
+	};
 	/** Deletes a Workspace already marked `deleting`: its Conversations, Files, objects, Sandbox and rows, keeping Usage. */
 	purgeWorkspace: (workspaceId: string) => Promise<void>;
 };
@@ -1174,6 +1352,10 @@ type OpenRow = InputRow & {
 	model: string;
 	thinkingLevel: string;
 	issueCommentOrigin: IssueCommentOrigin | null;
+	origin: string | null;
+	subagentId: string | null;
+	backgroundCallId: string | null;
+	skillBinding: PersonalSkillBinding | null;
 };
 
 const recoveredQuestion = (
@@ -1441,6 +1623,328 @@ async function inputRecovery(
 	};
 }
 
+/** A personal Skill reference path that stays inside its package. */
+function safeSkillPath(path: string) {
+	return (
+		path.length > 0 &&
+		path.length <= 500 &&
+		!path.includes("\\") &&
+		!path.includes("\0") &&
+		!path.startsWith("/") &&
+		path
+			.split("/")
+			.every((part) => part !== "" && part !== "." && part !== "..")
+	);
+}
+
+/**
+ * The personal Skills an allowed personal Run may load on demand, and its reader. Every load rechecks the owner, the
+ * Skill's enabled state and current version in the database; the version chosen for a Skill is bound for every later
+ * read in this Run, so a version change never mixes one version's body with another's references. Nothing is written
+ * to the shared Sandbox.
+ */
+export async function personalSkillsRun(
+	ownerId: string,
+	skillFiles: (versionId: number, path?: string) => Promise<SkillFile[]>,
+	explicitBindings: Map<string, PersonalSkillBinding> = new Map(),
+	scriptEnvironment?: PersonalScriptEnvironment,
+): Promise<PersonalSkillsRun> {
+	const rows = await db
+		.select({
+			id: skill.id,
+			name: skill.name,
+			description: skillVersion.description,
+			versionId: skillVersion.id,
+			version: skillVersion.number,
+			disableModelInvocation: skillVersion.disableModelInvocation,
+			invocation: skill.invocation,
+		})
+		.from(skill)
+		.innerJoin(
+			skillVersion,
+			and(
+				eq(skill.currentVersionId, skillVersion.id),
+				eq(skillVersion.skillId, skill.id),
+			),
+		)
+		.where(and(eq(skill.ownerId, ownerId), eq(skill.enabled, true)))
+		.orderBy(skill.name);
+	const candidates: PersonalSkillCandidate[] = rows
+		.filter(
+			(row) => !row.disableModelInvocation && row.invocation === "automatic",
+		)
+		.map((row) => ({
+			id: row.id,
+			name: row.name,
+			description: row.description,
+			source: "personal",
+		}));
+	const candidateIds = new Set(candidates.map((candidate) => candidate.id));
+	const explicit = explicitBindings;
+	// the version each Skill was first loaded at in this Run
+	const bound = new Map<string, { versionId: number; version: number }>();
+	return {
+		candidates,
+		explicit: [...explicit.values()].map(({ id, name }) => ({ id, name })),
+		async load({ skillId, path }) {
+			const explicitBinding = explicit.get(skillId);
+			if (!explicitBinding && !candidateIds.has(skillId))
+				throw new Error("This personal Skill is not available to load.");
+			const [current] = await db
+				.select({
+					id: skill.id,
+					name: skill.name,
+					versionId: skillVersion.id,
+					version: skillVersion.number,
+					disableModelInvocation: skillVersion.disableModelInvocation,
+					invocation: skill.invocation,
+				})
+				.from(skill)
+				.innerJoin(
+					skillVersion,
+					and(
+						eq(skill.currentVersionId, skillVersion.id),
+						eq(skillVersion.skillId, skill.id),
+					),
+				)
+				.where(
+					and(
+						eq(skill.id, skillId),
+						eq(skill.ownerId, ownerId),
+						eq(skill.enabled, true),
+					),
+				);
+			if (!current)
+				throw new Error(
+					explicitBinding
+						? "This personal Skill version is no longer available; select it again."
+						: "This personal Skill is not available to load.",
+				);
+			let versionId: number;
+			let version: number;
+			if (explicitBinding) {
+				const [chosen] = await db
+					.select({ id: skillVersion.id, number: skillVersion.number })
+					.from(skillVersion)
+					.where(
+						and(
+							eq(skillVersion.id, explicitBinding.versionId),
+							eq(skillVersion.skillId, skillId),
+						),
+					);
+				if (!chosen)
+					throw new Error(
+						"This personal Skill version is no longer available; select it again.",
+					);
+				versionId = chosen.id;
+				version = chosen.number;
+			} else {
+				if (
+					current.disableModelInvocation ||
+					current.invocation !== "automatic"
+				)
+					throw new Error("This personal Skill is not available to load.");
+				const existing = bound.get(skillId);
+				if (existing) {
+					const [same] = await db
+						.select({ id: skillVersion.id, number: skillVersion.number })
+						.from(skillVersion)
+						.where(
+							and(
+								eq(skillVersion.id, existing.versionId),
+								eq(skillVersion.skillId, skillId),
+							),
+						);
+					if (!same)
+						throw new Error(
+							"This personal Skill version is no longer available; select it again.",
+						);
+					versionId = same.id;
+					version = same.number;
+				} else {
+					// claim the version synchronously before any further await: concurrent loads share it
+					versionId = current.versionId;
+					version = current.version;
+					bound.set(skillId, { versionId, version });
+				}
+			}
+			let kind: "body" | "reference";
+			let content: string;
+			if (path === undefined) {
+				const [md] = await skillFiles(versionId, "SKILL.md");
+				if (!md) throw new Error("This personal Skill has no SKILL.md.");
+				kind = "body";
+				content = skillInstructions(new TextDecoder().decode(md.content));
+			} else {
+				if (!safeSkillPath(path))
+					throw new Error(
+						"A Skill reference path must stay inside the Skill package, relative to its root.",
+					);
+				const [file] = await skillFiles(versionId, path);
+				if (!file)
+					throw new Error(`The personal Skill has no reference at ${path}.`);
+				try {
+					const decoded = new TextDecoder("utf-8", { fatal: true }).decode(
+						file.content,
+					);
+					if (decoded.includes("\0")) throw new Error("binary");
+					content = decoded;
+				} catch {
+					throw new Error(
+						`The reference ${path} is binary and cannot be read as text.`,
+					);
+				}
+				kind = "reference";
+			}
+			return {
+				skill: {
+					id: current.id,
+					name: current.name,
+					source: "personal" as const,
+					versionId,
+					version,
+				},
+				kind,
+				...(path === undefined ? {} : { path }),
+				content,
+			};
+		},
+		...(scriptEnvironment
+			? {
+					runScript: async ({
+						skillId,
+						script,
+						input,
+						signal,
+					}: {
+						skillId: string;
+						script: string;
+						input?: string;
+						signal?: AbortSignal;
+					}): Promise<PersonalScriptResult> => {
+						const explicitBinding = explicit.get(skillId);
+						if (!explicitBinding && !candidateIds.has(skillId))
+							throw new Error(
+								"This personal Skill is not available to run scripts for.",
+							);
+						const boundVersion = bound.get(skillId);
+						if (!explicitBinding && !boundVersion)
+							throw new Error(
+								"Load this personal Skill before running its script.",
+							);
+						const [current] = await db
+							.select({
+								id: skill.id,
+								name: skill.name,
+								versionId: skillVersion.id,
+								version: skillVersion.number,
+								disableModelInvocation: skillVersion.disableModelInvocation,
+								invocation: skill.invocation,
+								scriptsEnabled: skill.scriptsEnabled,
+							})
+							.from(skill)
+							.innerJoin(
+								skillVersion,
+								and(
+									eq(skill.currentVersionId, skillVersion.id),
+									eq(skillVersion.skillId, skill.id),
+								),
+							)
+							.where(
+								and(
+									eq(skill.id, skillId),
+									eq(skill.ownerId, ownerId),
+									eq(skill.enabled, true),
+								),
+							);
+						if (!current)
+							throw new Error(
+								explicitBinding
+									? "This personal Skill version is no longer available; select it again."
+									: "This personal Skill is not available to load.",
+							);
+						if (!current.scriptsEnabled)
+							throw new Error("Scripts are disabled for this personal Skill.");
+						let versionId = current.versionId;
+						let version = current.version;
+						if (explicitBinding) {
+							const [chosen] = await db
+								.select({ id: skillVersion.id, number: skillVersion.number })
+								.from(skillVersion)
+								.where(
+									and(
+										eq(skillVersion.id, explicitBinding.versionId),
+										eq(skillVersion.skillId, skillId),
+									),
+								);
+							if (!chosen)
+								throw new Error(
+									"This personal Skill version is no longer available; select it again.",
+								);
+							versionId = chosen.id;
+							version = chosen.number;
+						} else {
+							if (
+								current.disableModelInvocation ||
+								current.invocation !== "automatic"
+							)
+								throw new Error(
+									"This personal Skill is not available to load.",
+								);
+							const [same] = await db
+								.select({ id: skillVersion.id, number: skillVersion.number })
+								.from(skillVersion)
+								.where(
+									and(
+										eq(skillVersion.id, boundVersion!.versionId),
+										eq(skillVersion.skillId, skillId),
+									),
+								);
+							if (!same)
+								throw new Error(
+									"This personal Skill version is no longer available; select it again.",
+								);
+							versionId = same.id;
+							version = same.number;
+						}
+						if (!script.startsWith("scripts/") || !safeSkillPath(script))
+							throw new Error(
+								"A Skill script path must be inside the Skill package under scripts/.",
+							);
+						const files = await skillFiles(versionId);
+						const scriptFile = files.find((f) => f.path === script);
+						if (!scriptFile)
+							throw new Error(`The personal Skill has no script at ${script}.`);
+						try {
+							const decoded = new TextDecoder("utf-8", {
+								fatal: true,
+							}).decode(scriptFile.content);
+							if (decoded.includes("\0")) throw new Error("binary");
+						} catch {
+							throw new Error(`The script ${script} must be a text file.`);
+						}
+						const result = await runIsolatedScript(
+							scriptEnvironment.client,
+							scriptEnvironment.provider,
+							{ files, script, input, signal },
+						);
+						return {
+							skill: {
+								id: current.id,
+								name: current.name,
+								source: "personal" as const,
+								versionId,
+								version,
+							},
+							script,
+							...result,
+						};
+					},
+				}
+			: {}),
+	};
+}
+
 async function open(
 	{
 		store,
@@ -1448,6 +1952,8 @@ async function open(
 		skillFiles,
 		mcp,
 		memoryService,
+		personalMcpServers,
+		personalMcpOptions,
 		limit,
 	}: RunDeps & { limit: (streamSimple: StreamSimple) => StreamSimple },
 	cfg: Snapshots,
@@ -1479,7 +1985,8 @@ async function open(
 			.where(eq(inbox.conversationId, conversationId))
 	).flatMap((r) => (r.trace ? [r.trace] : []));
 	// nothing to reload: the inputs showed already, from the inbox
-	if (!(await drain(conversationId, false, jobId ?? ""))) return undefined;
+	const delivered = await drain(conversationId, false, jobId ?? "");
+	if (!delivered) return undefined;
 	const rowColumns = {
 		id: message.id,
 		message: sql<Message | MemoryMessage>`${message.message}`,
@@ -1490,6 +1997,10 @@ async function open(
 		inputRoundId: message.inputRoundId,
 		inputBatchId: message.inputBatchId,
 		inputBatchKind: message.inputBatchKind,
+		origin: message.origin,
+		subagentId: message.subagentId,
+		backgroundCallId: message.backgroundCallId,
+		skillBinding: message.skillBinding,
 		createdAt: message.createdAt,
 	};
 	let rows: OpenRow[] = [];
@@ -1538,6 +2049,16 @@ async function open(
 	const last = rows.at(-1);
 	if ((last?.message as Message | undefined)?.role !== "user" || !last)
 		throw new Error("Nothing to reply to");
+	let lastMessageId = rows.reduce((max, row) => Math.max(max, row.id), 0);
+	// every personal Skill explicitly selected by the inputs delivered to this Run, never by old history
+	const explicitBindings = new Map<string, PersonalSkillBinding>();
+	const batchRows =
+		!issueRoot && delivered.length > 0
+			? rows.slice(Math.max(0, rows.length - delivered.length))
+			: rows.slice(-1);
+	for (const row of batchRows)
+		if (row.skillBinding?.source === "personal")
+			explicitBindings.set(row.skillBinding.id, row.skillBinding);
 	const picked = resolveTurn(cfg, conv.agentId, {
 		model: last.model,
 		thinking: last.thinkingLevel as ThinkingLevel,
@@ -1676,12 +2197,86 @@ async function open(
 			: undefined;
 	// the Workspace's Skill subset narrows the Agent Member's own Run; Subagents keep their own template's Skills
 	if (!sub && agentConfig && agentConfig.allowedSkillIds !== null) {
-		const allowed = new Set(agentConfig.allowedSkillIds);
 		turn.agent = {
 			...turn.agent,
-			skills: turn.agent.skills.filter((name) => allowed.has(name)),
+			...restrictSkillSelection(
+				turn.agent,
+				agentConfig.allowedSkillIds,
+				cfg.skills,
+			),
 		};
 	}
+	const runUserId = isThread ? sponsorId : actorId;
+	// the root Conversation and the input that woke this Run decide whether Personal Tools may be used
+	const scenario = toolScenario({
+		isSubagent: !!sub,
+		workspace: !!workspaceId,
+		integration: !!session,
+		scheduled: !!root.scheduledTaskId,
+		incognito,
+		unattended,
+		nonUserTrigger: !!(
+			last.origin ||
+			last.subagentId ||
+			last.backgroundCallId ||
+			last.inputSource
+		),
+	});
+	const personalTools =
+		scenario === "personal" && turn.agent.toolPolicy?.personal === true;
+	// no Tool call of an earlier attempt of this Run survives; anything it left open closes before the model sees it
+	const abandoned = await closeConversationApprovals(db, {
+		conversationId,
+		reason: "run_invalid",
+	});
+	if (abandoned.length) await saved();
+	const personalMcp =
+		personalTools && personalMcpServers
+			? await personalMcpServers.run(
+					runUserId,
+					{
+						fetch: mcp.fetch,
+						lookup: personalMcpOptions?.lookup,
+						timeoutMs: personalMcpOptions?.timeoutMs,
+						approvalTimeoutMs: personalMcpOptions?.approvalTimeoutMs,
+						approvalPollMs: personalMcpOptions?.approvalPollMs,
+					},
+					personalMcpOptions?.policy,
+					{
+						conversationId,
+						runId: jobId ?? "",
+						announce: saved,
+					},
+				)
+			: undefined;
+	// the Worker receives only usable items and can read only the chosen Skill versions
+	const oauth = await oauthConnectionStates(cfg, mcp.connections, runUserId);
+	const toolScope = effectiveToolScope(cfg, turn.agent, { oauth });
+	const scriptTemplate = cfg.sandboxProvider?.scriptTemplate;
+	const personalSkills =
+		personalTools && cfg.sandboxProvider
+			? await personalSkillsRun(
+					runUserId,
+					skillFiles,
+					explicitBindings,
+					scriptTemplate
+						? {
+								provider: {
+									...cfg.sandboxProvider,
+									scriptTemplate,
+								},
+								client: orrery(cfg.sandboxProvider),
+							}
+						: undefined,
+				)
+			: undefined;
+	const allowedSkillVersions = new Set(
+		toolScope.skills.map((skill) => skill.versionId),
+	);
+	const scopedSkillFiles = (versionId: number) =>
+		allowedSkillVersions.has(versionId)
+			? skillFiles(versionId)
+			: Promise.resolve([]);
 	let runWorkspace: RunWorkspace | undefined;
 	if (workspaceId && viewed) {
 		const id = workspaceId;
@@ -1702,7 +2297,7 @@ async function open(
 	return {
 		conversationId,
 		jobId: jobId ?? "",
-		userId: isThread ? sponsorId : actorId,
+		userId: runUserId,
 		rootConversationId: conv.rootId,
 		workspace: runWorkspace,
 		thread:
@@ -1753,6 +2348,11 @@ async function open(
 		},
 		isSubagent: !!sub,
 		unattended,
+		scenario,
+		personalTools,
+		personalSkills,
+		personalMcp,
+		toolScope,
 		turn,
 		get pendingQuestion() {
 			return lastQuestion;
@@ -1782,7 +2382,38 @@ async function open(
 		async deliver() {
 			const messages = ((await drain(conversationId, false, jobId ?? "")) ??
 				[]) as Message[];
-			if (messages.length) await saved();
+			if (messages.length) {
+				if (personalTools) {
+					const fresh = await db
+						.select({ id: message.id, skillBinding: message.skillBinding })
+						.from(message)
+						.where(
+							and(
+								eq(message.conversationId, conversationId),
+								gt(message.id, lastMessageId),
+							),
+						)
+						.orderBy(asc(message.id));
+					for (const row of fresh) {
+						lastMessageId = Math.max(lastMessageId, row.id);
+						const binding = row.skillBinding;
+						if (binding?.source !== "personal") continue;
+						explicitBindings.set(binding.id, binding);
+						if (personalSkills) {
+							const entry = personalSkills.explicit.find(
+								(e) => e.id === binding.id,
+							);
+							if (entry) entry.name = binding.name;
+							else
+								personalSkills.explicit.push({
+									id: binding.id,
+									name: binding.name,
+								});
+						}
+					}
+				}
+				await saved();
+			}
 			return messages;
 		},
 		async save(m) {
@@ -2007,7 +2638,7 @@ async function open(
 				client,
 			};
 		},
-		skillFiles,
+		skillFiles: scopedSkillFiles,
 		store,
 		connections: mcp.connections,
 		async attachment(name) {
@@ -2324,9 +2955,19 @@ export async function serveRuns(
 			),
 		3600_000,
 	);
+	// pending approvals whose Owner never answered close on expiry even if no Tool call is waiting on them
+	const approvals = setInterval(
+		() =>
+			expirePersonalMcpApprovals(db).catch((error) =>
+				console.error("could not sweep expired personal MCP approvals", error),
+			),
+		30_000,
+	);
+	approvals.unref?.();
 
 	return async () => {
 		clearInterval(sweep);
+		clearInterval(approvals);
 		await Promise.all(workers.map((w) => w.close()));
 		listener.release(true); // destroy rather than return a LISTENing connection to the pool
 		untell();

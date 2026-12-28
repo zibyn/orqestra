@@ -18,6 +18,9 @@ export const agents = (signedIn: SignedIn, agents: Agents) =>
 		.post("/", async ({ body }) => saved(await agents.save(body)), {
 			body: agentInput,
 		})
+		.post("/personal", ({ body }) => agents.enablePersonal(body.ids), {
+			body: z.object({ ids: z.array(z.string().min(1)) }),
+		})
 		// Its Conversations become read-only; Runs already using it finish
 		.delete(
 			"/:id",

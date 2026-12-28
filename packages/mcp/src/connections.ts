@@ -1,5 +1,6 @@
 // Users' Connections to per-User OAuth MCP Servers, kept in Postgres with their secrets encrypted: the ConnectionStore the api and
 // the worker both use, who is connected, and ending Connections with their tokens revoked.
+import { randomUUID } from "node:crypto";
 import { db, type Tx } from "@orqestra/db";
 import {
 	mcpConnection,
@@ -9,7 +10,8 @@ import {
 	user,
 } from "@orqestra/db/schema";
 import { decryptSecret, encryptSecret } from "@orqestra/db/secret";
-import { and, eq, lt, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { closeOpenPersonalMcpApprovalsForServer } from "./approvals.ts";
 import type { FixedAuthorization, McpServer } from "./index.ts";
 import {
 	type ConnectionStore,
@@ -20,7 +22,8 @@ import {
 	type PendingAuthorization,
 	revokeConnection,
 } from "./oauth.ts";
-import { storedClient } from "./servers.ts";
+import { personalConfigKey, storedClient } from "./servers.ts";
+import { controlledFetch } from "./transport.ts";
 
 const sealed = (value: unknown) => encryptSecret(JSON.stringify(value));
 const opened = <T>(stored: string): T | undefined => {
@@ -104,24 +107,60 @@ export const connectionStore: ConnectionStore = {
 			);
 		}),
 
-	async saveConnection(userId, serverId, { tokens, issuer, scope }) {
+	async saveConnection(
+		userId,
+		serverId,
+		{ tokens, issuer, scope, accountKey, configKey },
+	) {
 		const values = {
 			tokens: sealed(tokens),
 			issuer,
+			accountKey: accountKey ?? randomUUID(),
+			configKey: configKey ?? null,
 			scope: scope ?? null,
 			status: "connected" as const,
 			connectedAt: new Date(),
 		};
-		await db
-			.insert(mcpConnection)
-			.values({ userId, mcpServerId: serverId, ...values })
-			.onConflictDoUpdate({
-				target: [mcpConnection.userId, mcpConnection.mcpServerId],
-				set: values,
-			});
+		const save = (tx: Pick<Tx, "insert">) =>
+			tx
+				.insert(mcpConnection)
+				.values({ userId, mcpServerId: serverId, ...values })
+				.onConflictDoUpdate({
+					target: [mcpConnection.userId, mcpConnection.mcpServerId],
+					set: values,
+				});
+		if (configKey === undefined) {
+			await save(db);
+			return;
+		}
+		// a personal Server whose configuration changed while the callback was exchanging its code must not be connected
+		await db.transaction(async (tx) => {
+			const [server] = await tx
+				.select()
+				.from(mcpServer)
+				.where(eq(mcpServer.id, serverId))
+				.for("update");
+			if (
+				!server ||
+				server.ownerId !== userId ||
+				personalConfigKey(server) !== configKey
+			)
+				throw new Error(
+					"The MCP Server configuration changed during authorization",
+				);
+			await save(tx);
+		});
 	},
 
-	async addPending({ state, userId, serverId, issuer, createdAt, ...secret }) {
+	async addPending({
+		state,
+		userId,
+		serverId,
+		issuer,
+		configKey,
+		createdAt,
+		...secret
+	}) {
 		await db.transaction(async (tx) => {
 			// shortcut: expired ones are swept here, by whoever connects next, rather than by a periodic job; enough for their size
 			await tx
@@ -143,6 +182,7 @@ export const connectionStore: ConnectionStore = {
 				userId,
 				mcpServerId: serverId,
 				issuer,
+				configKey: configKey ?? null,
 				secret: sealed(secret),
 				createdAt,
 			});
@@ -165,6 +205,7 @@ export const connectionStore: ConnectionStore = {
 				userId: row.userId,
 				serverId: row.mcpServerId,
 				issuer: row.issuer,
+				...(row.configKey !== null && { configKey: row.configKey }),
 				createdAt: row.createdAt,
 				...secret,
 			}
@@ -208,7 +249,9 @@ export async function connectedUsers() {
 			connectedAt: mcpConnection.connectedAt,
 		})
 		.from(mcpConnection)
+		.innerJoin(mcpServer, eq(mcpConnection.mcpServerId, mcpServer.id))
 		.leftJoin(user, eq(user.id, mcpConnection.userId))
+		.where(isNull(mcpServer.ownerId))
 		.orderBy(mcpConnection.connectedAt);
 	const byServer: Record<
 		string,
@@ -285,6 +328,63 @@ export async function deleteConnection(
 }
 
 /**
+ * Ends only this User's personal Connection to the server: deletes it locally at once, with their pending authorizations, then
+ * revokes it through the controlled outbound path. `revoked` is false when the authorization server did not confirm revocation.
+ */
+export async function deletePersonalConnection(
+	userId: string,
+	serverId: string,
+	{ fetch, lookup }: Pick<OrqestraReach, "fetch" | "lookup"> = {},
+): Promise<{ deleted: boolean; revoked: boolean }> {
+	const [server, registered, rows] = await Promise.all([
+		db.query.mcpServer.findFirst({
+			where: and(eq(mcpServer.id, serverId), eq(mcpServer.ownerId, userId)),
+		}),
+		connectionStore.registeredClient(serverId),
+		db.transaction(async (tx) => {
+			await lockToEnd(tx, serverId, [userId]);
+			const rows = await tx
+				.delete(mcpConnection)
+				.where(theirs(userId, serverId))
+				.returning();
+			await tx
+				.delete(mcpPendingAuthorization)
+				.where(
+					and(
+						eq(mcpPendingAuthorization.userId, userId),
+						eq(mcpPendingAuthorization.mcpServerId, serverId),
+					),
+				);
+			await closeOpenPersonalMcpApprovalsForServer(tx, {
+				ownerId: userId,
+				serverId,
+				reason: "needs_reconnect",
+			});
+			return rows;
+		}),
+	]);
+	if (!rows.length) return { deleted: false, revoked: true };
+	const policy = controlledFetch({ fetch, lookup });
+	let revoked = true;
+	await Promise.all(
+		deleted(rows, {
+			oauthClients: [server && storedClient(server)],
+			registered,
+			authorization: server?.authorization,
+		}).map(({ tokens, issuer, ...client }) =>
+			revokeConnection({ tokens, issuer }, client, policy).catch((error) => {
+				revoked = false;
+				console.error(
+					`Revoking a personal Connection at ${issuer} failed`,
+					error,
+				);
+			}),
+		),
+	);
+	return { deleted: true, revoked };
+}
+
+/**
  * In `tx`, deletes every Connection to the server once no Run is refreshing it, its pending authorizations and its registered
  * Client; `authorization` is the authorization server it names, `oauthClients` its pre-registered Client as they were made with
  * it, then as an Admin changed it. What revoking them needs, after the commit.
@@ -322,16 +422,19 @@ export async function clearConnections(
 	});
 }
 
-/** Revokes deleted Connections as far as their authorization servers let it; failures are only logged. */
+/** Revokes deleted Connections as far as their authorization servers let it; logs failures and answers whether all confirmed. */
 export async function revokeConnections(
 	connections: DeletedConnection[],
 	{ fetch }: Pick<OrqestraReach, "fetch"> = {},
-) {
+): Promise<boolean> {
+	let revoked = true;
 	await Promise.all(
 		connections.map(({ tokens, issuer, ...client }) =>
-			revokeConnection({ tokens, issuer }, client, fetch).catch((error) =>
-				console.error(`Revoking a Connection at ${issuer} failed`, error),
-			),
+			revokeConnection({ tokens, issuer }, client, fetch).catch((error) => {
+				revoked = false;
+				console.error(`Revoking a Connection at ${issuer} failed`, error);
+			}),
 		),
 	);
+	return revoked;
 }

@@ -63,8 +63,7 @@ const agent = (over: Partial<AgentDefinition> = {}) =>
 		instructions: "",
 		default: true,
 		pickable: true,
-		tools: [],
-		skills: [],
+		toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 		...over,
 	}) as AgentDefinition;
 const base = {

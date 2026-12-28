@@ -20,6 +20,7 @@ import {
 	TracerProvider,
 } from "@opentelemetry/sdk-trace";
 import { type AgentDefinition, resolveTurn } from "@orqestra/agents";
+import type { ToolPolicy } from "@orqestra/agents/shared";
 import type {
 	MemoryMessage,
 	RunHandle,
@@ -56,6 +57,13 @@ models.setProvider(faux.provider);
 const memoryRun = (options: Parameters<typeof memoryRunOf>[0]) =>
 	memoryRunOf({ streamSimple: models.streamSimple.bind(models), ...options });
 
+const policy = (fields: Partial<ToolPolicy> = {}): ToolPolicy => ({
+	builtin: [],
+	mcp: [],
+	skills: [],
+	personal: false,
+	...fields,
+});
 const agent = (fields: Partial<AgentDefinition>): AgentDefinition => ({
 	id: "faux",
 	name: "Faux",
@@ -63,8 +71,12 @@ const agent = (fields: Partial<AgentDefinition>): AgentDefinition => ({
 	instructions: "You are a test.",
 	default: false,
 	pickable: true,
-	tools: ["search", "scrape"],
-	skills: [],
+	toolPolicy: {
+		builtin: ["search", "scrape"],
+		mcp: [],
+		skills: [],
+		personal: false,
+	},
 	...fields,
 });
 const config = {
@@ -601,7 +613,7 @@ describe("runAgent", () => {
 		});
 		const mcpConfig = {
 			...config,
-			agents: [agent({ id: "mcp", tools: ["mcp:s"] })],
+			agents: [agent({ id: "mcp", toolPolicy: policy({ mcp: ["s"] }) })],
 			mcpServers: {
 				s: { name: "S", url: "https://s.example.com/mcp", headers: {} },
 			},
@@ -647,7 +659,7 @@ describe("runAgent", () => {
 		});
 		const oauthConfig = {
 			...config,
-			agents: [agent({ id: "gh", tools: ["mcp:gh"] })],
+			agents: [agent({ id: "gh", toolPolicy: policy({ mcp: ["gh"] }) })],
 			mcpServers: {
 				gh: {
 					name: "GH",
@@ -667,6 +679,11 @@ describe("runAgent", () => {
 		});
 		await connections.saveConnection(m.run.userId, "gh", {
 			tokens: { access_token: "ada-token", token_type: "Bearer" },
+			issuer: "https://as.example.com",
+		});
+		// a second Connection on the same server belongs to another User: this Run must not borrow its token
+		await connections.saveConnection("other-user", "gh", {
+			tokens: { access_token: "other-token", token_type: "Bearer" },
 			issuer: "https://as.example.com",
 		});
 		let offered = "";
@@ -689,6 +706,9 @@ describe("runAgent", () => {
 		expect(fake.requests[0].headers.get("authorization")).toBe(
 			"Bearer ada-token",
 		);
+		expect(
+			new Set(fake.requests.map((r) => r.headers.get("authorization"))),
+		).toEqual(new Set(["Bearer ada-token"]));
 	});
 
 	it("gives a shared Integration Session only shared-auth MCP Tools, for the Run and its Subagents", async () => {
@@ -705,7 +725,9 @@ describe("runAgent", () => {
 			].fetch(input, init);
 		const sharedConfig = {
 			...config,
-			agents: [agent({ id: "mcp", tools: ["mcp:gh", "mcp:wiki"] })],
+			agents: [
+				agent({ id: "mcp", toolPolicy: policy({ mcp: ["gh", "wiki"] }) }),
+			],
 			mcpServers: {
 				gh: {
 					name: "GH",
@@ -781,7 +803,9 @@ describe("runAgent", () => {
 			].fetch(input, init);
 		const privateConfig = {
 			...config,
-			agents: [agent({ id: "mcp", tools: ["mcp:gh", "mcp:wiki"] })],
+			agents: [
+				agent({ id: "mcp", toolPolicy: policy({ mcp: ["gh", "wiki"] }) }),
+			],
 			mcpServers: {
 				gh: {
 					name: "GH",
@@ -853,15 +877,20 @@ describe("runAgent with Skills", () => {
 	const skillConfig = () => ({
 		...config,
 		agents: [
-			agent({ id: "skilled", tools: [], skills: ["pdf", "manual", "gone"] }),
+			agent({
+				id: "skilled",
+				toolPolicy: policy({ skills: ["pdf-id", "manual-id"] }),
+			}),
 		],
 		skills: {
 			pdf: {
+				id: "pdf-id",
 				versionId: 1,
 				description: "Fill & read <PDF> forms",
 				disableModelInvocation: false,
 			},
 			manual: {
+				id: "manual-id",
 				versionId: 3,
 				description: "Only on request",
 				disableModelInvocation: true,
@@ -983,7 +1012,9 @@ describe("runAgent with Skills", () => {
 		const o = memoryOrrery();
 		const { m, deps } = setup(o, {
 			...skillConfig(),
-			agents: [agent({ id: "skilled", tools: [], skills: ["gone"] })],
+			agents: [
+				agent({ id: "skilled", toolPolicy: policy({ skills: ["gone-id"] }) }),
+			],
 		});
 		await runAgent(m.run, deps);
 		expect(systemPrompt(contexts[0])).toBe("You are a test.");
@@ -1019,6 +1050,15 @@ describe("runAgent with Skills", () => {
 			".skills/pdf/SKILL.md",
 			".skills/pdf/scripts/x.py",
 		]);
+		const decode = (path: string) =>
+			new TextDecoder().decode(o.files(id).get(path));
+		expect(decode(".skills/pdf/SKILL.md")).toBe("# PDF v1");
+		expect(decode(".skills/pdf/scripts/x.py")).toBe("print(1)");
+		expect(decode(".skills/manual/SKILL.md")).toBe("# Manual");
+		expect(JSON.parse(decode(".skills/.versions.json"))).toEqual({
+			pdf: 1,
+			manual: 3,
+		});
 		expect(o.calls.filter((c) => c.startsWith("createSandbox"))).toHaveLength(
 			1,
 		);
@@ -1133,8 +1173,14 @@ describe("runAgent with Skills", () => {
 	it("writes the Skills again only when the Sandbox lacks them at their version, leaving other Agents' Skills", async () => {
 		const o = memoryOrrery({ exec: shell });
 		const { m, deps } = setup(o);
+		let context: Context | undefined;
 		script([
-			fauxAssistantMessage(fauxToolCall("bash", { command: "echo hi" })),
+			(c) => {
+				context = c;
+				return fauxAssistantMessage(
+					fauxToolCall("bash", { command: "echo hi" }),
+				);
+			},
 			() => {
 				const id = m.sandboxId as string;
 				const files = o.files(id);
@@ -1166,11 +1212,19 @@ describe("runAgent with Skills", () => {
 		expect(o.calls).toContain(`startSandbox ${id}`);
 		expect(o.files(id).has(".skills/pdf/scripts/x.py")).toBe(true);
 		expect(o.files(id).has(".skills/other/SKILL.md")).toBe(true);
-		expect(
-			JSON.parse(
-				new TextDecoder().decode(o.files(id).get(".skills/.versions.json")),
-			),
-		).toEqual({ pdf: 1, manual: 3, other: 9 });
+		const decode = (path: string) =>
+			new TextDecoder().decode(o.files(id).get(path));
+		expect(decode(".skills/pdf/SKILL.md")).toBe("# PDF v1");
+		expect(decode(".skills/pdf/scripts/x.py")).toBe("print(1)");
+		expect(decode(".skills/manual/SKILL.md")).toBe("# Manual");
+		expect(JSON.parse(decode(".skills/.versions.json"))).toEqual({
+			pdf: 1,
+			manual: 3,
+			other: 9,
+		});
+		expect(systemPrompt(context)).toContain("<name>pdf</name>");
+		expect(systemPrompt(context)).not.toContain("manual");
+		expect(offeredTools(context)).toEqual(["read", "bash", "attach"]);
 		// manual was there at its version: only pdf is written again
 		expect(o.calls.filter((c) => c.startsWith("uploadArchive"))).toHaveLength(
 			2,
@@ -1297,8 +1351,8 @@ describe("runAgent with memory", () => {
 	const memoryConfig = {
 		...config,
 		agents: [
-			agent({ id: "remembers", tools: [] }),
-			agent({ id: "small", tools: [] }),
+			agent({ id: "remembers", toolPolicy: policy() }),
+			agent({ id: "small", toolPolicy: policy() }),
 		],
 	};
 	const memDeps = { ...deps(), config: memoryConfig };
@@ -1873,7 +1927,9 @@ describe("runAgent with a Document Parser", () => {
 	}) as unknown as typeof fetch;
 	const parseConfig = (sandbox: boolean) => ({
 		...config,
-		agents: [agent({ id: "reader", tools: ["parse"] })],
+		agents: [
+			agent({ id: "reader", toolPolicy: policy({ builtin: ["parse"] }) }),
+		],
 		tools: { parse: { baseUrl: "https://mineru.net", apiKey: "k" } },
 		sandboxProvider: sandbox
 			? { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 }
@@ -2149,7 +2205,12 @@ describe("runAgent traces", () => {
 		});
 		const mcpConfig = {
 			...config,
-			agents: [agent({ id: "mcp", tools: ["search", "mcp:s"] })],
+			agents: [
+				agent({
+					id: "mcp",
+					toolPolicy: policy({ builtin: ["search"], mcp: ["s"] }),
+				}),
+			],
 			mcpServers: {
 				s: { name: "S", url: "https://s.example.com/mcp", headers: {} },
 			},
@@ -2288,7 +2349,9 @@ describe("runAgent traces", () => {
 	it("carries the messages, Memory, Tool arguments and results only when content capture is on", async () => {
 		const remembers = {
 			...config,
-			agents: [agent({ id: "remembers", tools: ["search"] })],
+			agents: [
+				agent({ id: "remembers", toolPolicy: policy({ builtin: ["search"] }) }),
+			],
 		};
 		const said =
 			/hello there|Food taste|likes durian|secret words|hidden result|secret reply|You are a test/;
@@ -2815,5 +2878,409 @@ describe("runAgent in a Workspace", () => {
 		const m = memoryRun({ transcript: transcript(user("hi")), turn: turn() });
 		await runAgent(m.run, deps());
 		expect(prompt).not.toContain("<workspace");
+	});
+});
+
+describe("runAgent with Personal Skills", () => {
+	const provider = { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 };
+	const personalAccess = (calls: string[] = []) => ({
+		candidates: [
+			{
+				id: "weekly-id",
+				name: "weekly",
+				description: "Ada's weekly report format",
+				source: "personal" as const,
+			},
+		],
+		explicit: [],
+		load: async ({ skillId, path }: { skillId: string; path?: string }) => {
+			calls.push(`${skillId}:${path ?? ""}`);
+			return {
+				skill: {
+					id: skillId,
+					name: "weekly",
+					source: "personal" as const,
+					versionId: 7,
+					version: 2,
+				},
+				kind: path ? ("reference" as const) : ("body" as const),
+				...(path ? { path } : {}),
+				content: path ? "Personal reference" : "Ada unique body",
+			};
+		},
+	});
+	const cfg = () => ({
+		...config,
+		agents: [
+			agent({
+				id: "personal",
+				toolPolicy: policy({ skills: ["pdf-id"], personal: true }),
+			}),
+		],
+		skills: {
+			pdf: {
+				id: "pdf-id",
+				versionId: 1,
+				description: "PDFs",
+				disableModelInvocation: false,
+			},
+		},
+		sandboxProvider: provider,
+	});
+	const skillFiles = async (versionId: number) =>
+		versionId === 1
+			? [{ path: "SKILL.md", content: Buffer.from("# PDF v1") }]
+			: [];
+	const promptOf = (c?: Context) =>
+		String(
+			(c?.messages[0] as { content?: unknown } | undefined)?.content ?? "",
+		);
+	const offeredOf = (c?: Context) =>
+		(
+			c?.messages.flatMap(
+				(msg) =>
+					(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+						(t) => t.name,
+					) ?? [],
+			) ?? []
+		).filter(
+			(n) =>
+				!n.startsWith("subagent") &&
+				n !== "ask_user" &&
+				!n.endsWith("_timer") &&
+				n !== "draft_scheduled_task",
+		);
+
+	it("offers personal candidates and load_skill only in an allowed personal Run, keeping platform Skills on the Sandbox", async () => {
+		let context: Context | undefined;
+		script([
+			(c) => {
+				context = c;
+				return fauxAssistantMessage(fauxToolCall("bash", { command: "true" }));
+			},
+			fauxAssistantMessage("Done"),
+		]);
+		const o = memoryOrrery();
+		const calls: string[] = [];
+		const m = memoryRun({
+			transcript: transcript(user("write my weekly report")),
+			turn: resolveTurn(cfg(), "personal") as Turn,
+			skillFiles,
+			orrery: o.client,
+			memoryOff: true,
+			personalSkills: personalAccess(calls),
+		});
+		await runAgent(m.run, { config: cfg(), openToolbox });
+		expect(promptOf(context)).toContain("Ada's weekly report format");
+		expect(promptOf(context)).toContain("weekly-id");
+		expect(promptOf(context)).not.toContain("Ada unique body");
+		expect(promptOf(context)).toContain("scripts cannot run");
+		expect(promptOf(context)).toContain("<name>pdf</name>");
+		expect(offeredOf(context)).toEqual([
+			"read",
+			"bash",
+			"attach",
+			"load_skill",
+		]);
+		const id = m.sandboxId as string;
+		expect([...o.files(id).keys()].sort()).toEqual(
+			[".skills/.versions.json", ".skills/pdf/SKILL.md"].sort(),
+		);
+		expect(calls).toEqual([]);
+	});
+
+	const personalMcpRun = {
+		operations: [
+			{
+				serverId: "pm-a",
+				serverName: "Board",
+				url: "https://board.example.com/mcp",
+				operation: "search_items",
+				title: "Search items",
+				description: "Query items",
+				inputSchema: { type: "object" },
+			},
+		],
+		call: async () => ({
+			content: [{ type: "text" as const, text: "board result" }],
+			details: {
+				personalMcp: {
+					serverId: "pm-a",
+					serverName: "Board",
+					operation: "search_items",
+					target: "https://board.example.com/mcp",
+					status: "ok" as const,
+				},
+			},
+		}),
+	};
+	const allOfferedOf = (c?: Context) =>
+		c?.messages.flatMap(
+			(msg) =>
+				(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+					(t) => t.name,
+				) ?? [],
+		) ?? [];
+
+	it("offers admitted Personal MCP operations only in an allowed personal Run and never in other scenarios", async () => {
+		let personalContext: Context | undefined;
+		script([
+			(c) => {
+				personalContext = c;
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		const allowed = memoryRun({
+			transcript: transcript(user("check my board")),
+			turn: resolveTurn(cfg(), "personal") as Turn,
+			memoryOff: true,
+			personalMcp: personalMcpRun,
+		});
+		await runAgent(allowed.run, { config: cfg(), openToolbox });
+		expect(
+			allOfferedOf(personalContext).filter((n) => n.startsWith("pm_")),
+		).toHaveLength(1);
+
+		const scenarios: [string, Record<string, unknown>][] = [
+			["incognito", { incognito: true }],
+			["scheduled", { scenario: "scheduled" as const, scheduledTaskId: "t" }],
+			["background", { scenario: "background" as const, unattended: true }],
+			["subagent", { scenario: "subagent" as const, isSubagent: true }],
+			[
+				"integration",
+				{
+					scenario: "integration" as const,
+					integration: {
+						kind: "github" as const,
+						sessionId: "s",
+						shared: true,
+					},
+				},
+			],
+			[
+				"workspace",
+				{
+					scenario: "workspace" as const,
+					workspace: {
+						id: "w",
+						name: "W",
+						brief: "",
+						guidance: "",
+						canWrite: false,
+						readBrief: async () => "",
+						updateBrief: async () => "",
+					},
+				},
+			],
+		];
+		for (const [_name, options] of scenarios) {
+			let context: Context | undefined;
+			script([
+				(c) => {
+					context = c;
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			const m = memoryRun({
+				transcript: transcript(user("hi")),
+				turn: resolveTurn(cfg(), "personal") as Turn,
+				memoryOff: true,
+				personalMcp: personalMcpRun,
+				...(options as Partial<Parameters<typeof memoryRun>[0]>),
+			});
+			await runAgent(m.run, { config: cfg(), openToolbox });
+			expect(allOfferedOf(context).filter((n) => n.startsWith("pm_"))).toEqual(
+				[],
+			);
+		}
+	});
+
+	it.each([
+		["incognito", { incognito: true }],
+		[
+			"workspace",
+			{
+				scenario: "workspace" as const,
+				workspace: {
+					id: "w",
+					name: "W",
+					brief: "",
+					guidance: "",
+					canWrite: false,
+					readBrief: async () => "",
+					updateBrief: async () => "",
+				},
+			},
+		],
+		[
+			"integration",
+			{
+				scenario: "integration" as const,
+				integration: { kind: "github" as const, sessionId: "s", shared: true },
+			},
+		],
+		["scheduled", { scenario: "scheduled" as const, scheduledTaskId: "t" }],
+		["background", { scenario: "background" as const, unattended: true }],
+		["subagent", { scenario: "subagent" as const, isSubagent: true }],
+	])(
+		"withholds personal candidates, load_skill and personal files in a %s Run, while platform Skills still work",
+		async (_name, options) => {
+			let context: Context | undefined;
+			script([
+				(c) => {
+					context = c;
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			const calls: string[] = [];
+			const m = memoryRun({
+				transcript: transcript(user("hi")),
+				turn: resolveTurn(cfg(), "personal") as Turn,
+				skillFiles,
+				memoryOff: true,
+				personalSkills: personalAccess(calls),
+				...options,
+			});
+			await runAgent(m.run, { config: cfg(), openToolbox });
+			expect(promptOf(context)).not.toContain("weekly");
+			expect(promptOf(context)).not.toContain("Ada's weekly report format");
+			expect(offeredOf(context)).not.toContain("load_skill");
+			expect(promptOf(context)).toContain("<name>pdf</name>");
+			expect(calls).toEqual([]);
+		},
+	);
+});
+
+describe("Worker effective tool candidates", () => {
+	it("delivers only usable items from the evaluated scope, leaving offline selections out without affecting the rest", async () => {
+		const wiki = fakeMcpServer({
+			tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+		});
+		const wikiServer = {
+			name: "Wiki",
+			url: "https://wiki.example.com/mcp",
+			headers: {},
+		};
+		const isolated = {
+			...config,
+			agents: [
+				agent({
+					id: "isolated",
+					toolPolicy: policy({
+						builtin: ["search", "parse"],
+						mcp: ["wiki", "offline"],
+						skills: ["pdf-id", "gone-id"],
+					}),
+				}),
+			],
+			mcpServers: { wiki: wikiServer },
+			allMcpServers: {
+				wiki: wikiServer,
+				offline: {
+					name: "Offline",
+					url: "https://offline.example.com/mcp",
+					headers: {},
+				},
+			},
+			skills: {
+				pdf: {
+					id: "pdf-id",
+					versionId: 1,
+					description: "PDFs",
+					disableModelInvocation: false,
+				},
+			},
+			sandboxProvider: {
+				url: "http://o",
+				token: "t",
+				cpu: 2,
+				memory: 2 ** 31,
+			},
+		};
+		let allowed: string[] = [];
+		let offered: string[] = [];
+		let prompt = "";
+		script([
+			(c) => {
+				prompt = JSON.stringify(c.messages[0]);
+				offered =
+					c.messages.flatMap(
+						(msg) =>
+							(msg as { toolsAdded?: { name: string }[] }).toolsAdded?.map(
+								(t) => t.name,
+							) ?? [],
+					) ?? [];
+				return fauxAssistantMessage("Done");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("use tools")),
+			turn: resolveTurn(isolated as never, "isolated") as Turn,
+			titled: true,
+		});
+		await runAgent(m.run, {
+			config: isolated as never,
+			openToolbox: ((services, allowedTools, options) => {
+				allowed = [...allowedTools];
+				return openToolbox(services, allowedTools, {
+					...options,
+					fetch: wiki.fetch,
+				});
+			}) as typeof openToolbox,
+		});
+		expect(allowed).toEqual(["search", "mcp:wiki"]);
+		expect(offered).toContain("search");
+		expect(offered).toContain("wiki__lookup");
+		expect(offered).not.toContain("parse");
+		expect(prompt).toContain("pdf");
+		expect(prompt).not.toContain("gone");
+	});
+
+	it("takes the Run's evaluated scope instead of re-deriving Skills from the raw config", async () => {
+		const skilled = {
+			...config,
+			agents: [
+				agent({ id: "skilled", toolPolicy: policy({ skills: ["pdf-id"] }) }),
+			],
+			skills: {
+				pdf: {
+					id: "pdf-id",
+					versionId: 1,
+					description: "PDFs",
+					disableModelInvocation: false,
+				},
+			},
+			sandboxProvider: {
+				url: "http://o",
+				token: "t",
+				cpu: 2,
+				memory: 2 ** 31,
+			},
+		};
+		let prompt = "";
+		script([
+			(c) => {
+				prompt = JSON.stringify(c.messages[0]);
+				return fauxAssistantMessage("Done");
+			},
+		]);
+		const m = memoryRun({
+			transcript: transcript(user("hi")),
+			turn: resolveTurn(skilled as never, "skilled") as Turn,
+			titled: true,
+			toolScope: {
+				personal: false,
+				builtin: [],
+				mcp: [],
+				tools: [],
+				skills: [],
+				unavailable: { builtin: [], mcp: [], skills: [] },
+			},
+		});
+		await runAgent(m.run, {
+			config: skilled as never,
+			openToolbox,
+		});
+		expect(JSON.parse(prompt).content).toBe("You are a test.");
 	});
 });

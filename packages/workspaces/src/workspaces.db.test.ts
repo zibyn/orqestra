@@ -45,13 +45,12 @@ const addAgent = (id: string, name: string, description: string) =>
 	db.insert(schema.agent).values({
 		id,
 		definition: {
-			id,
 			name,
 			description,
 			instructions: "",
 			pickable: true,
 			default: false,
-			skills: [],
+			toolPolicy: { builtin: "all", mcp: "all", skills: [], personal: false },
 		},
 	});
 

@@ -66,8 +66,7 @@ const plain = {
 	instructions: "",
 	default: true,
 	pickable: true,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 };
 const other = {
 	...plain,

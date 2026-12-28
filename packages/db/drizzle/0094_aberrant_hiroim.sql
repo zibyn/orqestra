@@ -1,0 +1,1 @@
+ALTER TABLE "skill" ADD COLUMN "invocation" text DEFAULT 'automatic' NOT NULL;

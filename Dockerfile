@@ -59,4 +59,4 @@ ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /out/migrate ./
 USER node
-CMD ["node_modules/.bin/drizzle-kit", "migrate"]
+CMD ["node", "src/migrate.ts"]

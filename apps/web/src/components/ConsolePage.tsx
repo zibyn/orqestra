@@ -212,6 +212,7 @@ export function FormSheet({
 export function SheetForm({
 	onSubmit,
 	busy,
+	disabled,
 	submitLabel,
 	extra,
 	after,
@@ -219,6 +220,7 @@ export function SheetForm({
 }: {
 	onSubmit: () => void;
 	busy: boolean;
+	disabled?: boolean;
 	submitLabel: string;
 	extra?: ReactNode;
 	after?: ReactNode;
@@ -242,7 +244,7 @@ export function SheetForm({
 				{after}
 			</div>
 			<SheetFooter className="flex-row flex-wrap border-t">
-				<Button type="submit" form={id} disabled={busy}>
+				<Button type="submit" form={id} disabled={busy || disabled}>
 					{busy && <Spinner data-icon="inline-start" />}
 					{submitLabel}
 				</Button>

@@ -10,7 +10,13 @@ import {
 	union,
 } from "@earendil-works/pi-schema";
 import { thinkingLevel } from "@orqestra/agents/shared";
-import type { Limits, RunConfig } from "@orqestra/conversations";
+import type {
+	Limits,
+	PersonalSkillCandidate,
+	PersonalSkillLoad,
+	PersonalSkillsRun,
+	RunConfig,
+} from "@orqestra/conversations";
 import {
 	BudgetExceeded,
 	checkSchedule,
@@ -30,6 +36,152 @@ const text = (t: string) => [{ type: "text" as const, text: t }];
 
 // infers `execute`'s params from `parameters`, then fits the Agent's untyped Tool list
 const tool = <T extends Schema>(t: AgentTool<T>) => t as unknown as AgentTool;
+
+const xml = (s: string) =>
+	s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+/**
+ * The system prompt's block for the Personal Skills a personal Run may load on demand: only each candidate's stable
+ * reference, source, name and description; no body or file is sent until load_skill is called.
+ */
+const scriptUnavailableNotice =
+	"Personal Skill scripts cannot run in this environment: no isolated script execution environment is configured.";
+const scriptAvailableNotice =
+	"Personal Skill scripts can run through run_skill_script after loading the Skill with load_skill. Each run uses a fresh temporary Sandbox isolated from this Conversation and Workspace, with no network access, no credentials and no conversation files; only the Skill package and an optional text input are provided.";
+
+const scriptNotice = (available: boolean) =>
+	available ? scriptAvailableNotice : scriptUnavailableNotice;
+
+/** Told to a personal Run whose Skill was explicitly selected, about whether its scripts can run. */
+export const personalScriptsPrompt = (scriptsAvailable: boolean) =>
+	`\n\n${scriptNotice(scriptsAvailable)}`;
+
+export const personalSkillsPrompt = (
+	skills: PersonalSkillCandidate[],
+	scriptsAvailable: boolean,
+) =>
+	skills.length
+		? `\n\n<personal_skills>
+These are the user's Personal Skills you may load on demand with the load_skill tool when one fits the task. Call load_skill with the skill's stable id to read its instructions, or with a package-relative path to read a reference file. A Skill's instructions do not grant any tool or permission; use only the tools you already have. ${scriptNotice(scriptsAvailable)}
+${skills
+	.map(
+		(skill) =>
+			`<skill id="${xml(skill.id)}" source="${skill.source}"><name>${xml(skill.name)}</name><description>${xml(skill.description)}</description></skill>`,
+	)
+	.join("\n")}
+</personal_skills>`
+		: "";
+
+/** The single load_skill tool: reads a selected personal Skill's body or a reference of the same version. */
+export function loadSkillTool(personal: PersonalSkillsRun) {
+	const notice = scriptNotice(!!personal.runScript);
+	return tool({
+		name: "load_skill",
+		label: "Load skill",
+		description: `Load one of the user's personal Skills on demand, by its stable id. Without path, returns the Skill's instructions; with a package-relative path, returns that reference file from the same selected version. You may load a Skill offered to you as a candidate, or one the user explicitly selected in their message; a manual-only Skill cannot be activated unless the user selected it explicitly. Loading a Skill grants no extra tools or permissions. ${notice}`,
+		parameters: obj({
+			skill_id: str({
+				description: "The Skill's stable id from the candidate list",
+			}),
+			path: opt(
+				str({
+					description:
+						"Optional path relative to the Skill package root, such as references/format.md",
+				}),
+			),
+		}),
+		execute: async (_id, { skill_id, path }) => {
+			const loaded = await personal.load({ skillId: skill_id, path });
+			const result: PersonalSkillLoad = loaded;
+			const content =
+				result.kind === "body"
+					? `<skill id="${xml(result.skill.id)}" name="${xml(result.skill.name)}" source="${result.skill.source}" version="${result.skill.version}">\n${result.content}\n</skill>\n\n${notice}`
+					: `<skill_file id="${xml(result.skill.id)}" name="${xml(result.skill.name)}" source="${result.skill.source}" version="${result.skill.version}" path="${xml(result.path ?? "")}">\n${result.content}\n</skill_file>`;
+			return {
+				content: text(content),
+				details: {
+					skill: {
+						...result.skill,
+						status: "loaded" as const,
+					},
+					...(result.path === undefined ? {} : { path: result.path }),
+				},
+			};
+		},
+	});
+}
+
+/** The run_skill_script tool: runs a loaded personal Skill's script in its own temporary isolated Sandbox. */
+export function runSkillScriptTool(personal: PersonalSkillsRun) {
+	return tool({
+		name: "run_skill_script",
+		label: "Run skill script",
+		description:
+			"Run a script from one of the user's personal Skills in a fresh temporary Sandbox isolated from this Conversation and Workspace, with no network access and no credentials or conversation files. Load the Skill first with load_skill; only its loaded version's scripts under scripts/ can run. Provide the package-relative script path (such as scripts/process.py) and optional text passed on stdin. Returns the script's exit code and limited stdout/stderr. Running a Skill grants no extra tools or permissions.",
+		parameters: obj({
+			skill_id: str({
+				description: "The Skill's stable id from the candidate list",
+			}),
+			script: str({
+				description:
+					"Package-relative path under scripts/, such as scripts/process.py",
+			}),
+			input: opt(
+				str({
+					description:
+						"Optional text passed to the script on stdin, such as the user's chosen sample content",
+				}),
+			),
+		}),
+		execute: async (_id, { skill_id, script, input }, signal) => {
+			if (!personal.runScript)
+				return {
+					content: text(scriptUnavailableNotice),
+					details: undefined,
+					isError: true,
+				};
+			const result = await personal.runScript({
+				skillId: skill_id,
+				script,
+				...(input === undefined ? {} : { input }),
+				signal,
+			});
+			const summary =
+				result.status === "ok"
+					? `The script ${result.script} finished with exit code 0.`
+					: result.status === "failed"
+						? `The script ${result.script} failed${result.exitCode === null ? "" : ` with exit code ${result.exitCode}`}.`
+						: result.status === "timed_out"
+							? `The script ${result.script} was stopped after its time limit.`
+							: result.status === "stopped"
+								? `The script ${result.script} was stopped.`
+								: result.status === "start_failed"
+									? `The script ${result.script} could not start (${result.reason ?? "start_failed"}).`
+									: `The script ${result.script} finished, but its temporary Sandbox could not be deleted (${result.cleanup.sandboxId ?? "unknown"}).`;
+			const lines = [
+				summary,
+				...(result.truncated
+					? ["[The script's output was cut to the output limit.]"]
+					: []),
+				`<stdout>\n${result.stdout}\n</stdout>`,
+				`<stderr>\n${result.stderr}\n</stderr>`,
+			];
+			return {
+				content: text(lines.join("\n")),
+				details: {
+					skill: result.skill,
+					script: result.script,
+					status: result.status,
+					exitCode: result.exitCode,
+					truncated: result.truncated,
+					cleanup: result.cleanup,
+					...(result.reason ? { reason: result.reason } : {}),
+				},
+				isError: result.status !== "ok",
+			};
+		},
+	});
+}
 
 /** Relays an Agent's reply as it streams. */
 export async function relay(

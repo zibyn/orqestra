@@ -41,10 +41,20 @@ const agent = (id: string): AgentDefinition => ({
 	instructions: "",
 	default: false,
 	pickable: true,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 });
-const plain = { ...agent("plain"), skills: ["pdf", "doc"] };
+const plain = {
+	...agent("plain"),
+	toolPolicy: {
+		builtin: [],
+		mcp: [],
+		skills: [
+			"00000000-0000-4000-8000-000000000011",
+			"00000000-0000-4000-8000-000000000012",
+		],
+		personal: false,
+	},
+};
 const piModels = createModels();
 piModels.setProvider(faux.provider);
 const config = {
@@ -53,8 +63,18 @@ const config = {
 	streamSimple: piModels.streamSimple.bind(piModels),
 	defaultAgent: plain,
 	skills: {
-		pdf: { versionId: 1, description: "PDFs", disableModelInvocation: false },
-		doc: { versionId: 2, description: "Docs", disableModelInvocation: false },
+		pdf: {
+			id: "00000000-0000-4000-8000-000000000011",
+			versionId: 1,
+			description: "PDFs",
+			disableModelInvocation: false,
+		},
+		doc: {
+			id: "00000000-0000-4000-8000-000000000012",
+			versionId: 2,
+			description: "Docs",
+			disableModelInvocation: false,
+		},
 	},
 	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 	tools: {},
@@ -190,14 +210,22 @@ describe.skipIf(!url)("Workspace Conversations (Postgres)", () => {
 			instructions: "",
 			pickable: true,
 			default: false,
-			skills: ["pdf", "doc"],
+			toolPolicy: {
+				builtin: "all",
+				mcp: "all",
+				skills: [
+					"00000000-0000-4000-8000-000000000011",
+					"00000000-0000-4000-8000-000000000012",
+				],
+				personal: false,
+			},
 		};
 		await db
 			.insert(schema.agent)
 			.values({ id: "plain", definition })
 			.onConflictDoUpdate({ target: schema.agent.id, set: { definition } });
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
-			allowedSkillIds: ["pdf"],
+			allowedSkillIds: ["00000000-0000-4000-8000-000000000011"],
 		});
 		const issue = await createIssue("user", "owner", workspaceId, {
 			title: "Use a Skill",
@@ -1341,7 +1369,15 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 					instructions: "",
 					pickable: true,
 					default: false,
-					skills: ["pdf", "doc"],
+					toolPolicy: {
+						builtin: "all",
+						mcp: "all",
+						skills: [
+							"00000000-0000-4000-8000-000000000011",
+							"00000000-0000-4000-8000-000000000012",
+						],
+						personal: false,
+					},
 				},
 			})
 			.onConflictDoUpdate({
@@ -1353,19 +1389,32 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 						instructions: "",
 						pickable: true,
 						default: false,
-						skills: ["pdf", "doc"],
+						toolPolicy: {
+							builtin: "all",
+							mcp: "all",
+							skills: [
+								"00000000-0000-4000-8000-000000000011",
+								"00000000-0000-4000-8000-000000000012",
+							],
+							personal: false,
+						},
 					},
 				},
 			});
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 			guidance: "Always ask before deleting.",
-			allowedSkillIds: ["pdf"],
+			allowedSkillIds: ["00000000-0000-4000-8000-000000000011"],
 		});
 		const seen = new Map<
 			string,
 			{
 				workspace?: { guidance: string };
 				skills: string[];
+				scenario: string;
+				personalTools: boolean;
+				scopeSkills: string[];
+				docFiles: number;
+				pdfFiles: number;
 			}
 		>();
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
@@ -1375,7 +1424,12 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 						guidance: run.workspace.guidance,
 					},
 				}),
-				skills: run.turn.agent.skills,
+				skills: run.toolScope?.skills.map((s) => s.name) ?? [],
+				scenario: run.scenario,
+				personalTools: run.personalTools,
+				scopeSkills: run.toolScope?.skills.map((s) => s.id) ?? [],
+				docFiles: (await run.skillFiles(2)).length,
+				pdfFiles: (await run.skillFiles(1)).length,
 			});
 			await run.save(fauxAssistantMessage("ok"));
 			await run.finish();
@@ -1399,10 +1453,36 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 				guidance: "Always ask before deleting.",
 			},
 			skills: ["pdf"],
+			scenario: "workspace",
+			personalTools: false,
+			scopeSkills: ["00000000-0000-4000-8000-000000000011"],
+			// the Worker cannot read a Skill version its effective scope excludes
+			docFiles: 0,
+			pdfFiles: 1,
 		});
 		// personal and Incognito Runs keep the Agent Definition's full Skills and no Workspace config
-		expect(seen.get(personal)).toEqual({ skills: ["pdf", "doc"] });
-		expect(seen.get(incognito)).toEqual({ skills: ["pdf", "doc"] });
+		expect(seen.get(personal)).toEqual({
+			skills: ["pdf", "doc"],
+			scenario: "personal",
+			personalTools: false,
+			scopeSkills: [
+				"00000000-0000-4000-8000-000000000011",
+				"00000000-0000-4000-8000-000000000012",
+			],
+			docFiles: 1,
+			pdfFiles: 1,
+		});
+		expect(seen.get(incognito)).toEqual({
+			skills: ["pdf", "doc"],
+			scenario: "incognito",
+			personalTools: false,
+			scopeSkills: [
+				"00000000-0000-4000-8000-000000000011",
+				"00000000-0000-4000-8000-000000000012",
+			],
+			docFiles: 1,
+			pdfFiles: 1,
+		});
 	});
 
 	it("reloads the Workspace config for each Run, so an edit applies from the next Run", async () => {
@@ -1421,7 +1501,15 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 					instructions: "",
 					pickable: true,
 					default: false,
-					skills: ["pdf", "doc"],
+					toolPolicy: {
+						builtin: "all",
+						mcp: "all",
+						skills: [
+							"00000000-0000-4000-8000-000000000011",
+							"00000000-0000-4000-8000-000000000012",
+						],
+						personal: false,
+					},
 				},
 			})
 			.onConflictDoUpdate({
@@ -1433,7 +1521,15 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 						instructions: "",
 						pickable: true,
 						default: false,
-						skills: ["pdf", "doc"],
+						toolPolicy: {
+							builtin: "all",
+							mcp: "all",
+							skills: [
+								"00000000-0000-4000-8000-000000000011",
+								"00000000-0000-4000-8000-000000000012",
+							],
+							personal: false,
+						},
 					},
 				},
 			});
@@ -1444,23 +1540,26 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 		const seen: {
 			guidance?: string;
 			skills: string[];
-			afterEdit?: { guidance?: string };
+			scopeSkills: string[];
+			afterEdit?: { guidance?: string; scopeSkills: string[] };
 		}[] = [];
 		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
 			const current = {
 				guidance: run.workspace?.guidance,
-				skills: run.turn.agent.skills,
+				skills: run.toolScope?.skills.map((s) => s.name) ?? [],
+				scopeSkills: run.toolScope?.skills.map((s) => s.id) ?? [],
 			};
 			if (seen.length === 0) {
 				await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 					guidance: "Second guidance.",
-					allowedSkillIds: ["doc"],
+					allowedSkillIds: ["00000000-0000-4000-8000-000000000012"],
 				});
-				// the Run keeps the config it started with
+				// the Run keeps the config and scope it started with
 				seen.push({
 					...current,
 					afterEdit: {
 						guidance: run.workspace?.guidance,
+						scopeSkills: run.toolScope?.skills.map((s) => s.id) ?? [],
 					},
 				});
 			} else seen.push(current);
@@ -1494,15 +1593,100 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			{
 				guidance: "First guidance.",
 				skills: ["pdf", "doc"],
+				scopeSkills: [
+					"00000000-0000-4000-8000-000000000011",
+					"00000000-0000-4000-8000-000000000012",
+				],
 				afterEdit: {
 					guidance: "First guidance.",
+					scopeSkills: [
+						"00000000-0000-4000-8000-000000000011",
+						"00000000-0000-4000-8000-000000000012",
+					],
 				},
 			},
 			{
 				guidance: "Second guidance.",
 				skills: ["doc"],
+				scopeSkills: ["00000000-0000-4000-8000-000000000012"],
 			},
 		]);
+	});
+
+	it("inherits the Agent's Skills for a null Workspace list and disables them all for an empty list", async () => {
+		const workspaceId = await createWorkspace("owner", { name: "Paper" });
+		await addAgentMember("owner", workspaceId, {
+			agentId: "plain",
+			role: "editor",
+		});
+		const definition = {
+			name: "plain",
+			description: "test Agent",
+			instructions: "",
+			pickable: true,
+			default: false,
+			toolPolicy: {
+				builtin: "all",
+				mcp: "all",
+				skills: [
+					"00000000-0000-4000-8000-000000000011",
+					"00000000-0000-4000-8000-000000000012",
+				],
+				personal: false,
+			},
+		};
+		await db
+			.insert(schema.agent)
+			.values({ id: "plain", definition })
+			.onConflictDoUpdate({
+				target: schema.agent.id,
+				set: { definition },
+			});
+		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
+			allowedSkillIds: null,
+		});
+		const seen: string[][] = [];
+		stopWorker = await conversations.serveRuns(async (run: RunHandle) => {
+			seen.push(run.toolScope?.skills.map((s) => s.name) ?? []);
+			await run.save(fauxAssistantMessage("ok"));
+			await run.finish();
+		});
+		const inherited = await sendWorkspace("owner", workspaceId, "hi");
+		await waitFor(() => conversations.get("owner", inherited), idle(2));
+		expect(seen).toEqual([["pdf", "doc"]]);
+
+		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
+			allowedSkillIds: [],
+		});
+		const issue = await createIssue("user", "owner", workspaceId, {
+			title: "No Skills",
+		});
+		const handed = await commentToAgents(conversations, {
+			actorId: "owner",
+			workspaceId,
+			submissionId: "empty-skills",
+			issueId: issue.id,
+			instruction: "hi",
+			agentIds: ["plain"],
+		});
+		const disabled = handed.executions[0].conversationId;
+		await waitFor(() => conversations.get("owner", disabled), idle(2));
+		expect(seen).toEqual([["pdf", "doc"], []]);
+		await expect(
+			conversations.sendIssueComment("user", "owner", workspaceId, issue.id, {
+				text: "/skill:pdf do it",
+			}),
+		).rejects.toThrow("This Skill is unavailable");
+		expect(
+			(
+				await conversations.listIssueComments(
+					"user",
+					"owner",
+					workspaceId,
+					issue.id,
+				)
+			).comments.some((comment) => comment.text.includes("do it")),
+		).toBe(false);
 	});
 
 	it("carries Workspace guidance into a Subagent while its template keeps its own Skills", async () => {
@@ -1521,7 +1705,15 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 					instructions: "",
 					pickable: true,
 					default: false,
-					skills: ["pdf", "doc"],
+					toolPolicy: {
+						builtin: "all",
+						mcp: "all",
+						skills: [
+							"00000000-0000-4000-8000-000000000011",
+							"00000000-0000-4000-8000-000000000012",
+						],
+						personal: false,
+					},
 				},
 			})
 			.onConflictDoUpdate({
@@ -1533,13 +1725,21 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 						instructions: "",
 						pickable: true,
 						default: false,
-						skills: ["pdf", "doc"],
+						toolPolicy: {
+							builtin: "all",
+							mcp: "all",
+							skills: [
+								"00000000-0000-4000-8000-000000000011",
+								"00000000-0000-4000-8000-000000000012",
+							],
+							personal: false,
+						},
 					},
 				},
 			});
 		await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 			guidance: "Parent guidance.",
-			allowedSkillIds: ["pdf"],
+			allowedSkillIds: ["00000000-0000-4000-8000-000000000011"],
 		});
 		let started = false;
 		const seen: {
@@ -1551,7 +1751,7 @@ describe.skipIf(!url)("Workspace Runs (Postgres, scripted Runs)", () => {
 			seen.push({
 				sub: run.isSubagent,
 				guidance: run.workspace?.guidance,
-				skills: run.turn.agent.skills,
+				skills: run.toolScope?.skills.map((s) => s.name) ?? [],
 			});
 			if (!run.isSubagent && run.subagents && !started) {
 				started = true;

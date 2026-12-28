@@ -79,6 +79,8 @@ export const sandboxProviderInput = z.object({
 	token: z.string().trim().optional(),
 	// blank: orrery's default Platform Template
 	template: z.string().trim().optional(),
+	// Template for personal Skill scripts, always created with egress none; blank disables them
+	scriptTemplate: z.string().trim().optional(),
 	cpu: z.number().positive(),
 	/** Bytes. */
 	memory: z.number().int().positive(),
@@ -115,6 +117,7 @@ export interface ToolSettings {
 		url: string;
 		token: string | undefined;
 		template?: string | null;
+		scriptTemplate?: string | null;
 		cpu: number;
 		memory: number;
 	};
@@ -160,7 +163,12 @@ export function loadTools(settings: ToolSettings): ToolConfig {
 		};
 	const stored = settings.sandboxProvider;
 	const sandboxProvider = stored?.token
-		? { ...stored, token: stored.token, template: stored.template ?? undefined }
+		? {
+				...stored,
+				token: stored.token,
+				template: stored.template ?? undefined,
+				scriptTemplate: stored.scriptTemplate ?? undefined,
+			}
 		: undefined;
 	return { tools, sandboxProvider };
 }
@@ -195,6 +203,7 @@ async function loadSettings(db: Db): Promise<ToolSettings> {
 			url: sandbox.url,
 			token: decryptSecret(sandbox.token, key),
 			template: sandbox.template,
+			scriptTemplate: sandbox.scriptTemplate,
 			cpu: sandbox.cpu,
 			memory: sandbox.memory,
 		},
@@ -324,6 +333,7 @@ export function createTools(db: Db) {
 						url: row.url,
 						tokenReadable: secretReadable(row.token),
 						template: row.template,
+						scriptTemplate: row.scriptTemplate,
 						cpu: row.cpu,
 						memory: row.memory,
 					}
@@ -343,6 +353,7 @@ export function createTools(db: Db) {
 				url: input.url,
 				token,
 				template: input.template || null,
+				scriptTemplate: input.scriptTemplate || null,
 				cpu: input.cpu,
 				memory: input.memory,
 			};

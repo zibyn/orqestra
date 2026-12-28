@@ -18,7 +18,6 @@ import {
 	unarchiveWorkspace,
 	updateMemberRole,
 	updateWorkspace,
-	updateWorkspaceAgentConfig,
 	WorkspaceError,
 } from "@orqestra/workspaces";
 import { Elysia } from "elysia";
@@ -241,7 +240,12 @@ export const workspaceRoutes = (
 		.put(
 			"/workspaces/:id/agents/:agentId/config",
 			({ user, params, body }) =>
-				updateWorkspaceAgentConfig(user.id, params.id, params.agentId, body),
+				conversations.updateWorkspaceAgentConfig(
+					user.id,
+					params.id,
+					params.agentId,
+					body,
+				),
 			{ params: agentConfigParams, body: agentConfigInput },
 		)
 		.patch(

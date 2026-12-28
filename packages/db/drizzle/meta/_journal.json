@@ -645,6 +645,69 @@
       "when": 1798270718454,
       "tag": "0091_sour_juggernaut",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1798299343757,
+      "tag": "0092_skill_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1798302155343,
+      "tag": "0093_round_smiling_tiger",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1798303881349,
+      "tag": "0094_aberrant_hiroim",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1798303943920,
+      "tag": "0095_jittery_ted_forrester",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1798305326651,
+      "tag": "0096_easy_skaar",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1798306267602,
+      "tag": "0097_personal_mcp",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798307079841,
+      "tag": "0098_personal_oauth",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798307805222,
+      "tag": "0099_nervous_the_executioner",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1798309305563,
+      "tag": "0100_closed_goliath",
+      "breakpoints": true
     }
   ]
 }

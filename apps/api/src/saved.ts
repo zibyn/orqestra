@@ -20,7 +20,12 @@ export type SaveError =
 				| "oauth_client_required"
 				| "required"
 				| "link_invalid"
-				| "managed";
+				| "managed"
+				| "url_invalid"
+				| "url_forbidden"
+				| "rate_limited"
+				| "operations_invalid"
+				| "not_connected";
 	  }
 	| SkillError
 	| {

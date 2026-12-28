@@ -77,6 +77,7 @@ const reset = async () => {
 			name: "General",
 			description: "d",
 			instructions: "",
+			toolPolicy: { builtin: "all", mcp: "all", skills: [], personal: false },
 			default: true,
 		},
 	});
@@ -157,7 +158,17 @@ describe.skipIf(!url)("/api/usage/mine", () => {
 		await config.agents.save({
 			id: "writer",
 			create: true,
-			definition: { name: "Writer", description: "d", instructions: "" },
+			definition: {
+				name: "Writer",
+				description: "d",
+				instructions: "",
+				toolPolicy: {
+					builtin: "all",
+					mcp: "all",
+					skills: [],
+					personal: false,
+				},
+			},
 		});
 		await used("ada", "2026-01-05T00:00:00Z", { cost: 4 });
 		await used("ada", "2026-01-05T00:00:00Z", {

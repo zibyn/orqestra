@@ -14,9 +14,24 @@ const {
 	listActivity,
 	removeMember,
 	updateWorkspaceAgentConfig,
+	WorkspaceError,
 } = await import("./index.ts");
 
-/** An Agent Definition as stored, for its allowed Skill names. */
+const pdfId = "00000000-0000-4000-8000-000000000001";
+const docId = "00000000-0000-4000-8000-000000000002";
+const personalId = "00000000-0000-4000-8000-000000000099";
+const validateAllowed: import("./index.ts").WorkspaceAgentConfigSkillValidator =
+	async (_tx, _agentId, ids) => {
+		for (const id of ids)
+			if (id !== pdfId && id !== docId)
+				throw new WorkspaceError(
+					`Skill "${id}" is not allowed by this Agent's Definition`,
+					"allowedSkillIds",
+					"invalid_skills",
+				);
+	};
+
+/** An Agent Definition as stored, for its allowed Skill IDs. */
 const addAgentRow = (id: string, skills: string[] = []) =>
 	db.insert(schema.agent).values({
 		id,
@@ -26,7 +41,12 @@ const addAgentRow = (id: string, skills: string[] = []) =>
 			instructions: "",
 			pickable: true,
 			default: false,
-			skills,
+			toolPolicy: {
+				builtin: "all",
+				mcp: "all",
+				skills,
+				personal: false,
+			},
 		},
 	});
 
@@ -61,7 +81,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		await addAgentRow("plain", ["pdf", "doc"]);
+		await addAgentRow("plain", [pdfId, docId]);
 
 		const saved = await updateWorkspaceAgentConfig(
 			"owner",
@@ -69,14 +89,15 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			"plain",
 			{
 				guidance: "Prefer primary sources.",
-				allowedSkillIds: ["pdf"],
+				allowedSkillIds: [pdfId],
 			},
+			validateAllowed,
 		);
 		expect(saved).toEqual({
 			workspaceId,
 			agentId: "plain",
 			guidance: "Prefer primary sources.",
-			allowedSkillIds: ["pdf"],
+			allowedSkillIds: [pdfId],
 			configured: true,
 			updatedByUserId: "owner",
 			updatedAt: expect.any(Date),
@@ -109,6 +130,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			{
 				guidance: "Prefer primary sources and data.",
 			},
+			validateAllowed,
 		);
 		expect(updated).toEqual({
 			...saved,
@@ -130,7 +152,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		await addAgentRow("plain", ["pdf"]);
+		await addAgentRow("plain", [pdfId]);
 		expect(
 			await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
 				allowedSkillIds: [],
@@ -206,7 +228,7 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			agentId: "plain",
 			role: "editor",
 		});
-		await addAgentRow("plain", ["pdf", "doc"]);
+		await addAgentRow("plain", [pdfId, docId]);
 
 		expect(
 			await getWorkspaceAgentConfig("viewer", workspaceId, "plain"),
@@ -217,18 +239,25 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			"plain",
 			{
 				guidance: "Use citations.",
-				allowedSkillIds: ["doc", "pdf"],
+				allowedSkillIds: [docId, pdfId],
 			},
+			validateAllowed,
 		);
 		expect(saved).toMatchObject({
 			guidance: "Use citations.",
-			allowedSkillIds: ["doc", "pdf"],
+			allowedSkillIds: [pdfId, docId],
 			updatedByUserId: "editor",
 		});
 		expect(
-			await updateWorkspaceAgentConfig("editor", workspaceId, "plain", {
-				allowedSkillIds: null,
-			}),
+			await updateWorkspaceAgentConfig(
+				"editor",
+				workspaceId,
+				"plain",
+				{
+					allowedSkillIds: null,
+				},
+				validateAllowed,
+			),
 		).toMatchObject({ allowedSkillIds: null, guidance: "Use citations." });
 
 		await expect(
@@ -257,56 +286,78 @@ describe.skipIf(!url)("Workspace Agent Config (Postgres)", () => {
 			}),
 		).rejects.toMatchObject({ field: "guidance", code: "too_long" });
 		await expect(
-			updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
-				allowedSkillIds: ["nope"],
-			}),
-		).rejects.toMatchObject({
-			field: "allowedSkillIds",
-			code: "invalid_skills",
-		});
-		await expect(
-			updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
-				allowedSkillIds: "pdf" as never,
-			}),
-		).rejects.toMatchObject({
-			field: "allowedSkillIds",
-			code: "invalid_skills",
-		});
-		// the Definition's current Skills decide the subset, not what was stored earlier
-		await db
-			.update(schema.agent)
-			.set({
-				definition: {
-					name: "plain",
-					description: "test Agent",
-					instructions: "",
-					pickable: true,
-					default: false,
-					skills: ["doc"],
+			updateWorkspaceAgentConfig(
+				"owner",
+				workspaceId,
+				"plain",
+				{
+					allowedSkillIds: [personalId],
 				},
-			})
-			.where(sql`id = 'plain'`);
-		await expect(
-			updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
-				allowedSkillIds: ["pdf"],
-			}),
+				validateAllowed,
+			),
 		).rejects.toMatchObject({
 			field: "allowedSkillIds",
 			code: "invalid_skills",
 		});
+		await expect(
+			updateWorkspaceAgentConfig(
+				"owner",
+				workspaceId,
+				"plain",
+				{
+					allowedSkillIds: "pdf" as never,
+				},
+				validateAllowed,
+			),
+		).rejects.toMatchObject({
+			field: "allowedSkillIds",
+			code: "invalid_skills",
+		});
+		// the validator runs with the transaction and sees the normalized IDs; a refusal keeps the stored subset
+		const seen: { agentId: string; ids: string[] }[] = [];
+		await updateWorkspaceAgentConfig(
+			"owner",
+			workspaceId,
+			"plain",
+			{ allowedSkillIds: [pdfId, docId, pdfId] },
+			async (tx, agentId, ids) => {
+				seen.push({ agentId, ids });
+				await validateAllowed(tx, agentId, ids);
+			},
+		);
+		expect(seen).toEqual([{ agentId: "plain", ids: [pdfId, docId] }]);
+		await expect(
+			updateWorkspaceAgentConfig(
+				"owner",
+				workspaceId,
+				"plain",
+				{ allowedSkillIds: [personalId] },
+				validateAllowed,
+			),
+		).rejects.toMatchObject({ code: "invalid_skills" });
 		expect(
-			await updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
-				allowedSkillIds: ["doc"],
-			}),
-		).toMatchObject({ allowedSkillIds: ["doc"] });
+			await updateWorkspaceAgentConfig(
+				"owner",
+				workspaceId,
+				"plain",
+				{ allowedSkillIds: [docId] },
+				validateAllowed,
+			),
+		).toMatchObject({ allowedSkillIds: [docId], guidance: "Use citations." });
 
 		await db.execute(
 			sql`update workspace set state = 'archived' where id = ${workspaceId}`,
 		);
 		await expect(
-			updateWorkspaceAgentConfig("owner", workspaceId, "plain", {
-				guidance: "Too late.",
-			}),
+			updateWorkspaceAgentConfig(
+				"owner",
+				workspaceId,
+				"plain",
+				{
+					guidance: "Too late.",
+				},
+				validateAllowed,
+			),
 		).rejects.toMatchObject({ field: "workspace", code: "archived" });
 		expect(
 			await getWorkspaceAgentConfig("viewer", workspaceId, "plain"),

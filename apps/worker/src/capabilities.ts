@@ -2,7 +2,7 @@ import { createAgents } from "@orqestra/agents/live";
 import { createLimits, snapshots } from "@orqestra/conversations";
 import type { Db } from "@orqestra/db";
 import type { ObjectStore } from "@orqestra/db/store";
-import { createMcpServers } from "@orqestra/mcp";
+import { createMcpServers, createPersonalMcpServers } from "@orqestra/mcp";
 import { createModels } from "@orqestra/models";
 import { createSkills, skillFiles } from "@orqestra/skills";
 import { createTools } from "@orqestra/tools/live";
@@ -16,6 +16,7 @@ export function createCapabilities(db: Db, store: ObjectStore) {
 	const models = createModels(db);
 	const tools = createTools(db);
 	const mcpServers = createMcpServers(db);
+	const personalMcpServers = createPersonalMcpServers(db);
 	const skills = createSkills(db, store);
 	const limits = createLimits(db);
 	const agents = createAgents(db, {
@@ -33,9 +34,27 @@ export function createCapabilities(db: Db, store: ObjectStore) {
 	const lives = { models, tools, mcpServers, skills, agents, limits };
 	return {
 		...lives,
+		personalMcpServers,
 		current: snapshots(lives),
-		skillFiles: (versionId: number, path?: string) =>
-			skillFiles(db, store, versionId, path),
+		skillFiles: (
+			skillIdOrVersion: string | number,
+			versionOrPath?: number | string,
+			path?: string,
+		) =>
+			typeof skillIdOrVersion === "number"
+				? skillFiles(
+						db,
+						store,
+						skillIdOrVersion,
+						versionOrPath as string | undefined,
+					)
+				: skillFiles(
+						db,
+						store,
+						skillIdOrVersion,
+						versionOrPath as number,
+						path,
+					),
 		close: async () => {
 			await Promise.all(Object.values(lives).map((l) => l.close()));
 		},

@@ -1,5 +1,6 @@
 // A User's Connection to a per-User OAuth MCP Server: finding its authorization server, and the authorization that makes the Connection.
 // The SDK does discovery, PKCE, the authorization URL, the code exchange and the `iss` check; Orqestra keeps the state.
+import { createHash, randomUUID } from "node:crypto";
 import {
 	type AuthorizationServerMetadata,
 	type AuthProvider,
@@ -18,6 +19,12 @@ import {
 	validateAuthorizationResponseIssuer,
 } from "@modelcontextprotocol/client";
 import type { Fetch, FixedAuthorization, McpServer } from "./index.ts";
+import {
+	type AddressResolver,
+	boundedFetch,
+	controlledFetch,
+	type PersonalMcpLimits,
+} from "./transport.ts";
 
 /** The step of finding a per-User OAuth server's authorization server that failed. */
 export type OAuthDiscoveryStep =
@@ -54,6 +61,10 @@ export type ConnectionChange =
 export interface StoredConnection {
 	tokens: ConnectionTokens | undefined;
 	issuer: string;
+	/** Stable across token refreshes; a new authorization for another account replaces it. */
+	accountKey?: string;
+	/** The personal service configuration these tokens were authorized under; undefined for platform servers. */
+	configKey?: string | null;
 	scope: string | null;
 	status: "connected" | "needs_reconnect";
 	connectedAt: Date;
@@ -73,6 +84,8 @@ export interface PendingAuthorization {
 	serverId: string;
 	/** The authorization server it was sent to, which the callback's `iss` must name. */
 	issuer: string;
+	/** The service configuration this authorization was started under; a callback after it changes is refused. */
+	configKey?: string;
 	codeVerifier: string;
 	/** The Client it was started as: pre-registered, the Client ID Metadata Document, or registered. */
 	client: StoredOAuthClientInformation;
@@ -93,7 +106,13 @@ export interface ConnectionStore {
 	saveConnection(
 		userId: string,
 		serverId: string,
-		connection: { tokens: ConnectionTokens; issuer: string; scope?: string },
+		connection: {
+			tokens: ConnectionTokens;
+			issuer: string;
+			scope?: string;
+			accountKey?: string;
+			configKey?: string;
+		},
 	): Promise<void>;
 	/**
 	 * Runs `fn` holding the lock of the User's Connection, so processes refresh it one at a time, with the Connection as stored once the
@@ -201,6 +220,46 @@ export async function connectionToken(
 	}
 }
 
+/**
+ * The User's access token to a personal MCP Server, refreshed when due through the controlled outbound path: HTTPS public
+ * targets only, DNS pinned per hop, redirects re-validated and responses bounded.
+ */
+export async function personalConnectionToken(
+	store: ConnectionStore,
+	userId: string,
+	serverId: string,
+	{
+		url,
+		marginMs,
+		fetch,
+		lookup,
+		forceRefreshToken,
+	}: Pick<OrqestraReach, "fetch" | "lookup"> & {
+		url: string;
+		marginMs: number;
+		/** The access token a server just refused, so it is refreshed once even before it expires. */
+		forceRefreshToken?: string;
+	},
+): Promise<string | undefined> {
+	const server = { url, headers: {} };
+	const controlled = controlledFetch({ fetch, lookup });
+	if (forceRefreshToken !== undefined) {
+		const refreshed = await refreshConnection(
+			store,
+			userId,
+			serverId,
+			forceRefreshToken,
+			{ server, fetch: controlled },
+		);
+		if (refreshed !== undefined) return refreshed;
+	}
+	return connectionToken(store, userId, serverId, {
+		server,
+		fetch: controlled,
+		marginMs,
+	});
+}
+
 /** A Connection's tokens, when it is connected and they decrypt. */
 const usable = (connection: StoredConnection | undefined) =>
 	connection && connectionStatus(connection) === "connected"
@@ -231,14 +290,7 @@ async function refreshConnection(
 	// read outside the lock: a Run waiting for it holds a database connection, the holder must not need another
 	const registered = await store.registeredClient(serverId);
 	// the refresh runs holding the lock, so it may not hang
-	const timed: Fetch = (input, init) =>
-		fetch(input, {
-			...init,
-			signal: AbortSignal.any([
-				AbortSignal.timeout(30_000),
-				...(init?.signal ? [init.signal] : []),
-			]),
-		});
+	const timed = boundedFetch(fetch, AbortSignal.timeout(30_000));
 	let forgetClient = false;
 	const token = await store.lockConnection(
 		userId,
@@ -337,6 +389,7 @@ export async function discoverAuthorization(
 	}: Pick<McpServer, "url" | "headers" | "authorization">,
 	fetch: Fetch,
 	at: (step: OAuthDiscoveryStep) => void = () => {},
+	signal?: AbortSignal,
 ): Promise<OAuthDiscoveryState> {
 	if (authorization)
 		return {
@@ -349,8 +402,9 @@ export async function discoverAuthorization(
 			},
 			authorizationServerMetadata: fixedMetadata(authorization),
 		};
+	const send = signal ? boundedFetch(fetch, signal) : fetch;
 	// the server may name its metadata in the 401 it answers a request without a token with (RFC 9728 §5.1)
-	const probe = await fetch(url, {
+	const probe = await send(url, {
 		method: "POST",
 		headers: {
 			...headers,
@@ -366,14 +420,14 @@ export async function discoverAuthorization(
 	const resourceMetadata = await discoverOAuthProtectedResourceMetadata(
 		url,
 		{ resourceMetadataUrl },
-		fetch,
+		send,
 	);
 	const issuer = resourceMetadata.authorization_servers?.[0];
 	if (!issuer) throw new Error("No authorization_servers in its metadata");
 	at("authorization_server_metadata");
 	const authorizationServerMetadata = await discoverAuthorizationServerMetadata(
 		issuer,
-		{ fetchFn: fetch },
+		{ fetchFn: send },
 	);
 	if (!authorizationServerMetadata)
 		throw new Error(`No metadata found for ${issuer}`);
@@ -404,13 +458,22 @@ export interface ConnectionContext {
 	/** Orqestra's address, `ORQESTRA_URL`: the callback and the Client ID Metadata Document are under it. */
 	orqestraUrl: string;
 	fetch?: Fetch;
+	/** The service configuration a Connection is made under; a callback after it changes is refused. */
+	configKey?: string;
 }
 
 /**
  * Where Orqestra is, `ORQESTRA_URL` (unknown: no Client ID Metadata Document), and what it reaches MCP Servers and their
  * authorization servers with; tests pass fakes.
  */
-export type OrqestraReach = { orqestraUrl?: string; fetch?: Fetch };
+export type OrqestraReach = {
+	orqestraUrl?: string;
+	fetch?: Fetch;
+	/** Resolves hosts for personal MCP outbound checks; tests pass a fake. */
+	lookup?: AddressResolver;
+	/** Bounds on personal MCP probes; tests may lower them. */
+	personalMcpLimits?: PersonalMcpLimits;
+};
 
 export const callbackUrl = (orqestraUrl: string) =>
 	new URL("/api/connections/callback", orqestraUrl).href;
@@ -432,6 +495,25 @@ export const clientMetadataDocument = (orqestraUrl: string) => ({
 	...clientMetadata(orqestraUrl),
 });
 
+/** A stable name for the account a Connection belongs to: the id_token subject, else a new authorization's own. */
+function accountKeyOf(issuer: string, tokens: OAuthTokens) {
+	const encoded = tokens.id_token?.split(".")[1];
+	let subject: unknown;
+	if (encoded)
+		try {
+			subject = JSON.parse(
+				Buffer.from(encoded, "base64url").toString("utf8"),
+			).sub;
+		} catch {
+			// not a JWT we can read: a fresh account identity keeps it conservative
+		}
+	return typeof subject === "string" && subject
+		? createHash("sha256")
+				.update(JSON.stringify([issuer, subject]))
+				.digest("hex")
+		: randomUUID();
+}
+
 /**
  * The SDK's OAuthClientProvider for one (User, MCP Server), during an authorization: it never opens a browser, the authorization
  * URL is handed back as `authorizationUrl`. Clients in order: pre-registered, the Client ID Metadata Document (when the authorization
@@ -442,7 +524,7 @@ function connectionProvider(
 	{ userId, serverId, server, store, orqestraUrl }: ConnectionContext,
 	pending: Pick<
 		PendingAuthorization,
-		"state" | "discovery" | "client" | "codeVerifier"
+		"state" | "discovery" | "client" | "codeVerifier" | "configKey"
 	>,
 ) {
 	const cimd = new URL(orqestraUrl).protocol === "https:";
@@ -485,9 +567,14 @@ function connectionProvider(
 		// a new authorization is never a refresh
 		tokens: () => undefined,
 		async saveTokens({ issuer, ...tokens }, ctx) {
+			const claimedIssuer = issuer ?? ctx?.issuer ?? "";
 			await store.saveConnection(userId, serverId, {
 				tokens: withExpiry(tokens, pending.client.client_id),
-				issuer: issuer ?? ctx?.issuer ?? "",
+				issuer: claimedIssuer,
+				accountKey: accountKeyOf(claimedIssuer, tokens),
+				...(pending.configKey !== undefined && {
+					configKey: pending.configKey,
+				}),
 				scope: tokens.scope,
 			});
 		},
@@ -510,7 +597,10 @@ export type StartConnectionError =
 export async function startConnection(
 	context: ConnectionContext,
 ): Promise<{ url: string } | { error: StartConnectionError; detail: string }> {
-	const fetch = context.fetch ?? globalThis.fetch;
+	const fetch = boundedFetch(
+		context.fetch ?? globalThis.fetch,
+		AbortSignal.timeout(30_000),
+	);
 	try {
 		const discovery = await discoverAuthorization(context.server, fetch);
 		const pending = {
@@ -532,6 +622,9 @@ export async function startConnection(
 			issuer:
 				discovery.authorizationServerMetadata?.issuer ??
 				discovery.authorizationServerUrl,
+			...(context.configKey !== undefined && {
+				configKey: context.configKey,
+			}),
 			createdAt: new Date(),
 		});
 		return { url: url.href };
@@ -563,9 +656,13 @@ export async function finishConnection(
 		...context
 	}: Omit<ConnectionContext, "serverId" | "server"> & {
 		/** The MCP Server as configured now; undefined when it is gone. */
-		server: (
-			serverId: string,
-		) => Promise<ConnectionContext["server"] | undefined>;
+		server: (serverId: string) => Promise<
+			| (ConnectionContext["server"] & {
+					configKey?: string;
+					fetch?: Fetch;
+			  })
+			| undefined
+		>;
 	},
 	query: Pick<URLSearchParams, "get">,
 ): Promise<{ serverId?: string; error?: FinishConnectionError }> {
@@ -579,6 +676,8 @@ export async function finishConnection(
 	const { serverId } = pending;
 	const server = await context.server(serverId);
 	if (!server) return { serverId, error: "state_invalid" };
+	if (pending.configKey !== undefined && server.configKey !== pending.configKey)
+		return { serverId, error: "state_invalid" };
 	const metadata = pending.discovery.authorizationServerMetadata;
 	try {
 		// before trusting anything else in it, also an error (RFC 9207); the SDK checks only the code's
@@ -593,10 +692,13 @@ export async function finishConnection(
 	}
 	const code = query.get("code");
 	if (!code) return { serverId, error: "denied" };
-	const fetch = context.fetch ?? globalThis.fetch;
+	const fetch = boundedFetch(
+		server.fetch ?? context.fetch ?? globalThis.fetch,
+		AbortSignal.timeout(30_000),
+	);
 	try {
 		const { provider } = connectionProvider(
-			{ ...context, userId, store, serverId, server },
+			{ ...context, userId, store, serverId, server, fetch },
 			pending,
 		);
 		await auth(provider, {
@@ -700,8 +802,7 @@ export async function revokeConnection(
 	},
 	fetch: Fetch = globalThis.fetch,
 ): Promise<void> {
-	const signal = AbortSignal.timeout(REVOKE_TIMEOUT_MS);
-	const timed: Fetch = (input, init) => fetch(input, { ...init, signal });
+	const timed = boundedFetch(fetch, AbortSignal.timeout(REVOKE_TIMEOUT_MS));
 	const metadata =
 		authorization?.issuer === issuer
 			? fixedMetadata(authorization)

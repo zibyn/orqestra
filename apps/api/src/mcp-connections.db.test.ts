@@ -115,6 +115,12 @@ describe.skipIf(!url)("a User's Connections through the api", () => {
 				name: "General",
 				description: "d",
 				instructions: "",
+				toolPolicy: {
+					builtin: "all",
+					mcp: "all",
+					skills: [],
+					personal: false,
+				},
 				default: true,
 			},
 		});
@@ -143,7 +149,12 @@ describe.skipIf(!url)("a User's Connections through the api", () => {
 				name: "Coder",
 				description: "d",
 				instructions: "",
-				tools: ["mcp:github"],
+				toolPolicy: {
+					builtin: [],
+					mcp: ["github"],
+					skills: [],
+					personal: false,
+				},
 			},
 		});
 		expect(await listed("u1")).toEqual([
@@ -165,7 +176,12 @@ describe.skipIf(!url)("a User's Connections through the api", () => {
 				description: "d",
 				instructions: "",
 				default: true,
-				tools: ["mcp:github"],
+				toolPolicy: {
+					builtin: [],
+					mcp: ["github"],
+					skills: [],
+					personal: false,
+				},
 			},
 		});
 		expect(await listed("u1")).toEqual([
@@ -188,6 +204,12 @@ describe.skipIf(!url)("a User's Connections through the api", () => {
 				description: "d",
 				instructions: "",
 				default: true,
+				toolPolicy: {
+					builtin: "all",
+					mcp: "all",
+					skills: [],
+					personal: false,
+				},
 			},
 		});
 		await config.agents.save({
@@ -197,7 +219,12 @@ describe.skipIf(!url)("a User's Connections through the api", () => {
 				name: "Coder",
 				description: "d",
 				instructions: "",
-				tools: ["search"],
+				toolPolicy: {
+					builtin: ["search"],
+					mcp: [],
+					skills: [],
+					personal: false,
+				},
 			},
 		});
 		expect(await listed("u1")).toEqual([

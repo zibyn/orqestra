@@ -30,27 +30,31 @@ const { memoryOrrery } = await import("@orqestra/integrations/testing");
 const { ensureRun } = await import("./runs.ts");
 
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
-const agent = (id: string, skills: string[]): AgentDefinition => ({
+const agent = (
+	id: string,
+	skills: string[],
+	builtin: string[] = [],
+): AgentDefinition => ({
 	id,
 	name: id,
 	description: "test Agent",
 	instructions: "",
 	default: false,
 	pickable: true,
-	tools: [],
-	skills,
+	toolPolicy: { builtin, mcp: [], skills, personal: false },
 });
 const skilled = agent("skilled", ["pdf"]);
 const config = {
-	agents: [
-		skilled,
-		agent("plain", []),
-		{ ...agent("parser", []), tools: ["parse"] },
-	],
+	agents: [skilled, agent("plain", []), agent("parser", [], ["parse"])],
 	models: faux.models,
 	defaultAgent: skilled,
 	skills: {
-		pdf: { versionId: 1, description: "", disableModelInvocation: false },
+		pdf: {
+			id: "pdf-id",
+			versionId: 1,
+			description: "",
+			disableModelInvocation: false,
+		},
 	},
 	sandboxProvider: { url: "http://o", token: "t", cpu: 2, memory: 2 ** 31 },
 	tools: { parse: { baseUrl: "http://mineru", apiKey: "" } },

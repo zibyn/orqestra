@@ -27,8 +27,7 @@ const agent = (id: string, over: Partial<AgentDefinition> = {}) =>
 		instructions: "",
 		default: id === "faux",
 		pickable: true,
-		tools: [],
-		skills: [],
+		toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 		...over,
 	}) as AgentDefinition;
 const base = {
@@ -42,12 +41,23 @@ const base = {
 	limits: { ...DEFAULT_LIMITS, minFiringInterval: 1 },
 } as unknown as Snapshots;
 let config = base;
+let personalMcpDirectoryReads = 0;
 const conversations = createConversations({
 	store: memoryStore().store,
 	capabilities: {
 		...noMcpServerDeletes,
 		current: async () => config,
 		skillFiles: async () => [],
+		personalMcpServers: {
+			run: async () => {
+				personalMcpDirectoryReads++;
+				return undefined;
+			},
+			preview: async () => {
+				personalMcpDirectoryReads++;
+				return [];
+			},
+		},
 	},
 });
 const tasks = conversations.tasks;
@@ -98,6 +108,7 @@ describe.skipIf(!url)(
 		afterAll(() => stopWorker?.());
 		beforeEach(async () => {
 			config = base;
+			personalMcpDirectoryReads = 0;
 			handler = (run) => reply(run);
 			await db.execute(
 				sql`truncate conversation, scheduled_task, limits cascade`,
@@ -105,16 +116,36 @@ describe.skipIf(!url)(
 		});
 
 		it("fires a one-time task into a new Conversation: the prompt as the User's message sent by the task, in an Unattended Run; then it is finished", async () => {
+			// even an Agent that allows Personal Tools gets none in a Scheduled Task's Firing
+			const personalAgent = agent("faux", {
+				toolPolicy: { builtin: [], mcp: [], skills: [], personal: true },
+			});
+			config = {
+				...base,
+				agents: [personalAgent, agent("hidden", { pickable: false })],
+				defaultAgent: personalAgent,
+			};
 			const seen: Partial<RunHandle>[] = [];
 			handler = async (run) => {
-				const { unattended, userId, rootConversationId } = run;
-				const { scheduledTaskId, firingId } = run;
+				const {
+					unattended,
+					userId,
+					rootConversationId,
+					scheduledTaskId,
+					firingId,
+					scenario,
+					personalTools,
+					personalMcp,
+				} = run;
 				seen.push({
 					unattended,
 					userId,
 					rootConversationId,
 					scheduledTaskId,
 					firingId,
+					scenario,
+					personalTools,
+					...(personalMcp === undefined ? {} : { personalMcp }),
 				});
 				await reply(run);
 			};
@@ -140,8 +171,11 @@ describe.skipIf(!url)(
 					rootConversationId: conversationId,
 					scheduledTaskId: id,
 					firingId: expect.any(Number),
+					scenario: "scheduled",
+					personalTools: false,
 				},
 			]);
+			expect(personalMcpDirectoryReads).toBe(0);
 		});
 
 		/** Each Run, in turn, ends as the next of these says. */

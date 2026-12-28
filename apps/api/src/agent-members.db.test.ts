@@ -25,8 +25,7 @@ const agent = (id: string, name: string): AgentDefinition => ({
 	instructions: "",
 	default: id === "general",
 	pickable: true,
-	tools: [],
-	skills: [],
+	toolPolicy: { builtin: [], mcp: [], skills: [], personal: false },
 });
 const snapshot = {
 	agents: [
@@ -104,12 +103,19 @@ const definition = (
 	name: string;
 	description: string;
 	instructions: string;
+	toolPolicy: {
+		builtin: "all";
+		mcp: "all";
+		skills: never[];
+		personal: false;
+	};
 	pickable: true;
 	default: false;
 } => ({
 	name,
 	description,
 	instructions: "",
+	toolPolicy: { builtin: "all", mcp: "all", skills: [], personal: false },
 	pickable: true,
 	default: false,
 });

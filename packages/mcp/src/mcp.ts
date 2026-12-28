@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { unsafe } from "@earendil-works/pi-schema";
 import {
@@ -22,9 +23,19 @@ import {
 	type TaskEnabledSession,
 } from "@modelcontextprotocol/ext-tasks/client";
 import { cut } from "@orqestra/db/cut";
+import type {
+	PersonalMcpDiscovery,
+	PersonalMcpTool as StoredPersonalMcpTool,
+} from "@orqestra/db/schema";
 import { ProviderError } from "@orqestra/integrations/governor";
 import type { Fetch, McpServer } from "./index.ts";
 import { discoverAuthorization, type OAuthDiscoveryStep } from "./oauth.ts";
+import {
+	type AddressResolver,
+	boundedFetch,
+	controlledFetch,
+	McpOutboundError,
+} from "./transport.ts";
 
 /**
  * Who Orqestra is to an MCP Server: the request headers its Admin set, and for a per-User OAuth one the User's token, in
@@ -40,6 +51,51 @@ export type McpIdentity = {
 export type McpTool = AgentTool & {
 	mcpServerId: string;
 	idempotent: boolean;
+};
+
+/** What a Personal MCP operation sends to the model and the activity record, never its credential or annotations. */
+export type PersonalMcpActivity = {
+	serverId: string;
+	serverName: string;
+	operation: string;
+	target: string;
+	status: "ok" | "error" | "rejected" | "unknown";
+	/** A redacted, bounded summary of the result. */
+	summary?: string;
+	/** Stable refusal or failure reason, never a credential. */
+	reason?: string;
+};
+
+/** One admitted operation of a Personal MCP Server in a Run. */
+export type PersonalMcpOperation = {
+	serverId: string;
+	serverName: string;
+	url: string;
+	/** The raw operation name on the MCP Server. */
+	operation: string;
+	title: string;
+	description: string;
+	inputSchema: unknown;
+};
+
+/** The Personal MCP operations a Run may call, rechecking authorization before every call. */
+export type PersonalMcpRun = {
+	operations: PersonalMcpOperation[];
+	call(request: {
+		serverId: string;
+		operation: string;
+		args: Record<string, unknown>;
+		/** The Model's Tool call id, binding a one-time approval to this exact call. */
+		toolCallId?: string;
+		signal?: AbortSignal;
+	}): Promise<AgentToolResult<{ personalMcp: PersonalMcpActivity }>>;
+};
+
+/** A Personal MCP operation registered for the model; never treated as platform MCP or background-retryable. */
+export type PersonalMcpAgentTool = AgentTool & {
+	mcpServerId: string;
+	idempotent: false;
+	personalMcp: true;
 };
 
 /** A negotiated connection to one MCP Server: the client, and its Tasks extension session. */
@@ -138,6 +194,223 @@ async function callWithTasks(
 	throw outcome.status === "failed"
 		? outcome.error
 		: new Error("The Tool call was cancelled");
+}
+
+/** Bounds for what a personal MCP Server may make Orqestra do in one check. */
+export const PERSONAL_MCP_PROBE = {
+	timeoutMs: 15_000,
+	maxPages: 20,
+	maxTools: 200,
+	maxResultBytes: 512 * 1024,
+	maxResponseBytes: 2 * 1024 * 1024,
+} as const;
+
+export type PersonalMcpProbeOptions = {
+	fetch?: Fetch;
+	lookup?: AddressResolver;
+	timeoutMs?: number;
+	maxPages?: number;
+	maxTools?: number;
+	maxResultBytes?: number;
+	maxResponseBytes?: number;
+};
+
+/**
+ * Lists every Tool of a personal MCP Server, one page at a time, and returns them only when the listing is complete:
+ * a repeated cursor, a page cap, a tool cap or a size cap fails instead of passing off a partial list as all of them.
+ * Only `tools/list` is ever called; no Tool is executed.
+ */
+async function listAllPersonalTools(
+	connection: McpConnection,
+	{
+		signal,
+		timeoutMs,
+		maxPages,
+		maxTools,
+		maxResultBytes,
+	}: {
+		signal: AbortSignal;
+		timeoutMs: number;
+		maxPages: number;
+		maxTools: number;
+		maxResultBytes: number;
+	},
+): Promise<StoredPersonalMcpTool[]> {
+	if (!connection.client.getServerCapabilities()?.tools) return [];
+	const tools: StoredPersonalMcpTool[] = [];
+	const seen = new Set<string>();
+	let cursor: string | undefined;
+	let bytes = 0;
+	for (let page = 0; ; page++) {
+		if (page >= maxPages) throw new Error("The server listed too many pages.");
+		const result = await connection.client.request(
+			{
+				method: "tools/list",
+				params: cursor === undefined ? {} : { cursor },
+			},
+			{ signal, timeout: timeoutMs },
+		);
+		for (const tool of result.tools) {
+			const entry: StoredPersonalMcpTool = {
+				name: tool.name,
+				...(tool.title !== undefined && { title: tool.title }),
+				...(tool.description !== undefined && {
+					description: tool.description,
+				}),
+				...(tool.inputSchema !== undefined && {
+					inputSchema: tool.inputSchema,
+				}),
+			};
+			if (tools.length + 1 > maxTools)
+				throw new Error("The server listed too many Tools.");
+			bytes += Buffer.byteLength(JSON.stringify(entry));
+			if (bytes > maxResultBytes)
+				throw new Error("The server listed too many Tools.");
+			tools.push(entry);
+		}
+		const next = result.nextCursor;
+		if (next === undefined || next === null || next === "") break;
+		if (next === cursor || seen.has(next))
+			throw new Error("The server repeated a cursor before finishing.");
+		seen.add(next);
+		cursor = next;
+	}
+	return tools;
+}
+
+/**
+ * Checks what a personal MCP Server offers over the controlled outbound path. Without a key it first finds whether
+ * the server asks for OAuth or for a personal key; with a key it sends only that key. It only discovers Tools and never
+ * calls one. Never throws; a credential never appears in the result.
+ */
+export async function probePersonalMcpServer(
+	{ url, key }: { url: string; key?: string },
+	options: PersonalMcpProbeOptions = {},
+): Promise<PersonalMcpDiscovery> {
+	const timeoutMs = options.timeoutMs ?? PERSONAL_MCP_PROBE.timeoutMs;
+	const maxPages = options.maxPages ?? PERSONAL_MCP_PROBE.maxPages;
+	const maxTools = options.maxTools ?? PERSONAL_MCP_PROBE.maxTools;
+	const maxResultBytes =
+		options.maxResultBytes ?? PERSONAL_MCP_PROBE.maxResultBytes;
+	const maxResponseBytes =
+		options.maxResponseBytes ?? PERSONAL_MCP_PROBE.maxResponseBytes;
+	const clean = (text: string) =>
+		key ? text.split(key).join("[redacted]") : text;
+	let origin: string | undefined;
+	try {
+		origin = new URL(url).origin;
+	} catch {
+		return { status: "offline", tools: [], detail: "The URL is not valid." };
+	}
+	const signal = AbortSignal.timeout(timeoutMs);
+	const transport = boundedFetch(
+		controlledFetch({
+			fetch: options.fetch,
+			lookup: options.lookup,
+			credentialOrigin: key ? origin : undefined,
+			maxResponseBytes,
+		}),
+		signal,
+	);
+	let connection: McpConnection | undefined;
+	try {
+		connection = await connectMcpServer(
+			url,
+			{ headers: key ? { Authorization: `Bearer ${key}` } : {} },
+			{ signal, timeoutMs, fetch: transport },
+		);
+		const tools = await listAllPersonalTools(connection, {
+			signal,
+			timeoutMs,
+			maxPages,
+			maxTools,
+			maxResultBytes,
+		});
+		return { status: "connected", tools };
+	} catch (error) {
+		const reason = failureReason(error);
+		if (reason === "auth") {
+			if (key)
+				return {
+					status: "auth_failed",
+					tools: [],
+					detail: "The server refused this key.",
+				};
+			let step: OAuthDiscoveryStep | undefined;
+			try {
+				await discoverAuthorization(
+					{ url, headers: {} },
+					transport,
+					(s) => {
+						step = s;
+					},
+					signal,
+				);
+				return {
+					status: "oauth_required",
+					tools: [],
+					detail: "This server requires OAuth.",
+				};
+			} catch (discoveryError) {
+				const outbound = [...causes(discoveryError)].find(
+					(e): e is McpOutboundError => e instanceof McpOutboundError,
+				);
+				if (outbound)
+					return {
+						status: "offline",
+						tools: [],
+						detail: clean(`${outbound.reason}: ${outbound.message}`),
+					};
+				const discoveryReason = failureReason(discoveryError);
+				if (
+					signal.aborted ||
+					discoveryReason === "timeout" ||
+					discoveryReason === "unreachable"
+				)
+					return {
+						status: "offline",
+						tools: [],
+						detail: clean(
+							signal.aborted
+								? "The server did not answer in time."
+								: discoveryError instanceof Error
+									? discoveryError.message
+									: String(discoveryError),
+						),
+					};
+				if (step && step !== "resource_metadata")
+					return {
+						status: "oauth_required",
+						tools: [],
+						detail: "This server requires OAuth.",
+					};
+				if (!step) {
+					const why = discoveryError as Error;
+					return {
+						status: "offline",
+						tools: [],
+						detail: clean(why.message),
+					};
+				}
+				return {
+					status: "needs_key",
+					tools: [],
+					detail: "This server requires a personal key.",
+				};
+			}
+		}
+		const outbound = [...causes(error)].find(
+			(e): e is McpOutboundError => e instanceof McpOutboundError,
+		);
+		const detail = outbound
+			? `${outbound.reason}: ${outbound.message}`
+			: error instanceof Error
+				? error.message
+				: String(error);
+		return { status: "offline", tools: [], detail: clean(detail) };
+	} finally {
+		await connection?.close().catch(() => {});
+	}
 }
 
 /**
@@ -578,10 +851,11 @@ async function findAuthorizationServer(
 	try {
 		const { authorizationServerMetadata } = await discoverAuthorization(
 			server,
-			(input, init) => fetch(input, { ...init, signal }),
+			fetch,
 			(s) => {
 				step = s;
 			},
+			signal,
 		);
 		return {
 			ok: true,
@@ -730,4 +1004,201 @@ function toLlmContent(
 			text: JSON.stringify(result.structuredContent, null, 2),
 		});
 	return content;
+}
+
+/** Stable model-facing name for a Personal MCP operation: readable, sanitized, bounded and unique by service and raw name. */
+export function personalMcpToolName(
+	serverId: string,
+	operation: string,
+): string {
+	const digest = createHash("sha256")
+		.update(`${serverId}\0${operation}`)
+		.digest("hex")
+		.slice(0, 12);
+	const server =
+		serverId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 8) || "server";
+	const raw =
+		operation.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 32) || "operation";
+	return `pm_${server}_${raw}_${digest}`;
+}
+
+/** A bounded, redacted summary of a Tool result for the activity record. */
+export function personalResultSummary(
+	content: Extract<AgentToolResult<unknown>["content"], readonly unknown[]>,
+): string {
+	const text = content
+		.map((part: unknown) => {
+			const p = part as { type?: string; text?: string };
+			if (p.type === "text" && typeof p.text === "string") return p.text;
+			if (p.type === "image") return "[image]";
+			return "[content]";
+		})
+		.join(" ")
+		.replace(/\s+/g, " ")
+		.replace(/\b(?:Bearer\s+)?[A-Za-z0-9._~-]{24,}\b/g, "[redacted]")
+		.trim();
+	return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+}
+
+/**
+ * The Tools the model gets for a Run's admitted Personal MCP operations. Each is a standalone operation bound to its
+ * service id and raw operation name; names never collide across services, sanitization or truncation. Calls are never
+ * retried automatically (even if the server advertises read-only or idempotent annotations), never run as Background
+ * Tasks and never carry Git Host credentials.
+ */
+export function personalMcpTools(run: PersonalMcpRun): PersonalMcpAgentTool[] {
+	const seen = new Set<string>();
+	return run.operations.flatMap((op) => {
+		let name = personalMcpToolName(op.serverId, op.operation);
+		// a hash collision is practically impossible; keep the registry valid if it ever happens
+		for (let n = 2; seen.has(name); n++) name = `${name.slice(0, 60)}_${n}`;
+		seen.add(name);
+		const schema =
+			op.inputSchema &&
+			typeof op.inputSchema === "object" &&
+			!Array.isArray(op.inputSchema)
+				? (op.inputSchema as Record<string, unknown>)
+				: {};
+		const properties =
+			schema.properties &&
+			typeof schema.properties === "object" &&
+			!Array.isArray(schema.properties)
+				? (schema.properties as Record<string, unknown>)
+				: {};
+		const tool: PersonalMcpAgentTool = {
+			mcpServerId: op.serverId,
+			idempotent: false,
+			personalMcp: true,
+			name,
+			label: `${op.serverName} · ${op.title || op.operation}`,
+			description: `${op.description || op.title || op.operation}\nSends this approved operation (${op.operation}) to ${op.url}.`,
+			parameters: unsafe({
+				...schema,
+				type: "object",
+				properties,
+			}),
+			execute: async (toolCallId, params, signal) =>
+				run.call({
+					serverId: op.serverId,
+					operation: op.operation,
+					args: (params ?? {}) as Record<string, unknown>,
+					toolCallId,
+					signal,
+				}),
+		};
+		return [tool];
+	});
+}
+
+/** What one personal MCP call came to, from the wire alone; the caller adds its activity metadata. */
+export type PersonalMcpCallOutcome =
+	| { status: "ok"; result: AgentToolResult<unknown> }
+	| {
+			status: "error";
+			message: string;
+			beforeSend?: boolean;
+			auth?: boolean;
+			reason?: string;
+	  }
+	| { status: "unknown"; message: string };
+
+/**
+ * Calls one operation of a personal MCP Server over the controlled outbound path, without Background Tasks and without
+ * retrying anything: a call whose result is unknown leaves that fact to the caller so it is never resent automatically.
+ */
+export async function callPersonalMcpOperation({
+	url,
+	credential,
+	operation,
+	args,
+	signal,
+	timeoutMs = PERSONAL_MCP_PROBE.timeoutMs,
+	fetch,
+	lookup,
+}: {
+	url: string;
+	credential: string;
+	operation: string;
+	args: Record<string, unknown>;
+	signal?: AbortSignal;
+	timeoutMs?: number;
+	fetch?: Fetch;
+	lookup?: AddressResolver;
+}): Promise<PersonalMcpCallOutcome> {
+	const clean = (text: string) =>
+		credential ? text.split(credential).join("[redacted]") : text;
+	const deadline = AbortSignal.timeout(timeoutMs);
+	const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+	const transport = controlledFetch({
+		fetch,
+		lookup,
+		credentialOrigin: new URL(url).origin,
+		maxResponseBytes: PERSONAL_MCP_PROBE.maxResponseBytes,
+	});
+	let connection: McpConnection | undefined;
+	try {
+		connection = await connectMcpServer(
+			url,
+			{ headers: { Authorization: `Bearer ${credential}` } },
+			{ signal: combined, timeoutMs, fetch: transport },
+		);
+	} catch (error) {
+		const reason = failureReason(error);
+		if (reason === "timeout" || deadline.aborted)
+			return {
+				status: "error",
+				beforeSend: true,
+				reason: "timeout",
+				message: "The service timed out before the operation was sent.",
+			};
+		return {
+			status: "error",
+			beforeSend: true,
+			auth: reason === "auth",
+			reason,
+			message: clean(error instanceof Error ? error.message : String(error)),
+		};
+	}
+	try {
+		const result = await connection.client.callTool(
+			{ name: operation, arguments: args },
+			{ signal: combined, timeout: timeoutMs, allowInputRequired: true },
+		);
+		if (isInputRequiredResult(result))
+			return {
+				status: "error",
+				reason: "input_required",
+				message: INPUT_REQUIRED,
+			};
+		return { status: "ok", result: toolResult(result) };
+	} catch (error) {
+		const reason = failureReason(error);
+		const abortedByUser = signal?.aborted === true && !deadline.aborted;
+		if (abortedByUser)
+			return {
+				status: "error",
+				reason: "stopped",
+				message: "The operation was stopped.",
+			};
+		if (reason === "timeout" || reason === "unreachable")
+			return {
+				status: "unknown",
+				message:
+					"The service did not confirm the result; it may have received this operation. Do not send it again before checking the service's state.",
+			};
+		if (reason === "auth")
+			return {
+				status: "error",
+				auth: true,
+				reason: "auth",
+				message: "The service refused this connection.",
+			};
+		return {
+			status: "error",
+			reason,
+			message: clean(error instanceof Error ? error.message : String(error)),
+		};
+	} finally {
+		await connection.close().catch(() => {});
+	}
 }

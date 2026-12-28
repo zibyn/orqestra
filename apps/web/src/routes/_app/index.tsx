@@ -145,6 +145,7 @@ function NewConversation() {
 					<Composer
 						agents={agents}
 						agentId={agentId}
+						incognito={incognito}
 						references={referenceOptions.data}
 						running={false}
 						onStop={() => {}}

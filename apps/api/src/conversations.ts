@@ -33,6 +33,23 @@ export const conversationRoutes = (
 			});
 		})
 		.get("/agent-options", () => conversations.agentOptions())
+		/** What the signed-in User's current Conversation, or a new Conversation's pickable Agent, can use now. */
+		.get(
+			"/tool-preview",
+			({ user, query }) =>
+				conversations.toolPreview(user.id, {
+					conversationId: query.conversationId,
+					agentId: query.agentId,
+					incognito: query.incognito === "true",
+				}),
+			{
+				query: z.object({
+					conversationId: z.uuid().optional(),
+					agentId: z.string().min(1).optional(),
+					incognito: z.enum(["true", "false"]).optional(),
+				}),
+			},
+		)
 		.get("/model-options", () => conversations.modelOptions())
 		/** The personal Files and readable Workspaces' Issues and Files a Conversation may reference. */
 		.get("/reference-options", ({ user }) =>
@@ -105,6 +122,8 @@ export const conversationRoutes = (
 					// names the uploads route answered
 					attachments: z.array(z.string()).max(20).optional(),
 					incognito: z.boolean().optional(),
+					/** The stable ID of the Skill a `/skill:name` names, when its source was chosen. */
+					skillId: z.uuid().optional(),
 					/** The Issues and Files a personal Conversation's message references. */
 					references: z
 						.object({
@@ -122,6 +141,74 @@ export const conversationRoutes = (
 					return status(404, notFound);
 			},
 			{ params: idParams },
+		)
+		/** The Personal MCP confirmations of the User's Conversation, including still-valid pending ones. */
+		.get(
+			"/conversations/:id/personal-mcp-approvals",
+			async ({ user, params, status }) => {
+				const view = await conversations.get(user.id, params.id);
+				if (!view) return status(404, notFound);
+				return view.personalMcpApprovals;
+			},
+			{ params: idParams },
+		)
+		/** Approves only this exact one-time Personal MCP call; a concurrent, repeated or stale decision is refused. */
+		.post(
+			"/conversations/:id/personal-mcp-approvals/:approvalId/approve",
+			async ({ user, params, status }) => {
+				const result = await conversations.decidePersonalMcpApproval(
+					user.id,
+					params.id,
+					params.approvalId,
+					"approved",
+				);
+				if (!result) return status(404, notFound);
+				if ("error" in result) {
+					if (result.error === "not_found")
+						return status(404, {
+							errors: { approval: { code: "not_found" } },
+						});
+					return status(409, {
+						errors: {
+							approval: {
+								code: result.error,
+								...(result.reason ? { reason: result.reason } : {}),
+							},
+						},
+					});
+				}
+				return { approval: result.approval };
+			},
+			{ params: idParams.extend({ approvalId: z.uuid() }) },
+		)
+		/** Denies one pending Personal MCP call without sending it. */
+		.post(
+			"/conversations/:id/personal-mcp-approvals/:approvalId/deny",
+			async ({ user, params, status }) => {
+				const result = await conversations.decidePersonalMcpApproval(
+					user.id,
+					params.id,
+					params.approvalId,
+					"denied",
+				);
+				if (!result) return status(404, notFound);
+				if ("error" in result) {
+					if (result.error === "not_found")
+						return status(404, {
+							errors: { approval: { code: "not_found" } },
+						});
+					return status(409, {
+						errors: {
+							approval: {
+								code: result.error,
+								...(result.reason ? { reason: result.reason } : {}),
+							},
+						},
+					});
+				}
+				return { approval: result.approval };
+			},
+			{ params: idParams.extend({ approvalId: z.uuid() }) },
 		)
 		.post(
 			"/conversations/:id/retry",

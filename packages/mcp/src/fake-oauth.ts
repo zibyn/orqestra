@@ -17,9 +17,12 @@
 export function fakeAuthorizationServer({
 	resource = "https://mcp.example.com/mcp",
 	issuer = "https://as.example.com",
+	account,
 }: {
 	resource?: string;
 	issuer?: string;
+	/** The account the tokens are for, put in their id_token's subject. */
+	account?: string;
 } = {}) {
 	const codes = new Map<
 		string,
@@ -40,6 +43,7 @@ export function fakeAuthorizationServer({
 			refresh_token: `${refresh}${n}`,
 			expires_in: as.expiresIn,
 			scope: as.github ? "" : "repo",
+			...(as.account && { id_token: idToken(as.account) }),
 		};
 		as.accessTokens.add(tokens.access_token);
 		as.refreshTokens.set(tokens.refresh_token, clientId);
@@ -61,6 +65,8 @@ export function fakeAuthorizationServer({
 		rejectClients: false,
 		expiresIn: 3600,
 		github: false,
+		/** The account the tokens are for: an id_token subject, so the same account keeps its authorization identity. */
+		account,
 		clientSecret: undefined as string | undefined,
 		guard:
 			(mcp: (input: string | URL, init?: RequestInit) => Promise<Response>) =>
@@ -210,6 +216,12 @@ export function fakeAuthorizationServer({
 	};
 	return as;
 }
+
+const idToken = (subject: string) => {
+	const encode = (value: unknown) =>
+		Buffer.from(JSON.stringify(value)).toString("base64url");
+	return `${encode({ alg: "none", typ: "JWT" })}.${encode({ sub: subject })}.`;
+};
 
 /** The client a token or revocation request authenticates as: in the form, or by HTTP Basic. */
 function clientIdOf(form: URLSearchParams, init?: RequestInit) {

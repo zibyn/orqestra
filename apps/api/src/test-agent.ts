@@ -13,6 +13,12 @@ export const seedGeneralAgent = (db: Db) =>
 				instructions:
 					"You are a helpful, honest assistant. Answer clearly and concisely, ask a short\nclarifying question when a request is ambiguous, and say so when you are not sure.",
 				thinking: "low",
+				toolPolicy: {
+					builtin: "all",
+					mcp: "all",
+					skills: [],
+					personal: false,
+				},
 				pickable: true,
 				default: true,
 			}),

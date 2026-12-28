@@ -1,9 +1,15 @@
 import { MAX_UPLOAD_BYTES } from "@orqestra/conversations/shared";
 import { invokedSkill } from "@orqestra/skills/shared";
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi } from "@tanstack/react-router";
-import { BookmarkIcon, FileIcon, PlusIcon, XIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { getRouteApi, Link } from "@tanstack/react-router";
+import {
+	BookmarkIcon,
+	FileIcon,
+	PlusIcon,
+	WrenchIcon,
+	XIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import {
 	PromptInput,
 	PromptInputFooter,
@@ -40,9 +46,20 @@ import { InputGroupButton } from "#/components/ui/input-group";
 import {
 	Popover,
 	PopoverContent,
+	PopoverHeader,
+	PopoverTitle,
 	PopoverTrigger,
 } from "#/components/ui/popover";
+import { type ToolPreview, useToolPreview } from "#/hooks/use-tool-preview";
 import { type Api, api, ok } from "#/lib/api";
+import {
+	canWriteComposerDraft,
+	composerDraftKey,
+	switchedComposerDraft,
+	writeComposerDraft,
+} from "#/lib/composer-draft";
+import { toolPreviewTimes } from "#/lib/tool-preview";
+import { rememberToolsReturn } from "#/lib/tools-return";
 import { tooLarge, UploadError } from "#/lib/uploads";
 import { resetDate } from "#/lib/usage";
 import { m } from "#/paraglide/messages";
@@ -93,6 +110,8 @@ export const levelLabels: Record<Level, () => string> = {
 export function Composer({
 	agents,
 	agentId,
+	conversationId,
+	incognito,
 	manyAgents,
 	initial,
 	running,
@@ -102,6 +121,10 @@ export function Composer({
 }: {
 	agents: AgentOption[];
 	agentId: string;
+	/** The existing Conversation whose fixed Agent and scenario the preview reads; omitted for a new Conversation. */
+	conversationId?: string;
+	/** The Incognito choice of a new Conversation; an existing Conversation's own value is used by the server. */
+	incognito?: boolean;
 	/** Names the Conversation's Agent when Users had more than one to pick; it is picked when the Conversation starts, not here. */
 	manyAgents?: boolean;
 	/** Last message's pick; a Model no longer enabled falls back to the default one. */
@@ -113,12 +136,24 @@ export function Composer({
 		message: Required<Choice> & {
 			text: string;
 			files: File[];
+			skillId?: string;
 			references?: { issueIds?: string[]; fileIds?: string[] };
 		},
 	) => Promise<unknown>;
 	onStop: () => void;
 }) {
+	const { user } = app.useRouteContext();
+	const draftKey = composerDraftKey({
+		userId: user.id,
+		agentId,
+		conversationId,
+	});
 	const [text, setText] = useState("");
+	const [loadedDraftKey, setLoadedDraftKey] = useState<string>();
+	const [selectedSkill, setSelectedSkill] = useState<{
+		id: string;
+		name: string;
+	}>();
 	const [files, setFiles] = useState<File[]>([]);
 	const [selected, setSelected] = useState<{
 		issueIds: string[];
@@ -145,17 +180,54 @@ export function Composer({
 		picked.thinking && model.thinking.allowed.includes(picked.thinking)
 			? picked.thinking
 			: model.thinking.default;
+	const toolPreview = useToolPreview({
+		conversationId,
+		agentId: conversationId ? undefined : agentId,
+		incognito,
+	});
+	const preview = toolPreview.data;
+	const previewTimes = preview
+		? toolPreviewTimes(preview, (iso) =>
+				new Date(iso).toLocaleString(getLocale(), {
+					dateStyle: "short",
+					timeStyle: "short",
+				}),
+			)
+		: undefined;
+	// the draft survives a trip to My Tools and back; switching User or Agent loads only that draft
+	useEffect(() => {
+		const { loadedKey, text: saved } = switchedComposerDraft(draftKey);
+		setText(saved);
+		setLoadedDraftKey(loadedKey);
+	}, [draftKey]);
+	useEffect(() => {
+		if (!canWriteComposerDraft(loadedDraftKey, draftKey)) return;
+		writeComposerDraft(draftKey, text);
+	}, [draftKey, text, loadedDraftKey]);
+	const reasonText = (reason: string) =>
+		reason === "no_sandbox"
+			? m.tool_preview_no_sandbox()
+			: reason === "disabled"
+				? m.tool_preview_disabled()
+				: reason === "needs_reconnect"
+					? m.tool_preview_needs_reconnect()
+					: m.tool_preview_restricted();
+	const modeText = (invocation: string) =>
+		invocation === "manual" ? m.tool_preview_manual() : m.tool_preview_auto();
 	// `/` then the start of `skill:name`, before any space, lists the Skills it matches
 	const typed = /^\/(\S*)$/.exec(text)?.[1];
 	const matches =
 		typed === undefined
 			? []
-			: agent.skills.filter((s) => `skill:${s.name}`.startsWith(typed));
+			: (preview?.skills ?? []).filter((s) =>
+					`skill:${s.name}`.startsWith(typed),
+				);
 	const [dismissed, setDismissed] = useState(false);
 	const showSkills = matches.length > 0 && !dismissed;
-	const pick = (name: string) => {
-		const next = `/skill:${name} `;
+	const pick = (skill: ToolPreview["skills"][number]) => {
+		const next = `/skill:${skill.name} `;
 		setText(next);
+		setSelectedSkill({ id: skill.id, name: skill.name });
 		setDismissed(false);
 		// focus within the tap so a touch keyboard reopens, then put the caret after the new text
 		textarea.current?.focus();
@@ -163,6 +235,10 @@ export function Composer({
 			textarea.current?.setSelectionRange(next.length, next.length);
 		});
 	};
+	const sourceText = (source: string) =>
+		source === "personal"
+			? m.tool_preview_source_personal()
+			: m.tool_preview_source_platform();
 	const issueTitles = new Map(
 		references?.workspaces.flatMap((workspace) =>
 			workspace.issues.map((issue) => [issue.id, issue.title] as const),
@@ -200,6 +276,80 @@ export function Composer({
 				? current[kind].filter((candidate) => candidate !== id)
 				: [...current[kind], id],
 		}));
+	const previewEmpty =
+		!!preview &&
+		preview.skills.length +
+			preview.unavailable.skills.length +
+			preview.builtin.length +
+			preview.unavailable.builtin.length +
+			preview.mcp.length +
+			preview.unavailable.mcp.length +
+			preview.personalMcp.length ===
+			0;
+	const personalServerReason = (server: ToolPreview["personalMcp"][number]) => {
+		switch (server.state) {
+			case "disabled":
+				return m.tool_preview_disabled();
+			case "needs_reconnect":
+				return m.tool_preview_needs_reconnect();
+			case "offline":
+				return m.tool_preview_offline();
+			case "needs_key":
+				return m.tool_preview_needs_key();
+			case "oauth_required":
+				return m.tool_preview_oauth_required();
+			case "auth_failed":
+				return m.tool_preview_auth_failed();
+			case "unchecked":
+				return server.reason === "needs_recheck"
+					? m.tool_preview_needs_recheck()
+					: m.tool_preview_unchecked();
+			case "no_operations":
+				return server.reason === "no_tools"
+					? m.tool_preview_no_tools()
+					: server.reason === "needs_authorization"
+						? m.tool_preview_needs_authorization()
+						: server.reason === "forbidden"
+							? m.tool_preview_forbidden()
+							: m.tool_preview_none_selected();
+			default:
+				return "";
+		}
+	};
+	const personalOperationState = (
+		state: ToolPreview["personalMcp"][number]["operations"][number]["state"],
+	) =>
+		state === "automatic"
+			? m.tool_preview_auto()
+			: state === "pending_confirmation"
+				? m.tool_preview_pending_confirmation()
+				: state === "needs_authorization"
+					? m.tool_preview_needs_authorization()
+					: state === "forbidden"
+						? m.tool_preview_forbidden()
+						: m.tool_preview_auto();
+	const personalOperationReason = (reason?: string) => {
+		switch (reason) {
+			case "operation_changed":
+				return m.connections_mcp_reason_operation_changed();
+			case "config_changed":
+				return m.connections_mcp_reason_config_changed();
+			case "account_changed":
+				return m.connections_mcp_reason_account_changed();
+			case "parameters_not_allowed":
+				return m.connections_mcp_reason_parameters_not_allowed();
+			case "read_only_scope_missing":
+				return m.connections_mcp_reason_read_only_scope_missing();
+			case "unknown_operation":
+				return m.connections_mcp_reason_unknown_operation();
+			case "unknown_service":
+				return m.connections_mcp_reason_unknown_service();
+			case "policy_forbidden":
+				return m.connections_mcp_reason_policy_forbidden();
+			default:
+				return "";
+		}
+	};
 
 	return (
 		<div className="mx-auto w-full max-w-3xl px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -219,9 +369,31 @@ export function Composer({
 					if (!text.trim() || sending || usedUp) return;
 					// pi would refuse it as sent; say why here instead
 					const skill = invokedSkill(text);
-					if (skill && !agent.skills.some((s) => s.name === skill.name)) {
-						setError(m.skill_not_usable({ name: skill.name }));
-						return;
+					let skillId: string | undefined;
+					if (skill) {
+						const named = (preview?.skills ?? []).filter(
+							(s) => s.name === skill.name,
+						);
+						if (preview) {
+							const chosen =
+								selectedSkill &&
+								named.find(
+									(s) =>
+										s.id === selectedSkill.id && s.name === selectedSkill.name,
+								);
+							if (!chosen && named.length === 0) {
+								setError(m.skill_not_usable({ name: skill.name }));
+								return;
+							}
+							if (!chosen && named.length > 1) {
+								setError(m.skill_ambiguous({ name: skill.name }));
+								return;
+							}
+							skillId = chosen?.id ?? named[0]?.id;
+						} else if (agent.skills.some((s) => s.name === skill.name)) {
+							// the preview is still loading; the server confirms the choice
+							skillId = undefined;
+						}
 					}
 					setSending(true);
 					setError("");
@@ -231,6 +403,7 @@ export function Composer({
 							model: model.ref,
 							thinking,
 							files,
+							...(skillId ? { skillId } : {}),
 							...(chips.length
 								? {
 										references: {
@@ -241,10 +414,27 @@ export function Composer({
 								: {}),
 						});
 						setText("");
+						setSelectedSkill(undefined);
 						setFiles([]);
 						setSelected({ issueIds: [], fileIds: [] });
 					} catch (e) {
-						setError(e instanceof UploadError ? e.message : m.request_failed());
+						const code = (
+							e as {
+								value?: {
+									errors?: Record<string, { code?: string }>;
+								};
+							}
+						)?.value?.errors?.text?.code;
+						const name = invokedSkill(text)?.name ?? "";
+						setError(
+							e instanceof UploadError
+								? e.message
+								: code === "skill_ambiguous"
+									? m.skill_ambiguous({ name })
+									: code === "skill_unavailable"
+										? m.skill_not_usable({ name })
+										: m.request_failed(),
+						);
 						// refused maybe for the limit, used up since it was last read
 						void spending.refetch();
 					} finally {
@@ -284,16 +474,16 @@ export function Composer({
 										<CommandGroup>
 											{matches.map((s) => (
 												<CommandItem
-													key={s.name}
-													value={s.name}
+													key={s.id}
+													value={`${s.name}-${s.id}`}
 													className="pointer-coarse:py-2.5"
 													onMouseDown={(e) => e.preventDefault()}
-													onSelect={() => pick(s.name)}
+													onSelect={() => pick(s)}
 												>
 													<span className="flex min-w-0 flex-col items-start">
 														<span className="font-medium">/skill:{s.name}</span>
 														<span className="line-clamp-1 text-muted-foreground text-xs">
-															{s.description}
+															{sourceText(s.source)} · {s.description}
 														</span>
 													</span>
 												</CommandItem>
@@ -311,7 +501,13 @@ export function Composer({
 					placeholder={m.composer_placeholder()}
 					value={text}
 					onChange={(e) => {
-						setText(e.target.value);
+						const value = e.target.value;
+						setText(value);
+						if (
+							selectedSkill &&
+							invokedSkill(value)?.name !== selectedSkill.name
+						)
+							setSelectedSkill(undefined);
 						setDismissed(false);
 					}}
 					onKeyDown={(e) => {
@@ -423,6 +619,269 @@ export function Composer({
 							]);
 						}}
 					/>
+					<Popover>
+						<PopoverTrigger
+							render={
+								<InputGroupButton
+									size="icon-sm"
+									variant="outline"
+									className="rounded-full pointer-coarse:size-10"
+									aria-label={m.tool_preview_title()}
+								/>
+							}
+						>
+							<WrenchIcon />
+						</PopoverTrigger>
+						<PopoverContent
+							align="start"
+							side="top"
+							sideOffset={6}
+							className="max-h-[min(24rem,var(--available-height))] w-80 max-w-[min(20rem,calc(100vw-2rem))] overflow-y-auto"
+						>
+							<PopoverHeader>
+								<PopoverTitle>{m.tool_preview_title()}</PopoverTitle>
+							</PopoverHeader>
+							{!preview ? (
+								<p className="text-muted-foreground text-xs">
+									{toolPreview.isError
+										? m.request_failed()
+										: m.tool_preview_loading()}
+								</p>
+							) : (
+								<div className="flex flex-col gap-3">
+									{previewEmpty && (
+										<p className="text-muted-foreground text-xs">
+											{m.tool_preview_empty()}
+										</p>
+									)}
+									{preview.skills.length + preview.unavailable.skills.length >
+										0 && (
+										<section>
+											<h4 className="mb-1 font-medium text-muted-foreground text-xs">
+												{m.tool_preview_skills()}
+											</h4>
+											<ul className="flex flex-col gap-0.5">
+												{preview.skills.map((s) => (
+													<li key={`${s.source}-${s.id}`}>
+														<button
+															type="button"
+															className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-muted"
+															onClick={() => pick(s)}
+														>
+															<span className="flex min-w-0 flex-col items-start">
+																<span className="truncate">
+																	/skill:{s.name}
+																</span>
+																<span className="text-muted-foreground text-xs">
+																	{sourceText(s.source)}
+																</span>
+															</span>
+															<span className="shrink-0 text-muted-foreground text-xs">
+																{modeText(s.invocation)}
+															</span>
+														</button>
+													</li>
+												))}
+												{preview.unavailable.skills.map((s) => (
+													<li
+														key={`${s.source}-${s.id}-off`}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-muted-foreground text-xs"
+													>
+														<span className="flex min-w-0 flex-col">
+															<span className="truncate">{s.name}</span>
+															<span>{sourceText(s.source)}</span>
+														</span>
+														<span className="shrink-0">
+															{reasonText(s.reason)}
+														</span>
+													</li>
+												))}
+											</ul>
+										</section>
+									)}
+									{preview.builtin.length + preview.unavailable.builtin.length >
+										0 && (
+										<section>
+											<h4 className="mb-1 font-medium text-muted-foreground text-xs">
+												{m.tool_preview_builtin()}
+											</h4>
+											<ul className="flex flex-col gap-0.5">
+												{preview.builtin.map((tool) => (
+													<li
+														key={tool.name}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-sm"
+													>
+														<span className="truncate">{tool.name}</span>
+														<span className="shrink-0 text-muted-foreground text-xs">
+															{m.tool_preview_auto()}
+														</span>
+													</li>
+												))}
+												{preview.unavailable.builtin.map((tool) => (
+													<li
+														key={tool.name}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-muted-foreground text-xs"
+													>
+														<span className="truncate">{tool.name}</span>
+														<span className="shrink-0">
+															{reasonText(tool.reason)}
+														</span>
+													</li>
+												))}
+											</ul>
+										</section>
+									)}
+									{preview.mcp.length + preview.unavailable.mcp.length > 0 && (
+										<section>
+											<h4 className="mb-1 font-medium text-muted-foreground text-xs">
+												{m.tool_preview_mcp()}
+											</h4>
+											<ul className="flex flex-col gap-0.5">
+												{preview.mcp.map((server) => (
+													<li
+														key={server.id}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-sm"
+													>
+														<span className="truncate">{server.name}</span>
+														<span className="shrink-0 text-muted-foreground text-xs">
+															{m.tool_preview_auto()}
+														</span>
+													</li>
+												))}
+												{preview.unavailable.mcp.map((server) => (
+													<li
+														key={server.id}
+														className="flex items-center justify-between gap-2 px-2 py-1 text-muted-foreground text-xs"
+													>
+														<span className="truncate">{server.name}</span>
+														<span className="flex shrink-0 items-center gap-1">
+															{reasonText(server.reason)}
+															{server.reason === "needs_reconnect" && (
+																<Link
+																	to="/connections"
+																	className="text-link underline"
+																>
+																	{m.tool_preview_reconnect()}
+																</Link>
+															)}
+														</span>
+													</li>
+												))}
+											</ul>
+										</section>
+									)}
+									{preview.personalMcp.length > 0 && (
+										<section>
+											<h4 className="mb-1 font-medium text-muted-foreground text-xs">
+												{m.tool_preview_personal_mcp()}
+											</h4>
+											<ul className="flex flex-col gap-1">
+												{preview.personalMcp.map((server) => {
+													const shown =
+														server.state === "available" ||
+														server.state === "no_operations"
+															? server.operations.filter(
+																	(operation) =>
+																		operation.state === "automatic" ||
+																		operation.state ===
+																			"pending_confirmation" ||
+																		operation.state === "needs_authorization" ||
+																		operation.state === "forbidden",
+																)
+															: [];
+													const reason = personalServerReason(server);
+													const checked = previewTimes?.servers.get(server.id);
+													return (
+														<li
+															key={server.id}
+															className="flex flex-col gap-0.5"
+														>
+															<div className="flex items-start justify-between gap-2 px-2 py-1 text-sm">
+																<span className="flex min-w-0 flex-col">
+																	<span className="truncate">
+																		{server.name}
+																	</span>
+																	<span className="text-muted-foreground text-xs">
+																		{checked
+																			? m.connections_mcp_checked({
+																					date: checked,
+																				})
+																			: m.tool_preview_unchecked()}
+																	</span>
+																</span>
+																{reason && (
+																	<span className="shrink-0 text-muted-foreground text-xs">
+																		{reason}
+																	</span>
+																)}
+															</div>
+															{shown.length > 0 && (
+																<ul className="flex flex-col gap-0.5 pl-4">
+																	{shown.map((operation) => (
+																		<li
+																			key={operation.name}
+																			className="flex flex-col px-2 py-0.5 text-xs"
+																		>
+																			<span className="flex items-center justify-between gap-2">
+																				<span className="truncate font-mono">
+																					{operation.name}
+																				</span>
+																				<span className="shrink-0 text-muted-foreground">
+																					{personalOperationState(
+																						operation.state,
+																					)}
+																				</span>
+																			</span>
+																			{(operation.description ||
+																				personalOperationReason(
+																					operation.reason,
+																				)) && (
+																				<span className="text-muted-foreground">
+																					{operation.description}
+																					{operation.description &&
+																					personalOperationReason(
+																						operation.reason,
+																					)
+																						? " · "
+																						: ""}
+																					{personalOperationReason(
+																						operation.reason,
+																					)}
+																				</span>
+																			)}
+																		</li>
+																	))}
+																</ul>
+															)}
+														</li>
+													);
+												})}
+											</ul>
+										</section>
+									)}
+									{previewTimes && (
+										<p className="text-muted-foreground text-xs">
+											{m.tool_preview_generated({
+												time: previewTimes.generated,
+											})}
+										</p>
+									)}
+									<Link
+										to="/connections"
+										search={conversationId ? { conversationId } : {}}
+										className="text-link text-xs underline"
+										onClick={() =>
+											rememberToolsReturn(
+												conversationId ? { conversationId } : { new: true },
+											)
+										}
+									>
+										{m.tool_preview_manage()}
+									</Link>
+								</div>
+							)}
+						</PopoverContent>
+					</Popover>
 					<InputGroupButton
 						size="icon-sm"
 						variant="outline"

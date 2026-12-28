@@ -1,4 +1,35 @@
 // No Node imports: browser code can use this module (as @orqestra/skills/shared)
+import { z } from "zod";
+
+/** A platform Skill's stable ID, independent of its name. */
+export const skillId = z.uuid();
+export type SkillId = z.infer<typeof skillId>;
+
+/** A personal Skill's invocation preference: automatic on-demand loading, or manual only. */
+export const skillInvocation = z.enum(["automatic", "manual"]);
+export type SkillInvocation = z.infer<typeof skillInvocation>;
+
+/**
+ * A Skill's effective invocation: the current version's disable-model-invocation declaration forces manual, and the
+ * owner's preference may choose manual; either one is stricter without granting automatic invocation.
+ */
+export function skillInvocationState(
+	preference: SkillInvocation | undefined,
+	disableModelInvocation: boolean,
+): {
+	invocation: SkillInvocation;
+	reason: "disable_model_invocation" | "manual_preference" | null;
+} {
+	if (disableModelInvocation)
+		return { invocation: "manual", reason: "disable_model_invocation" };
+	if (preference === "manual")
+		return { invocation: "manual", reason: "manual_preference" };
+	return { invocation: "automatic", reason: null };
+}
+
+/** A Skill selection: every platform Skill now and added later, or only those stable IDs. */
+export const skillSelection = z.union([z.literal("all"), z.array(skillId)]);
+export type SkillSelection = z.infer<typeof skillSelection>;
 
 /** The largest Skill zip an Admin can upload: 10 MB of files unzipped, stored as they are, plus room for the zip's headers. */
 export const SKILL_ZIP_MAX_BYTES = 12 * 1024 * 1024;
@@ -38,8 +69,15 @@ export type SkillFile = { path: string; content: Uint8Array };
 export const SKILLS_DIR = "/workspace/.skills";
 
 /** What a User's message that invokes a Skill becomes: its instructions, then what the User wrote, as pi expands `/skill:name args`. */
-export function skillBlock(name: string, body: string, args: string) {
-	const block = `<skill name="${name}" location="${SKILLS_DIR}/${name}/SKILL.md">\nReferences are relative to ${SKILLS_DIR}/${name}.\n\n${body}\n</skill>`;
+export function skillBlock(
+	name: string,
+	body: string,
+	args: string,
+	options?: { id: string; source: "personal" },
+) {
+	const block = options
+		? `<skill id="${options.id}" name="${name}" source="${options.source}">\nReferences are inside this personal Skill's package: read them with load_skill using this Skill's id and a package-relative path.\n\n${body}\n</skill>`
+		: `<skill name="${name}" location="${SKILLS_DIR}/${name}/SKILL.md">\nReferences are relative to ${SKILLS_DIR}/${name}.\n\n${body}\n</skill>`;
 	return args ? `${block}\n\n${args}` : block;
 }
 
@@ -51,9 +89,9 @@ export function invokedSkill(text: string) {
 
 /** The Skill a User's message invoked and what they wrote with it; undefined when it invokes none. */
 export function parseSkillBlock(text: string) {
-	// pi's parseSkillBlock pattern
 	const match = text.match(
-		/^<skill name="([^"]+)" location="[^"]+">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/,
+		/^<skill\s+([^>]+)>\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/,
 	);
-	return match ? { name: match[1], text: match[2]?.trim() ?? "" } : undefined;
+	const name = match && /\bname="([^"]+)"/.exec(match[1])?.[1];
+	return match && name ? { name, text: match[2]?.trim() ?? "" } : undefined;
 }

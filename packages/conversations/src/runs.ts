@@ -24,6 +24,7 @@ import {
 	workspace,
 	workspaceMember,
 } from "@orqestra/db/schema";
+import { closeConversationApprovals } from "@orqestra/mcp";
 import {
 	recordMentionAttention,
 	recordReplyAttention,
@@ -53,7 +54,7 @@ import {
 	wakeFor,
 } from "./notifications.ts";
 import type { TraceCarrier } from "./serve.ts";
-import { messageText } from "./shared.ts";
+import { messageText, type PersonalSkillBinding } from "./shared.ts";
 import type { Snapshots } from "./snapshots.ts";
 import { SpendingLimitReached } from "./spending.ts";
 import { MAX_QUOTED_BYTES } from "./uploads.ts";
@@ -1178,6 +1179,13 @@ export async function endRun(
 	if (!ended) return undefined;
 	const { paused } = ended;
 	if (paused?.paused) await unschedule(paused.taskId);
+	if (status === "failed" || byUser) {
+		const approvals = await closeConversationApprovals(db, {
+			conversationId,
+			reason: status === "failed" ? "run_invalid" : "stopped",
+		});
+		if (approvals.length) await saved(conversationId);
+	}
 	await saved(conversationId);
 	if (status === "idle") await ensureRun(conversationId);
 	return !!paused?.paused;
@@ -1245,20 +1253,21 @@ function staged(value: unknown): {
 	body: unknown;
 	author?: StagedAuthor;
 	references?: StagedReference[];
+	skillBinding?: PersonalSkillBinding;
 } {
 	if (typeof value !== "object" || value === null || Array.isArray(value))
 		return { body: value };
-	const { _threadAuthor, _references, ...body } = value as Record<
-		string,
-		unknown
-	> & {
-		_threadAuthor?: StagedAuthor;
-		_references?: StagedReference[];
-	};
+	const { _threadAuthor, _references, _skillBinding, ...body } =
+		value as Record<string, unknown> & {
+			_threadAuthor?: StagedAuthor;
+			_references?: StagedReference[];
+			_skillBinding?: PersonalSkillBinding;
+		};
 	return {
 		body,
 		author: _threadAuthor,
 		references: Array.isArray(_references) ? _references : undefined,
+		skillBinding: _skillBinding,
 	};
 }
 
@@ -1519,7 +1528,9 @@ export async function drain(
 						.where(eq(conversation.id, conversationId))
 				: [];
 			for (const input of inputs) {
-				const { body, author, references } = staged(input.message);
+				const { body, author, references, skillBinding } = staged(
+					input.message,
+				);
 				const inputSource =
 					issueRoot && scope ? await inputSourceOf(tx, input, scope) : null;
 				const [row] = await tx
@@ -1540,6 +1551,7 @@ export async function drain(
 						authorKind: author?.actorKind ?? null,
 						authorId: author?.actorId ?? null,
 						replyToId: author?.replyToId ?? null,
+						skillBinding: skillBinding ?? null,
 					})
 					.returning({ id: message.id });
 				if (author?.mentions.length)

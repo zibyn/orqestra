@@ -5,10 +5,10 @@ import { decryptSecret } from "@orqestra/db/secret";
 import { connectionStatus, type McpServices } from "@orqestra/mcp";
 import type { SkillInfo, Skills } from "@orqestra/skills";
 import type { ToolServices } from "@orqestra/tools";
-import { mcpToolRef, type ToolRef } from "@orqestra/tools/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { mcpServerOf, type ToolRef } from "@orqestra/tools/shared";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { availableTools, resolveAgents, turnSkills } from "./index.ts";
+import { availableTools, resolveAgents } from "./index.ts";
 import {
 	type AgentSaveError,
 	agentDefinition,
@@ -58,16 +58,21 @@ export function createAgents(
 	const { current } = stored;
 	const { write } = stored;
 
-	/** Removes a Tool or Skill from every Agent Definition that allows it. */
-	const forget = (ref: { tool: ToolRef } | { skill: string }) => {
-		const [field, value] =
-			"tool" in ref ? ["tools", ref.tool] : ["skills", ref.skill];
-		return write((tx) =>
-			tx.execute(
-				sql`update ${agent} set definition = jsonb_set(definition, ${`{${field}}`}::text[], (definition->${field}) - ${value}::text) where definition->${field} @> ${JSON.stringify([value])}::jsonb`,
-			),
-		);
-	};
+	/** Removes a Tool or Skill ID from every Agent Definition that allows it. */
+	const forget = (ref: { tool: ToolRef } | { skillId: string }) =>
+		write(async (tx) => {
+			const rows = await tx
+				.select({ id: agent.id, definition: agent.definition })
+				.from(agent);
+			for (const row of rows) {
+				const definition = forgetInDefinition(row.definition, ref);
+				if (definition !== undefined)
+					await tx
+						.update(agent)
+						.set({ definition })
+						.where(eq(agent.id, row.id));
+			}
+		});
 
 	return {
 		current,
@@ -75,10 +80,14 @@ export function createAgents(
 		close: () => stored.close(),
 		forget,
 
-		/** Deletes a Skill, then removes it from every Agent Definition. */
+		/** Deletes a platform Skill, then removes its stable ID from every Agent Definition. */
 		async deleteSkill(name: string) {
+			const [found] = await db
+				.select({ id: skill.id })
+				.from(skill)
+				.where(and(eq(skill.name, name), isNull(skill.ownerId)));
 			await skills.delete(name);
-			await forget({ skill: name });
+			if (found) await forget({ skillId: found.id });
 		},
 
 		/** Agent Definitions as stored and as resolved, with what an Admin can pick from when editing one. */
@@ -89,25 +98,39 @@ export function createAgents(
 				db
 					.select({ id: mcpServer.id, name: mcpServer.name })
 					.from(mcpServer)
+					.where(isNull(mcpServer.ownerId))
 					.orderBy(mcpServer.createdAt),
-				db.select({ name: skill.name }).from(skill).orderBy(skill.name),
+				db
+					.select({ id: skill.id, name: skill.name, enabled: skill.enabled })
+					.from(skill)
+					.where(isNull(skill.ownerId))
+					.orderBy(skill.name),
 			]);
-			const skillNames = skillRows.map((s) => s.name);
+			const availableSkillNames = new Set(
+				usable.sandboxProvider ? Object.keys(usable.skills) : [],
+			);
 			return {
-				agents: rows.map((r) => ({
-					id: r.id,
-					definition: agentDefinition.parse(r.definition),
-				})),
+				agents: rows.map((r) => {
+					const definition = agentDefinition.parse(r.definition);
+					return {
+						id: r.id,
+						definition,
+						toolPolicy: definition.toolPolicy,
+					};
+				}),
 				/** Every configured MCP Server, enabled or not. */
 				mcpServers: servers,
 				/** Built-in Tools with a usable Search Provider or Document Parser, and `mcp:<id>` of available MCP Servers. */
 				availableTools: availableTools(usable),
+				/** Every platform Skill by stable ID, enabled or not, and whether a Run can use it now. */
+				platformSkills: skillRows.map((s) => ({
+					...s,
+					available: availableSkillNames.has(s.name),
+				})),
 				/** Every Skill's name, enabled or not. */
-				skills: skillNames,
+				skills: skillRows.map((s) => s.name),
 				/** Skills a Run can use: enabled, with a Sandbox Provider configured. */
-				availableSkills: turnSkills(usable, { skills: skillNames }).map(
-					(s) => s.name,
-				),
+				availableSkills: [...availableSkillNames],
 			};
 		},
 
@@ -152,6 +175,44 @@ export function createAgents(
 			return { errors: {} };
 		},
 
+		/**
+		 * Turns on the Personal Tools source for the selected Agents without touching other Agents or other fields;
+		 * reports each id that could not be saved.
+		 */
+		async enablePersonal(ids: string[]) {
+			return write(async (tx) => {
+				const rows = await tx
+					.select({ id: agent.id, definition: agent.definition })
+					.from(agent);
+				const byId = new Map(rows.map((row) => [row.id, row]));
+				const updated: string[] = [];
+				const failed: { id: string; code: "not_found" | "invalid" }[] = [];
+				for (const id of new Set(ids)) {
+					const row = byId.get(id);
+					if (!row) {
+						failed.push({ id, code: "not_found" });
+						continue;
+					}
+					const parsed = agentDefinition.safeParse(row.definition);
+					if (!parsed.success) {
+						failed.push({ id, code: "invalid" });
+						continue;
+					}
+					await tx
+						.update(agent)
+						.set({
+							definition: {
+								...parsed.data,
+								toolPolicy: { ...parsed.data.toolPolicy, personal: true },
+							},
+						})
+						.where(eq(agent.id, id));
+					updated.push(id);
+				}
+				return { updated, failed };
+			});
+		},
+
 		/** Its Conversations become read-only; Runs already using it finish. The default Agent cannot be deleted, so one always exists. */
 		async delete(id: string) {
 			const stored = await db.query.agent.findFirst({
@@ -185,7 +246,7 @@ export function createAgents(
 							eq(mcpConnection.userId, userId),
 						),
 					)
-					.where(eq(mcpServer.auth, "oauth"))
+					.where(and(eq(mcpServer.auth, "oauth"), isNull(mcpServer.ownerId)))
 					.orderBy(mcpServer.createdAt),
 				current(),
 			]);
@@ -197,8 +258,8 @@ export function createAgents(
 						.filter(
 							(a) =>
 								a.pickable &&
-								(a.tools === undefined ||
-									a.tools.includes(mcpToolRef(server.id))),
+								(a.toolPolicy.mcp === "all" ||
+									a.toolPolicy.mcp.includes(server.id)),
 						)
 						.map((a) => a.name),
 					status:
@@ -213,3 +274,46 @@ export function createAgents(
 }
 
 export type Agents = ReturnType<typeof createAgents>;
+
+/** Removes a forgotten Tool or Skill ID from a stored canonical Definition. */
+function forgetInDefinition(
+	definition: unknown,
+	ref: { tool: ToolRef } | { skillId: string },
+): unknown | undefined {
+	if (
+		!definition ||
+		typeof definition !== "object" ||
+		Array.isArray(definition)
+	)
+		return undefined;
+	const current = definition as Record<string, unknown>;
+	const policy = current.toolPolicy;
+	if (!policy || typeof policy !== "object" || Array.isArray(policy))
+		return undefined;
+	const p = policy as Record<string, unknown>;
+	let changed = false;
+	const next = { ...current };
+	if ("tool" in ref) {
+		const server = mcpServerOf(ref.tool);
+		const key = server === undefined ? "builtin" : "mcp";
+		const value = server ?? ref.tool;
+		const list = p[key];
+		if (Array.isArray(list)) {
+			const filtered = list.filter((x) => x !== value);
+			if (filtered.length !== list.length) {
+				next.toolPolicy = { ...p, [key]: filtered };
+				changed = true;
+			}
+		}
+	} else {
+		const list = p.skills;
+		if (Array.isArray(list)) {
+			const filtered = list.filter((x) => x !== ref.skillId);
+			if (filtered.length !== list.length) {
+				next.toolPolicy = { ...p, skills: filtered };
+				changed = true;
+			}
+		}
+	}
+	return changed ? next : undefined;
+}

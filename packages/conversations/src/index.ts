@@ -2,11 +2,17 @@ import type { Message } from "@earendil-works/pi-ai";
 import {
 	type AgentDefinition,
 	availableTools,
+	effectiveToolScope,
 	effectiveTools,
 	resolveTurn,
+	restrictSkillSelection,
+	type ToolPreview,
+	type ToolPreviewSkillEntry,
+	toolPreview,
 	turnSkills,
 } from "@orqestra/agents";
-import { db, type Tx } from "@orqestra/db";
+import { agentDefinition } from "@orqestra/agents/shared";
+import { type Db, db, type Tx } from "@orqestra/db";
 import {
 	agent,
 	attachment,
@@ -30,8 +36,11 @@ import {
 	issueShare,
 	libraryFile,
 	link,
+	mcpServer,
 	message,
 	messageMention,
+	skill,
+	skillVersion,
 	subagent,
 	timer,
 	user,
@@ -42,10 +51,21 @@ import {
 import type { ObjectStore } from "@orqestra/db/store";
 import { orrery as orreryClient } from "@orqestra/integrations/orrery";
 import {
+	type AddressResolver,
 	type ConnectionStore,
+	claimPersonalMcpApproval,
+	closeConversationApprovals,
+	closePersonalMcpApproval,
 	deleteMcpServer,
+	expirePersonalMcpApprovals,
 	type Fetch,
+	findPersonalMcpApproval,
+	listPersonalMcpApprovals,
 	type McpServersLive,
+	type PersonalMcpApprovalView,
+	type PersonalMcpPolicy,
+	type PersonalMcpServers,
+	personalMcpApprovalView,
 	revokeConnections,
 } from "@orqestra/mcp";
 import {
@@ -89,7 +109,9 @@ import {
 	requireMember,
 	requireOpenIssue,
 	requireWriter,
+	type UpdateWorkspaceAgentConfigInput,
 	updateIssue,
+	updateWorkspaceAgentConfig as updateWorkspaceAgentConfigRow,
 	WorkspaceError,
 	type WorkspaceMemberKind,
 	workspaceAccessChannel,
@@ -163,10 +185,13 @@ import {
 	resolveWorkspaceFilePaths,
 } from "./sandbox.ts";
 import {
+	oauthConnectionStates,
 	type RunHandler,
 	requeue,
 	type ServeOptions,
 	serveRuns,
+	type ToolScenario,
+	toolScenario,
 } from "./serve.ts";
 import {
 	type AgentMessageMetadata,
@@ -253,11 +278,22 @@ export {
 	type WorkspaceTextFileResult,
 } from "./sandbox.ts";
 export type { SearchConversation } from "./search.ts";
+/** One Conversation's Tool preview: the Agent fixed by the Conversation (or picked for a new one), scenario, and candidates. */
+export type ToolPreviewResponse = ToolPreview & {
+	agentId: string;
+	scenario: ToolScenario;
+	checkedAt: string;
+};
 export { searchConversations } from "./search.ts";
+export type { ToolScenario } from "./serve.ts";
 export {
 	type MemoryMessage,
 	NoSuchSubagent,
 	NoSuchTemplate,
+	type PersonalSkillCandidate,
+	type PersonalSkillLoad,
+	type PersonalSkillSelection,
+	type PersonalSkillsRun,
 	type RecoveredAction,
 	type RecoveredBackgroundCall,
 	type RecoveredDelivery,
@@ -492,13 +528,21 @@ async function writableWorkspaceOrThrow(userId: string, workspaceId: string) {
 	);
 }
 
+/** Whether an Agent's Tool Policy selects a built-in Tool (when it is available). */
+const selectsBuiltin = (
+	agent: Pick<AgentDefinition, "toolPolicy">,
+	tool: string,
+) =>
+	agent.toolPolicy.builtin === "all" ||
+	agent.toolPolicy.builtin.includes(tool as never);
+
 /** Tool display names, including MCP servers by name. */
 function toolSummary(
 	cfg: Snapshots,
-	agent: Pick<AgentDefinition, "tools">,
+	agent: Pick<AgentDefinition, "toolPolicy">,
 	available: readonly ToolRef[],
 ) {
-	return effectiveTools(agent, available).map((tool) => {
+	return effectiveTools(agent.toolPolicy, available).map((tool) => {
 		const server = mcpServerOf(tool);
 		return server ? (cfg.allMcpServers[server]?.name ?? server) : tool;
 	});
@@ -596,6 +640,87 @@ export interface ConversationCapabilities {
 	skillFiles: (versionId: number, path?: string) => Promise<SkillFile[]>;
 	mcpServers: Pick<McpServersLive, "write">;
 	agents: { forget: (ref: { tool: `mcp:${string}` }) => Promise<unknown> };
+	/** The signed-in Users' personal MCP Servers: previews, the admitted operations of a Run and approval validation. */
+	personalMcpServers?: Pick<PersonalMcpServers, "preview" | "run"> &
+		Partial<Pick<PersonalMcpServers, "validateApproval">>;
+}
+
+/** Every platform Skill, enabled or not, with its current version's description; personal Skills never enter this list. */
+async function platformSkillCatalog(tx: Db | Tx) {
+	return tx
+		.select({
+			id: skill.id,
+			name: skill.name,
+			enabled: skill.enabled,
+			description: sql<string>`coalesce(${skillVersion.description}, '')`,
+			disableModelInvocation: sql<boolean>`coalesce(${skillVersion.disableModelInvocation}, false)`,
+		})
+		.from(skill)
+		.leftJoin(skillVersion, eq(skill.currentVersionId, skillVersion.id))
+		.where(isNull(skill.ownerId))
+		.orderBy(skill.name);
+}
+
+/** The owner's own Skills with their current version; personal Skills never enter the platform snapshot. */
+async function personalSkillCatalog(tx: Db | Tx, ownerId: string) {
+	return tx
+		.select({
+			id: skill.id,
+			name: skill.name,
+			enabled: skill.enabled,
+			versionId: skillVersion.id,
+			version: skillVersion.number,
+			description: skillVersion.description,
+			disableModelInvocation: skillVersion.disableModelInvocation,
+			invocationPreference: skill.invocation,
+		})
+		.from(skill)
+		.innerJoin(
+			skillVersion,
+			and(
+				eq(skill.currentVersionId, skillVersion.id),
+				eq(skillVersion.skillId, skill.id),
+			),
+		)
+		.where(eq(skill.ownerId, ownerId))
+		.orderBy(skill.name);
+}
+
+/**
+ * Refuses Workspace Skill IDs outside the platform Skills the Agent Definition selects. Runs inside the Workspace
+ * config write's transaction, so a concurrent Definition change cannot leave an out-of-range subset stored.
+ */
+async function validateWorkspaceSkillIds(
+	tx: Tx,
+	agentId: string,
+	allowedSkillIds: string[],
+) {
+	const [row, catalog] = await Promise.all([
+		tx
+			.select({ definition: agent.definition })
+			.from(agent)
+			.where(eq(agent.id, agentId)),
+		platformSkillCatalog(tx),
+	]);
+	const platformIds = new Set(catalog.map((entry) => entry.id));
+	let allowed = new Set<string>();
+	const parsed = row[0]
+		? agentDefinition.safeParse(row[0].definition)
+		: undefined;
+	if (parsed?.success) {
+		const selected = parsed.data.toolPolicy.skills;
+		allowed =
+			selected === "all"
+				? platformIds
+				: new Set(selected.filter((id) => platformIds.has(id)));
+	}
+	for (const id of allowedSkillIds)
+		if (!allowed.has(id))
+			throw new WorkspaceError(
+				`Skill "${id}" is not allowed by this Agent's Definition`,
+				"allowedSkillIds",
+				"invalid_skills",
+			);
 }
 
 /** Every outside dependency of Conversations and their Runs, given once: the Runs' handler gets what it needs from its RunHandle. */
@@ -606,6 +731,7 @@ export function createConversations({
 	fetch,
 	connections,
 	memoryService,
+	personalMcp,
 }: {
 	/**
 	 * The capabilities' live configuration. `current` is read per call: a Run keeps the config it started with, the next one
@@ -624,48 +750,119 @@ export function createConversations({
 	connections?: ConnectionStore;
 	/** Where the Users' Memories are kept, from MEMORY_URL and MEMORY_SECRET; without it memory is unavailable: Runs have none, nothing is undone. */
 	memoryService?: MemoryService;
+	/** How Personal MCP operations are checked and called; omitted reads ORQESTRA_PERSONAL_MCP_POLICY. */
+	personalMcp?: {
+		lookup?: AddressResolver;
+		timeoutMs?: number;
+		/** How long a pending one-time approval stays open; default five minutes. */
+		approvalTimeoutMs?: number;
+		/** How often a waiting Tool call checks for the Owner's decision. */
+		approvalPollMs?: number;
+		policy?: PersonalMcpPolicy;
+	};
 }) {
-	const { current: config, skillFiles, mcpServers, agents } = capabilities;
+	const {
+		current: config,
+		skillFiles,
+		mcpServers,
+		agents,
+		personalMcpServers,
+	} = capabilities;
 	const mcp = { fetch, connections };
-	/** The User's text, with the current SKILL.md of the Skill it invokes as `/skill:name` put in, so later versions leave it as sent. */
+	/**
+	 * The User's text, with the current SKILL.md of the Skill it invokes as `/skill:name` put in, so later versions
+	 * leave it as sent. The caller is checked here: personal Skills are only for their owner in a personal Conversation
+	 * the Agent allows Personal Tools in, and a stable ID must name a candidate the server already resolved.
+	 */
 	async function expandSkill(
 		cfg: Snapshots,
-		agent: Pick<AgentDefinition, "id" | "skills">,
+		agent: Pick<AgentDefinition, "id" | "toolPolicy">,
 		text: string,
-		scope?: { userId: string; workspaceId: string },
+		context: {
+			userId?: string;
+			workspaceId?: string;
+			/** Set only when this send may use the signed-in User's Personal Tools. */
+			personalUserId?: string;
+			/** Disambiguates same-named platform and personal candidates. */
+			skillId?: string;
+		} = {},
 	) {
 		const invoked = invokedSkill(text);
-		if (!invoked) return text;
-		if (scope)
+		if (!invoked) return { text };
+		if (context.workspaceId && context.userId)
 			agent = await workspaceScopedAgent(
-				scope.userId,
-				scope.workspaceId,
+				context.userId,
+				context.workspaceId,
 				agent,
+				cfg,
 			);
 		const { name, args } = invoked;
-		const skill = turnSkills(cfg, agent).find((s) => s.name === name);
-		const md = skill
-			? (await skillFiles(skill.versionId, "SKILL.md"))[0]
-			: undefined;
+		const platform = effectiveToolScope(cfg, agent)
+			.skills.filter((s) => s.name === name)
+			.map((s) => ({
+				kind: "platform" as const,
+				id: s.id,
+				versionId: s.versionId,
+			}));
+		const personal =
+			context.personalUserId && cfg.sandboxProvider && agent.toolPolicy.personal
+				? (await personalSkillCatalog(db, context.personalUserId))
+						.filter((s) => s.enabled && s.name === name)
+						.map((s) => ({
+							kind: "personal" as const,
+							id: s.id,
+							versionId: s.versionId,
+							version: s.version,
+						}))
+				: [];
+		const matches = [...platform, ...(personal ?? [])].filter((s) =>
+			context.skillId ? s.id === context.skillId : true,
+		);
+		if (matches.length === 0)
+			throw new ConversationError(
+				"This Skill is unavailable",
+				"text",
+				"skill_unavailable",
+			);
+		if (matches.length > 1)
+			throw new ConversationError(
+				"More than one Skill has this name; choose the source",
+				"text",
+				"skill_ambiguous",
+			);
+		const chosen = matches[0];
+		const md = (await skillFiles(chosen.versionId, "SKILL.md"))[0];
 		if (!md)
 			throw new ConversationError(
 				"This Skill is unavailable",
 				"text",
 				"skill_unavailable",
 			);
-		return skillBlock(
-			name,
-			skillInstructions(new TextDecoder().decode(md.content)),
-			args,
-		);
+		const body = skillInstructions(new TextDecoder().decode(md.content));
+		if (chosen.kind === "personal")
+			return {
+				text: skillBlock(name, body, args, {
+					id: chosen.id,
+					source: "personal",
+				}),
+				binding: {
+					id: chosen.id,
+					name,
+					versionId: chosen.versionId,
+					version: chosen.version,
+					source: "personal" as const,
+				},
+			};
+		return { text: skillBlock(name, body, args) };
 	}
 
 	/** The Agent with its Skills narrowed to the subset its Workspace Agent Config allows, before `/skill:` expands them. */
 	async function workspaceScopedAgent(
 		userId: string,
 		workspaceId: string,
-		agent: Pick<AgentDefinition, "id" | "skills">,
-	): Promise<Pick<AgentDefinition, "id" | "skills">> {
+		agent: Pick<AgentDefinition, "id" | "toolPolicy">,
+		cfg: Snapshots,
+	): Promise<Pick<AgentDefinition, "id" | "toolPolicy">> {
 		const agentConfig = await getWorkspaceAgentConfig(
 			userId,
 			workspaceId,
@@ -681,10 +878,9 @@ export function createConversations({
 			throw error;
 		});
 		if (!agentConfig || agentConfig.allowedSkillIds === null) return agent;
-		const allowed = new Set(agentConfig.allowedSkillIds);
 		return {
 			...agent,
-			skills: agent.skills.filter((name) => allowed.has(name)),
+			...restrictSkillSelection(agent, agentConfig.allowedSkillIds, cfg.skills),
 		};
 	}
 
@@ -720,6 +916,11 @@ export function createConversations({
 			where: eq(conversation.id, id),
 		});
 		if (!row) return { jobId: conv.jobId };
+		const stoppedApprovals = await closeConversationApprovals(db, {
+			conversationId: id,
+			reason: "stopped",
+		});
+		if (stoppedApprovals.length) await saved(id);
 		// an Issue execution root is fenced for good against late automatic work until a person starts it again
 		if (row.purpose === "issue_execution" && !row.parentId) {
 			await db.transaction(async (tx) => {
@@ -1161,6 +1362,10 @@ export function createConversations({
 					),
 				)
 				.returning({ key: libraryFile.key });
+			await closeConversationApprovals(tx, {
+				conversationId: id,
+				reason: "conversation_deleted",
+			});
 			// its Subagents' rows too, so the Sandbox ids are those last stored: a Run claims one under the row's lock
 			const deleted = await tx
 				.delete(conversation)
@@ -1269,6 +1474,8 @@ export function createConversations({
 		wakeAgent?: boolean;
 		/** Starts an Incognito Conversation; an existing one keeps what it started as. */
 		incognito?: boolean;
+		/** The stable ID of the Skill a `/skill:name` names when the User chose its source. */
+		skillId?: string;
 		/** Sent on the User's behalf from elsewhere: its Runs are Unattended Runs until the User's next message here. */
 		origin?: InputOrigin;
 		/**
@@ -1869,12 +2076,12 @@ export function createConversations({
 				? resolveThinking(fallback).default
 				: ("off" as const);
 		const content = primaryTurn
-			? await expandSkill(
-					cfg,
-					primaryTurn.agent,
-					input.text,
-					primaryAgentId ? { userId: actorId, workspaceId } : undefined,
-				)
+			? (
+					await expandSkill(cfg, primaryTurn.agent, input.text, {
+						userId: actorId,
+						workspaceId,
+					})
+				).text
 			: input.text;
 		const existingSharedId = await sharedCommentsId(db, workspaceId, issueId);
 		const attached = await sendAttachments(
@@ -1884,7 +2091,9 @@ export function createConversations({
 			{
 				sandboxProvider: cfg.sandboxProvider,
 				parse:
-					!!primaryTurn?.agent.tools.includes("parse") && !!cfg.tools.parse,
+					!!primaryTurn &&
+					selectsBuiltin(primaryTurn.agent, "parse") &&
+					!!cfg.tools.parse,
 			},
 		);
 		const messageValue = attached
@@ -3775,6 +3984,8 @@ export function createConversations({
 					skillFiles,
 					mcp,
 					memoryService,
+					personalMcpServers,
+					personalMcpOptions: personalMcp,
 					purgeWorkspace,
 				},
 				handler,
@@ -3852,7 +4063,164 @@ export function createConversations({
 			}));
 		},
 
-		/** An Agent Member's Workspace config and skill choices; Members only. */
+		/**
+		 * What the Conversation can use now, for the Composer's Tool preview: by an existing Conversation's id (whose
+		 * Agent, identity, Sponsor and scenario the server fixes) or a new Conversation's pickable Agent id. It only reads
+		 * the local snapshots and Connection states; it probes no remote service.
+		 */
+		async toolPreview(
+			userId: string,
+			input: {
+				conversationId?: string;
+				agentId?: string;
+				incognito?: boolean;
+			},
+		): Promise<ToolPreviewResponse> {
+			if (input.conversationId && input.agentId)
+				throw new ConversationError(
+					"Pass either a Conversation or an Agent, not both",
+					"agentId",
+					"invalid",
+				);
+			if (!input.conversationId && !input.agentId)
+				throw new ConversationError(
+					"An agentId or conversationId is required",
+					"agentId",
+					"required",
+				);
+			const cfg = await config();
+			let conv: typeof conversation.$inferSelect | undefined;
+			let agentId: string;
+			let scenario: ToolScenario;
+			let previewUserId = userId;
+			let allowedSkillIds: readonly string[] | null | undefined;
+			let personalContext = false;
+			if (input.conversationId) {
+				const found = await owned(userId, input.conversationId);
+				if (!found)
+					throw new ConversationError(
+						"Conversation not found",
+						"conversationId",
+						"not_found",
+					);
+				conv = found;
+				const root =
+					conv.rootId === conv.id
+						? conv
+						: ((await db.query.conversation.findFirst({
+								where: eq(conversation.id, conv.rootId),
+							})) ?? conv);
+				if (!conv.agentId)
+					throw new ConversationError(
+						"This Conversation has no Agent",
+						"agentId",
+						"agent_offline",
+					);
+				agentId = conv.agentId;
+				const session = await db.query.integrationSession.findFirst({
+					where: eq(integrationSession.conversationId, root.id),
+					columns: { kind: true },
+				});
+				scenario = toolScenario({
+					isSubagent: !!conv.parentId,
+					workspace: !!root.workspaceId,
+					integration: !!session,
+					scheduled: !!root.scheduledTaskId,
+					incognito: root.incognito,
+					unattended: false,
+					nonUserTrigger: false,
+				});
+				personalContext = scenario === "personal";
+				if (root.workspaceId) {
+					if (!conv.parentId) {
+						const agentConfig = await getWorkspaceAgentConfig(
+							userId,
+							root.workspaceId,
+							agentId,
+						).catch((error) => {
+							if (
+								error instanceof WorkspaceError &&
+								error.field === "agentId" &&
+								error.code === "not_found"
+							)
+								return undefined;
+							throw error;
+						});
+						allowedSkillIds = agentConfig?.allowedSkillIds ?? null;
+					}
+					// the actual Workspace Run acts for the Agent Member's Sponsor
+					const [member] = await db
+						.select({ sponsorUserId: workspaceMember.sponsorUserId })
+						.from(workspaceMember)
+						.where(
+							and(
+								eq(workspaceMember.workspaceId, root.workspaceId),
+								eq(workspaceMember.actorKind, "agent"),
+								eq(workspaceMember.actorId, root.agentId ?? agentId),
+							),
+						);
+					previewUserId = member?.sponsorUserId ?? root.userId ?? conv.userId;
+				}
+			} else {
+				agentId = input.agentId as string;
+				scenario = input.incognito ? "incognito" : "personal";
+				personalContext = scenario === "personal";
+			}
+			const turn = resolveTurn(cfg, agentId);
+			if (!turn)
+				throw new ConversationError(
+					"This Agent is offline",
+					"agentId",
+					"agent_offline",
+				);
+			if (!conv && !turn.agent.pickable)
+				throw new ConversationError(
+					"This Agent cannot be picked",
+					"agentId",
+					"agent_not_pickable",
+				);
+			const catalogById = new Map<string, ToolPreviewSkillEntry>(
+				(await platformSkillCatalog(db)).map((entry) => [entry.id, entry]),
+			);
+			for (const [name, info] of Object.entries(cfg.skills))
+				if (!catalogById.has(info.id))
+					catalogById.set(info.id, {
+						id: info.id,
+						name,
+						description: info.description,
+						enabled: true,
+						disableModelInvocation: info.disableModelInvocation,
+					});
+			const oauth = await oauthConnectionStates(
+				cfg,
+				mcp.connections,
+				previewUserId,
+			);
+			const personalSkills =
+				personalContext && turn.agent.toolPolicy.personal
+					? await personalSkillCatalog(db, userId)
+					: [];
+			const personalMcpPreview =
+				personalContext && turn.agent.toolPolicy.personal && personalMcpServers
+					? await personalMcpServers.preview(userId, personalMcp?.policy)
+					: [];
+			const preview = toolPreview(cfg, turn.agent, {
+				allowedSkillIds,
+				skillCatalog: [...catalogById.values()],
+				personalSkills,
+				personalMcp: personalMcpPreview,
+				oauth,
+				personalContext,
+			});
+			return {
+				agentId,
+				scenario,
+				checkedAt: new Date().toISOString(),
+				...preview,
+			};
+		},
+
+		/** An Agent Member's Workspace config and platform Skill choices; Members only. */
 		async workspaceAgentConfig(
 			userId: string,
 			workspaceId: string,
@@ -3862,17 +4230,49 @@ export function createConversations({
 			const cfg = await config();
 			const definition = cfg.agents.find((a) => a.id === agentId);
 			if (!definition) return { ...base, definition: null };
+			const catalog = await platformSkillCatalog(db);
+			const byId = new Map(catalog.map((entry) => [entry.id, entry]));
+			const hasSandbox = !!cfg.sandboxProvider;
+			const allowedIds =
+				definition.toolPolicy.skills === "all"
+					? catalog.map((entry) => entry.id)
+					: definition.toolPolicy.skills.filter((id) => byId.has(id));
+			const skills = allowedIds.flatMap((id) => {
+				const entry = byId.get(id);
+				return entry
+					? [
+							{
+								id: entry.id,
+								name: entry.name,
+								description: entry.description,
+								available: entry.enabled && hasSandbox,
+							},
+						]
+					: [];
+			});
 			return {
 				...base,
 				definition: {
-					// every Skill the Agent Definition allows, even when unavailable now
-					allowedSkills: [...definition.skills],
-					skills: turnSkills(cfg, definition).map(({ name, description }) => ({
-						name,
-						description,
-					})),
+					allowedSkillIds: skills.map((skill) => skill.id),
+					skills,
 				},
 			};
+		},
+
+		/** Saves a Workspace Agent config, validating its Skill subset against the Definition in one transaction. */
+		async updateWorkspaceAgentConfig(
+			userId: string,
+			workspaceId: string,
+			agentId: string,
+			input: UpdateWorkspaceAgentConfigInput,
+		) {
+			return updateWorkspaceAgentConfigRow(
+				userId,
+				workspaceId,
+				agentId,
+				input,
+				validateWorkspaceSkillIds,
+			);
 		},
 
 		/** The enabled Models, with the thinking levels each offers, and the default one ("" while none is enabled). */
@@ -4026,7 +4426,108 @@ export function createConversations({
 					mcpServerName:
 						cfg.allMcpServers[c.mcpServerId]?.name ?? c.mcpServerId,
 				})),
+				/** One-time Personal MCP confirmations of this Conversation, newest first; pending ones are still valid. */
+				personalMcpApprovals: await listPersonalMcpApprovals(db, id),
 			};
+		},
+
+		/**
+		 * The owning User's one-time decision on a Personal MCP call: approve only this exact request, or deny it.
+		 * Returns undefined when the Conversation is not theirs; an error code when the request is gone, expired,
+		 * already decided, cannot show its parameters or no longer matches the live Owner, policy, version, account or Run.
+		 */
+		async decidePersonalMcpApproval(
+			userId: string,
+			id: string,
+			approvalId: string,
+			decision: "approved" | "denied",
+		): Promise<
+			| { approval: PersonalMcpApprovalView }
+			| {
+					error:
+						| "not_found"
+						| "not_pending"
+						| "expired"
+						| "not_approvable"
+						| "run_invalid"
+						| "invalidated";
+					reason?: string;
+			  }
+			| undefined
+		> {
+			const conv = await owned(userId, id);
+			if (
+				!conv ||
+				conv.userId !== userId ||
+				conv.workspaceId !== null ||
+				conv.parentId !== null ||
+				conv.purpose !== "conversation"
+			)
+				return undefined;
+			await expirePersonalMcpApprovals(db, { conversationId: id });
+			const row = await findPersonalMcpApproval(db, {
+				id: approvalId,
+				userId,
+				conversationId: id,
+			});
+			if (!row) return { error: "not_found" };
+			if (row.status !== "pending")
+				return { error: row.status === "expired" ? "expired" : "not_pending" };
+			const current = await db.query.conversation.findFirst({
+				where: eq(conversation.id, id),
+			});
+			const runActive =
+				!!current &&
+				current.status === "running" &&
+				current.jobId === row.runId &&
+				current.stoppedJobId !== row.runId;
+			if (!runActive) {
+				const closed = await closePersonalMcpApproval(db, {
+					id: row.id,
+					reason: "run_invalid",
+				});
+				if (closed) await saved(id);
+				return { error: "run_invalid" };
+			}
+			if (decision === "approved") {
+				if (!row.approvable) return { error: "not_approvable" };
+				const validation = personalMcpServers?.validateApproval
+					? await personalMcpServers.validateApproval(
+							userId,
+							id,
+							approvalId,
+							personalMcp?.policy,
+						)
+					: { ok: true as const };
+				if (!validation.ok) {
+					const closed = await closePersonalMcpApproval(db, {
+						id: row.id,
+						reason: validation.reason,
+					});
+					if (closed) await saved(id);
+					return { error: "invalidated", reason: validation.reason };
+				}
+			}
+			const claimed = await claimPersonalMcpApproval(db, {
+				id: approvalId,
+				userId,
+				conversationId: id,
+				decision,
+			});
+			if (!claimed) {
+				await expirePersonalMcpApprovals(db, { conversationId: id });
+				const after = await findPersonalMcpApproval(db, {
+					id: approvalId,
+					userId,
+					conversationId: id,
+				});
+				if (!after) return { error: "not_found" };
+				return {
+					error: after.status === "expired" ? "expired" : "not_pending",
+				};
+			}
+			await saved(id);
+			return { approval: personalMcpApprovalView(claimed) };
 		},
 
 		/** Starts a Conversation with no messages yet, so attachments can be uploaded before the first one is sent. */
@@ -4137,7 +4638,43 @@ export function createConversations({
 				input.references,
 				quotedText,
 			);
-			const content = await expandSkill(cfg, turn.agent, input.text);
+			let personalUserId: string | undefined;
+			if (
+				turn.agent.toolPolicy.personal &&
+				cfg.sandboxProvider &&
+				!existing?.workspaceId
+			) {
+				const root = existing
+					? existing.rootId === existing.id
+						? existing
+						: ((await db.query.conversation.findFirst({
+								where: eq(conversation.id, existing.rootId),
+							})) ?? existing)
+					: undefined;
+				const session = root
+					? await db.query.integrationSession.findFirst({
+							where: eq(integrationSession.conversationId, root.id),
+							columns: { kind: true },
+						})
+					: undefined;
+				const scenario = toolScenario({
+					isSubagent: false,
+					workspace: !!root?.workspaceId,
+					integration: !!(session || input.session),
+					scheduled: !!root?.scheduledTaskId,
+					incognito: !!(root?.incognito ?? input.incognito),
+					unattended: false,
+					nonUserTrigger: !!input.origin,
+				});
+				if (scenario === "personal") personalUserId = userId;
+			}
+			const expanded = await expandSkill(cfg, turn.agent, input.text, {
+				userId,
+				workspaceId: existing?.workspaceId ?? undefined,
+				personalUserId,
+				skillId: input.skillId,
+			});
+			const content = expanded.text;
 			const attached = await sendAttachments(
 				{ store, orrery },
 				existing?.id,
@@ -4145,7 +4682,7 @@ export function createConversations({
 				{
 					sandboxProvider: cfg.sandboxProvider,
 					// as the toolbox offers Parse: listed by the Agent and served by a Document Parser
-					parse: turn.agent.tools.includes("parse") && !!cfg.tools.parse,
+					parse: selectsBuiltin(turn.agent, "parse") && !!cfg.tools.parse,
 				},
 			);
 			const parts = [{ type: "text" as const, text: content }];
@@ -4213,6 +4750,7 @@ export function createConversations({
 						...(attached ? { attachments: attached.attachments } : {}),
 						...(chips.length ? { references: chips } : {}),
 						...(references.length ? { _references: references } : {}),
+						...(expanded.binding ? { _skillBinding: expanded.binding } : {}),
 						timestamp: Date.now(),
 					},
 					model: modelRef(turn.model),
@@ -4521,6 +5059,10 @@ export function createConversations({
 			await deleteSandboxes(dropped.subagents.map((d) => d.sandboxId));
 			// the withdrawn Files' objects; the Library's Files and their bytes stay
 			await deleteKeys(store, dropped.keys);
+			await closeConversationApprovals(db, {
+				conversationId: id,
+				reason: "run_invalid",
+			});
 			// no job of its would fail it
 			await enqueue(id).catch((error) => failUnqueued(id, jobId, error));
 			return true;
@@ -4579,6 +5121,12 @@ export function createConversations({
 		 * deletes it with its Connections (revoked in the background once committed), then removes it from every Agent Definition.
 		 */
 		async deleteMcpServer(mcpServerId: string) {
+			// platform MCP Servers only: a personal one (or another User's) is never touched by Admin deletion
+			const platform = await db.query.mcpServer.findFirst({
+				where: and(eq(mcpServer.id, mcpServerId), isNull(mcpServer.ownerId)),
+				columns: { id: true },
+			});
+			if (!platform) return;
 			await endBackgroundCallsOf(config, mcpServerId, mcp);
 			const cleared = await mcpServers.write((tx) =>
 				deleteMcpServer(tx, mcpServerId),

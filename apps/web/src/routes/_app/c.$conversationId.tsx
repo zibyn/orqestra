@@ -33,6 +33,7 @@ import {
 	FileIcon,
 	RotateCcwIcon,
 	Share2Icon,
+	ShieldAlertIcon,
 	SquareIcon,
 	Undo2Icon,
 	WrenchIcon,
@@ -120,6 +121,10 @@ import {
 } from "#/lib/conversation-references";
 import { fileSize } from "#/lib/format";
 import { dateInZone, useCron, useNextFirings } from "#/lib/next-firing";
+import {
+	canApprovePersonalMcpApproval,
+	formatPersonalMcpApprovalArguments,
+} from "#/lib/personal-mcp-approval";
 import { canShareConversation } from "#/lib/share";
 import { groupSteps } from "#/lib/steps";
 import { summary, type TaskDraft, when } from "#/lib/tasks";
@@ -257,6 +262,150 @@ const memoryKind = (message: object) =>
 		? (message as { kind: "snapshot" | "changes" }).kind
 		: undefined;
 
+type PersonalMcpApproval =
+	(typeof Route.types.loaderData)["personalMcpApprovals"][number];
+
+/** One one-time Personal MCP confirmation: what will be sent, to where, and the Owner's two choices. */
+function PersonalMcpApprovalCard({
+	approval,
+	conversationId,
+	canWrite,
+}: {
+	approval: PersonalMcpApproval;
+	conversationId: string;
+	canWrite: boolean;
+}) {
+	const router = useRouter();
+	const timeZone = useTimeZone();
+	const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
+	const [error, setError] = useState<string>();
+	if (approval.status === "unknown")
+		return (
+			<div className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm">
+				<p className="flex items-center gap-2 font-medium text-destructive">
+					<ShieldAlertIcon className="size-4 shrink-0" />
+					{approval.serverName} · {approval.operation}
+				</p>
+				<p className="mt-2 text-muted-foreground">
+					{m.personal_mcp_approval_unknown()}
+				</p>
+			</div>
+		);
+	const args = formatPersonalMcpApprovalArguments(approval.arguments);
+	const expires = new Date(approval.expiresAt).toLocaleString(getLocale(), {
+		hour: "2-digit",
+		minute: "2-digit",
+		timeZone,
+	});
+	const decide = async (action: "approve" | "deny") => {
+		setBusy(action);
+		setError(undefined);
+		try {
+			const client = api()
+				.api.conversations({ id: conversationId })
+				["personal-mcp-approvals"]({ approvalId: approval.id });
+			const { error } = await (action === "approve"
+				? client.approve.post()
+				: client.deny.post());
+			if (error) {
+				const code =
+					error.status === 409 && "errors" in error.value
+						? (
+								error.value as {
+									errors?: { approval?: { code?: string } };
+								}
+							).errors?.approval?.code
+						: undefined;
+				setError(
+					code === "expired" ||
+						code === "not_pending" ||
+						code === "invalidated" ||
+						code === "run_invalid"
+						? m.personal_mcp_approval_invalid()
+						: m.personal_mcp_approval_failed(),
+				);
+			}
+			await router.invalidate();
+		} catch {
+			setError(m.personal_mcp_approval_failed());
+		} finally {
+			setBusy(null);
+		}
+	};
+	return (
+		<div className="flex flex-col gap-3 rounded-lg border border-signal/40 bg-muted/30 p-4 text-sm">
+			<p className="flex items-center gap-2 font-medium">
+				<ShieldAlertIcon className="size-4 shrink-0 text-signal" />
+				{m.personal_mcp_approval_title()}
+			</p>
+			<dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
+				<dt className="text-muted-foreground">
+					{m.personal_mcp_approval_server()}
+				</dt>
+				<dd className="break-words">{approval.serverName}</dd>
+				<dt className="text-muted-foreground">
+					{m.personal_mcp_approval_operation()}
+				</dt>
+				<dd className="break-all">
+					{approval.operation}
+					{approval.operationTitle &&
+					approval.operationTitle !== approval.operation
+						? ` · ${approval.operationTitle}`
+						: ""}
+				</dd>
+				<dt className="text-muted-foreground">
+					{m.personal_mcp_approval_target()}
+				</dt>
+				<dd className="break-all font-mono">{approval.target}</dd>
+				<dt className="text-muted-foreground">
+					{m.personal_mcp_approval_arguments()}
+				</dt>
+				<dd className="min-w-0">
+					<pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-background p-2 font-mono text-xs">
+						{args}
+					</pre>
+				</dd>
+			</dl>
+			<p className="text-xs text-muted-foreground">
+				{m.personal_mcp_approval_expires({ time: expires })}
+			</p>
+			{!approval.approvable && (
+				<Alert variant="destructive" className="px-3 py-2">
+					<AlertDescription className="text-xs">
+						{m.personal_mcp_approval_unshowable()}
+					</AlertDescription>
+				</Alert>
+			)}
+			{error && (
+				<Alert variant="destructive" className="px-3 py-2">
+					<AlertDescription className="text-xs">{error}</AlertDescription>
+				</Alert>
+			)}
+			<div className="flex flex-wrap gap-2">
+				<Button
+					size="sm"
+					disabled={
+						!canApprovePersonalMcpApproval(approval, canWrite) || busy !== null
+					}
+					onClick={() => void decide("approve")}
+				>
+					{busy === "approve" ? <Spinner data-icon="inline-start" /> : null}
+					{m.personal_mcp_approval_allow_once()}
+				</Button>
+				<Button
+					size="sm"
+					variant="outline"
+					disabled={!canWrite || busy !== null}
+					onClick={() => void decide("deny")}
+				>
+					{busy === "deny" ? <Spinner data-icon="inline-start" /> : null}
+					{m.personal_mcp_approval_deny()}
+				</Button>
+			</div>
+		</div>
+	);
+}
+
 function ConversationView() {
 	const conversation = Route.useLoaderData();
 	const { agents, workspaces } = app.useLoaderData();
@@ -331,6 +480,7 @@ function ConversationView() {
 		model?: string;
 		thinking?: Choice["thinking"];
 		files?: File[];
+		skillId?: string;
 		references?: { issueIds?: string[]; fileIds?: string[] };
 	}) => {
 		const attachments = await uploadFiles(conversation.id, files);
@@ -485,6 +635,24 @@ function ConversationView() {
 								<LiveReply parts={live} />
 							</MessageScrollerItem>
 						)}
+						{conversation.personalMcpApprovals
+							.filter(
+								(approval) =>
+									approval.status === "pending" ||
+									approval.status === "unknown",
+							)
+							.map((approval) => (
+								<MessageScrollerItem
+									key={`approval-${approval.id}`}
+									messageId={`approval-${approval.id}`}
+								>
+									<PersonalMcpApprovalCard
+										approval={approval}
+										conversationId={conversation.id}
+										canWrite={canWrite}
+									/>
+								</MessageScrollerItem>
+							))}
 						{running && !live && (
 							<MessageScrollerItem messageId="working">
 								<Working />
@@ -563,6 +731,8 @@ function ConversationView() {
 								agents={agents}
 								// null only for a Subagent's Conversation, which is read-only and shows no Composer
 								agentId={conversation.agentId ?? ""}
+								conversationId={conversation.id}
+								incognito={conversation.incognito}
 								// only worth naming when the User had others to pick from
 								manyAgents={agents.filter((a) => a.pickable).length > 1}
 								references={
@@ -937,6 +1107,96 @@ function ToolCallView({
 		);
 	// a call its MCP Server put in the background goes on past its result
 	const pending = !result || background?.status === "running";
+	const skillLoad =
+		call.name === "load_skill" && result && !result.isError
+			? (
+					result.details as
+						| { skill?: { name?: string; version?: number; status?: string } }
+						| undefined
+				)?.skill
+			: undefined;
+	const personalMcp = (
+		result?.details as
+			| {
+					personalMcp?: {
+						serverName?: string;
+						operation?: string;
+						target?: string;
+						status?: string;
+						summary?: string;
+					};
+			  }
+			| undefined
+	)?.personalMcp;
+	const personalMcpDescription = () => {
+		const name = personalMcp?.serverName ?? "";
+		const operation = personalMcp?.operation ?? "";
+		switch (personalMcp?.status) {
+			case "ok":
+				return m.personal_mcp_called({ server: name, operation });
+			case "rejected":
+				return m.personal_mcp_rejected({ server: name, operation });
+			case "unknown":
+				return m.personal_mcp_unknown({ server: name, operation });
+			case "error":
+				return m.personal_mcp_failed({ server: name, operation });
+			default:
+				return personalMcp?.target
+					? m.personal_mcp_target({ target: personalMcp.target })
+					: "";
+		}
+	};
+	const scriptRun =
+		call.name === "run_skill_script"
+			? (result?.details as
+					| {
+							skill?: { name?: string; version?: number };
+							status?: string;
+					  }
+					| undefined)
+			: undefined;
+	const scriptDescription = () => {
+		const name = scriptRun?.skill?.name ?? "";
+		const version = scriptRun?.skill?.version ?? 0;
+		switch (scriptRun?.status) {
+			case "ok":
+				return m.skill_script_ran({ name, version });
+			case "failed":
+				return m.skill_script_failed({ name, version });
+			case "timed_out":
+				return m.skill_script_timed_out({ name, version });
+			case "stopped":
+				return m.skill_script_stopped({ name, version });
+			case "start_failed":
+				return m.skill_script_start_failed({ name, version });
+			case "cleanup_failed":
+				return m.skill_script_cleanup_failed({ name, version });
+			default:
+				if (!name)
+					return result?.isError
+						? m.skill_script_not_run()
+						: Object.values(call.arguments).map(String).join(" · ");
+				return result?.isError
+					? m.skill_script_failed({ name, version })
+					: Object.values(call.arguments).map(String).join(" · ");
+		}
+	};
+	const description = personalMcp
+		? personalMcpDescription()
+		: background
+			? backgroundCallLabels[background.status]()
+			: call.name === "load_skill"
+				? skillLoad
+					? m.skill_loaded({
+							name: skillLoad.name ?? "",
+							version: skillLoad.version ?? 0,
+						})
+					: result?.isError
+						? m.skill_load_failed()
+						: Object.values(call.arguments).map(String).join(" · ")
+				: call.name === "run_skill_script"
+					? scriptDescription()
+					: Object.values(call.arguments).map(String).join(" · ");
 	const line = (
 		<TraceLine
 			status={
@@ -950,11 +1210,17 @@ function ToolCallView({
 			<TraceIcon>
 				{pending ? <Spinner className="text-signal" /> : <WrenchIcon />}
 			</TraceIcon>
-			<TraceTitle>{call.name}</TraceTitle>
+			<TraceTitle>
+				{personalMcp
+					? m.personal_mcp_tool()
+					: call.name === "load_skill"
+						? m.skill_load_tool()
+						: call.name === "run_skill_script"
+							? m.skill_script_tool()
+							: call.name}
+			</TraceTitle>
 			<TraceDescription className="min-w-0 shrink truncate">
-				{background
-					? backgroundCallLabels[background.status]()
-					: Object.values(call.arguments).map(String).join(" · ")}
+				{description}
 			</TraceDescription>
 		</TraceLine>
 	);

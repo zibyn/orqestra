@@ -4,12 +4,17 @@ import {
 	createConversations,
 } from "@orqestra/conversations";
 import { db } from "@orqestra/db";
-import { backgroundCall, conversation, message } from "@orqestra/db/schema";
+import {
+	agent as agentTable,
+	backgroundCall,
+	conversation,
+	message,
+} from "@orqestra/db/schema";
 import { memoryStore } from "@orqestra/db/store";
 import { fakeMcpServer } from "@orqestra/mcp/testing";
 import { catalogProviders } from "@orqestra/models";
 import { eq, sql } from "drizzle-orm";
-import { createApp } from "./app.ts";
+import { createApp, type User } from "./app.ts";
 import { createCapabilities } from "./capabilities.ts";
 
 const config = createCapabilities(db, memoryStore().store);
@@ -54,6 +59,12 @@ describe.skipIf(!url)("the console through the api", () => {
 				name: "General",
 				description: "d",
 				instructions: "",
+				toolPolicy: {
+					builtin: "all",
+					mcp: "all",
+					skills: [],
+					personal: false,
+				},
 				default: true,
 			},
 		});
@@ -352,7 +363,12 @@ describe.skipIf(!url)("the console through the api", () => {
 	});
 
 	it("saves an Agent Definition and deletes it", async () => {
-		const definition = { name: "Other", description: "d", instructions: "" };
+		const definition = {
+			name: "Other",
+			description: "d",
+			instructions: "",
+			toolPolicy: { builtin: "all", mcp: "all", skills: [], personal: false },
+		};
 		const ids = async () =>
 			(await call("GET", "/agents")).body.agents.map(
 				(a: { id: string }) => a.id,
@@ -363,5 +379,219 @@ describe.skipIf(!url)("the console through the api", () => {
 		expect(await ids()).toEqual(["general", "other"]);
 		await call("DELETE", "/agents/other");
 		expect(await ids()).toEqual(["general"]);
+	});
+
+	it("saves and lists a unified Tool Policy, refusing a mix with legacy fields", async () => {
+		const toolPolicy = {
+			builtin: "all",
+			mcp: ["github"],
+			skills: [],
+			personal: true,
+		};
+		const definition = {
+			name: "Other",
+			description: "d",
+			instructions: "",
+			toolPolicy,
+		};
+		expect(
+			await call("POST", "/agents", { id: "other", create: true, definition }),
+		).toEqual({ status: 200, body: { errors: {} } });
+		const listed = (await call("GET", "/agents")).body.agents.find(
+			(a: { id: string }) => a.id === "other",
+		);
+		expect(listed.definition.toolPolicy).toEqual(toolPolicy);
+		expect(listed.toolPolicy).toEqual(toolPolicy);
+		expect(
+			await call("POST", "/agents", {
+				id: "mixed",
+				create: true,
+				definition: { ...definition, tools: ["search"] },
+			}),
+		).toEqual({
+			status: 422,
+			body: {
+				errors: {
+					"": { code: "invalid", detail: expect.any(String) },
+				},
+			},
+		});
+	});
+
+	it("lists platform Skills by stable ID and availability for the Agent editor", async () => {
+		await config.skills.create("pdf", "PDFs");
+		await config.skills.create("doc", "Docs");
+		await config.skills.setEnabled("doc", false);
+		const platformSkills = (await config.skills.list()).map((s) => ({
+			id: s.id,
+			name: s.name,
+		}));
+		const pdf = platformSkills.find((s) => s.name === "pdf")!;
+		const doc = platformSkills.find((s) => s.name === "doc")!;
+		expect((await call("GET", "/agents")).body.platformSkills).toEqual([
+			{ id: doc.id, name: "doc", enabled: false, available: false },
+			{ id: pdf.id, name: "pdf", enabled: true, available: false },
+		]);
+		await call("POST", "/sandbox-provider", {
+			url: "http://127.0.0.1:9",
+			token: "t",
+			template: "",
+			cpu: 1,
+			memory: 1024,
+		});
+		expect((await call("GET", "/agents")).body.platformSkills).toEqual([
+			{ id: doc.id, name: "doc", enabled: false, available: false },
+			{ id: pdf.id, name: "pdf", enabled: true, available: true },
+		]);
+	});
+
+	it("enables Personal Tools for selected Agents at once, keeping unselected Agents and other fields, and reports failures", async () => {
+		const other = {
+			name: "Other",
+			description: "d2",
+			instructions: "hi",
+			toolPolicy: {
+				builtin: ["search"],
+				mcp: [],
+				skills: [],
+				personal: false,
+			},
+			model: "faux/faux-1",
+			thinking: "high",
+			pickable: false,
+			default: false,
+		};
+		const kept = {
+			name: "Kept",
+			description: "k",
+			instructions: "",
+			toolPolicy: {
+				builtin: ["scrape"],
+				mcp: [],
+				skills: [],
+				personal: false,
+			},
+			default: false,
+		};
+		await call("POST", "/agents", {
+			id: "other",
+			create: true,
+			definition: other,
+		});
+		await call("POST", "/agents", {
+			id: "kept",
+			create: true,
+			definition: kept,
+		});
+		await db
+			.insert(agentTable)
+			.values({ id: "broken", definition: { name: "" } });
+		expect(
+			await call("POST", "/agents/personal", {
+				ids: ["general", "other", "missing", "broken"],
+			}),
+		).toEqual({
+			status: 200,
+			body: {
+				updated: ["general", "other"],
+				failed: [
+					{ id: "missing", code: "not_found" },
+					{ id: "broken", code: "invalid" },
+				],
+			},
+		});
+		await db.delete(agentTable).where(eq(agentTable.id, "broken"));
+		const listed = (await call("GET", "/agents")).body.agents as {
+			id: string;
+			definition: Record<string, unknown>;
+			toolPolicy: unknown;
+		}[];
+		const saved = listed.find((a) => a.id === "general")!;
+		expect(saved.toolPolicy).toEqual({
+			builtin: "all",
+			mcp: "all",
+			skills: [],
+			personal: true,
+		});
+		expect(saved.definition).toMatchObject({
+			name: "General",
+			description: "d",
+			instructions: "",
+			default: true,
+		});
+		expect(listed.find((a) => a.id === "other")!.definition).toEqual({
+			...other,
+			toolPolicy: {
+				builtin: ["search"],
+				mcp: [],
+				skills: [],
+				personal: true,
+			},
+		});
+		const untouched = listed.find((a) => a.id === "kept")!;
+		expect(untouched.definition).toEqual({ ...kept, pickable: true });
+		expect(untouched.toolPolicy).toEqual({
+			builtin: ["scrape"],
+			mcp: [],
+			skills: [],
+			personal: false,
+		});
+	});
+
+	it("refuses a Member and a signed-out caller on every platform management route", async () => {
+		const routes: [string, string, unknown?][] = [
+			["GET", "/providers"],
+			["POST", "/providers", {}],
+			["PUT", "/providers/models", {}],
+			["PUT", "/providers/models/price", {}],
+			["DELETE", "/providers/deepseek"],
+			["GET", "/search-providers"],
+			["POST", "/search-providers", {}],
+			["PUT", "/search-providers/tools", {}],
+			["DELETE", "/search-providers/tavily"],
+			["GET", "/mcp-servers"],
+			["GET", "/mcp-servers/callback-url"],
+			["POST", "/mcp-servers", {}],
+			["PUT", "/mcp-servers/enabled", {}],
+			["DELETE", "/mcp-servers/docs"],
+			["GET", "/sandbox-provider"],
+			["POST", "/sandbox-provider", {}],
+			["DELETE", "/sandbox-provider"],
+			["GET", "/document-parser"],
+			["POST", "/document-parser", {}],
+			["DELETE", "/document-parser"],
+			["GET", "/limits"],
+			["PUT", "/limits", {}],
+			["GET", "/agents"],
+			["POST", "/agents", {}],
+			["POST", "/agents/personal", { ids: ["general"] }],
+			["DELETE", "/agents/other"],
+		];
+		const callers: [User | null, number, string][] = [
+			[null, 401, "unauthorized"],
+			[{ id: "b1", name: "Bob", admin: false }, 403, "forbidden"],
+		];
+		for (const [user, status, code] of callers) {
+			const api = createApp({
+				config,
+				session: async () => ({ user, cookies: [] }),
+				auth: () => new Response(null, { status: 404 }),
+				conversations: {} as Conversations,
+			});
+			for (const [method, path, body] of routes) {
+				const response = await api.handle(
+					new Request(`http://localhost/api${path}`, {
+						method,
+						headers:
+							body === undefined ? {} : { "content-type": "application/json" },
+						body: body === undefined ? undefined : JSON.stringify(body),
+					}),
+				);
+				expect([method, path, response.status]).toEqual([method, path, status]);
+				expect(await response.json()).toEqual({
+					errors: { session: { code } },
+				});
+			}
+		}
 	});
 });

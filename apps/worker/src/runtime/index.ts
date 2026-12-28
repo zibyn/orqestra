@@ -10,7 +10,7 @@ import {
 	type TelemetryContext,
 	type TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
-import { turnSkills } from "@orqestra/agents";
+import { effectiveToolScope } from "@orqestra/agents";
 import {
 	type MemoryMessage,
 	type RunConfig,
@@ -43,11 +43,15 @@ import type { openToolbox } from "./toolbox.ts";
 import {
 	backgrounded,
 	draftTool,
+	loadSkillTool,
+	personalScriptsPrompt,
+	personalSkillsPrompt,
 	previousReportPrompt,
 	questionTool,
 	quietTool,
 	refusal,
 	relay,
+	runSkillScriptTool,
 	STEP_LIMIT,
 	subagentTools,
 	timerTools,
@@ -323,9 +327,18 @@ async function reply(
 	const background = run.backgroundCalls;
 	// a shared Integration Session acts as the app: no per-User OAuth MCP Servers, only shared-auth ones and built-ins
 	const shared = run.integration?.shared === true;
-	const toolbox = await openToolbox(config, turn.agent.tools, {
+	// the Run's evaluated usable items, chosen after its identity and scenario were fixed
+	const toolScope = run.toolScope ?? effectiveToolScope(config, turn.agent);
+	const personalMcp =
+		run.personalTools &&
+		run.scenario === "personal" &&
+		turn.agent.toolPolicy.personal
+			? run.personalMcp
+			: undefined;
+	const toolbox = await openToolbox(config, toolScope.tools, {
 		signal,
 		governor,
+		personalMcp,
 		// a Subagent's and a Firing's Conversation are their top-level Conversation's User's
 		...(shared ? {} : { userId: run.userId, connections: run.connections }),
 		backgroundCall:
@@ -353,7 +366,17 @@ async function reply(
 		},
 	});
 	// no Sandbox or Sandbox Tools without a Sandbox Provider; no Skill list without an available Skill
-	const skills = turnSkills(config, turn.agent);
+	const skills = toolScope.skills;
+	// personal Skills are never written into the shared Sandbox: they are offered as summaries and loaded on demand
+	const personal =
+		run.personalSkills &&
+		run.scenario === "personal" &&
+		run.personalTools &&
+		turn.agent.toolPolicy.personal &&
+		config.sandboxProvider
+			? run.personalSkills
+			: undefined;
+	const scriptsAvailable = !!personal?.runScript;
 	// Orrery Secrets the Sandbox Tools wrote for this Run, deleted when it ends
 	const cleanups: (() => Promise<void>)[] = [];
 	const sandbox = config.sandboxProvider
@@ -465,6 +488,10 @@ async function reply(
 				systemPrompt:
 					turn.agent.instructions +
 					skillsPrompt(skills) +
+					personalSkillsPrompt(personal?.candidates ?? [], scriptsAvailable) +
+					(personal?.explicit.length && !personal.candidates.length
+						? personalScriptsPrompt(scriptsAvailable)
+						: "") +
 					(memoryTools ? memoryInstructions(sub) : "") +
 					previousReportPrompt(run.previousReport) +
 					(run.workspace
@@ -481,6 +508,15 @@ async function reply(
 				tools: [
 					...toolbox.tools,
 					...sandbox,
+					...(personal &&
+					(personal.candidates.length || personal.explicit.length)
+						? [loadSkillTool(personal)]
+						: []),
+					...(personal &&
+					scriptsAvailable &&
+					(personal.candidates.length || personal.explicit.length)
+						? [runSkillScriptTool(personal)]
+						: []),
 					...(memoryTools ? [...memoryTools, recallTool(run.recall)] : []),
 					...(brief ? [workspaceBriefTool(workspace)] : []),
 					...agentTools,

@@ -40,6 +40,7 @@ export {
 export type {
 	UpdateWorkspaceAgentConfigInput,
 	WorkspaceAgentConfig,
+	WorkspaceAgentConfigSkillValidator,
 } from "./agent-config.ts";
 export {
 	getWorkspaceAgentConfig,

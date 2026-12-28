@@ -46,12 +46,22 @@ export type SandboxState =
 	| "deleted"
 	| "failed";
 
+/** A Sandbox's caller-chosen egress mode; non-open modes need a node enforcing egress. */
+export type SandboxEgress =
+	| { mode: "open" }
+	| { mode: "none" }
+	| { mode: "allowlist"; allow: string[] };
+
 /** The fields Orqestra reads; orrery sends more. */
 export interface Sandbox {
 	id: string;
 	state: SandboxState;
 	/** Why it stopped or failed, e.g. `quota_exceeded`, `runtime_lost`. */
 	cause: string | null;
+	labels?: Record<string, string>;
+	egress?: SandboxEgress;
+	/** RFC 3339 creation time when the Provider reports it. */
+	createdAt?: string;
 }
 
 export interface CreateSandbox {
@@ -63,6 +73,16 @@ export interface CreateSandbox {
 	memory: number;
 	/** Seconds idle before orrery stops it; 0 never. orrery's default is 900. */
 	idle_stop?: number;
+	/** Omitted means open; a non-open mode is placed only on a node enforcing egress. */
+	egress?: SandboxEgress;
+}
+
+export interface SandboxListQuery {
+	/** `key=value` of a label the Sandboxes carry. */
+	label?: string;
+	state?: SandboxState;
+	cursor?: string;
+	limit?: number;
 }
 
 export interface ExecRequest {
@@ -108,6 +128,11 @@ export interface SandboxClient {
 
 	/** Returns it `pending`; with no `workspace` orrery makes a temporary one, deleted with it. */
 	createSandbox(request: CreateSandbox, o?: Opts): Promise<Sandbox>;
+	/** Sandboxes of the Provider's User, optionally filtered; pages by `nextCursor`. */
+	listSandboxes(
+		query?: SandboxListQuery,
+		o?: Opts,
+	): Promise<{ items: Sandbox[]; nextCursor?: string }>;
 	/** `waitFor` long-polls up to 60 seconds, then answers the current state. */
 	getSandbox(
 		sandbox: string,

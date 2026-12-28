@@ -19,8 +19,10 @@ import {
 	type RunHandle,
 	RunTimedOut,
 	type StreamEvent,
+	type ToolScenario,
 	type Transcript,
 	type Turn,
+	toolScenario,
 } from "./serve.ts";
 import {
 	MAX_TIMER_DELAY,
@@ -74,6 +76,10 @@ export function memoryRun({
 	store = memoryStore().store,
 	skillFiles = async () => [],
 	connections,
+	toolScope,
+	personalSkills,
+	personalMcp,
+	scenario: givenScenario,
 }: {
 	transcript: Transcript;
 	turn: Turn;
@@ -117,6 +123,14 @@ export function memoryRun({
 	skillFiles?: (versionId: number) => Promise<SkillFile[]>;
 	/** The Users' Connections; none by default. */
 	connections?: ConnectionStore;
+	/** The Run's evaluated Tool scope, as a real Run receives it; none by default. */
+	toolScope?: RunHandle["toolScope"];
+	/** The Run's personal Skill access, as a real Run receives it; none by default. */
+	personalSkills?: RunHandle["personalSkills"];
+	/** The Run's admitted Personal MCP operations, as a real Run receives them; none by default. */
+	personalMcp?: RunHandle["personalMcp"];
+	/** Overrides the scenario derived from the Run's context. */
+	scenario?: ToolScenario;
 }) {
 	const usage: Counted[] = [];
 	const pending = [...inbox];
@@ -136,6 +150,17 @@ export function memoryRun({
 	let sandboxId: string | null = null;
 	let timer: { delay: number; note: string } | undefined;
 	let rings = timerRings;
+	const scenario =
+		givenScenario ??
+		toolScenario({
+			isSubagent,
+			workspace: !!workspace,
+			integration: !!integration,
+			scheduled: !!scheduledTaskId,
+			incognito,
+			unattended,
+			nonUserTrigger: false,
+		});
 	const run: RunHandle = {
 		conversationId: "memory",
 		jobId: "memory",
@@ -148,6 +173,12 @@ export function memoryRun({
 		trace,
 		isSubagent,
 		unattended,
+		scenario,
+		personalTools:
+			scenario === "personal" && turn.agent?.toolPolicy?.personal === true,
+		personalSkills,
+		personalMcp,
+		toolScope,
 		turn,
 		transcript,
 		inputs: [],
